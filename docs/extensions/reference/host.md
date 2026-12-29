@@ -320,6 +320,72 @@ Since 0.38.0 · Experimental
 
 Replaces the values hidden in this conversation with their placeholders before text leaves the session. It does not detect other secrets or authorize sharing.
 
+## Commands, the guard, and the tools
+
+A module that does something for a tool call passes the call: the `api` that the tool's `execute` got (`ToolCallRef`: `conversationId`, `taskId`, and `callId`). Core checks that this call runs now in that session, and refuses all others with a 403. A durable task of a module passes its own `conversationId` and `taskId`, and a name for its step as `callId`.
+
+### `guard`
+
+```ts
+readonly guard: Guard;
+```
+
+Since 0.38.0 · Experimental
+
+`guard.judge({ name, arguments }, { conversationId })` gives Lancet Guard's verdict on a call before it runs: `{ action, subject, reason, score? }`, with `action` `"allow"`, `"block"`, or `"ask"`. It is `undefined` when the guard does not apply. Core finds the session's folder. The verdict does nothing by itself: a module that gets `"block"` must not make the call, and one that gets `"ask"` asks with [`approvals`](#approvals). A module cannot change the guard, or answer for a person.
+
+A module that takes the place of the built-in guard module calls `web.provide(service, { capability: "guard" })`. Then core also judges the commands that people and goals run. That can only add checks.
+
+### `background`
+
+```ts
+readonly background: Background;
+```
+
+Since 0.38.0 · Experimental
+
+Commands that run in the background of a session, also while the server restarts. What it returns is a frozen copy (`BackgroundJob`), with the owner's hidden values hidden in `command`.
+
+- `start(call, request, context)` starts a bash command in the session's folder, for the person Pi works for. That person must be able to steer there. While the guard is on, core judges the command, whatever the name of the tool: a block throws. When the guard asks, a card asks a person. It does not ask again when a person allowed this same call on a card that showed the command or the guard's reason. One call starts one command for each `source`: the same call again returns the same job. `request.requester` refuses the start when the command is not for that person. `request.resume` continues a job that ended.
+- `stop(call, id, context)` stops a command as Pi. With `{ jobId, expectedAttempt }` in place of `id`, it stops only the newest attempt of a job. `stopFor(request, conversationId, id)` stops one as the person of a route's request, who must see the session and be able to steer. Pi gets a message then.
+- `list`, `head`, `lines`, and `output` read. They move nothing, and they do not check who asks: a route checks `sessions()` before it reads. `read(call, id, pin)` gives what is new since Pi last read, and moves that place.
+- `jobs(conversationId, after)` gives the state of the jobs here and in the workers that the session leads, without commands or output.
+- `summarizeEnd(source, summarize)` writes the message to Pi about how the module's own commands ended. Pass the returned function to `web.onDispose`.
+- `limits`, `setLimits`, `takesTurns()`, and `heavyTurns(conversationId)` are about the owner's limits and the turns of heavy commands.
+- `task` is the durable task that watches the commands. The module that gives Pi background commands puts it in the `tasks` of its extension, and calls `web.provide(service, { capability: "background" })`, which shows Background in the app. Only one module can install it. While none does, `running` is `false` and no command starts.
+
+`pi-pocket/api/background` has the words for a job: `outcome(job)`, `duration(ms)`, `BACKGROUND_PREFIX`, and the default limits.
+
+### `runtimeFacts`
+
+```ts
+runtimeFacts(): string;
+```
+
+Since 0.38.0 · Experimental
+
+One line about the running server for Pi: when it started, whether it needs a restart, and how loaded the machine is.
+
+### `toolNames`
+
+```ts
+toolNames(): string[];
+```
+
+Since 0.38.0 · Experimental
+
+The names of the tools that the modules that are on install now, built-in and drop-in.
+
+### `folderPlaces`
+
+```ts
+readonly folderPlaces: FolderPlaces;
+```
+
+Since 0.38.0 · Experimental
+
+Places inside a session's folder, for a module that works there. Core looks in another process, so a folder that does not answer (a network disk) fails in time and never holds the server. `folder(root, folder)` gives a real folder, and throws when it is outside `root`, also through a link. `file(root, path)` gives `{ shown, file, parent?, exists }` for a file that can be missing. Its error has a `status` for a route: 400, 403, or 404. It checks a place, not a person: a route checks `sessions()` before it reads.
+
 ## Approval observations
 
 ### `pendingApprovals`
@@ -466,7 +532,23 @@ browser(
 
 Since 0.22.0 · Experimental
 
-A session's browser page: the one that Pi's `browser` tool and the people in the session use. With `open: true`, it opens the page when it is not open. It is `undefined` while the Browser module is off, and without `open`, when no page is open. See [`BrowserPageHandle`](#browserpagehandle).
+A session's browser page: the one that Pi's `browser` tool and the people in the session use. With `open: true`, it opens the page when it is not open. It is `undefined` while no module offers the Browser, and without `open`, when no page is open. See [`BrowserPageHandle`](#browserpagehandle).
+
+### `browserForCall`
+
+```ts
+browserForCall(
+    call: ToolCallRef,
+    options: { restore?: boolean },
+    context: Context,
+): Promise<BrowserCallPage>;
+```
+
+Since 0.38.0 · Experimental
+
+The same page for a tool call that runs now, with all that Pi's own `browser` tool does: also screenshots, the page's size, its console, and `evaluate`, which runs a script in the page. It opens the page, at its last address unless `restore` is `false`. Each action checks that the call still runs. It throws while no module offers the Browser, and in an isolated workspace. The browser's own connection is not in reach.
+
+A module that takes the place of the built-in Browser calls `web.provide(service, { capability: "browser" })`: the panel and `host.browser` work while a module offers it. `pi-pocket/api/browser` has the sizes (`VIEWPORTS`, `viewportFrom`, `presetOf`) and `displayUrl`.
 
 ## Turn notes
 
@@ -1124,11 +1206,8 @@ The page, with what Pi's `browser` tool does, but no script to run in it.
 
 The host has more members, for Pi Pocket's built-in modules only. They are not in the types file, and they can change in any release without notice. Do not use them in a drop-in. [API stability](../policies/api-stability.md) tells you what this means.
 
-- `guard`: Lancet Guard.
 - `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
-- `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
 - `goals`: Done when, for the goals module.
-- `browsers`: the built-in browser, for the browser tool.
 - `memory`: the lessons that Pi keeps across sessions, for the memory tool.
 - `watches`: the pull request watches of sessions, for the `watch_pr` tool.
 - `repoWatches`: the task of repository watches, for the triggers module.
@@ -1136,7 +1215,6 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `pipCompaction`: PiP's own summaries when its context is compacted.
 - `gallery`: the extension gallery, for its own routes.
 - `sessionCleanup` (since 0.30.0): archived sessions' plans, worktrees cleaned up, and sessions removed from the app, for the Session cleanup module.
-- `toolNames`: the names of the tools that the modules that are on give now (built-in and drop-in), for codemode's Only mode.
 - `stopToolCall`, `waitsForLimit`, `alertOwner` (since 0.29.0): for the stall watches of Subagents and Agent Teams. They stop one running call, say whether a run waits for a provider's limit, and tell the owner (a notice and a push).
 - `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run. Since 0.33.0, `stopCall` with no `callId` stops the led session's run itself, for one that waits on its model past the stop time, while its task is still the `run` that `activity` gave.
 - `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.

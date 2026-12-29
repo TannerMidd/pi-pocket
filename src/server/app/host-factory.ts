@@ -10,9 +10,9 @@ import { toolApprovalsFor } from "../extension-approvals.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { mayUse } from "../extension-web.ts";
 import { defang, quoted } from "../fence.ts";
+import { folders } from "../folders.ts";
 import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
-import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
 import { createPublicFetch } from "../public-fetch.ts";
@@ -28,6 +28,9 @@ import {
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
 import { pocketVersion } from "../versions.ts";
+import { backgroundApi } from "./background-api.ts";
+import { browserForCall } from "./browser-api.ts";
+import { guardApi } from "./guard-api.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -77,7 +80,7 @@ export function createPocketHost(
     internal: HostAccess,
 ): PocketHost {
     return {
-        guard: app.guard,
+        guard: guardApi(app),
         approvals: toolApprovalsFor(app),
         pendingApprovals: pendingApprovalsFor(app),
         agentDir: getAgentDir(),
@@ -178,10 +181,9 @@ export function createPocketHost(
         schedules: app.schedules,
         things: app.things,
         sessionCleanup: app.sessionCleanup,
-        background: app.background,
-        jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),
+        background: backgroundApi(app),
+        browserForCall: (call, options, context) => browserForCall(app, call, options, context),
         goals: app.goals,
-        browsers: app.browsers,
         pip: app.pip,
         pipCompaction: app.pipCompaction,
         watches: app.watches,
@@ -212,5 +214,10 @@ export function createPocketHost(
                 .snapshot()
                 .tools()
                 .map(({ tool }) => tool.name),
+        folderPlaces: Object.freeze({
+            folder: (root: string, folder?: string) =>
+                folders.read(root, "folderInside", root, folder),
+            file: (root: string, path: string) => folders.read(root, "filePlace", root, path),
+        }),
     };
 }

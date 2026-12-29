@@ -24,6 +24,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
+    AnyTask,
     CompactionResult,
     ConversationId,
     DocumentReader,
@@ -447,7 +448,478 @@ export interface Host {
      * @since 0.14.0
      */
     readonly thinkingLevels: readonly ModelThinkingLevel[];
+    /**
+     * Lancet Guard's verdict on a tool call. It decides nothing by itself: the module that asks blocks the call, or asks
+     * a person with an approval.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly guard: Guard;
+    /**
+     * Commands that run in the background of a session, across server restarts: start, read, and stop them.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly background: Background;
+    /**
+     * A session's browser page for a tool call that runs now, with everything Pi's own `browser` tool does. It opens the
+     * page. It throws while no module that is on offers the capability `browser`, and in an isolated workspace. The page
+     * stops working when the call ends.
+     * @since 0.38.0
+     * @experimental
+     */
+    browserForCall(
+        call: ToolCallRef,
+        options: { restore?: boolean },
+        context: Context,
+    ): Promise<BrowserCallPage>;
+    /**
+     * One line about the running server, for Pi: when it started, whether a restart is needed, and how loaded the machine is.
+     * @since 0.38.0
+     * @experimental
+     */
+    runtimeFacts(): string;
+    /**
+     * The names of the tools that the modules that are on install now, built-in and drop-in.
+     * @since 0.38.0
+     * @experimental
+     */
+    toolNames(): string[];
+    /**
+     * Finds places inside a session's folder without holding the server: a folder that does not answer (a network disk)
+     * fails in time.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly folderPlaces: FolderPlaces;
 }
+
+/**
+ * Places inside a folder, for a module that works in a session's folder (`host.folderPlaces`). They are checked where
+ * they really are: a link that leads out of `root` is refused.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface FolderPlaces {
+    /**
+     * `folder`, relative to `root`, as a real path; left out: `root` itself. Throws when it is not a folder, or is
+     * outside `root`.
+     * @since 0.38.0
+     * @experimental
+     */
+    folder(root: string, folder?: string): Promise<string>;
+    /**
+     * The place of `path`, absolute or relative to `root`. It can be a file that does not exist. The error of one
+     * outside `root`, or of what is not a plain file, has a `status` for a route: 400, 403, or 404.
+     * @since 0.38.0
+     * @experimental
+     */
+    file(root: string, path: string): Promise<FilePlace>;
+}
+
+/**
+ * Where a file is: as people read it, from the folder (`shown`), and its real path. `parent` is the real folder it is
+ * in, left out when that is not there.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface FilePlace {
+    readonly shown: string;
+    readonly file: string;
+    readonly parent?: string;
+    readonly exists: boolean;
+}
+
+/**
+ * A tool call that runs now: pass the `api` that the tool's `execute` got. A durable task of a module passes its own
+ * `conversationId` and `taskId`, and a name for the step as `callId`. Core checks that the task runs in that session.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ToolCallRef {
+    readonly conversationId: ConversationId;
+    readonly taskId: TaskId;
+    readonly callId: string;
+}
+
+/**
+ * Lancet Guard's verdict on one call. `subject` is what it is about: a command or a path.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface GuardVerdict {
+    readonly action: "allow" | "block" | "ask";
+    readonly subject: string;
+    readonly reason: string;
+    /**
+     * How risky the classifier finds a command, from 0 to 1, when it ran.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly score?: number;
+}
+
+/**
+ * Lancet Guard, for a module that checks calls (`host.guard`). It cannot be changed, turned off, or answered here.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Guard {
+    /**
+     * Judges a call before it runs, in the session's own folder. `undefined`: the guard does not apply (it is off, or the
+     * tool runs no command and changes no file). A guard that is on but cannot load answers `block`.
+     * @since 0.38.0
+     * @experimental
+     */
+    judge(
+        call: { readonly name: string; readonly arguments: Readonly<Record<string, unknown>> },
+        where: { readonly conversationId: ConversationId },
+    ): Promise<GuardVerdict | undefined>;
+}
+
+/**
+ * A command in the background of a session, as it is now. A copy: changing it changes nothing.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BackgroundJob {
+    /**
+     * This attempt: its processes and its output.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly id: string;
+    /**
+     * The job it is an attempt of: a resume makes the next attempt. Left out for one from an old server.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly jobId?: string;
+    readonly attempt?: number;
+    /**
+     * Who started it: `<source>:<taskId>:<callId>`, or without a source for Pi's own background tool.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly key?: string;
+    /**
+     * The command, with the owner's hidden values hidden.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly command: string;
+    readonly cwd: string;
+    /**
+     * `lost`: it ended, but nothing says how.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly status: "starting" | "running" | "exited" | "stopped" | "lost";
+    /**
+     * It waits for its turn among the heavy commands of this machine.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly queued?: true;
+    /**
+     * The id of its process, to show; 0 while it starts.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly pid: number;
+    readonly startedAt: number;
+    readonly endedAt?: number;
+    readonly code?: number;
+    /**
+     * The exit code of what writes its log, when that failed: its output may stop short.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly logFailed?: number;
+    /**
+     * Why Pi Pocket stopped it by itself.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly why?: string;
+    /**
+     * A person stopped it.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly by?: "person";
+    /**
+     * The ids of processes it left running when it ended.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly left?: readonly number[];
+    /**
+     * Whether a process of it was seen the last time core looked. Left out when that is not known.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly processAlive?: boolean;
+    readonly lastOutputAt?: number;
+    /**
+     * Whether Pi gets a message when it ends.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly notify: boolean;
+    /**
+     * The id of the person Pi worked for when it started.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly requestedBy?: string;
+}
+
+/**
+ * What `host.background.start` starts.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BackgroundStart {
+    /**
+     * A bash command of up to 16,000 characters. It runs in the session's folder.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly command: string;
+    /**
+     * A short name for the module's own commands (lowercase letters, digits, and hyphens), such as `antigravity`. It is
+     * the start of `BackgroundJob.key`.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly source?: string;
+    /**
+     * Whether Pi gets a message when it ends. Default: true.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly notify?: boolean;
+    /**
+     * Stop it after this many minutes with no output; 0: never. Default: the owner's setting.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly quietMinutes?: number;
+    /**
+     * It loads the machine: it waits for its turn among the heavy commands, where they take turns.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly heavy?: boolean;
+    /**
+     * It never ends by itself: it is closed when the linked worker that started it is finished.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly server?: boolean;
+    /**
+     * Refuse the start unless it is for this person. Core decides whom it is for: this only checks it.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly requester?: string;
+    /**
+     * Resume a job that ended: the attempt that `expectedAttempt` names must be its newest.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly resume?: { readonly jobId: string; readonly expectedAttempt: string };
+}
+
+/**
+ * What the owner sets for background commands. A quiet limit of 0 is no limit.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BackgroundLimits {
+    /**
+     * How many run at once in one session, 1 to 50.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly running: number;
+    /**
+     * How long a bash command of Pi's may print nothing, in milliseconds, up to a day.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly commandQuietMs: number;
+    /**
+     * The same for a background command, up to a week.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly taskQuietMs: number;
+    /**
+     * How many heavy ones run at once on this machine, 1 to 16.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly heavy: number;
+}
+
+/**
+ * Commands in the background of a session (`host.background`). A read does not check who asks: a route checks that with
+ * `sessions()` before it reads.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Background {
+    /**
+     * Whether they run now: a module that is on installs `task`.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly running: boolean;
+    /**
+     * The durable task that watches them. The module that gives Pi background commands installs it (`tasks` of its
+     * extension); two modules cannot both install it. With no such module, no command starts.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly task: AnyTask;
+    /**
+     * The limits now. A copy.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly limits: BackgroundLimits;
+    /**
+     * Sets the limits, from the settings of the module that installs `task`. One left out goes back to its default, and
+     * one out of range is made to fit.
+     * @since 0.38.0
+     * @experimental
+     */
+    setLimits(limits: Partial<BackgroundLimits>): void;
+    /**
+     * Whether heavy commands take turns on this machine (Linux with `flock`).
+     * @since 0.38.0
+     * @experimental
+     */
+    takesTurns(): boolean;
+    /**
+     * Starts a command for the person Pi works for, who must be able to steer here. While Lancet Guard is on it judges
+     * the command: a block throws, and when it asks, an approval that a person gave for this same call counts, or a card
+     * asks now. One call starts one command: the same call again, also after a restart, returns the first.
+     * @since 0.38.0
+     * @experimental
+     */
+    start(call: ToolCallRef, request: BackgroundStart, context: Context): Promise<BackgroundJob>;
+    /**
+     * Stops a command as Pi, which gets no message about it. By its id: `undefined` when there is none. By its job and
+     * newest attempt: throws when that attempt is not the newest any more.
+     * @since 0.38.0
+     * @experimental
+     */
+    stop(call: ToolCallRef, id: string, context: Context): Promise<BackgroundJob | undefined>;
+    stop(
+        call: ToolCallRef,
+        attempt: { readonly jobId: string; readonly expectedAttempt: string },
+        context: Context,
+    ): Promise<BackgroundJob>;
+    /**
+     * Stops a command as the person of a route's request, who must see the session and be able to steer. Pi gets a
+     * message that it ended.
+     * @since 0.38.0
+     * @experimental
+     */
+    stopFor(
+        request: WebRequest,
+        conversationId: ConversationId,
+        id: string,
+    ): Promise<BackgroundJob | undefined>;
+    /**
+     * The commands of a session: those that run first, then the last to end.
+     * @since 0.38.0
+     * @experimental
+     */
+    list(conversationId: ConversationId): Promise<BackgroundJob[]>;
+    /**
+     * The state of the jobs here and in the workers this session leads, as JSON without commands or output, for the
+     * person Pi works for. `after` is the last answer's `next`.
+     * @since 0.38.0
+     * @experimental
+     */
+    jobs(conversationId: ConversationId, after?: string): Promise<object>;
+    /**
+     * The heavy commands that have their turn now, the oldest first. A title only when everyone here may see it.
+     * @since 0.38.0
+     * @experimental
+     */
+    heavyTurns(conversationId: ConversationId): Promise<{ title?: string; since: number }[]>;
+    /**
+     * What a command printed since Pi last read it, up to 20,000 characters, and moves Pi's place past it. `pin` keeps
+     * the part this call reads (with `api.memo`), so the call run again reads the same.
+     * @since 0.38.0
+     * @experimental
+     */
+    read(
+        call: ToolCallRef,
+        id: string,
+        pin?: (range: ByteRange) => Promise<ByteRange>,
+    ): Promise<{ item: BackgroundJob; text: string; skipped: number } | undefined>;
+    /**
+     * The start of a command's output, whole lines up to `bytes` (32,768). It moves nothing.
+     * @since 0.38.0
+     * @experimental
+     */
+    head(
+        conversationId: ConversationId,
+        id: string,
+        bytes?: number,
+    ): Promise<{ item: BackgroundJob; text: string } | undefined>;
+    /**
+     * Whole lines from byte `from`, which is 0 or an earlier answer's `to`: for a reader that goes through all of it.
+     * `gone` counts the bytes before them that are no longer kept. It moves nothing.
+     * @since 0.38.0
+     * @experimental
+     */
+    lines(
+        conversationId: ConversationId,
+        id: string,
+        from: number,
+        bytes?: number,
+    ): Promise<{ item: BackgroundJob; text: string; to: number; gone: number } | undefined>;
+    /**
+     * What a command printed from byte `from` on, or the end of its output, up to `chars` (20,000). It moves nothing.
+     * @since 0.38.0
+     * @experimental
+     */
+    output(
+        conversationId: ConversationId,
+        id: string,
+        options?: { from?: number; chars?: number },
+    ): Promise<
+        { item: BackgroundJob; text: string; from: number; to: number; skipped: number } | undefined
+    >;
+    /**
+     * Writes the message to Pi about how the commands of `source` ended, from the end of their output, in place of its
+     * raw end. `undefined` keeps that. Returns how to stop; pass it to `web.onDispose`.
+     * @since 0.38.0
+     * @experimental
+     */
+    summarizeEnd(
+        source: string,
+        summarize: (
+            tail: string,
+            job: BackgroundJob,
+            conversationId: ConversationId,
+        ) => string | undefined,
+    ): () => void;
+}
+
+/**
+ * A part of a command's output, in bytes from its start.
+ * @since 0.38.0
+ * @experimental
+ */
+export type ByteRange = { from: number; to: number };
 
 /**
  * A tool approval or question waiting for a person. Arguments, reasons, fields, and answers are withheld.
@@ -1146,6 +1618,119 @@ export interface BrowserPageHandle {
      * @experimental
      */
     waitFor(options: { text?: string; selector?: string; timeoutMs?: number }): Promise<boolean>;
+}
+
+/**
+ * The size of a browser page in CSS pixels. `mobile`: it acts as a phone or tablet.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BrowserViewport {
+    readonly width: number;
+    readonly height: number;
+    readonly scale: number;
+    readonly mobile: boolean;
+}
+
+/**
+ * A line of a page's console. The level `nav` marks where the page went to another address, and `dialog` a dialog.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BrowserLogEntry {
+    readonly seq: number;
+    readonly at: number;
+    readonly level: string;
+    readonly text: string;
+    readonly source?: string;
+}
+
+/**
+ * A session's browser page for one tool call (`host.browserForCall`). Each action stops waiting when the call is stopped.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BrowserCallPage {
+    readonly url: string;
+    readonly title: string;
+    readonly viewport: BrowserViewport;
+    /**
+     * Opens an address: http(s), `host:port`, or a file path, from the session's folder. An address that it does not open
+     * throws; a page that does not load answers with its `error`. `slow`: it still loads.
+     * @since 0.38.0
+     * @experimental
+     */
+    navigate(
+        url: string,
+        options?: { timeoutMs?: number },
+    ): Promise<{ url: string; error?: string; status?: number; slow?: boolean }>;
+    /**
+     * Back (-1) or forward (1): false when there is no such page.
+     * @since 0.38.0
+     * @experimental
+     */
+    go(by: -1 | 1): Promise<boolean>;
+    reload(): Promise<void>;
+    /**
+     * `mobile`, `tablet`, `desktop`, or `WIDTHxHEIGHT`. Returns the size it has now.
+     * @since 0.38.0
+     * @experimental
+     */
+    setViewport(size: string): Promise<BrowserViewport>;
+    snapshot(): ReturnType<BrowserPageHandle["snapshot"]>;
+    /**
+     * A JPEG (base64) of the viewport, or of the whole page. `width` and `height` are CSS pixels; the image has `scale`
+     * image pixels for each.
+     * @since 0.38.0
+     * @experimental
+     */
+    screenshot(options?: { fullPage?: boolean }): Promise<{
+        data: string;
+        mimeType: "image/jpeg";
+        width: number;
+        height: number;
+        scale: number;
+    }>;
+    /**
+     * `covered`: something else was on top of the target, and got the click.
+     * @since 0.38.0
+     * @experimental
+     */
+    click(target: BrowserTarget): Promise<{ label: string; covered?: string; navigated: boolean }>;
+    hover(target: BrowserTarget): Promise<string>;
+    /**
+     * Types into a target, or into what has the focus.
+     * @since 0.38.0
+     * @experimental
+     */
+    type(
+        target: BrowserTarget | undefined,
+        text: string,
+        options?: { append?: boolean; submit?: boolean },
+    ): Promise<string>;
+    press(key: string): Promise<void>;
+    select(target: BrowserTarget, value: string): Promise<string>;
+    scroll(target?: BrowserTarget, dy?: number): Promise<string>;
+    /**
+     * Waits for text or a selector, or with neither for `timeoutMs`.
+     * @since 0.38.0
+     * @experimental
+     */
+    waitFor(options: { text?: string; selector?: string; timeoutMs?: number }): Promise<boolean>;
+    /**
+     * Runs JavaScript in the page and returns its value as text.
+     * @since 0.38.0
+     * @experimental
+     */
+    evaluate(script: string, options?: { timeoutMs?: number }): Promise<string>;
+    /**
+     * The console's lines, or those after the `seq` that `consoleSeq` gave.
+     * @since 0.38.0
+     * @experimental
+     */
+    console(after?: number): readonly BrowserLogEntry[];
+    readonly consoleSeq: number;
+    clearConsole(): void;
 }
 
 /**

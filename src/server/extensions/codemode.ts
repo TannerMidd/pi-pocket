@@ -20,6 +20,7 @@ import {
     parseCodemodeSource,
 } from "@earendil-works/pi-codemode";
 import {
+    defineDoc,
     defineExtension,
     defineTool,
     type Extension,
@@ -36,9 +37,8 @@ import {
     wrapTool,
 } from "@earendil-works/pi-durable";
 import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
-import { CodemodeStoreDoc } from "../docs.ts";
-import { describe } from "../errors.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
+import type { Host, Web } from "pi-pocket";
+import { describe } from "pi-pocket/api/errors";
 
 export const CODEMODE_TOOL = "codemode";
 /** Output budget of a script, in estimated tokens (4 characters each), unless its options line sets another. */
@@ -78,6 +78,18 @@ const DESCRIPTION = `Run JavaScript that calls your other tools: raw JavaScript 
 - Each call is checked like a direct call: Lancet Guard may block it or ask a person.
 - Optional first line: \`// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}\`
 Globals: \`text(value)\`, \`image(dataUrlOrImageBlock)\`, \`console.log(...)\`, and \`return\` add output; \`exit()\` ends the script; \`store(key, value)\` and \`load(key)\` keep JSON across codemode calls in this conversation; \`ALL_TOOLS\` lists the tools a script can call.`;
+
+/** Values scripts keep with `store(key, value)`, read back with `load(key)` in later scripts. */
+export const CodemodeStoreDoc = defineDoc<{ values: Record<string, JsonValue> }>({
+    kind: "pocket.codemode-store",
+    version: 1,
+    // A new base now and then, so that a cold read does not replay every change.
+    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ values: {} }),
+});
 
 /** One call a script made. `path`: the file it worked on, when it names one; Changes looks for writes. */
 type CallRecord = {
@@ -242,7 +254,7 @@ function listing(tools: readonly ToolRegistration[]): string | undefined {
     ].join("\n\n");
 }
 
-export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
+export default function createCodemode(host: Host, web?: Web) {
     web?.settings([
         {
             name: "mode",
@@ -260,10 +272,10 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
     const only = () => web?.setting("mode") === "only";
 
     // Tool search asks it, to send the tools it loads through codemode.
-    web?.provide({ only });
+    web?.provide({ only }, { capability: "codemode" });
 
     // Modules reload into the running server before its host changes: until a restart, Only hides nothing.
-    const toolNames = host.toolNames as PocketHost["toolNames"] | undefined;
+    const toolNames = host.toolNames as Host["toolNames"] | undefined;
 
     /**
      * Only mode: each other tool is for scripts alone, also one that waits for tool search or that a conversation
@@ -302,9 +314,7 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                     .details({ calls: calls.map((call) => ({ ...call })) }, context)
                     .catch(() => {});
             let next = 0;
-            // The approvals this script's calls asked for, counted as each asks, while the script runs.
-            let asked = 0;
-            let stopCounting: (() => unknown) | undefined;
+            let stopCounting: (() => void) | undefined;
 
             /** One call from the script: the steps of a direct call, with its own memos and its own output. */
             const nested = async (
@@ -509,23 +519,11 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
 
             try {
                 // Before each card of this script's calls: past the cap, the request fails and its call is blocked.
-                stopCounting = host.approvals?.gate?.((request) => {
-                    if (
-                        request.conversationId !== api.conversationId ||
-                        request.taskId !== api.taskId ||
-                        !request.callId?.startsWith(`${api.callId}/`)
-                    ) {
-                        return undefined;
-                    }
-
-                    if (asked >= MAX_SCRIPT_APPROVALS) {
-                        return `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`;
-                    }
-
-                    asked += 1;
-
-                    return undefined;
-                });
+                stopCounting = host.approvals?.limit?.(
+                    api,
+                    MAX_SCRIPT_APPROVALS,
+                    `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`,
+                );
                 result = await sandbox.execute(code, {
                     ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
                     store: stored,

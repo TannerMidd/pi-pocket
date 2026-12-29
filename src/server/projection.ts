@@ -330,7 +330,10 @@ function sharedBlocks(blocks: ClientBlock[], streaming: boolean): ClientBlock[] 
             (name === "team" &&
                 (streaming || args.command !== undefined || args.action === "runApproved")) ||
             (name === "antigravity" &&
-                (streaming || args.action === "start" || args.action === "steer"))
+                (streaming || args.action === "start" || args.action === "steer")) ||
+            // The same call of a module that replaces Antigravity, whatever its tool is called.
+            (args.action === "start" && args.task !== undefined) ||
+            (args.action === "steer" && args.message !== undefined)
         ) {
             return { type: "toolCall", name, id: block.id, args: {} };
         }

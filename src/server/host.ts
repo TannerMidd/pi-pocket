@@ -11,12 +11,10 @@ import type {
     TaskId,
     Tx,
 } from "@earendil-works/pi-durable";
-import type { Browsers } from "./browser.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
-import type { LancetGuard } from "./lancet.ts";
 import type { ApprovalCall, ToolApprovals } from "./api/approvals.ts";
 import type { Customizations } from "./customizations.ts";
 import type { Memory } from "./memory.ts";
@@ -25,8 +23,6 @@ import type { Pip } from "./pip.ts";
 import type { PipCompaction } from "./pip-compact.ts";
 import type { Schedules } from "./schedules.ts";
 import type { SessionCleanup } from "./session-cleanup.ts";
-import type { BackgroundTasks } from "./background.ts";
-import type { JobSupervision } from "./job-supervision.ts";
 import type { Updates } from "./updates.ts";
 import type { RepoWatches } from "./repo-watches.ts";
 import type { Watches } from "./watches.ts";
@@ -42,6 +38,7 @@ import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approval
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
 import type { Things } from "./things.ts";
+import type { Background, BrowserCallPage, FolderPlaces, Guard, ToolCallRef } from "pi-pocket";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -764,7 +761,8 @@ export interface WorkspaceProvider {
 
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
 export interface PocketHost {
-    readonly guard: LancetGuard;
+    /** Lancet Guard's verdicts (`app/guard-api.ts`): nothing of the guard itself. */
+    readonly guard: Guard;
     readonly approvals: ToolApprovals;
     /** Read-only approval snapshots and events, with source audience checks. @experimental @since 0.30.0 */
     readonly pendingApprovals: PendingApprovalsApi;
@@ -773,7 +771,7 @@ export interface PocketHost {
     /** The running server's Pi Pocket package version, not the extension API level. */
     readonly pocketVersion: string;
     /** Fresh on-demand runtime facts line (boot time, build vs HEAD restart state, host load, heavy jobs). */
-    runtimeFacts?(): string | undefined;
+    runtimeFacts(): string;
     /** Local metadata for an exact provider/modelId; no sign-in check or network request. */
     modelInfo(spec: string):
         | {
@@ -1010,32 +1008,20 @@ export interface PocketHost {
         | "previewAutoWorktreeCleanup"
         | "deleteKeptBranch"
     >;
-    /** A bounded status view for this session and its visible immediate workers. */
-    jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;
-    /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
-    readonly background: Pick<
-        BackgroundTasks,
-        | "running"
-        | "start"
-        | "read"
-        | "head"
-        | "lines"
-        | "output"
-        | "stop"
-        | "stopJob"
-        | "controlJob"
-        | "list"
-        | "limits"
-        | "task"
-        | "describe"
-        | "summarizeEnd"
-        | "takesTurns"
-        | "heavyTurns"
-    >;
+    /** Commands Pi runs in the background, checked and as copies (`app/background-api.ts`). @experimental @since 0.38.0 */
+    readonly background: Background;
     /** Sessions' goals: the goals extension runs their checks and counts them. */
     readonly goals: Pick<Goals, "get" | "run" | "record" | "mayContinue">;
-    /** The built-in browser: a page per conversation, which the people in it watch and use too. */
-    readonly browsers: Pick<Browsers, "open">;
+    /**
+     * A session's browser page for a tool call that runs now, with what Pi's own browser tool does (`app/browser-api.ts`).
+     *
+     * @experimental @since 0.38.0
+     */
+    browserForCall(
+        call: ToolCallRef,
+        options: { restore?: boolean },
+        context: Context,
+    ): Promise<BrowserCallPage>;
     /** PiP, the owner's assistant: what its tools do, each as PiP's person (`pip.ts`). */
     readonly pip: Pick<
         Pip,
@@ -1118,6 +1104,8 @@ export interface PocketHost {
     >;
     /** The names of the tools that the modules that are on install now, built-in and drop-in. */
     toolNames(): string[];
+    /** Places inside a session's folder (`folder-places.ts`), looked at in a helper. @experimental @since 0.38.0 */
+    readonly folderPlaces: FolderPlaces;
 }
 
 /**

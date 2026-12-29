@@ -13,15 +13,6 @@ import {
 /** An environment that cannot run a command at once tells when it `waits`, and when the command starts. */
 export type WaitingExecOptions = ShellExecOptions & { onWait?: (waits: boolean) => void };
 
-/** The default quiet limit: long enough for a slow step of a build, short enough to free a stuck helper. */
-export const DEFAULT_QUIET_MINUTES = 15;
-
-/**
- * The default quiet limit of a background task: longer, as a watcher or a test run can be quiet a while. A server that
- * may be quiet for hours starts with no limit (`quietMinutes: 0`).
- */
-export const DEFAULT_TASK_QUIET_MINUTES = 60;
-
 /** What a command stopped for its quiet limit says, after what it printed. */
 export function quietMessage(ms: number): string {
     const minutes = Math.round(ms / 60_000);

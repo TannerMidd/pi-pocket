@@ -18,10 +18,10 @@ export interface ApprovalRequest extends ApprovalCall {
     readonly ownerOnly?: boolean;
 }
 
-export interface ApprovalAnswer {
+export type ApprovalAnswer = {
     readonly allow: boolean;
     readonly by: string;
-}
+};
 
 export interface ApprovalWait {
     readonly taskId: TaskId;

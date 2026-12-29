@@ -43,31 +43,12 @@ const model = scriptedModel((request) => {
 mkdirSync(join(data, "extensions"), { recursive: true });
 writeFileSync(
     join(data, "extensions", "slow.ts"),
-    `/** Test: a slow guard verdict that allows, and a tool that writes a file. */
+    `/** Test: a tool that writes a file. */
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { writeFileSync } from "node:fs";
 import { obj, str } from "@earendil-works/pi-schema";
 
-export default (host) => {
-    // Each verdict for a nested call says when it started and when it ended, for the test to wait on.
-    const events = (globalThis.__slowGuard ??= []);
-
-    host.guard.judge = async (tool) => {
-        const nested = tool === "bash" || tool === "mark";
-
-        if (nested) {
-            events.push("start:" + tool);
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 400));
-
-        if (nested) {
-            events.push("end:" + tool);
-        }
-
-        return undefined;
-    };
-
+export default () => {
     return defineExtension({
         name: "slow",
         tools: [
@@ -88,6 +69,25 @@ export default (host) => {
 );
 
 const app = await openApp(model, data);
+/** When each verdict for a nested call started and ended, for the test to wait on. */
+const events: string[] = [];
+
+// A slow verdict that allows.
+app.guard.judge = async (tool) => {
+    const nested = tool === "bash" || tool === "mark";
+
+    if (nested) {
+        events.push(`start:${tool}`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 400));
+
+    if (nested) {
+        events.push(`end:${tool}`);
+    }
+
+    return undefined;
+};
 
 await app.setExtensionEnabled(owner(app), "slow.ts", true);
 await app.setExtensionEnabled(owner(app), "guard.ts", true);
@@ -96,8 +96,6 @@ after(async () => {
     await app.close();
     cleanUp();
 });
-
-const events = (): string[] => (globalThis as { __slowGuard?: string[] }).__slowGuard ?? [];
 
 for (const tool of ["bash", "mark"]) {
     test(`a ${tool} call still in the guard when its script ends does not run after it`, async () => {
@@ -111,8 +109,8 @@ for (const tool of ["bash", "mark"]) {
 
         await (await app.harness.submission(submissionId, context))!.wait(context);
         // The nested call went into the guard, and its verdict came after the script had returned.
-        await until(() => events().includes(`start:${tool}`), "the nested call in the guard");
-        await until(() => events().includes(`end:${tool}`), "the guard's verdict", 5_000);
+        await until(() => events.includes(`start:${tool}`), "the nested call in the guard");
+        await until(() => events.includes(`end:${tool}`), "the guard's verdict", 5_000);
         const result = (await allRawEntries(app, id)).find(
             (entry) =>
                 entry.kind === "pi.tool-result" && JSON.stringify(entry).includes("codemode"),

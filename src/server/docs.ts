@@ -729,17 +729,6 @@ export type SubagentRecord = {
 /** A subagent's report waiting to go to its parent: all those waiting go together, as one message. */
 export type PendingReport = { name: string; text: string; requestedBy?: string };
 
-/** Values codemode scripts keep with `store(key, value)`, read back with `load(key)` in later scripts. */
-export const CodemodeStoreDoc = defineDoc<{ values: Record<string, JsonValue> }>({
-    kind: "pocket.codemode-store",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    initial: () => ({ values: {} }),
-});
-
 /** A conversation's named background subagents, and the reporter task of each message sent to them. */
 export const SubagentsDoc = defineDoc<{
     agents: Record<string, SubagentRecord>;

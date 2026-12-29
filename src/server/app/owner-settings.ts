@@ -27,8 +27,6 @@ import { TRANSCRIPT_RECALL_FILE } from "../transcript-recall.ts";
 
 /** The extension module that runs Lancet Guard on tool calls. */
 export const GUARD_FILE = "guard.ts";
-/** The extension module with the browser tool. While it is off, the Browser panel is off too. */
-const BROWSER_FILE = "browser.ts";
 /** The extension module that is PiP. */
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
@@ -149,7 +147,8 @@ export async function setExtensionEnabled(
         void app.guard.warm().catch(() => {});
     }
 
-    if (file === BROWSER_FILE && !enabled) {
+    // No module offers the Browser any more: its pages close.
+    if (!enabled && !app.browserOn()) {
         await app.browsers.closeAll();
     }
 
