@@ -4,7 +4,8 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { slotItems, slotMore } from "./slots.js";
 import { closeSheet, openSheet, store } from "./store.js";
-import { html, Icon, Sheet } from "./ui.js";
+import { html, Icon, modelLabel, Sheet } from "./ui.js";
+import { renderView, viewKey } from "./views.js";
 import { voiceAvailable } from "./voice.js";
 
 /** The widest box (its content, as the stylesheet's container query sees it) whose row folds. */
@@ -83,12 +84,13 @@ function tight(row) {
 }
 
 /**
- * The message box's row: the `composer` slot's items, then ⋯ with those that fold, then `children` (Steer and Queue,
+ * The message box's editor and row: the `composer` slot's items, then ⋯ with those that fold, then `delivery` (Steer and Queue,
  * the mic, Send, and Stop, which stay). `context` is what the slot's items get; `fits` is a string of what changes the
  * items' widths: the row measures again when it changes. On a wide row, Stop fits before the mic and Send so both
  * keep their positions. On a phone, the mic and Send share one slot beside Stop.
  */
-export function ComposerRow({ context, fits, children }) {
+export function ComposerLayout({ context, fits, children, delivery, actions, sending, ...frame }) {
+    const parent = useRef(null);
     const row = useRef(null);
     const [width, setWidth] = useState(0);
     const [grown, setGrown] = useState(false);
@@ -106,10 +108,10 @@ export function ComposerRow({ context, fits, children }) {
         filled: Boolean(context.filled),
     });
     const gone = new Set(folded.map((entry) => entry.id));
-    const key = `${narrow}|${width}|${fits}|${fonts}|${first.map((entry) => entry.id)}`;
+    const key = `${narrow}|${width}|${fits}|${fonts}|${first.map((entry) => entry.id)}|${viewKey("composer")}`;
 
     useLayoutEffect(() => {
-        const box = row.current.closest(".composer");
+        const box = parent.current;
         const watch = new ResizeObserver(([entry]) =>
             setWidth(Math.round(entry.contentRect.width)),
         );
@@ -129,7 +131,7 @@ export function ComposerRow({ context, fits, children }) {
     // Something changed the widths: start from Plan and the extensions alone, and measure.
     useLayoutEffect(() => setGrown(false), [key]);
     useLayoutEffect(() => {
-        if (fold === 1 && tight(row.current)) {
+        if (fold === 1 && row.current && tight(row.current)) {
             setGrown(true);
         }
     }, [key, fold]);
@@ -160,12 +162,57 @@ export function ComposerRow({ context, fits, children }) {
         [],
     );
 
-    return html`<div class="composer-row" data-part="composer-tools" ref=${row}>
-        ${slotItems("composer", context)
-            .filter(({ id }) => !gone.has(id))
-            .map(({ node }) => node)}
-        ${entries.length > 0 && html`<${MoreButton} entries=${entries} />`} ${children(narrow)}
+    const buttons = slotItems("composer", context).filter(({ id }) => !gone.has(id));
+    const items = () => buttons.map(({ node }) => node);
+    const button = (name) => () => buttons.find(({ id }) => id === `core:${name}`)?.node ?? null;
+    const more = () => entries.length > 0 && html`<${MoreButton} entries=${entries} />`;
+    const footer = (
+        full = true,
+    ) => html`<div class="composer-row" data-part="composer-tools" ref=${row}>
+        ${full && items()}
+        ${full && more()} ${delivery(narrow)}
     </div>`;
+
+    // The draft, upload controller and delivery callbacks never leave Composer. A replacement can move the editor
+    // and the delivery row, or reuse the whole footer. Neither may go missing or appear twice, even on a redraw.
+    const content = renderView(
+        "composer",
+        () => [children, footer()],
+        () => ({
+            model: {
+                conversationId: context.view.conversation.id,
+                busy: Boolean(context.busy),
+                filled: Boolean(context.filled),
+                sending,
+                narrow,
+                model: modelLabel(context.agent),
+                thinking: context.level,
+            },
+            actions,
+            required: ["Editor", ["Footer", "Delivery"]],
+            exclusive: [
+                ["Footer", "Items"],
+                ["Footer", "More"],
+                ...["Model", "Attach", "Plan", "Places"].flatMap((name) => [
+                    ["Footer", name],
+                    ["Items", name],
+                ]),
+            ],
+            parts: {
+                Editor: () => children,
+                Footer: () => footer(),
+                Delivery: () => footer(false),
+                Items: items,
+                More: more,
+                Model: button("model"),
+                Attach: button("attach"),
+                Plan: button("plan"),
+                Places: button("places"),
+            },
+        }),
+    );
+
+    return html`<div ...${frame} ref=${parent}>${content}</div>`;
 }
 
 /** ⋯: opens the sheet of what the row folded. A dot says that one of them is on or has a count. */

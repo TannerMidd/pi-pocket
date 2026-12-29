@@ -23,8 +23,10 @@ import {
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, loadedSkills, rowsBefore, says, STOPPED } from "./turns.js";
-import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
-import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
+import { Boot, html, Icon, shortPath, Spinner, usePresence, writtenText } from "./ui.js";
+import { agentsKey, COARSE, Memo, openTranscriptEntry, settle } from "./transcript-shared.js";
+import { viewRows } from "./transcript-views.js";
+import { hasView, renderView, viewKey } from "./views.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
     ActivityGroup,
@@ -325,7 +327,7 @@ const NO_APPROVALS = [];
  * new objects for the whole view, so this picks out the parts one row uses: a row whose parts did not change skips
  * rendering, and a long thread stays cheap while Pi streams into its newest message.
  */
-function rowDeps(entry) {
+function rowDeps(entry, messageView) {
     const { view, users, me, server } = store.state;
     const deps = [
         entry,
@@ -338,7 +340,7 @@ function rowDeps(entry) {
     ];
 
     if (entry.kind === "user") {
-        deps.push(view.authors?.[entry.id]);
+        deps.push(view.authors?.[entry.id], messageView);
 
         if (entry.text.startsWith("[subagent ")) {
             deps.push(agentsKey(view));
@@ -367,7 +369,7 @@ function rowDeps(entry) {
  * What a run of Pi's words shows besides its text: the answer's reactions and pin, who is looking, and the actions under
  * it (`actions`, the reply slot's `slotKey`, the same for every answer of a draw).
  */
-function replyDeps(item, actions, latest, busy) {
+function replyDeps(item, actions, latest, busy, turnView) {
     const { view, users, me, server } = store.state;
     const { entry } = item;
     const reactions = view.reactions?.[entry.id];
@@ -390,6 +392,7 @@ function replyDeps(item, actions, latest, busy) {
         markdownRevision(),
         // The actions under it: the app's and extensions', as arranged (`slots.js`).
         actions,
+        turnView,
     ];
 }
 
@@ -408,6 +411,12 @@ function partialEntry(blocks) {
     return partials.get(blocks);
 }
 
+function stoppedInCall(item, results) {
+    const last = item.steps.findLast((step) => step.block.type === "toolCall");
+
+    return STOPPED.test(results.get(last?.block.id)?.text ?? "");
+}
+
 /**
  * The transcript's items, each rendered again only when what it shows changed. A group is live while one of its calls
  * works or waits, or while it is the last thing in a run; groups after the last person's message are the newest turn.
@@ -415,6 +424,8 @@ function partialEntry(blocks) {
 function Items({ items, results, slots, approvals, busy, past = false, conversationId }) {
     let lastMessage = -1;
     const actions = slotKey("reply");
+    const messageView = viewKey("message");
+    const turnView = viewKey("turn");
 
     items.forEach((item, index) => {
         if (item.type === "row" && item.entry.kind === "user") {
@@ -430,7 +441,7 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
                 seenSkills.clear();
             }
 
-            return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry)}>
+            return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry, messageView)}>
                 <${EntryView} entry=${item.entry} />
             <//>`;
         }
@@ -474,7 +485,10 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         if (item.type === "reply") {
             const latest = !past && index === items.length - 1;
 
-            return html`<${Memo} key=${item.key} deps=${replyDeps(item, actions, latest, busy)}>
+            return html`<${Memo}
+                key=${item.key}
+                deps=${replyDeps(item, actions, latest, busy, turnView)}
+            >
                 <${Reply} item=${item} conversationId=${conversationId} latest=${latest} busy=${busy} />
             <//>`;
         }
@@ -544,15 +558,9 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
                 conversationId=${conversationId}
             />
         <//>`;
-        const lastCall = item.steps.findLast((step) => step.block.type === "toolCall");
 
         // Stopped in a call, no answer follows to say so: the run ends here, as a stopped answer does.
-        if (
-            past ||
-            busy ||
-            index !== items.length - 1 ||
-            !STOPPED.test(results.get(lastCall?.block.id)?.text ?? "")
-        ) {
+        if (past || busy || index !== items.length - 1 || !stoppedInCall(item, results)) {
             return group;
         }
 
@@ -1135,6 +1143,12 @@ export function Transcript({ jumpSlot }) {
         () => itemsOf(rows.slice(start), partial, { from, talk }),
         [rows, start, partial, from, talk],
     );
+    const custom = hasView("conversation");
+    const visible = useMemo(
+        () => (custom ? viewRows(items, view.authors, writtenText) : null),
+        [custom, items, view.authors],
+    );
+    const [revealing, setRevealing] = useState(null);
     const results = useMemo(() => {
         const map = new Map();
 
@@ -1596,7 +1610,12 @@ export function Transcript({ jumpSlot }) {
     // near the bottom, where `onScroll` would follow along again, and the next update (earlier rows that load for it)
     // would take them back down.
     useEffect(() => {
-        const away = () => {
+        const away = ({ detail }) => {
+            // A replacement may omit the row Find asked for. Let the standard transcript reveal it.
+            if (hasView("conversation") && !document.getElementById(`entry-${detail}`)) {
+                setRevealing(viewKey("conversation"));
+            }
+
             jumping.current = true;
             stick.current = false;
             keep.current = null;
@@ -1908,6 +1927,54 @@ export function Transcript({ jumpSlot }) {
         typeof stoppedAt === "number" &&
         stoppedAt >= (newest.at ?? Infinity);
 
+    const empty = () => entries.length === 0 && !busy && html`<${EmptyHint} view=${view} />`;
+    const transcript = () => html`<${Items}
+        items=${items}
+        results=${results}
+        slots=${slots}
+        approvals=${approvals}
+        busy=${busy}
+        conversationId=${conversation.id}
+    />`;
+    const builtIn = () => [empty(), transcript()];
+    const waiting = custom || busy || compacting ? cardWaiting(view.surfaces) : "";
+    const reveal = custom && revealing === viewKey("conversation");
+    // A parked input card and the latest run's failure or stop must stay reachable in a summary-only view.
+    const recoveringRun =
+        custom &&
+        !busy &&
+        ((tail?.type === "reply" && ["error", "aborted"].includes(tail.entry.stopReason)) ||
+            (tail?.type === "activity" && stoppedInCall(tail, results)));
+    const body =
+        !custom || reveal || waiting || recoveringRun
+            ? builtIn()
+            : renderView("conversation", builtIn, () => ({
+                  model: {
+                      conversationId,
+                      title: conversation.title ?? "New session",
+                      busy,
+                      hasEarlier:
+                          start > 0 ||
+                          unloaded > 0 ||
+                          first?.kind === "compaction" ||
+                          first?.kind === "reset",
+                      rows: visible,
+                  },
+                  actions: {
+                      open(id) {
+                          if (typeof id === "string" && visible.some((row) => row.id === id)) {
+                              openTranscriptEntry(conversationId, Number(id));
+                          }
+                      },
+                      bottom() {
+                          if (scroller.current && store.state.conversationId === conversationId) {
+                              jumpToBottom({ detail: 0 });
+                          }
+                      },
+                  },
+                  parts: { Empty: empty, Transcript: transcript },
+              }));
+
     return html`<main
         class="scroller"
         tabindex="0"
@@ -1950,15 +2017,15 @@ export function Transcript({ jumpSlot }) {
                           conversationId=${conversation.id}
                       />`
             }
-            ${entries.length === 0 && !view.live.busy && html`<${EmptyHint} view=${view} />`}
-            <${Items}
-                items=${items}
-                results=${results}
-                slots=${slots}
-                approvals=${approvals}
-                busy=${busy}
-                conversationId=${conversation.id}
-            />
+            ${
+                reveal &&
+                html`<div class="divider">
+                    <button class="link" onClick=${() => setRevealing(null)}>
+                        Back to custom view
+                    </button>
+                </div>`
+            }
+            ${body}
             <${PendingShells} conversationId=${conversation.id} rows=${rows} />
             ${approvals.map(
                 (approval) => html`<${ApprovalCard} key=${approval.id} approval=${approval} />`,
@@ -1993,7 +2060,7 @@ export function Transcript({ jumpSlot }) {
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
-                    cardWaiting=${cardWaiting(view.surfaces)}
+                    cardWaiting=${waiting}
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}

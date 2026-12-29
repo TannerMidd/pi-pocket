@@ -51,7 +51,7 @@ import {
     worktreeReleasedOf,
 } from "./store.js";
 import { useDock } from "./dock.js";
-import { ComposerRow } from "./composer-more.js";
+import { ComposerLayout } from "./composer-more.js";
 import { defineItem } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
@@ -475,6 +475,7 @@ export function Composer({ focusOnOpen = true }) {
         let top = 0;
         let composing = false;
         let pending = false;
+        let refocus = false;
         const atEnd = (element) =>
             element.scrollHeight - element.scrollTop <= element.clientHeight + 8;
 
@@ -550,6 +551,14 @@ export function Composer({ focusOnOpen = true }) {
         });
 
         return (element) => {
+            // A live change of layout can move the field to a new parent. Keep its focus only across that swap,
+            // never when the person opened a sheet or lost the turn.
+            if (box.current && document.activeElement === box.current) {
+                refocus = true;
+                // A moved part may mount again in the host's post-commit check, not the first render.
+                requestAnimationFrame(() => (refocus = false));
+            }
+
             if (box.current && !composing && !searchingNow.current) {
                 savePosition(conversationId, box.current, top);
             }
@@ -573,6 +582,13 @@ export function Composer({ focusOnOpen = true }) {
             if (element) {
                 // Before focus or any edit, never in a later frame that could override them.
                 restorePosition(conversationId, element);
+
+                if (refocus && document.activeElement === document.body && !store.state.sheet) {
+                    element.focus({ preventScroll: true });
+                }
+
+                refocus = false;
+
                 element.addEventListener("scroll", scroll);
                 element.addEventListener("compositionstart", composition);
                 element.addEventListener("compositionend", composition);
@@ -2163,6 +2179,66 @@ export function Composer({ focusOnOpen = true }) {
         agent?.thinkingLevel && agent.thinkingLevel !== "off" && agent.reasoning
             ? agent.thinkingLevel
             : null;
+
+    // A view action may outlive this draw. Check the live session and writer before reaching the field. Inserting
+    // adds words after the selection, never deletes it, and respects both quote pieces and long-paste placeholders.
+    const writable = () => {
+        const now = store.state;
+        const current = now.view;
+
+        return (
+            now.conversationId === conversationId &&
+            current.conversation?.id === conversationId &&
+            !now.missing &&
+            me &&
+            now.me?.id === me.id &&
+            canSteer() &&
+            (!current.turns?.on || current.turns.driver === now.me?.id) &&
+            current.workspaceUnavailable == null &&
+            worktreeReleasedOf(conversationId) === null &&
+            box.current?.isConnected
+        );
+    };
+
+    const viewActions = {
+        focus() {
+            if (writable()) {
+                box.current.focus({ preventScroll: true });
+            }
+        },
+        chooseModel() {
+            if (writable()) {
+                openSheet({ type: "model" });
+            }
+        },
+        insert(words) {
+            const element = box.current;
+
+            if (
+                typeof words !== "string" ||
+                !words ||
+                !writable() ||
+                searchingNow.current ||
+                onTheWay.has(conversationId) ||
+                drafts.get(conversationId) !== element.value
+            ) {
+                return;
+            }
+
+            const end = element.selectionEnd;
+            const { start } = outsidePastes(element.value, end, end);
+            const point = writeAt(element.value, start, start, words);
+
+            if (point) {
+                const value =
+                    point.text.slice(0, point.start) + words + point.text.slice(point.end);
+
+                setBrowsing(null);
+                element.focus({ preventScroll: true });
+                rewrite(value, point.start + words.length);
+            }
+        },
+    };
     const mod = APPLE ? "⌘" : "Ctrl+";
     const sendLabel = sending
         ? "Sending"
@@ -2547,7 +2623,7 @@ export function Composer({ focusOnOpen = true }) {
                         } <span class="muted">· ${template.skill ? "skill" : "prompt template"}</span>
                     </div>`
                 }
-                <div
+                <${ComposerLayout}
                     class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""} ${resting && boxText === "" && !filled && !busy && !dictation.listening ? "resting" : ""}`}
                     data-quote-style=${quoteStyle === "separate" ? undefined : quoteStyle}
                     data-part="message-box"
@@ -2581,6 +2657,48 @@ export function Composer({ focusOnOpen = true }) {
                         event.preventDefault();
                         addFiles([...(event.dataTransfer?.files ?? [])]);
                     }}
+                    actions=${viewActions}
+                    sending=${sending}
+                    context=${{ picker, agent, level, view, dictation, busy, filled }}
+                    fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
+                    delivery=${(narrow) => html`<input
+                            ref=${picker}
+                            type="file"
+                            multiple
+                            hidden
+                            onChange=${(event) => {
+                                addFiles([...event.currentTarget.files]);
+                                event.currentTarget.value = "";
+                            }}
+                        />
+                        <span class="grow"></span>
+                        ${busy && html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`}
+                        ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
+                        ${busy && !narrow && html`<${StopButton} />`}
+                        <${MicButton}
+                            dictation=${dictation}
+                            class="composer-mic"
+                            part="composer-button"
+                            disabled=${sending}
+                        />
+                        <button
+                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
+                            data-part="send-button"
+                            data-state=${canSend ? "ready" : undefined}
+                            aria-label=${sendLabel}
+                            title=${sendTitle}
+                            disabled=${!canSend}
+                            onClick=${send}
+                        >
+                            <${Icon}
+                                key=${shell ? "terminal" : "send"}
+                                name=${shell ? "terminal" : "send"}
+                                size=${16}
+                                stroke=${shell ? 2.2 : 2.4}
+                            />
+                            ${sending && html`<${Spinner} />`}
+                        </button>
+                        ${busy && narrow && html`<${StopButton} />`}`}
                 >
                     ${
                         files.length > 0 &&
@@ -2767,50 +2885,7 @@ export function Composer({ focusOnOpen = true }) {
                         onPaste=${onPaste}
                         enterkeyhint=${coarse ? "enter" : "send"}
                     ></textarea>
-                    <${ComposerRow}
-                        context=${{ picker, agent, level, view, dictation, busy, filled }}
-                        fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
-                    >
-                        ${(narrow) => html`<input
-                            ref=${picker}
-                            type="file"
-                            multiple
-                            hidden
-                            onChange=${(event) => {
-                                addFiles([...event.currentTarget.files]);
-                                event.currentTarget.value = "";
-                            }}
-                        />
-                        <span class="grow"></span>
-                        ${busy && html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`}
-                        ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
-                        ${busy && !narrow && html`<${StopButton} />`}
-                        <${MicButton}
-                            dictation=${dictation}
-                            class="composer-mic"
-                            part="composer-button"
-                            disabled=${sending}
-                        />
-                        <button
-                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
-                            data-part="send-button"
-                            data-state=${canSend ? "ready" : undefined}
-                            aria-label=${sendLabel}
-                            title=${sendTitle}
-                            disabled=${!canSend}
-                            onClick=${send}
-                        >
-                            <${Icon}
-                                key=${shell ? "terminal" : "send"}
-                                name=${shell ? "terminal" : "send"}
-                                size=${16}
-                                stroke=${shell ? 2.2 : 2.4}
-                            />
-                            ${sending && html`<${Spinner} />`}
-                        </button>
-                        ${busy && narrow && html`<${StopButton} />`}`}
-                    <//>
-                </div>
+                <//>
             </div>`
         }
         <${StatusLine} />

@@ -1,6 +1,6 @@
 import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -938,6 +938,113 @@ test(
         `);
 
             assert.equal(storedAfterEscape, "Even newer draft from tab C");
+        });
+    },
+);
+
+test(
+    "conversation views compose real controls, change in place and fail back to core",
+    real,
+    async () => {
+        const folder = join(root, "data", "extensions");
+
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(
+            join(folder, "writing.ts"),
+            `/** Writing views. */\nexport default (_, web) => { web.client("writing.js"); };`,
+        );
+        writeFileSync(
+            join(folder, "writing.js"),
+            `export const pocketApi = 2;
+        export default function (pocket) {
+            const { h } = pocket;
+            const add = (slot, component, id = slot) => pocket.view({ slot, id, title: id, component });
+            add("conversation", ({ model, parts }) => {
+                window.rows = model.rows;
+                return h("section", { id: "feed" }, h(parts.Transcript));
+            });
+            add("message", ({ model, parts }) =>
+                h("section", { id: "question", title: model.text }, h(parts.Header), h(parts.Body)));
+            add("turn", ({ model, parts }) =>
+                h("section", { id: "answer", title: model.text }, h(parts.Text), h(parts.Actions)));
+            add("composer", ({ model, parts, actions }) => {
+                window.editor = { model, actions };
+                return [h(parts.Editor), h("button", { id: "chip", onClick: () => actions.insert("here ") }, "Here"),
+                    h(parts.Attach), h(parts.Delivery)];
+            });
+            add("composer", ({ parts }) => h(parts.Editor), "incomplete");
+            add("conversation", ({ model }) => h("div", { id: "summary" }, model.rows.at(-1)?.text), "summary");
+            window.registered = true;
+        }`,
+        );
+        await withComposer(async (page) => {
+            const check = (condition: string) =>
+                until(
+                    async () => (await page.evaluate(`return Boolean(${condition})`)) === "true",
+                    condition,
+                );
+            const box = `document.querySelector(".composer textarea")`;
+
+            await page.evaluate(
+                `await (await import("/store.js")).api("extensions/writing.ts", { enabled: true })`,
+            );
+            await check("window.registered");
+            await page.type({ selector: ".composer textarea" }, "Look now");
+            await page.evaluate(`
+            const choices = await import("/view-choices.js");
+            window.choose = (slot, id) => choices.setViewChoice(slot, id && "ext:writing:" + id);
+            const box = ${box};
+            box.focus();
+            box.setSelectionRange(0, 5);
+            const slots = ["conversation", "message", "turn", "composer"];
+            choices.setViewChoices(Object.fromEntries(slots.map(s => [s, "ext:writing:" + s])));
+        `);
+            await check(`document.querySelector(".composer #chip")`);
+            assert.deepEqual(
+                JSON.parse(
+                    await page.evaluate(`
+                const field = ${box};
+                return JSON.stringify([field.value, field.selectionStart, field.selectionEnd,
+                    document.activeElement === field, Object.keys(editor.actions).sort(), "text" in editor.model,
+                    document.querySelectorAll(".composer input[type=file]").length]);
+            `),
+                ),
+                ["Look now", 0, 5, true, ["chooseModel", "focus", "insert"], false, 1],
+            );
+            await page.evaluate(`document.querySelector("#chip").click()`);
+            await check(`${box}.value === "Look here now"`);
+            await page.evaluate(`document.querySelector(".send-button.ready").click()`);
+            await check(
+                `document.querySelector("#feed #answer .md") && document.querySelector("#question .user-text") && window.rows.at(-1)?.id && document.querySelector(".composer:not(.busy)")`,
+            );
+            assert.deepEqual(
+                JSON.parse(
+                    await page.evaluate(`return JSON.stringify([
+                document.querySelector("#question .user-text").textContent,
+                document.querySelector("#answer").title, rows.map(row => row.role)])`),
+                ),
+                ["Look here now", "echo: Look here now", ["user", "assistant"]],
+            );
+            await page.evaluate(`choose("message", null); choose("turn", null)`);
+            await check(
+                `document.querySelector("#feed .prompt") && !document.querySelector("#answer, #question")`,
+            );
+            await page.evaluate(`choose("conversation", "summary")`);
+            await check(
+                `document.querySelector("#summary")?.textContent === "echo: Look here now" && !document.querySelector(".reply")`,
+            );
+            await page.type({ selector: ".composer textarea" }, "Keep");
+            await page.evaluate(`window.stale = editor.actions; choose("composer", "incomplete")`);
+            await check(
+                `document.querySelector(".composer-row .send-button.ready") && document.querySelector(".composer-row .model-chip") && !document.querySelector("#chip")`,
+            );
+            assert.equal(await page.evaluate(`stale.insert("no"); return ${box}.value`), "Keep");
+            await page.evaluate(
+                `await (await import("/store.js")).api("extensions/writing.ts", { enabled: false })`,
+            );
+            await check(
+                `document.querySelector(".reply .md") && !document.querySelector("#summary")`,
+            );
         });
     },
 );

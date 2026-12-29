@@ -4,6 +4,27 @@ import { Component } from "preact";
 import { fromServer } from "./seen.js";
 import { stateOf } from "./subagents.js";
 import { clockTime } from "./ui.js";
+import { openSheet, store } from "./store.js";
+
+/** A view can ask to open a built-in sheet for its row, not navigate to an arbitrary entry or act on it. */
+export function openTranscriptEntry(conversationId, id) {
+    const { view, history, missing } = store.state;
+
+    if (
+        !Number.isSafeInteger(id) ||
+        missing ||
+        store.state.conversationId !== conversationId ||
+        view.conversation?.id !== conversationId
+    ) {
+        return;
+    }
+
+    const entry = view.entries.get(id) ?? history?.find((each) => each.id === id);
+
+    if (entry?.kind === "user" || entry?.kind === "assistant") {
+        openSheet({ type: "message", entryId: id });
+    }
+}
 
 /** The conversation drawing a live update, or null for history, a catch-up, or reduced motion. */
 export let settledFor = null;
