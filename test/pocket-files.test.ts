@@ -14,6 +14,7 @@ const { createState } = await part("state");
 const { shownCount, treeOf, treeOrder } = await part("review-model");
 const { totalsOf } = await part("changes");
 const { checkAction, checkViewer } = await part("viewer");
+const { createMentions } = await part("mentions");
 
 test("a path in a message is one of the session's folder, and the tree opens the folders down to it", () => {
     assert.equal(paths.inFolder("./src/a.ts", "/w"), "/w/src/a.ts");
@@ -36,6 +37,67 @@ test("names: the extension picks a viewer, and a mention quotes spaces", () => {
     assert.equal(paths.mentionText("a b.md"), '@"a b.md"');
     assert.equal(paths.mentionText("a.md"), "@a.md");
     assert.equal(paths.formatBytes(1536), "1.5 KB");
+});
+
+test("@ gets the folder's paths as the list finds them, and hears of a newer list until it closes", () => {
+    const item = (path: string, dir: boolean, name: string, parent = "") => ({
+        path,
+        dir,
+        name,
+        parent,
+        nameHits: [0],
+        parentHits: [],
+    });
+    const lists: unknown[] = [];
+    let found = { items: [] as unknown[], loading: true, truncated: false };
+    let arrived: (() => void) | undefined;
+    const mentions = createMentions(() => ({
+        list: (options: unknown) => lists.push(options),
+        suggest: () => found,
+        onList(run: () => void) {
+            arrived = run;
+
+            return () => (arrived = undefined);
+        },
+    }));
+    const shown: any[] = [];
+    const show = (answer: unknown) => shown.push(answer);
+    const closed = new AbortController();
+
+    // Taking the focus gets a list only when there is none, and shows nothing.
+    mentions({ query: null, fresh: false, signal: closed.signal, show });
+    assert.deepEqual([lists, shown, arrived], [[{ ifMissing: true }], [], undefined]);
+
+    // A new @ checks the list again.
+    mentions({ query: "a", fresh: true, signal: closed.signal, show });
+    assert.deepEqual(lists.at(-1), { ifMissing: false });
+    assert.equal(shown[0].loading, "Finding files…");
+
+    found = {
+        items: [item("a b/", true, "a b"), item("src/a b.md", false, "a b.md", "src/")],
+        loading: false,
+        truncated: true,
+    };
+    arrived!();
+    assert.equal(shown[1].loading, undefined);
+    assert.match(shown[1].note, /^Large folder/);
+    assert.equal(shown[1].empty, "No file matches “a”: the @ goes as typed.");
+    assert.deepEqual(
+        shown[1].items.map(({ label, hint, text, icon, typed, more }: any) => [
+            label,
+            hint,
+            text,
+            icon,
+            typed,
+            more,
+        ]),
+        [
+            ["a b/", "", '@"a b/"', "folder", undefined, true],
+            ["a b.md", "src/", '@"src/a b.md"', "file", "src/a b.md", undefined],
+        ],
+    );
+    closed.abort();
+    assert.equal(arrived, undefined);
 });
 
 test("changed files mark every folder above them, in a repository only", () => {

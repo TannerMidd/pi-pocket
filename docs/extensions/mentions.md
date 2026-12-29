@@ -48,7 +48,7 @@ The [session mention example](../examples/session-mention.js) is a whole source,
 
 ## Where the rows go
 
-Files and widgets keep their places, and the rows of sources go below them. A source that answers later goes below the ones before it, so no row moves and the chosen row stays chosen. ↑ and ↓ move through all the rows, and Tab or Enter picks one, as for a file. On a touch screen a tap picks.
+Files and widgets keep their places, and the rows of sources go below them. The file rows come from Pi Pocket's own Files module: while it is off, the others stay. A source that answers later goes below the ones before it, so no row moves and the chosen row stays chosen. ↑ and ↓ move through all the rows, and Tab or Enter picks one, as for a file. On a touch screen a tap picks.
 
 ## Keys and other sites
 

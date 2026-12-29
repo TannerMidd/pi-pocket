@@ -2,6 +2,7 @@
 // (`viewer.js`), or call `pocket.use("pocket-files")`.
 import { createChanges, totalsOf } from "./changes.js";
 import { createKit } from "./kit.js";
+import { createMentions } from "./mentions.js";
 import { nameOf } from "./paths.js";
 import { createFocus, createPanel } from "./panel.js";
 import { createReview } from "./review.js";
@@ -239,6 +240,11 @@ export default function setup(pocket) {
     });
 
     pocket.contribute("core:open-file", { id: "open", title: "Files", run: open });
+    pocket.contribute("core:suggest-mentions", {
+        id: "mentions",
+        title: "Files",
+        run: createMentions(files),
+    });
     pocket.provide(
         Object.freeze({ available: () => available(), open, show, hide, toggle, browse }),
     );

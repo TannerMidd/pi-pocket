@@ -15,12 +15,21 @@ const CONTRIBUTION = new RegExp(`^ext:${PART}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`
 const KEY = /^\S{1,128}$/;
 const KEYS_MAX = 32;
 
-/** The app's own points that run, rather than draw: what a tap somewhere in the app asks for. */
+/**
+ * The app's own points that run, rather than draw: what a tap somewhere in the app asks for, and the rows of the @ list
+ * (`suggestMentions` in `mention-search.js` says what goes each way).
+ */
 export const CORE_POINTS = Object.freeze({
     "core:open-file": Object.freeze({
         id: "core:open-file",
         mode: "slot",
         title: "Open a file",
+        runs: true,
+    }),
+    "core:suggest-mentions": Object.freeze({
+        id: "core:suggest-mentions",
+        mode: "slot",
+        title: "Suggest what @ can mean",
         runs: true,
     }),
 });
