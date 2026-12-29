@@ -41,7 +41,7 @@ import {
 } from "./points.js";
 import "./artifact-frame.js";
 import "./session-service.js";
-import { plainComposerItems, plainLauncherItems, plainMenuItems } from "./work-recovery.js";
+import { plainLauncherItems, plainMenuItems } from "./work-recovery.js";
 import "./work-service.js";
 import {
     ADAPTERS,
@@ -3833,7 +3833,7 @@ const sources = {
     status: statusItems,
     topbar: topbarItems,
     places: placeItems,
-    composer: () => (safeMode() ? plainComposerItems() : composerItems()),
+    composer: composerItems,
     reply: replyItems,
 };
 

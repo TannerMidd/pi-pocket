@@ -5,9 +5,8 @@ import { drafts, insertIntoComposer } from "./composer-state.js";
 import { attempt, notify } from "./notices.js";
 import { serviceOf } from "./points.js";
 import { safeMode } from "./safe-mode.js";
-import { itemOrder, keyFits } from "./shipped-points.js";
+import { keyFits } from "./shipped-points.js";
 import { store } from "./store-state.js";
-import { html } from "./ui.js";
 
 const plan = () => serviceOf("core:plan");
 const goals = () => serviceOf("core:goals");
@@ -111,36 +110,3 @@ export const plainMenuItems = (group) =>
               },
           ]
         : [];
-
-/** The message box's Plan button. */
-export const plainComposerItems = () => [
-    {
-        id: "core:plan",
-        label: "Plan",
-        order: itemOrder("core:plan", "composer"),
-        available: planHere,
-        shown: planHere,
-        // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
-        fold: 1,
-        more: () =>
-            planHere() && {
-                name: "Plan",
-                icon: "plan",
-                toggle: true,
-                on: plan().get().on,
-                run: togglePlan,
-            },
-        render: () =>
-            planHere() &&
-            html`<button
-                class=${`plan-chip ${plan().get().on ? "on" : ""}`}
-                data-part="composer-button plan-chip"
-                aria-pressed=${plan().get().on}
-                title="Plan mode: Pi reads and proposes, and changes nothing until you approve"
-                onMouseDown=${(event) => event.preventDefault()}
-                onClick=${togglePlan}
-            >
-                Plan
-            </button>`,
-    },
-];

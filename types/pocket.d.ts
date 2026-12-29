@@ -6600,7 +6600,8 @@ export interface MemoryService {
     open(): void;
     /**
      * What waits for the owner, across every project and session. `restart`: the server must restart to list it. Null
-     * for everyone else, and until it is known. `id`: the session to ask from, else the one this tab shows.
+     * for everyone else, and until it is known. `id`: PiP's conversation, else what this tab shows. The server
+     * answers only for the owner's own PiP.
      */
     queue(id?: number): Readonly<{ count: number; restart: boolean }> | null;
     /** Opens the sheet of what waits for the owner. */

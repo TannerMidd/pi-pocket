@@ -110,7 +110,7 @@ These are `slot`s of the app that the person can choose another view for. Pi Poc
 
 A view that leaves out one of the parts to mount does not show: the app's plain one does. Their data outlives the feature: a plan, a check or a summary from before still shows with the feature off.
 
-The buttons, menu rows and commands that start this work are not in these views. They belong to the module that does the work, and go when it is off. In safe mode, which loads no browser module, the app has plain ones of its own while the feature is on. A module of yours that does the work instead adds its own, with the services `core:plan`, `core:goals` and `core:memory`:
+The buttons, menu rows and commands that start this work are not in these views. They belong to the module that does the work, and go when it is off. In safe mode, which loads no browser module, the app has a plain menu row, actions and commands of its own while the feature is on. A module of yours that does the work instead adds its own, with the services `core:plan`, `core:goals` and `core:memory`:
 
 ```js
 const goals = () => pocket.use("core:goals");
