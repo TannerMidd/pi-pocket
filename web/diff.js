@@ -26,10 +26,10 @@ function readPrefs() {
     }
 }
 
-let diffPrefs = readPrefs();
+export let diffPrefs = readPrefs();
 
 /** How diffs show on this device: `layout` is auto, split, or unified; `wrap` breaks long lines instead of scrolling. */
-function setDiffPrefs(patch) {
+export function setDiffPrefs(patch) {
     diffPrefs = { ...diffPrefs, ...patch };
     localStorage.setItem(PREFS_KEY, JSON.stringify(diffPrefs));
     store.set({});
@@ -125,6 +125,19 @@ const fileTexts = new Map();
 const FILE_TEXTS = 40;
 
 const fileTextId = (conversationId, path, key) => `${conversationId}\u0000${path}\u0000${key}`;
+
+/** Whether the lines that a file's diff leaves out are here to show at once. `version` as `DiffFile` got it. */
+export const keptFileText = (conversationId, path, version) =>
+    Array.isArray(fileTexts.get(fileTextId(conversationId, path, version)));
+
+/** Forget the lines of a session's files, so that the next diffs read them again. */
+export function forgetFileTexts(conversationId) {
+    for (const key of fileTexts.keys()) {
+        if (key.startsWith(`${conversationId}\u0000`)) {
+            fileTexts.delete(key);
+        }
+    }
+}
 
 /**
  * A file's lines in the folder now, for the lines a diff leaves out: read once per path while its diff stays the same.
@@ -448,7 +461,7 @@ function GapRow({ left, columns, onShow, first, last }) {
  * `open` and `onToggle` fold it; `loading` says its lines are on their way, `error` that they did not come. Colors, pairs, and rows are worked out only
  * for a diff that is drawn, and the table is made again only when what it shows changes.
  */
-function DiffFile({
+export function DiffFile({
     file,
     path = "",
     version = "",
