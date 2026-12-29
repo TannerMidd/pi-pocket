@@ -19,7 +19,7 @@ Write `src/server/extensions/<name>/plugin.json`. The loader and `config.ts` rea
     "title": "My module",
     "order": 345,
     "default": "on-in-old-profiles",
-    "needs": ["surfaces.ts"],
+    "needs": ["surfaces"],
     "tools": ["my_tool"],
     "library": {
         "group": "Tools & integrations",
