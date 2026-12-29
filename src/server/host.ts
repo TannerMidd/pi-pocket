@@ -836,6 +836,12 @@ export interface PocketHost {
      */
     roleOf(personId: string): Role | undefined;
     /**
+     * Whether only the owner can see this conversation now. This checks the audience, not the requester.
+     * @since 0.38.0
+     * @experimental
+     */
+    ownerOnlySession(conversationId: ConversationId): boolean;
+    /**
      * Whether a person may steer Pi in a session now, such as the one recorded on deferred work. It gives no access.
      *
      * @experimental In 0.38.0: it can change in a minor release (docs/extensions/policies/api-stability.md).

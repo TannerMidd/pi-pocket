@@ -423,6 +423,12 @@ export interface Host {
      */
     roleOf(personId: string): Role | undefined;
     /**
+     * Whether only the owner can see this conversation now. This checks the audience, not the requester.
+     * @since 0.38.0
+     * @experimental
+     */
+    ownerOnlySession(conversationId: ConversationId): boolean;
+    /**
      * Whether a person may steer Pi in a session now, by core's own rules. Read only: it gives no access. Check it
      * again before work that waited.
      * @since 0.38.0

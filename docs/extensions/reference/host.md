@@ -449,6 +449,16 @@ Since 0.27.0 · Experimental
 
 The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefined` for an id that is not a person here. It reads the role that core uses, so a module does not keep its own copy. Use it with `requesterOf` to know if Pi works for the owner. It can change in a minor release. Check that it is there first: `host.roleOf?.(id)`.
 
+### `ownerOnlySession`
+
+```ts
+ownerOnlySession(conversationId: ConversationId): boolean;
+```
+
+Since 0.38.0 · Experimental
+
+True only when the owner can see this conversation and no guest or viewer can. A subagent has its parent session's audience. Unknown and removed sessions return false. This grants no access: check the requester separately and check again after a wait. Use `host.ownerOnlySession?.(id) === true` to refuse on older hosts. If someone shares the session later, earlier tool results stay in its history.
+
 ### `canSteer`
 
 ```ts

@@ -215,6 +215,39 @@ export default (host, web) => {
     }
 });
 
+test("a drop-in can check the current audience, not just who sent the last message", async (t) => {
+    const data = join(root, "audience");
+    const folder = join(data, "extensions");
+
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+        join(folder, "audience.ts"),
+        "export default (host, web) => { web.provide({ check: host.ownerOnlySession }); };",
+    );
+
+    const app = await openApp(scriptedModel(), data);
+
+    t.after(() => app.close());
+    await app.setExtensionEnabled(owner(app), "audience.ts", true);
+
+    const { check } = app.webs.serviceOf("audience") as { check(id: number): boolean };
+    const first = await newSession(app);
+    const second = await newSession(app);
+    const { user } = app.config.addUser("Reader", "viewer", [String(first)]);
+
+    assert.equal(check(Number.MAX_SAFE_INTEGER), false);
+    assert.equal(check(first), false);
+    assert.equal(check(second), true);
+    app.config.updateUser(user.id, { role: "guest", sessions: [String(second)] });
+    assert.equal(check(first), true);
+    assert.equal(check(second), false);
+    app.config.removeUser(user.id);
+    assert.equal(check(second), true);
+    await app.commands.updateSession(second, owner(app), { archived: true });
+    await app.sessionCleanup.remove(owner(app).id, [second]);
+    assert.equal(check(second), false);
+});
+
 /** A program with local bindings only. A string parameter named host is not the module's Host. */
 function sources(paths: string[]) {
     return ts.createProgram(paths, {
