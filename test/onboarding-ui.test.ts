@@ -478,6 +478,28 @@ test("Lancet Guard on, but not checking, says so on its row and at the end", rea
     await turn("guard.ts", false);
 });
 
+test("Add another provider works as soon as it appears", real, async () => {
+    await startAt("welcome", "Welcome to Pi Pocket");
+    // Use the button before effects that run after paint can catch up.
+    await page.evaluate(`
+        new MutationObserver((_, observer) => {
+            const more = ${query(".setup-more")};
+
+            if (more) {
+                observer.disconnect();
+                more.focus();
+                more.click();
+                window.usedMore = true;
+            }
+        }).observe(${query(".setup")}, { childList: true, subtree: true });
+    `);
+    await next();
+    await heading("Connect a model provider");
+    await ready("window.usedMore");
+    await ready(query(".providers-main"));
+    assert.equal(await evaluate(`document.activeElement.id`), "setup-title");
+});
+
 test("the keys stay on the screen when the button just used goes", real, async () => {
     await startAt("provider", "Connect a model provider");
     await ready(query(".setup-more"));
