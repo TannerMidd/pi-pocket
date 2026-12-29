@@ -3891,7 +3891,7 @@ export interface PointSpec<P extends object = object, D = unknown> {
 export type PointProps<P extends object = object> = P & {
     /** The `pocket` of the module that contributed it. */
     readonly pocket: Pocket;
-    /** The point's full name. */
+    /** The point's full name. On a transcript tool card this includes `/<tool>`, even for a `*` card. */
     readonly slot: string;
     /** What would draw without this one. */
     readonly BuiltIn: FunctionComponent;
@@ -3905,7 +3905,7 @@ export type PointProps<P extends object = object> = P & {
 export interface ContributionSpec<P extends object = object, D = unknown, I = unknown> {
     id: string;
     title: string;
-    /** For a `keyed` point: the key it is for, or up to 32 of them. */
+    /** One key or up to 32. On `pocket-transcript.tool` and `pocket-transcript.step-extra`, `*` matches any tool. */
     key?: string | string[];
     /** Its place in a `list`: before this contribution (`ext:<module>:<id>`). */
     before?: string;
@@ -3939,7 +3939,7 @@ export interface PointEntry<P extends object = object, D = unknown, I = unknown>
  * @experimental
  */
 export interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
-    /** What the person chose for `key`, else what the point's own module contributes, else null. */
+    /** The choice for `key`, else the point owner's, else null. Tool cards also check `*` and the tool owner. */
     get(key: string): FunctionComponent<P & { fallback?: ComponentChildren }> | null;
     /** All contributions for `key`. */
     all(key: string): readonly PointEntry<P, D, I>[];
@@ -4598,6 +4598,42 @@ export interface Added<S> {
 }
 
 /**
+ * Props for the portable components. Use layout and theme values that both hosts understand.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PortableProps {
+    children?: ComponentChildren;
+    class?: string;
+    title?: string;
+    style?: string | Record<string, string | number | undefined>;
+    role?: string;
+    "aria-label"?: string;
+    "aria-hidden"?: boolean;
+    "aria-expanded"?: boolean;
+    "aria-pressed"?: boolean;
+    "aria-current"?: string | boolean;
+}
+
+/**
+ * Components shared by web and Desktop modules. Use `pocket.h` or `pocket.html`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PortableUI {
+    readonly Row: FunctionComponent<PortableProps>;
+    readonly Column: FunctionComponent<PortableProps>;
+    readonly Text: FunctionComponent<PortableProps>;
+    readonly Button: FunctionComponent<
+        PortableProps & { disabled?: boolean; onClick?: () => void }
+    >;
+    readonly Icon: FunctionComponent<{ name: string; size?: number }>;
+    readonly Divider: FunctionComponent<PortableProps>;
+    readonly Spacer: FunctionComponent<PortableProps>;
+    readonly Scroll: FunctionComponent<PortableProps>;
+}
+
+/**
  * The props of `pocket.Icon`.
  * @since 0.14.0
  */
@@ -4765,6 +4801,18 @@ export interface Pocket {
      * @since 0.14.0
      */
     readonly title: string;
+    /**
+     * Which host draws this module. This is not the server's `Host` and grants no permissions.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly host: { readonly runtime: "web" | "desktop" };
+    /**
+     * The portable components.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly ui: PortableUI;
     /**
      * The app's Preact `h`.
      * @since 0.14.0

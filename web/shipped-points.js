@@ -37,6 +37,9 @@ export const SESSION_PARTS = Object.freeze({
 /** The point that takes what an older member of `pocket` adds, from every module. */
 export const ADAPTERS = Object.freeze({ fileViewer: "pocket-files.viewer" });
 
+/** The keyed view of a tool call. Each key has its own choice; `*` supplies the fallback. */
+export const TOOL_POINT = "pocket-transcript.tool";
+
 /** What a saved choice of a keyed point is called, before its key, where one was saved before the point was. */
 export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
 

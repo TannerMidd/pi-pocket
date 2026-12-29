@@ -68,6 +68,16 @@ Since 0.14.0 · Stable
 
 The module's title, as the Extensions sheet shows it.
 
+### `host`
+
+```ts
+readonly host: { readonly runtime: "web" | "desktop" };
+```
+
+Since 0.38.0 · Experimental
+
+Which client draws this module. The browser and an installed web app give `"web"`. The native Desktop runtime gives `"desktop"`. Check `pocket.host?.runtime` before using a host-specific feature. This is not the server's `Host` and grants no permissions.
+
 ## Drawing
 
 These are the app's own Preact and htm. Use them, and not a copy of your own, so that your components draw as the app's components do.
@@ -175,6 +185,16 @@ Preact's `useReducer` hook.
 ## Pieces
 
 The app's own components, so that a module looks like the rest of the app.
+
+### `ui`
+
+```ts
+readonly ui: PortableUI;
+```
+
+Since 0.38.0 · Experimental
+
+Shared components for `pocket.h` and `pocket.html`. Use [a portable component](../browser-modules.md#portable-components) where both hosts can draw your view. Check for `pocket.ui` on older clients. See [`PortableUI`](#portableui).
 
 ### `Icon`
 
@@ -1561,7 +1581,7 @@ Since 0.38.0 · Experimental
 
 What a module contributes to a point.
 
-- `key`: for a `keyed` point: the key it is for, or up to 32 of them.
+- `key`: one key or up to 32. For [tool cards](../points.md#tool-cards) and step extras, `*` matches any tool.
 - `before`: Its place in a `list`: before this contribution (`ext:<module>:<id>`).
 - `after`: Its place in a `list`: after this contribution.
 - `data`: plain data for the point's owner, who gets a copy.
@@ -1581,7 +1601,7 @@ Since 0.38.0 · Experimental
 The props of a contribution's component: what the point's owner gives it, and these.
 
 - `pocket`: the `pocket` of the module that contributed it.
-- `slot`: the point's full name.
+- `slot`: the point's full name. On a transcript tool card this includes `/<tool>`, even for a `*` card.
 - `BuiltIn`: what would draw without this one.
 
 ### `PointEntry`
@@ -1618,7 +1638,7 @@ Since 0.38.0 · Experimental
 
 What `usePoint` gives for a `keyed` point.
 
-- `get`: what the person chose for `key`, else what the point's own module contributes, else null.
+- `get`: what the person chose for `key`, else what the point's own module contributes, else null. [Tool cards](../points.md#tool-cards) also check `*` and the tool owner. The caller supplies its own props, not the contents of a live step.
 - `all`: all contributions for `key`.
 - `choose`: saves this person's choice, or forgets it with null. Only the point's own module has it.
 
@@ -2708,6 +2728,50 @@ What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, `fileViewer`, `mentio
 - `remove`: removes what was added.
 
 ## The props of the pieces
+
+### `PortableProps`
+
+```ts
+interface PortableProps {
+    children?: ComponentChildren;
+    class?: string;
+    title?: string;
+    style?: string | Record<string, string | number | undefined>;
+    role?: string;
+    "aria-label"?: string;
+    "aria-hidden"?: boolean;
+    "aria-expanded"?: boolean;
+    "aria-pressed"?: boolean;
+    "aria-current"?: string | boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The common props of the portable components. Give `key` as usual for a list. Use a theme token for a color, for example `color: "var(--muted)"`. For layout, prefer flex, gaps, alignment, padding and margins. A host can leave out styles it does not support. Do not depend on browser CSS selectors on Desktop.
+
+### `PortableUI`
+
+```ts
+interface PortableUI {
+    readonly Row: FunctionComponent<PortableProps>;
+    readonly Column: FunctionComponent<PortableProps>;
+    readonly Text: FunctionComponent<PortableProps>;
+    readonly Button: FunctionComponent<
+        PortableProps & { disabled?: boolean; onClick?: () => void }
+    >;
+    readonly Icon: FunctionComponent<{ name: string; size?: number }>;
+    readonly Divider: FunctionComponent<PortableProps>;
+    readonly Spacer: FunctionComponent<PortableProps>;
+    readonly Scroll: FunctionComponent<PortableProps>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+`Row` and `Column` arrange their children across or down. `Spacer` takes free space. `Text` shows words. `Divider` draws a line. `Scroll` scrolls inside the space it gets. `Button` is a button, not a form submit. Put words or an `Icon` inside it. A portable action does not depend on a DOM event.
+
+`Icon` is decorative, in the text color. Give its enclosing button words or an `aria-label`. Give `size` in pixels, 8 to 64, default 20. Shared names: `archive`, `artifact`, `back`, `chat`, `check`, `clip`, `clock`, `close`, `command`, `compact`, `copy`, `diff`, `external`, `eye`, `file`, `folder`, `fork`, `globe`, `grid`, `home`, `key`, `keyboard`, `menu`, `mic`, `more`, `palette`, `pin`, `pip`, `plan`, `plus`, `pulse`, `reload`, `search`, `send`, `shield`, `sidebar`, `sliders`, `sparkle`, `star`, `stop`, `terminal`, `tiles`, `trash`, `users`, `widget`. On the web this is the existing [`Icon`](#icon). Its `path`, `stroke`, `class` and `part` are web-only. Desktop leaves out an icon given only a `path`.
 
 ### `IconProps`
 

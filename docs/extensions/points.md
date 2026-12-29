@@ -44,7 +44,7 @@ A `default` is a component, or the name of a contribution: `"ext:<module>:<id>"`
 
 `validate` can refuse a contribution. It gets its `id`, `module`, `title`, `keys`, and `data`, and whether it `draws` and `runs`. Return a reason, or throw. A refused contribution is left out, and the others stay.
 
-When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its first available non-default view for each module's `slot` it contributes to, such as `pocket-home.welcome`. It does not choose `list`, `keyed` or `core:` points. Undo restores only the choices that changed and have not changed again.
+When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its first available non-default view for each module's `slot` it contributes to, such as `pocket-home.welcome`. This also applies to `core:` slots marked selectable and to each [tool card](#tool-cards) key the module offers. It does not choose actions, companion slots, lists or other keyed points. Undo restores only the choices that changed and have not changed again.
 
 ## Contribute
 
@@ -68,6 +68,23 @@ pocket.contribute("tasks.action", {
 `core:navigation-menu` is a `slot` in the sheet that already handles Back, focus, and arrow keys. `pocket-navigation` contributes the bodies of Activity, Tools and Account here. Its `model` gives `type`, `conversationId`, available `routes`, hidden and pinned ids (`hidden`, `pinned`), whether the workspace or navigation is `custom`, and, for Activity, `working`, `waiting` and `agents` counts. `actions.open(id)` accepts only a route of this menu. `actions.pin(id)` toggles an available shortcut. `actions.prefetch()` can start loading Running now on pointer down.
 
 In Tools, `model.places` has the visible place ids in order. `model.buttons` has `{ id, title, panelPlace }` for the available rail buttons. Render `parts["place:" + id]` or `parts[id]` for their controls. `parts.Pip` and `parts.Peeks` are present when available. Account has `parts.SignOut`, never a sign-out action. A menu does not get a sheet payload, a list of people or the app's routing functions.
+
+## Tool cards
+
+To change only how a tool looks, contribute to `pocket-transcript.tool`. Give its exact name, a list of up to 32 names, or `"*"` for a fallback. For example, keep the installed card and put the tool's name above it:
+
+```js
+pocket.contribute("pocket-transcript.tool", {
+    id: "files",
+    title: "File tools",
+    key: ["read", "write"],
+    component: ({ model, BuiltIn }) => pocket.html`<strong>${model.tool}</strong><${BuiltIn} />`,
+});
+```
+
+Applying this module in the conversation chooses `files` for `read` and `write` in that browser. It leaves other tools and file viewers alone. An explicit choice for one tool wins over a `"*"` choice. Without either, a matching card from the module that installs the tool wins, then the installed transcript's card, then a plain step. A missing, rejected or failed card is skipped. Keeping the contribution's id lets the next edit take its place.
+
+The component gets the resolved `slot` (for example `pocket-transcript.tool/read`), `model`, `actions`, `parts`, `pocket` and `BuiltIn`. Render `BuiltIn` or the required parts, not both. Only the transcript gives those mounts. A contribution does not grant access to tool arguments or results. [Describing your own tool](tool-calls.md) still works independently.
 
 ## Add to Files
 
