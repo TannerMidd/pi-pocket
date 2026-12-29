@@ -29,15 +29,17 @@ import {
     createPoints,
     dataOf,
     isPointName,
+    keysOf,
     offer,
     onService,
     pointName,
     serviceOf,
     setPointRunner,
+    toolCards,
     withdraw,
 } from "./points.js";
 import "./session-service.js";
-import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder } from "./shipped-points.js";
+import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder, TOOL_POINT } from "./shipped-points.js";
 import { keyHint, reservedKey } from "./keys.js";
 import {
     checkDock,
@@ -70,7 +72,7 @@ import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import { setViewChoice, viewChoice } from "./view-choices.js";
-import { renderView, setViewSource, VIEW_SLOTS } from "./views.js";
+import { renderView, setViewSource, VIEW_SLOTS, viewId } from "./views.js";
 import {
     dragWidth,
     formatAgo,
@@ -216,6 +218,20 @@ const points = createPoints({
             );
         }),
 });
+
+/** One registry walk for all the visible steps, invalidated immediately on a change, even before the next frame. */
+const drawingEntries = new Map();
+
+function drawingsOf(name) {
+    if (!drawingEntries.has(name)) {
+        drawingEntries.set(
+            name,
+            points.entries(name).filter(({ spec }) => spec.component),
+        );
+    }
+
+    return drawingEntries.get(name);
+}
 
 function markdownSpecOf(kind, matches = () => true) {
     for (const module of order) {
@@ -397,6 +413,7 @@ let due = false;
  * (`slots.js`) are worked out again at once, for a draw that comes before then.
  */
 function redraw() {
+    drawingEntries.clear();
     slotsChanged();
 
     if (due) {
@@ -907,6 +924,7 @@ function teardown(record) {
     }
 
     record.arrangements.clear();
+    drawingEntries.clear();
     slotsChanged();
 
     if (record.calls.size > 0) {
@@ -3840,14 +3858,36 @@ function inPlaceOf(
     <//>`;
 }
 
-/** Child drawings offered by this module, not lists, keyed choices, or core actions and companions. */
-export function childViewSlots(module) {
+/** Only tool cards have a choice per key here. File viewers keep their own picker and their old storage keys. */
+function toolViewSlots(module) {
     const slots = {};
+    const point = points.definition(TOOL_POINT);
+
+    if (point?.spec.mode === "keyed") {
+        for (const { record, spec } of drawingsOf(TOOL_POINT)) {
+            if (record.module === module) {
+                for (const key of keysOf(spec)) {
+                    slots[`${TOOL_POINT}/${key}`] = `${point.spec.title}: ${key}`;
+                }
+            }
+        }
+    }
+
+    return slots;
+}
+
+/** Drawings offered by this module, including core slots that opt in. Never actions or paired controls. */
+export function childViewSlots(module) {
+    const slots = toolViewSlots(module);
 
     for (const { point } of readyRecord(module)?.adds.contribution.values() ?? []) {
         const definition = points.definition(point);
 
-        if (definition?.record && definition.spec.mode === "slot") {
+        if (
+            definition?.spec.mode === "slot" &&
+            !definition.spec.runs &&
+            (definition.record || definition.spec.selectable === true)
+        ) {
             slots[point] = definition.spec.title;
         }
     }
@@ -3856,11 +3896,11 @@ export function childViewSlots(module) {
 }
 
 const openViewChoices = (slot) => openSheet({ type: "appearance", tab: "layout", area: slot });
-const viewOf = (record, spec) => ({
+const viewOf = (record, spec, point = spec.point) => ({
     id: contributionId(record.module, spec.id),
     key: `view:${revisionOf(spec)}`,
     pocket: record.pocket,
-    point: spec.point,
+    point,
     component: spec.component,
     spec,
 });
@@ -3926,6 +3966,52 @@ setViewSource({
     // A transcript asks once per visible row. Look up the one provider, not a list of all modules.
     find: findView,
     standard: defaultOf,
+    keyed(slot, failed) {
+        if (!slot.startsWith(`${TOOL_POINT}/`)) {
+            return null;
+        }
+
+        const point = points.definition(TOOL_POINT);
+
+        if (point?.spec.mode !== "keyed") {
+            return { options: [] };
+        }
+
+        const cards = toolCards(
+            drawingsOf(TOOL_POINT),
+            slot.slice(TOOL_POINT.length + 1),
+            point.record,
+            viewChoice(slot),
+            viewChoice(`${TOOL_POINT}/*`),
+            failed,
+        );
+        const view = (entry) => entry && viewOf(entry.record, entry.spec, slot);
+
+        return {
+            get options() {
+                return cards.options.map(view);
+            },
+            chosen: view(cards.chosen),
+            standard: view(cards.standard),
+        };
+    },
+    drawings(point, tool) {
+        if (points.definition(point)?.spec.mode !== "list") {
+            return [];
+        }
+
+        return drawingsOf(point)
+            .filter(({ spec }) => {
+                const keys = keysOf(spec);
+
+                return keys.length === 0 || keys.includes("*") || keys.includes(tool);
+            })
+            .map(({ record, spec }) => ({
+                ...viewOf(record, spec),
+                data: dataOf(spec),
+                ownsTool: record.tools?.includes(tool) === true,
+            }));
+    },
     failed({ spec, pocket, point }, error) {
         // One failure restores all instances of this view, not the module's other drawings.
         redraw();
@@ -4034,6 +4120,15 @@ function keyedPoint(name, owner, asker) {
 
     return Object.freeze({
         get(key) {
+            if (name === TOOL_POINT) {
+                const id = viewId(choiceOf(key));
+                const entry = drawingsOf(name).find(
+                    ({ record, spec }) => contributionId(record.module, spec.id) === id,
+                );
+
+                return entry ? pointEntry(entry).Component : null;
+            }
+
             const found = all(key);
             const id = viewChoice(choiceOf(key));
             const entry =

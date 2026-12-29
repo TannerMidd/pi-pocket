@@ -6,7 +6,7 @@ import { prefs, setPrefs } from "./theme.js";
 import { refreshViewChoices, setViewChoices, viewChoice, viewChoices } from "./view-choices.js";
 import { VIEW_SLOTS, viewOptions } from "./views.js";
 
-/** Layout lists the shell. Applying one requested module also takes its first usable view of each child slot. */
+/** Layout lists the shell. A request for one module also takes its first usable view of each child slot and tool key. */
 export function moduleLayouts(requested) {
     const modules = new Map();
     const slots = requested ? { ...VIEW_SLOTS, ...childViewSlots(requested) } : VIEW_SLOTS;
