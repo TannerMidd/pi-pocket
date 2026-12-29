@@ -10,7 +10,6 @@ import {
     type HookApi,
     LiveDoc,
     type TaskId,
-    type ToolExecutionApi,
     ToolTask,
     type ToolTaskCheckpoint,
     type ToolTaskInput,
@@ -24,6 +23,7 @@ import {
     type RunOutcomes,
     excerpt,
 } from "../api/agents.ts";
+import type { ApprovalCall } from "../api/approvals.ts";
 import { SubagentsDoc } from "../api/subagent-runs.ts";
 import type { PocketApp } from "../app.ts";
 import { HeldDoc, InterruptsDoc, PlanDoc } from "../docs.ts";
@@ -35,7 +35,7 @@ import { afterStops } from "../resend.ts";
 const refused = () => new HttpError(403, "This invocation cannot act for that session.");
 
 /** This is the persisted execute intent, not arguments supplied by an extension or a saved call id. */
-async function toolIntent(tx: Tx, api: ToolExecutionApi | HookApi) {
+async function toolIntent(tx: Tx, api: ApprovalCall | HookApi) {
     const task = await tx.task(api.taskId);
 
     if (
@@ -55,18 +55,28 @@ async function toolIntent(tx: Tx, api: ToolExecutionApi | HookApi) {
         throw refused();
     }
 
-    return checkpoint.arguments;
+    // Only Durable can identify the parent whose script approval limit applies.
+    const parent =
+        input.kind === "nested"
+            ? {
+                  conversationId: task.conversationId,
+                  taskId: input.parent,
+                  callId: input.parentCallId,
+              }
+            : undefined;
+
+    return { args: checkpoint.arguments, parent };
 }
 
 /** The source and actor must not change during the asynchronous lookup. */
 async function currentTool(
     app: PocketApp,
-    api: ToolExecutionApi | HookApi,
+    api: ApprovalCall | HookApi,
     context = BACKGROUND_CONTEXT,
 ) {
     const { conversationId } = api;
     const by = app.attribution.requesterOf(conversationId);
-    const args = await app.harness.commit((tx) => toolIntent(tx, api), context);
+    const intent = await app.harness.commit((tx) => toolIntent(tx, api), context);
 
     context.abortSignal?.throwIfAborted();
 
@@ -79,7 +89,7 @@ async function currentTool(
         throw refused();
     }
 
-    return args;
+    return intent;
 }
 
 /** No callback, service registration, or role name substitutes for a live generation. */
@@ -181,7 +191,9 @@ export function linkedSessionsFor(app: PocketApp): LinkedSessionsApi {
         },
         async approveSend(web, { to, command, message }, api, context) {
             app.webs.identity(web as ExtensionWeb);
-            const args = await currentTool(app, api, context);
+            const { conversationId, taskId, callId } = api;
+            const call = { conversationId, taskId, callId };
+            const { args, parent } = await currentTool(app, call, context);
 
             if (
                 args.action !== "send" ||
@@ -197,7 +209,12 @@ export function linkedSessionsFor(app: PocketApp): LinkedSessionsApi {
                 throw refused();
             }
 
-            return linked.approveSend({ to, command, message }, api, context, web as ExtensionWeb);
+            return linked.approveSend(
+                { to, command, message },
+                { ...call, parent },
+                context,
+                web as ExtensionWeb,
+            );
         },
         ownerApprovals: Object.freeze<NonNullable<LinkedSessionsApi["ownerApprovals"]>>({
             get guardOff() {
@@ -222,7 +239,7 @@ export function linkedSessionsFor(app: PocketApp): LinkedSessionsApi {
             },
             async run(web, command, api, context) {
                 app.webs.identity(web as ExtensionWeb);
-                const args = await currentTool(app, api, context);
+                const { args } = await currentTool(app, api, context);
 
                 if (args.action !== "runApproved" || args.command !== command) {
                     throw refused();

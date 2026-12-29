@@ -13,7 +13,7 @@ import {
     type ToolRegistration,
     type Tx,
 } from "@earendil-works/pi-durable";
-import type { Host, Web, WebRequest } from "pi-pocket";
+import type { Host, ToolOptions, Web, WebRequest } from "pi-pocket";
 import {
     type RelayConnector,
     type RelayDraft,
@@ -327,7 +327,11 @@ export default function createRelay(host: Host, web?: Web) {
 
     return defineExtension({
         name: web.module,
-        tools: [relayReply, relayFetch],
+        // Relay binds each route to the executing task and its exact call ID.
+        tools: [
+            Object.assign(relayReply, { codemode: "durable" } satisfies ToolOptions),
+            Object.assign(relayFetch, { codemode: "durable" } satisfies ToolOptions),
+        ],
         sections: [
             section("relay", (input) => {
                 const bound = relay.boundTo(input.conversationId);

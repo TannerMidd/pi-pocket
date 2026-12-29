@@ -23,6 +23,7 @@ import {
     type ToolExecutionApi,
     type ToolTaskInput,
 } from "@earendil-works/pi-durable";
+import type { RelaySession } from "../src/server/api/relay.ts";
 import { agentRunsFor } from "../src/server/app/agents-api.ts";
 
 const dir = join(root, "data", "extensions");
@@ -32,6 +33,7 @@ let seen: {
     before: string[];
     after: string[];
     calls: Map<string, ToolExecutionApi>;
+    routes: RelaySession["forTool"];
     cancelled: boolean;
     release: () => void;
 };
@@ -47,6 +49,9 @@ export default (host, web) => {
     const gate = Promise.withResolvers();
     const holding = Promise.withResolvers();
     box.release = gate.resolve;
+    // No connectors. Only a live call can get even this empty list of routes.
+    const policy = { run: async () => {}, instructions: () => "" };
+    box.routes = host.relay.open(web, policy, () => {}).forTool;
     web.provide(box);
     let stop;
     const probe = defineTool({
@@ -140,16 +145,20 @@ test("persisted script calls get distinct tasks, one hook pass and no stale, unr
         phases: { forbidden },
         abort: forbidden,
     });
-    const reject = (call: ToolExecutionApi) =>
-        assert.rejects(
+
+    const reject = async (call: ToolExecutionApi) => {
+        await assert.rejects(seen.routes(call, context), /no longer active/);
+        await assert.rejects(
             app.harness.commit(
                 (tx) => agentRunsFor(app).createChild(call, tx, anchor, owner(app).id, undefined),
                 context,
             ),
             { status: 403 },
         );
+    };
 
     try {
+        assert.deepEqual(await seen.routes(api, context), []);
         assert.notEqual(api.taskId, next.taskId);
         assert.notEqual(api.callId, next.callId);
         const task = await app.harness.getTask(api.taskId, context);

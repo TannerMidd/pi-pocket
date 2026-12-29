@@ -21,9 +21,9 @@ import {
     type LiveRun,
     type ModelRef,
     type SubmissionId,
-    type ToolExecutionApi,
     type Tx,
 } from "@earendil-works/pi-durable";
+import type { ApprovalCall } from "./api/approvals.ts";
 import type { PocketApp } from "./app.ts";
 import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
 import { ARCHIVED_LINE, RESTORED_LINE } from "./collab.ts";
@@ -3166,7 +3166,7 @@ export class LinkedSessions {
     /** Claim the tool call before asking. The durable claim prevents replay; it grants nothing. */
     async approveSend(
         { to, command, message }: { to: string; command: string; message: string },
-        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        api: ApprovalCall & { parent?: ApprovalCall },
         context: Context,
         provider?: ExtensionWeb,
     ): Promise<boolean> {

@@ -265,7 +265,10 @@ test("strict leads can discover and call both relay tools without gaining a conn
         assert.match(await call(id, name, args), /no relay connector/);
         const code = `return await tools.${name}(${JSON.stringify(args)})`;
 
-        assert.match(await call(id, "codemode", { code }), /no relay connector/);
+        assert.match(
+            await call(id, "codemode", { code }),
+            /^Script completed[\s\S]*no relay connector/,
+        );
     }
 });
 

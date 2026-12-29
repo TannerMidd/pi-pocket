@@ -13,6 +13,7 @@ import {
     type ToolRegistration,
     type Tx,
 } from "@earendil-works/pi-durable";
+import type { ApprovalCall } from "./api/approvals.ts";
 import type { PocketApp } from "./app.ts";
 import type { ExtensionWeb } from "./host.ts";
 import { PlanDoc } from "./docs.ts";
@@ -27,6 +28,8 @@ const REFUSED =
 /** The same with Guard off, where no approval is missing. */
 const NOT_CURRENT =
     "This command cannot run through this path now: it is not the one the lead sent, its one attempt or its 5 minutes are used, or the lead's or the worker's session changed (its folder, model, access or plan mode). Check team list, or send it again.";
+
+type ReviewCall = Pick<ApprovalCall, "taskId" | "callId"> & { parent?: ApprovalCall };
 
 type Review = {
     lead: ConversationId;
@@ -174,7 +177,7 @@ export class LinkedApprovals {
     /** Shows the owner the card in the lead, and says whether the owner allowed it. */
     async #allowed(
         { lead, address, cwd, purpose, command, owner }: Review,
-        api: Pick<ToolExecutionApi, "taskId" | "callId">,
+        api: ReviewCall,
         context: Context,
     ): Promise<boolean> {
         const answer = await this.#app.approvals.request(
@@ -195,6 +198,7 @@ export class LinkedApprovals {
                 reason: "Allow sends this request to the worker. It can run this exact command once within 5 minutes. Tool checks still apply.",
             },
             context,
+            api.parent,
         );
 
         return answer.allow && answer.userId === owner;
@@ -202,7 +206,7 @@ export class LinkedApprovals {
 
     async request(
         input: Omit<Review, "cwd" | "unasked" | "approvedAt" | "running">,
-        api: Pick<ToolExecutionApi, "taskId" | "callId">,
+        api: ReviewCall,
         context: Context,
         deliver: (check: (tx: Tx) => Promise<void>) => Promise<void>,
     ): Promise<boolean> {

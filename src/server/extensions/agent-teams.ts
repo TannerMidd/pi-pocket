@@ -25,7 +25,7 @@ import {
 import { classifierFor } from "pi-pocket/api/classify";
 import { classifyFor } from "pi-pocket/api/classifier-activity";
 import { defang } from "pi-pocket/api/fence";
-import type { Web, LinkedSession, Host } from "pi-pocket";
+import type { Web, LinkedSession, Host, ToolOptions } from "pi-pocket";
 import { modelLine } from "pi-pocket/api/model-facts";
 import {
     ACTIVE_LOOP_QUESTIONS,
@@ -1791,7 +1791,8 @@ export default function createAgentTeams(host: Host, web?: Web) {
     return defineExtension({
         name: registration.extension,
         tasks: [StallWatch],
-        tools: [team],
+        // Checked actions need this call's persisted intent, not the enclosing script's.
+        tools: [Object.assign(team, { codemode: "durable" } satisfies ToolOptions)],
         hooks: [...strict.hooks, teamCalls, teamSchema],
         wraps: strict.wraps,
         sections: [
