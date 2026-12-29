@@ -1,0 +1,11 @@
+{
+    "title": "Conversation",
+    "order": 51,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "chat",
+        "line": "Read messages, answers and earlier history.",
+        "order": 251
+    }
+}
