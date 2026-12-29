@@ -45,6 +45,11 @@
                 var sheets = [];
                 try {
                     var look = JSON.parse(localStorage.getItem("pocket.themeCache") || "null");
+                    if (look && look.person !== undefined) {
+                        var facts = document.getElementById("pocket-known");
+                        if (!facts || JSON.parse(facts.textContent).user.id !== look.person)
+                            look = null;
+                    }
                     if (look) {
                         var root = document.documentElement;
                         var light =

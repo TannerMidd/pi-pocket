@@ -2330,10 +2330,10 @@ function badgeOf(badge) {
  * How this tab's copy of a module's browser module stands, for the Extensions sheet: `loading`, `ready`, `failed` (with
  * its `error`), or `off` in safe mode; undefined when this tab loads none.
  */
-export function browserModuleState(module) {
+export function browserModuleState(module, url) {
     const record = modules.get(module);
 
-    if (record === undefined) {
+    if (record === undefined || (url !== undefined && record.url !== url)) {
         return safeMode() && order.includes(module) ? { status: "off", error: null } : undefined;
     }
 

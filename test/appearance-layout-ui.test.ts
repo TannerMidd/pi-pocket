@@ -561,3 +561,171 @@ test("Layout fits a phone, a Fold, and a wide screen", real, async () => {
         'document.querySelector(".appearance-conversation").checkVisibility() && !document.querySelector(".appearance-themes").checkVisibility() && !document.querySelector(".appearance-layout").checkVisibility()',
     );
 });
+
+test("a live layout takes only its parts and Undo leaves later choices alone", real, async () => {
+    const other = { "file:csv": "ext:tables:table", composer: "ext:ink:editor" };
+    const before = { ...other, sessions: "ext:prior:list", home: "ext:tide:home" };
+    const result = await read(`
+        const { chooseModuleViews } = await import("/layout-choices.js");
+        const { setViewChoices, viewChoices } = await import("/view-choices.js");
+        const { store } = await import("/store.js");
+        setViewChoices(${JSON.stringify(before)});
+        const undo = chooseModuleViews("atlas");
+        const after = viewChoices();
+        undo();
+        const restored = viewChoices();
+        const stale = chooseModuleViews("atlas");
+        // Another tab saved between the click and this tab hearing its storage event.
+        const saved = JSON.parse(localStorage.getItem("pocket.views"));
+        saved[store.state.me.id].home = "ext:later:today";
+        saved[store.state.me.id].turn = "ext:later:turn";
+        localStorage.setItem("pocket.views", JSON.stringify(saved));
+        const fresh = stale();
+
+        return { after, restored, fresh, now: viewChoices() };
+    `);
+
+    assert.deepEqual(result, {
+        after: { ...other, sessions: "ext:atlas:days", home: "ext:atlas:map" },
+        restored: before,
+        fresh: false,
+        now: { ...before, home: "ext:later:today", turn: "ext:later:turn" },
+    });
+});
+
+/** A real theme folder with both a stylesheet and colors, in the session open in the isolated browser. */
+const themeRequest = `
+    const { store } = await import("/store.js");
+    const { prefs, setPrefs } = await import("/theme.js");
+    const { applyCustomization } = await import("/live-apply.js");
+    const { id, name, rev } = store.state.themeList.find((item) => item.id === "lantern");
+    const hint = { personId: store.state.me.id, conversationId: store.state.conversationId,
+        kind: "theme", id, title: name, rev };
+    const choice = () => [prefs().look, prefs().theme];
+    const undo = () => store.state.notices.findLast((each) => each.label === "Undo")?.action();
+`;
+
+const inSession = async () => {
+    await page.evaluate(`
+        const { navigate, store } = await import("/store.js");
+        navigate(store.state.sessions[0].id);
+    `);
+    await see(
+        'document.querySelector(".composer textarea") && (await import("/store.js")).store.state.themeList?.length',
+    );
+};
+
+test(
+    "live theme choice checks person, session and version, and Undo follows defaults again",
+    real,
+    async () => {
+        await inSession();
+        const result = await read(`
+        ${themeRequest}
+        const before = choice();
+        const chosen = localStorage.getItem("pocket.themeChosen");
+        await applyCustomization({ ...hint, personId: "another" });
+        await applyCustomization({ ...hint, conversationId: -1 });
+        await applyCustomization({ ...hint, rev: "earlier" });
+        const untouched = choice();
+        await applyCustomization(hint);
+        const after = choice();
+        const person = JSON.parse(localStorage.getItem("pocket.themeCache")).person;
+        await undo();
+        const saved = JSON.parse(localStorage.getItem("pocket.appearance")).personal[hint.personId];
+        return {
+            before, untouched, after, restored: choice(), scoped: person === hint.personId,
+            inherits: !("look" in saved) && !("theme" in saved) && chosen === localStorage.getItem("pocket.themeChosen"),
+        };
+    `);
+        const defaults = ["pocket", "pocket-neutral"];
+
+        assert.deepEqual(result, {
+            before: defaults,
+            untouched: defaults,
+            after: ["lantern", "lantern"],
+            restored: defaults,
+            scoped: true,
+            inherits: true,
+        });
+    },
+);
+
+test("live theme Undo skips a later palette and never changes another account", real, async () => {
+    await inSession();
+    assert.deepEqual(
+        await read(`
+            ${themeRequest}
+            await applyCustomization(hint);
+            setPrefs({ theme: "gruvbox" });
+            await undo();
+            const restored = choice();
+            await applyCustomization(hint);
+            return restored;
+        `),
+        ["pocket", "gruvbox"],
+    );
+    await signIn(guest);
+    await inSession();
+    assert.deepEqual(
+        await read(`${themeRequest} await applyCustomization(hint); return choice();`),
+        ["pocket", "pocket-neutral"],
+    );
+    await signIn(app.config.ownerToken);
+    await inSession();
+    assert.deepEqual(await read(`${themeRequest} return choice();`), ["lantern", "lantern"]);
+});
+
+test(
+    "an already loaded module must match the requested version before any view changes",
+    real,
+    async () => {
+        await inSession();
+        await see(`await (async () => {
+        const { browserModuleState } = await import("/extension-ui.js");
+        const { store } = await import("/store.js");
+        return store.state.server.ui.some((each) => browserModuleState(each.module)?.status === "ready");
+    })()`);
+        const result = await read(`
+        const { applyCustomization } = await import("/live-apply.js");
+        const { browserModuleState } = await import("/extension-ui.js");
+        const { store } = await import("/store.js");
+        const { viewChoices } = await import("/view-choices.js");
+        // Give one already loaded module the test views. Nothing is installed or turned on.
+        const { module, url } = store.state.server.ui.find((each) => browserModuleState(each.module)?.status === "ready");
+        for (const view of window.views.slice(0, 2)) {
+            view.pocket.module = module;
+            view.id = "ext:" + module + ":" + view.spec.id;
+        }
+        const hint = { kind: "extension", module, url, turnedOn: false, title: "Desk",
+            personId: store.state.me.id, conversationId: store.state.conversationId };
+        await applyCustomization({ ...hint, url: url + "-old" });
+        const untouched = viewChoices();
+        await applyCustomization(hint);
+        const after = viewChoices();
+        await store.state.notices.findLast((each) => each.label === "Undo").action();
+        return [untouched, after.sessions === window.views[0].id, after.home === window.views[1].id, viewChoices()];
+    `);
+
+        assert.deepEqual(result, [{}, true, true, {}]);
+    },
+);
+
+test("safe mode ignores a live choice even when the requesting owner is here", real, async () => {
+    await page.navigate(`${base}/?noext=1`);
+    await see(
+        'document.querySelector(".session-row") && (await import("/safe-mode.js")).safeMode()',
+    );
+    await inSession();
+    assert.equal(
+        await read(`
+            ${themeRequest}
+            const before = choice();
+            const other = store.state.themeList.find((item) => item.id === (before[0] === "lantern" ? "pocket" : "lantern"));
+            await applyCustomization({ ...hint, id: other.id, rev: other.rev });
+            return JSON.stringify(before) === JSON.stringify(choice()) &&
+                !store.state.notices.some((each) => each.label === "Undo");
+        `),
+        true,
+    );
+});

@@ -422,7 +422,7 @@ function Approval({ approval }) {
         Open
     </button>`;
 
-    if (approval.form) {
+    if (approval.form || approval.customization) {
         return html`<div class="team-acts">
             <button class="button small" disabled=${busy} onClick=${() => answer(false)}>
                 Decline
