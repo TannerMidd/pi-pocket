@@ -36,6 +36,7 @@ export const SIDEBAR = [
             ["docs/extensions/services-settings.md", "Events, services, and settings"],
             ["docs/extensions/browser-modules.md", "Browser modules"],
             ["docs/extensions/views.md", "Views"],
+            ["docs/extensions/file-viewers.md", "File viewers"],
             ["docs/extensions/commands.md", "Slash commands"],
             ["docs/extensions/mentions.md", "Sources for @"],
             ["docs/extensions/tool-calls.md", "How tool calls show"],

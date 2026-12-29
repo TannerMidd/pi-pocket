@@ -30,6 +30,15 @@ Say the request back to yourself as: **who** sees **what**, **where** (a phone, 
 
 Mix layers when the wish has layers: a theme for the look, 1 drop-in for the parts. Keep 1 transformation in 1 drop-in, so that 1 switch turns it off. Do not write a view for what CSS can do, or CSS for what a switch in Appearance does.
 
+**Before replacing a whole view**, look for a smaller change:
+
+- Suggest an issue, page, or session after `@` with [`pocket.mention`](../../../docs/extensions/mentions.md). Search only the query, stop on abort, and insert without sending.
+- Show a file format with [`pocket.fileViewer`](../../../docs/extensions/file-viewers.md). Keep `BuiltIn` available.
+- Give an action a default shortcut with `keys` on [`pocket.launcher`](../../../docs/extensions/reference/pocket.md#launcherspec). Keep the action usable without the key.
+- Draw the result of the module's own tool with [`pocket.toolCall`](../../../docs/extensions/tool-calls.md#draw-the-result). If `call.clipped`, use `load()` in an effect for the rest. The app keeps approvals and errors.
+
+**Data, not settings.** For records that must survive a reload or restart, use Pi Durable's `defineDoc` as in [clock.ts](../../../docs/examples/clock.ts). Keep the kind `x.<module>.<name>` stable. In [a route](../../../docs/extensions/routes.md#the-request), check access and scope, read with `request.snapshot`, and await `request.commit` for an atomic change. Do not build another store.
+
 **Kept in the browser or on the server?** Theme, colors, layout, and the chosen view are in 1 browser: a phone and a desktop can differ, and you cannot set them from here. A preference of a drop-in follows the person to each device. Say which one it is when it matters ("choose it on your phone too").
 
 ## 3. Find out what is true here

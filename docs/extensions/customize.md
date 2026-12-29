@@ -29,7 +29,7 @@ Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.
 - Use the app's tokens (`var(--text)`, `var(--accent)`, …) for every color, so each theme works ([theme-surface.md](reference/theme-surface.md)).
 - Lay it out for 390 px first, then wide. A touch control is at least 44 px.
 - A choice that each person makes: `web.preferences` and `pocket.preferences`. A choice for everyone, or a key: `web.settings` ([services-settings.md](services-settings.md)). Do not write a settings screen: the app draws both.
-- Keep server code that you change often in `<name>.ts`: an edit to a `.ts` helper that it imports needs a restart.
+- Put server helpers in `<name>/` and import them by relative `.ts` paths. [Which helpers reload](modules.md#loading-it-again).
 
 ## 3. Try it on a throwaway copy
 

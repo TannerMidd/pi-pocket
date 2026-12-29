@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import ts from "typescript";
 import { TRANSFORM_GUIDE } from "../src/server/extensions/prompt.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -49,17 +50,24 @@ test("the playbook names every slot, and only members that the public API has", 
 
     assert.deepEqual(names(listed, /`([a-z]+)`/g), names(slots, /\b([a-z]+): ["']/g));
 
-    // Each member that the text or an example uses, such as pocket.view.
-    const members = new Set(
-        names(
-            guide.replaceAll(/pocket\.(?:d\.ts|sqlite)/g, ""),
-            /\b(?:pocket|web)\.([a-zA-Z]+)\b/g,
-        ),
-    );
+    // Read the two public interfaces, including generic methods such as toolCall<A = Record<string, unknown>>.
+    const source = ts.createSourceFile("pocket.d.ts", types, ts.ScriptTarget.Latest);
+    const members = new Set<string>();
 
-    for (const name of members) {
-        // A method can declare a type parameter, e.g. view<S extends ViewSlot>(spec).
-        assert.ok(new RegExp(`\\b${name}\\??(?:<[^>\\n]+>)?[(:]`).test(types), `no member ${name}`);
+    for (const api of source.statements.filter(ts.isInterfaceDeclaration)) {
+        if (api.name.text === "Pocket" || api.name.text === "Web") {
+            for (const field of api.members) {
+                if (field.name && ts.isIdentifier(field.name)) {
+                    members.add(`${api.name.text.toLowerCase()}.${field.name.text}`);
+                }
+            }
+        }
+    }
+
+    const text = guide.replaceAll(/pocket\.(?:d\.ts|sqlite)|\/pocket\.md\b/g, "");
+
+    for (const [name] of text.matchAll(/\b(?:pocket|web)\.\w+\b/g)) {
+        assert.ok(members.has(name), `no member ${name}`);
     }
 });
 
