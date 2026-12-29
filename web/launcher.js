@@ -541,6 +541,18 @@ function actionItems() {
             run: () => openSheet({ type: "models" }),
         },
         {
+            label: "Activity",
+            detail: "what runs and what waits",
+            icon: "pulse",
+            run: () => openSheet({ type: "activity" }),
+        },
+        {
+            label: "Tools",
+            detail: "panels, widgets, and extensions",
+            icon: "grid",
+            run: () => openSheet({ type: "tools" }),
+        },
+        {
             label: "Running now",
             detail: "active runs and schedules",
             icon: "pulse",

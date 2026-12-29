@@ -349,7 +349,19 @@
     border-radius: var(--r-control);
 }
 
-.places-rail > .rail-place.on {
+/* Along the top or bottom of a person's own workspace. */
+.desktop-rail.across .rail-brand {
+    width: 44px;
+}
+
+.desktop-rail.across .rail-edge {
+    top: 4px;
+    left: 0;
+    width: var(--place-length);
+    height: calc(100% - 8px);
+}
+
+:is(.places-rail, .navigation-view) > .rail-place.on {
     background: transparent;
     color: var(--text);
 }
