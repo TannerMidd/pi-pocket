@@ -259,8 +259,10 @@ test("PiP strips an explicit inline request while the same provider makes an ord
     assert.equal((await results(session))[0]?.details?.inline, true);
 
     await app.setExtensionEnabled(user, "artifacts.ts", false);
+
     try {
         assert.equal(app.webs.provider("cap:artifacts"), undefined);
+
         for (const id of [pip, session]) {
             const agent = await (await app.conversation(id)).agent(context);
 

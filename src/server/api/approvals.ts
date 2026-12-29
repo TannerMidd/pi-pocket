@@ -96,7 +96,8 @@ export function guardTool(
         if (answer === undefined) {
             // Keep the original time when the pending hook runs again after a restart.
             const createdAt =
-                previous ?? (await api.memo<number>("pocket.approval.created-at", Date.now(), context));
+                previous ??
+                (await api.memo<number>("pocket.approval.created-at", Date.now(), context));
 
             if (host.requesterOf(api.conversationId) !== by) {
                 return refused;

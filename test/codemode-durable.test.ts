@@ -193,6 +193,7 @@ test("a Durable opt-in does not bypass hooks, script approval limits or strict r
     assert.match(review.text, /script limit/);
     assert.deepEqual(app.approvals.all(), []);
     app.setExtensionSettings(owner(app), "agent-teams", { strictDelegation: true });
+
     try {
         const strict = await run(id, `return await ${probe("strict")}`);
 

@@ -256,10 +256,12 @@ test("the Codemode design guide reads only the searching session's project", asy
 
         return newSession(app, cwd);
     };
+
     const blue = await project("blue-guide");
     const red = await project("red-guide");
 
     assert.equal(app.webs.provider("cap:design"), "design");
+
     for (const id of [blue, red]) {
         await say(app, id, "need the design system");
         const search = (await app.transcripts.allEntries(id, false)).find(

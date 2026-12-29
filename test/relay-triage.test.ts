@@ -997,6 +997,7 @@ test("triage detaches when disabled and screens once through the live Relay afte
     failClassify = false;
     const before = classifyCalls;
     const user = owner(app);
+
     const delivered = async (id: string) => {
         mock().push([event(id, "stranger", id)]);
         const received = async () => (await userTexts(bound)).find((line) => line.includes(id));
@@ -1007,6 +1008,7 @@ test("triage detaches when disabled and screens once through the live Relay afte
     };
 
     await app.setExtensionEnabled(user, "relay-triage.ts", false);
+
     try {
         assert.doesNotMatch(await delivered("without-screening"), /Triage:/);
         assert.equal(classifyCalls, before);

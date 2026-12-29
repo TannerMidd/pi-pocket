@@ -69,18 +69,25 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { describeMoment } from "pi-pocket/api/when";
 
 export const POCKET_API = 2;
-export default (host: Host) => defineExtension({
-    name: "my-reminders",
-    tasks: host.schedules.recovery,
-    tools: [defineTool({
-        name: "my_reminder", description: "Check again in an hour.", replay: "safe",
-        parameters: obj({ text: str() }),
-        async execute({ text }, api, context) {
-            const item = await host.schedules.add(api, { when: "in 1h", text }, context);
-            return { output: [{ type: "text", text: describeMoment(item.next, item.zone) }] };
-        },
-    })],
-});
+export default (host: Host) =>
+    defineExtension({
+        name: "my-reminders",
+        tasks: host.schedules.recovery,
+        tools: [
+            defineTool({
+                name: "my_reminder",
+                description: "Check again in an hour.",
+                replay: "safe",
+                parameters: obj({ text: str() }),
+                async execute({ text }, api, context) {
+                    const item = await host.schedules.add(api, { when: "in 1h", text }, context);
+                    return {
+                        output: [{ type: "text", text: describeMoment(item.next, item.zone) }],
+                    };
+                },
+            }),
+        ],
+    });
 ```
 
 `recovery` contains opaque declarations, not task implementations. Return them unchanged. You can combine declarations from different actions in one `tasks` array. The server binds each to its module source, file and extension name when it installs that version. Keep all three stable across updates. An independent provider gets its own task kinds. Turning a provider off suspends its work; installing a different provider does not take over those tasks. Re-enable the original to resume them. An edit or pause cannot transfer an old schedule to a different provider. People keep their existing cancel controls.
@@ -813,7 +820,10 @@ Use `host.artifacts.tool(api, context)` inside a tool, or `host.artifacts.route(
 ```ts
 const store = host.artifacts.tool(api, context);
 const version = await store.publish({
-    id: "forecast", title: "Forecast", type: "html", content: page,
+    id: "forecast",
+    title: "Forecast",
+    type: "html",
+    content: page,
     assets: [{ name: "chart.js", content: script }],
 });
 ```

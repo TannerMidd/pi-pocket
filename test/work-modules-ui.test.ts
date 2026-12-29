@@ -366,195 +366,210 @@ test(
     },
 );
 
-test("safe mode keeps the ways in to plan mode, a check and the lessons, once each", real, async () => {
-    /** The ids of the app's own actions that the launcher, the keys and the commands get. */
-    const offered = async (tab: BrowserPage) =>
-        JSON.parse(
-            await tab.evaluate(
-                `const { extensionLauncherItems } = await import("/extension-ui.js"); return JSON.stringify(extensionLauncherItems().map(({ id }) => id).filter((id) => ["core:plan", "core:until", "core:memory"].includes(id)).sort())`,
-            ),
-        ) as string[];
-    const runPlan = (tab: BrowserPage) =>
-        tab.evaluate(
-            `const { extensionLauncherItems } = await import("/extension-ui.js"); await extensionLauncherItems().find(({ id }) => id === "core:plan").run(); return "null"`,
-        );
-    const memoryRows = (tab: BrowserPage) =>
-        read<number>(
-            `return [...document.querySelectorAll(".sheet button")].filter((each) => /^Memory/.test(each.textContent.trim())).length`,
-            tab,
-        );
-    const all = ["core:memory", "core:plan", "core:until"];
-    const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
+test(
+    "safe mode keeps the ways in to plan mode, a check and the lessons, once each",
+    real,
+    async () => {
+        /** The ids of the app's own actions that the launcher, the keys and the commands get. */
+        const offered = async (tab: BrowserPage) =>
+            JSON.parse(
+                await tab.evaluate(
+                    `const { extensionLauncherItems } = await import("/extension-ui.js"); return JSON.stringify(extensionLauncherItems().map(({ id }) => id).filter((id) => ["core:plan", "core:until", "core:memory"].includes(id)).sort())`,
+                ),
+            ) as string[];
+        const runPlan = (tab: BrowserPage) =>
+            tab.evaluate(
+                `const { extensionLauncherItems } = await import("/extension-ui.js"); await extensionLauncherItems().find(({ id }) => id === "core:plan").run(); return "null"`,
+            );
+        const memoryRows = (tab: BrowserPage) =>
+            read<number>(
+                `return [...document.querySelectorAll(".sheet button")].filter((each) => /^Memory/.test(each.textContent.trim())).length`,
+                tab,
+            );
+        const all = ["core:memory", "core:plan", "core:until"];
+        const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
 
-    await shows(".composer textarea", plain);
-    await until(async () => (await offered(plain)).length === 3, "the actions");
+        await shows(".composer textarea", plain);
+        await until(async () => (await offered(plain)).length === 3, "the actions");
 
-    for (const tab of [page, plain]) {
-        assert.deepEqual(await offered(tab), all);
+        for (const tab of [page, plain]) {
+            assert.deepEqual(await offered(tab), all);
 
-        for (const name of ["plan", "until", "remember"]) {
-            assert.equal((await suggested(name, tab)).length, 1, name);
+            for (const name of ["plan", "until", "remember"]) {
+                assert.equal((await suggested(name, tab)).length, 1, name);
+            }
+
+            await openSheet("context", tab);
+            await until(async () => (await memoryRows(tab)) === 1, "one Memory row");
+            await closeSheets(tab);
         }
 
-        await openSheet("context", tab);
-        await until(async () => (await memoryRows(tab)) === 1, "one Memory row");
-        await closeSheets(tab);
-    }
+        // The plain message box of safe mode never had the Plan button: the launcher and the command do it.
+        await runPlan(plain);
+        await shows(".plan-bar", plain);
+        await runPlan(plain);
+        await goes(".plan-bar", plain);
 
-    // The plain message box of safe mode never had the Plan button: the launcher and the command do it.
-    await runPlan(plain);
-    await shows(".plan-bar", plain);
-    await runPlan(plain);
-    await goes(".plan-bar", plain);
+        // The owner decides on what waits.
+        await say(app, id, "remember Use semicolons.");
+        await openSheet("memory", plain);
+        await until(async () => /Use semicolons\./.test((await text(".sheet", plain)) ?? ""), "it");
+        assert.equal(await count(".sheet .lesson-add textarea", plain), 1);
+        await press(".sheet .lesson", "Approve", plain);
+        await until(async () => {
+            const words = (await text(".sheet", plain)) ?? "";
 
-    // The owner decides on what waits.
-    await say(app, id, "remember Use semicolons.");
-    await openSheet("memory", plain);
-    await until(async () => /Use semicolons\./.test((await text(".sheet", plain)) ?? ""), "it");
-    assert.equal(await count(".sheet .lesson-add textarea", plain), 1);
-    await press(".sheet .lesson", "Approve", plain);
-    await until(async () => {
-        const words = (await text(".sheet", plain)) ?? "";
+            return /Use semicolons\./.test(words) && !/Approve/.test(words);
+        }, "the lesson in force");
+        await closeSheets(plain);
 
-        return /Use semicolons\./.test(words) && !/Approve/.test(words);
-    }, "the lesson in force");
-    await closeSheets(plain);
+        // A guest has what they had, and nothing of the owner's.
+        const guest = app.config.addUser("Ana", "guest", [String(id)]);
 
-    // A guest has what they had, and nothing of the owner's.
-    const guest = app.config.addUser("Ana", "guest", [String(id)]);
+        await say(app, id, "remember Use single quotes.");
+        const ana = await tabOf(5, guest.token, `/s/${id}?noext=1`);
 
-    await say(app, id, "remember Use single quotes.");
-    const ana = await tabOf(5, guest.token, `/s/${id}?noext=1`);
-
-    await until(async () => (await offered(ana)).length === 3, "a guest's actions");
-    await openSheet("memory", ana);
-    await shows(".sheet .lesson-add", ana);
-    assert.equal(
-        await read(
-            `return [...document.querySelectorAll(".sheet button")].filter((each) => /Approve|Discard/.test(each.textContent)).length`,
-            ana,
-        ),
-        0,
-    );
-    await ana.evaluate(
-        `(await import("/store.js")).openSheet({ type: "memory", pendingOnly: true }); return "null"`,
-    );
-    await until(
-        async () => /Only the owner can review/.test((await text(".sheet", ana)) ?? ""),
-        "no queue for a guest",
-    );
-
-    // Nothing starts what is off.
-    for (const file of ["plan.ts", "goals.ts", "memory.ts"]) {
-        await turn(file, false);
-    }
-
-    await until(async () => (await offered(plain)).length === 0, "no action");
-    await openSheet("context", plain);
-    await shows(".sheet button", plain);
-    assert.equal(await memoryRows(plain), 0);
-
-    for (const file of ["plan.ts", "goals.ts", "memory.ts"]) {
-        await turn(file, true);
-    }
-
-    await until(async () => (await offered(plain)).length === 3, "each action again");
-});
-
-test("a saved key starts a check in an empty message box, and leaves a draft alone", real, async () => {
-    const field = ".composer textarea";
-    const box = (tab: BrowserPage) =>
-        read<[string, number, number, boolean]>(
-            `const at = document.querySelector("${field}"); return [at.value, at.selectionStart, at.selectionEnd, document.activeElement === at]`,
-            tab,
+        await until(async () => (await offered(ana)).length === 3, "a guest's actions");
+        await openSheet("memory", ana);
+        await shows(".sheet .lesson-add", ana);
+        assert.equal(
+            await read(
+                `return [...document.querySelectorAll(".sheet button")].filter((each) => /Approve|Discard/.test(each.textContent)).length`,
+                ana,
+            ),
+            0,
         );
-    const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
-
-    for (const tab of [page, plain]) {
-        await closeSheets(tab);
-        await until(async () => (await suggested("until", tab)).length === 1, "/until");
-        await tab.evaluate(
-            `(await import("/theme.js")).setPrefs({ keys: { "core:until": "Ctrl+Alt+U" } }); return "null"`,
+        await ana.evaluate(
+            `(await import("/store.js")).openSheet({ type: "memory", pendingOnly: true }); return "null"`,
         );
-        await tab.type({ selector: field }, "");
-        await tab.press("Ctrl+Alt+U");
-        await until(async () => (await box(tab))[0] === "/until ", "the start of the command");
-        assert.equal((await box(tab))[3], true, "the box has the focus");
-
-        await tab.type({ selector: field }, "Fix the tests");
-        await read(`document.querySelector("${field}").setSelectionRange(4, 7)`, tab);
-        await tab.press("Ctrl+Alt+U");
-        assert.deepEqual(await box(tab), ["Fix the tests", 4, 7, true]);
-        assert.equal(await count(".goal-bar", tab), 0);
-
-        // The empty box again: the key was only off while there were words.
-        await tab.type({ selector: field }, "");
-        await tab.press("Ctrl+Alt+U");
-        await until(async () => (await box(tab))[0] === "/until ", "the command again");
-        await tab.type({ selector: field }, "");
-    }
-});
-
-test("what waits for the owner shows once in PiP, opens its review, and goes with Memory", real, async () => {
-    const strip = ".pip-panel .pip-memory";
-    const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
-    const openPip = (tab: BrowserPage) =>
-        tab.evaluate(`(await import("/pip.js")).openPip(); return "null"`);
-
-    await say(app, id, "remember Use tabs in Makefiles.");
-
-    for (const tab of [page, plain]) {
-        await closeSheets(tab);
-        await openPip(tab);
-        await says(strip, /^Pending memories\s*[1-9]\d* pending$/, tab);
-        assert.equal(await count(".pip-memory", tab), 1);
-        await click(`${strip} button`, tab);
-        await goes(".pip-panel", tab);
         await until(
-            async () => /Use tabs in Makefiles\./.test((await text(".sheet", tab)) ?? ""),
-            "the review of what waits",
+            async () => /Only the owner can review/.test((await text(".sheet", ana)) ?? ""),
+            "no queue for a guest",
         );
-        assert.ok((await count(".sheet .lesson", tab)) > 0);
-        await closeSheets(tab);
-    }
 
-    // Decided in the review, the strip has nothing left to say.
-    await openPip(page);
-    await shows(strip);
-    await click(`${strip} button`);
-    await shows(".sheet .lesson");
+        // Nothing starts what is off.
+        for (const file of ["plan.ts", "goals.ts", "memory.ts"]) {
+            await turn(file, false);
+        }
 
-    for (let left = await count(".sheet .lesson"); left > 0; left--) {
-        await press(".sheet .lesson", "Discard");
-        await until(async () => (await count(".sheet .lesson")) < left, "one less to review");
-    }
+        await until(async () => (await offered(plain)).length === 0, "no action");
+        await openSheet("context", plain);
+        await shows(".sheet button", plain);
+        assert.equal(await memoryRows(plain), 0);
 
-    await closeSheets();
-    await openPip(page);
-    await shows(".pip-panel textarea");
-    await goes(".pip-memory");
+        for (const file of ["plan.ts", "goals.ts", "memory.ts"]) {
+            await turn(file, true);
+        }
 
-    // With one waiting again, Memory off takes the strip away and leaves PiP.
-    await say(app, id, "remember Use spaces in YAML.");
-    await shows(strip);
-    await turn("memory.ts", false);
-    await goes(".pip-memory");
-    assert.equal(await count(".pip-panel textarea"), 1);
-    await turn("memory.ts", true);
-    await shows(strip);
-    assert.equal(await count(".pip-memory"), 1);
+        await until(async () => (await offered(plain)).length === 3, "each action again");
+    },
+);
 
-    // A guest has no PiP, and hears nothing of the queue.
-    const guest = app.config.addUser("Bo", "guest", [String(id)]);
-    const bo = await tabOf(5, guest.token);
+test(
+    "a saved key starts a check in an empty message box, and leaves a draft alone",
+    real,
+    async () => {
+        const field = ".composer textarea";
+        const box = (tab: BrowserPage) =>
+            read<[string, number, number, boolean]>(
+                `const at = document.querySelector("${field}"); return [at.value, at.selectionStart, at.selectionEnd, document.activeElement === at]`,
+                tab,
+            );
+        const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
 
-    await until(async () => (await suggested("remember", bo)).length === 1, "Memory for a guest");
-    await openPip(bo);
-    assert.equal(
-        await bo.evaluate(
-            `const { serviceOf } = await import("/points.js"); return JSON.stringify(serviceOf("core:memory").queue())`,
-        ),
-        "null",
-    );
-    assert.equal(await count(".pip-memory", bo), 0);
-});
+        for (const tab of [page, plain]) {
+            await closeSheets(tab);
+            await until(async () => (await suggested("until", tab)).length === 1, "/until");
+            await tab.evaluate(
+                `(await import("/theme.js")).setPrefs({ keys: { "core:until": "Ctrl+Alt+U" } }); return "null"`,
+            );
+            await tab.type({ selector: field }, "");
+            await tab.press("Ctrl+Alt+U");
+            await until(async () => (await box(tab))[0] === "/until ", "the start of the command");
+            assert.equal((await box(tab))[3], true, "the box has the focus");
+
+            await tab.type({ selector: field }, "Fix the tests");
+            await read(`document.querySelector("${field}").setSelectionRange(4, 7)`, tab);
+            await tab.press("Ctrl+Alt+U");
+            assert.deepEqual(await box(tab), ["Fix the tests", 4, 7, true]);
+            assert.equal(await count(".goal-bar", tab), 0);
+
+            // The empty box again: the key was only off while there were words.
+            await tab.type({ selector: field }, "");
+            await tab.press("Ctrl+Alt+U");
+            await until(async () => (await box(tab))[0] === "/until ", "the command again");
+            await tab.type({ selector: field }, "");
+        }
+    },
+);
+
+test(
+    "what waits for the owner shows once in PiP, opens its review, and goes with Memory",
+    real,
+    async () => {
+        const strip = ".pip-panel .pip-memory";
+        const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
+        const openPip = (tab: BrowserPage) =>
+            tab.evaluate(`(await import("/pip.js")).openPip(); return "null"`);
+
+        await say(app, id, "remember Use tabs in Makefiles.");
+
+        for (const tab of [page, plain]) {
+            await closeSheets(tab);
+            await openPip(tab);
+            await says(strip, /^Pending memories\s*[1-9]\d* pending$/, tab);
+            assert.equal(await count(".pip-memory", tab), 1);
+            await click(`${strip} button`, tab);
+            await goes(".pip-panel", tab);
+            await until(
+                async () => /Use tabs in Makefiles\./.test((await text(".sheet", tab)) ?? ""),
+                "the review of what waits",
+            );
+            assert.ok((await count(".sheet .lesson", tab)) > 0);
+            await closeSheets(tab);
+        }
+
+        // Decided in the review, the strip has nothing left to say.
+        await openPip(page);
+        await shows(strip);
+        await click(`${strip} button`);
+        await shows(".sheet .lesson");
+
+        for (let left = await count(".sheet .lesson"); left > 0; left--) {
+            await press(".sheet .lesson", "Discard");
+            await until(async () => (await count(".sheet .lesson")) < left, "one less to review");
+        }
+
+        await closeSheets();
+        await openPip(page);
+        await shows(".pip-panel textarea");
+        await goes(".pip-memory");
+
+        // With one waiting again, Memory off takes the strip away and leaves PiP.
+        await say(app, id, "remember Use spaces in YAML.");
+        await shows(strip);
+        await turn("memory.ts", false);
+        await goes(".pip-memory");
+        assert.equal(await count(".pip-panel textarea"), 1);
+        await turn("memory.ts", true);
+        await shows(strip);
+        assert.equal(await count(".pip-memory"), 1);
+
+        // A guest has no PiP, and hears nothing of the queue.
+        const guest = app.config.addUser("Bo", "guest", [String(id)]);
+        const bo = await tabOf(5, guest.token);
+
+        await until(
+            async () => (await suggested("remember", bo)).length === 1,
+            "Memory for a guest",
+        );
+        await openPip(bo);
+        assert.equal(
+            await bo.evaluate(
+                `const { serviceOf } = await import("/points.js"); return JSON.stringify(serviceOf("core:memory").queue())`,
+            ),
+            "null",
+        );
+        assert.equal(await count(".pip-memory", bo), 0);
+    },
+);

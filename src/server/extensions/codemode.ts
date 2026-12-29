@@ -429,6 +429,7 @@ export default function createCodemode(host: Host, web?: Web) {
                         });
 
                         scope.abortSignal?.throwIfAborted();
+
                         if (typeof child.subject?.path === "string") {
                             record.path = child.subject.path;
                         }

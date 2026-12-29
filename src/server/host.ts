@@ -495,7 +495,11 @@ export class Approvals {
         this.#canSteer = canSteer;
     }
 
-    request(asked: ApprovalRequest, context: Context, parent?: ApprovalCall): Promise<ApprovalAnswer> {
+    request(
+        asked: ApprovalRequest,
+        context: Context,
+        parent?: ApprovalCall,
+    ): Promise<ApprovalAnswer> {
         // Who asked is fixed now: someone writing to Pi while the call waits does not become its requester.
         const { requestedBy: _ignored, ...rest } = asked;
         const requestedBy = this.#requesterOf(asked.conversationId);
@@ -577,7 +581,9 @@ export class Approvals {
      * Internal: `gate` sees each request before its card is made. A text refuses the request with that error, and no
      * card shows; undefined lets it ask. Gates run at once, so a gate can count requests made in parallel.
      */
-    gate(check: (request: ApprovalRequest, parent?: ApprovalCall) => string | undefined): () => void {
+    gate(
+        check: (request: ApprovalRequest, parent?: ApprovalCall) => string | undefined,
+    ): () => void {
         this.#gates.add(check);
 
         return () => this.#gates.delete(check);

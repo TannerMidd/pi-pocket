@@ -20,6 +20,7 @@ test("automation views use only public client code, not routes or credentials", 
 
     assert.match(entry, /^import type .* from ["']pi-pocket["'];$/m);
     assert.doesNotMatch(entry, /from ["'](?!pi-pocket["'])/);
+
     for (const file of readdirSync(shipped).filter((each) => each.endsWith(".js"))) {
         const js = readFileSync(join(shipped, file), "utf8");
 
@@ -91,6 +92,7 @@ test(
     real,
     async (t) => {
         const drop = join(root, "data", "extensions");
+
         mkdirSync(drop, { recursive: true });
         copyFileSync(`${shipped}.ts`, join(drop, "copy.ts"));
         cpSync(shipped, join(drop, "pocket-automations"), { recursive: true });
@@ -113,6 +115,7 @@ test(
         });
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
         await enable("short.ts", true);
 
         for (const role of ["owner", "guest", "viewer"] as const) {
@@ -125,6 +128,7 @@ test(
                 load: async () => undefined,
                 save: () => {},
             });
+
             try {
                 const page = await browsers.open(1);
                 const run = (script: string) => page.evaluate(script);
@@ -143,6 +147,7 @@ test(
                     see(`document.querySelector(${JSON.stringify(selector)})`);
                 const tap = (selector: string) =>
                     run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+
                 await page.setViewport(phone);
                 await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
                 await page.navigate(`${base}/s/${session}`);
@@ -175,6 +180,7 @@ test(
                     await read(`!!document.querySelector('.sched-add')`),
                     role !== "viewer",
                 );
+
                 if (role !== "owner") {
                     assert.equal(
                         await read(
@@ -183,15 +189,18 @@ test(
                         false,
                     );
                     await run(`closeSheet();service.open(session,'webhooks')`);
+
                     if (role === "guest") {
                         await has(".hook-actions");
                     } else {
                         assert.equal(await read(`store.state.sheet`), null);
                         assert.equal(await read(`reads.includes('/api/hooks')`), false);
                     }
+
                     assert.deepEqual(await read("writes"), []);
                     continue;
                 }
+
                 await tap(".sched-card");
                 // The editor takes focus in an effect. Until then Escape closes the whole sheet.
                 await see(`document.activeElement?.closest('.sched-editor')`);
