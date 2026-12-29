@@ -3,8 +3,8 @@
  * An example of a drop-in that builds on another one: copy it and the `workbench-next` folder into
  * `~/.pi-pocket/extensions/` beside Workbench. Without Workbench it shows nothing. It keeps nothing, and runs nothing.
  */
-// A type import is gone when the module runs. In the drop-in folder the types are beside this file: ./_pocket.d.ts
-import type { Host, Web, WebRequest } from "../../types/pocket.d.ts";
+// A type import is gone when the module runs. This one works in the drop-in folder as it is.
+import type { Host, Web, WebRequest } from "pi-pocket";
 
 type Progress = { id: number; done: number; total: number };
 /** What Workbench offers on the server. It can be off, or another version: check it, and ask for it each time. */

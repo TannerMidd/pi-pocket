@@ -21,9 +21,9 @@ import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createHandler } from "../src/server/http.ts";
 // @ts-expect-error A browser file of the example, with no types.
-import { closeTab, toFront, toggleBeside } from "../docs/examples/workbench/index.js";
+import setupBench, { closeTab, toFront, toggleBeside } from "../docs/examples/workbench/index.js";
 // @ts-expect-error A browser file of the example, with no types.
-import { nextOf } from "../docs/examples/workbench-next/index.js";
+import setupNext, { nextOf } from "../docs/examples/workbench-next/index.js";
 
 const EXAMPLES = fileURLToPath(new URL("../docs/examples/", import.meta.url));
 const bench = (front: number | null, tabs: number[], beside: number[] = []) => ({
@@ -84,6 +84,24 @@ test("next up has what wants the person, the most urgent first, without the one 
         ).map(({ id }: { id: number }) => id),
         [5, 4, 3, 1],
     );
+});
+
+test("both register their views in a client with no stylesheet, routes, points or services", () => {
+    const views: string[] = [];
+    const pocket = {
+        host: { runtime: "desktop" },
+        contribute: (place: string, { id }: { id: string }) => void views.push(`${place} ${id}`),
+        preferences: async () => ({ values: {} }),
+        onPreferences: () => () => {},
+    };
+
+    setupBench(pocket);
+    setupNext(pocket);
+    assert.deepEqual(views, [
+        "workspace bench",
+        "pocket-home.welcome resume",
+        "workbench.panel next",
+    ]);
 });
 
 test("a brief is the owner's to write, Pi reads it, and it outlives the module going off", async (t) => {

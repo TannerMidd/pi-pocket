@@ -6,8 +6,8 @@
 import { randomUUID } from "node:crypto";
 import { defineDoc, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-// A type import is gone when the module runs. In the drop-in folder the types are beside this file: ./_pocket.d.ts
-import type { Host, Web, WebRequest } from "../../types/pocket.d.ts";
+// A type import is gone when the module runs. This one works in the drop-in folder as it is.
+import type { Host, Web, WebRequest } from "pi-pocket";
 
 type Brief = { goal: string; points: { id: string; text: string; done: boolean }[] };
 

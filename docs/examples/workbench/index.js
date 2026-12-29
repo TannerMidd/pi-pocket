@@ -1,6 +1,11 @@
 // Workbench's browser module, in 1 file with no imports. The session in front is the app's own, with the one message box.
 // The others stand beside it, live and read-only. Under them is a place that other modules can fill: `workbench.panel`.
 // On a phone, and wherever Workbench draws nothing of its own, the app shows its own parts.
+//
+// The window is 1 tree of ordinary elements for each client that can draw it. Where things stand is in the elements;
+// looks are in workbench.css. What a client does not have, the tree does without: a stylesheet, a store, a width to
+// measure, an edge to drag, points. Pi Pocket Desktop does not give a view several sessions yet, and until then opens
+// Workbench in the web app.
 export const pocketApi = 2;
 
 const MOST_TABS = 8;
@@ -21,6 +26,36 @@ const WORDS = {
 };
 
 const NONE = { front: null, tabs: [], beside: [], open: true, side: null, panel: null };
+
+// ─── Where things stand, for each client. What the mouse, fingers and themes change is in workbench.css ──────────
+
+const EDGE = "1px solid var(--hair)";
+const FILL = { display: "flex", flex: 1, minWidth: 0, minHeight: 0 };
+const STACK = { ...FILL, flexDirection: "column" };
+const TABS = { display: "flex", flex: "none", alignItems: "stretch", padding: "0 8px" };
+const TAB = { display: "flex", flex: "0 1 220px", alignItems: "center", minWidth: 0 };
+/** A button with a state and a title that ends in "…". */
+const ROW = {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    gap: "8px",
+    minWidth: 0,
+    padding: "0 8px",
+};
+const TITLE = { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+const SIDES = { ...STACK, flex: "none", borderInlineStart: EDGE, background: "var(--bg)" };
+const PANE = { ...FILL, flex: "1 1 0" };
+const PANELS = { ...STACK, flex: "0 1 auto", minHeight: "120px" };
+const SCROLL = { minHeight: 0, overflowY: "auto", padding: "4px 8px 16px" };
+/** A state's color and shape. What a client cannot draw, such as a turned square, only its stylesheet says. */
+const MARKS = {
+    waiting: { background: "var(--warn)" },
+    failed: { background: "var(--err)" },
+    done: { background: "var(--ok)", borderRadius: "4px" },
+    working: { border: "2px solid var(--accent)", borderRadius: "4px" },
+    limited: { border: "2px solid var(--accent)", borderRadius: "4px" },
+};
 
 // ─── The bench: which sessions have a tab, and which stand beside the one in front. No drawing here ───────────────
 
@@ -72,131 +107,30 @@ export function closeTab(bench, id) {
         : { bench: { ...bench, tabs, beside }, next: null };
 }
 
-/**
- * The same bench for a client with no page, styles, or server routes, made from the app's portable controls: tabs, the
- * session in front, and the others beside it. Pi Pocket Desktop does not draw a `workspace` view yet: there it opens
- * Workbench in the web app. Nothing here calls what such a client leaves out, such as `definePoint` and `panel`.
- */
-function setupDesktop(pocket) {
-    const { html, ui, useEffect, useState } = pocket;
-
-    function Workspace({ model, actions, parts, BuiltIn }) {
-        const { conversationId: front } = model;
-        const [kept, setKept] = useState(NONE);
-        const [most, setMost] = useState(2);
-        const bench = toFront(kept, front);
-
-        // The same personal preference as in the browser, where this app has them.
-        useEffect(() => {
-            if (typeof pocket.preferences !== "function") {
-                return undefined;
-            }
-
-            const read = () =>
-                pocket.preferences().then(
-                    ({ values }) => setMost(values.beside ?? 2),
-                    () => {},
-                );
-
-            void read();
-
-            return pocket.onPreferences(read);
-        }, []);
-
-        // The app opened another session: keep what changed places.
-        useEffect(() => setKept(bench), [front]);
-
-        if (!model.wide || model.route !== "session" || front === null) {
-            return html`<${BuiltIn} />`;
-        }
-
-        const sessions = model.panes ?? [];
-        const find = (id) => sessions.find((each) => each.id === id);
-        const beside = bench.beside
-            .map(find)
-            .filter((each) => each && parts[`pane:${each.id}`])
-            .slice(0, most);
-        const others = sessions.filter(({ id, archived }) => !archived && !bench.tabs.includes(id));
-        const place = (id) => setKept(toggleBeside(bench, id, most));
-
-        return [
-            html`<${parts.Navigation} key="navigation" />`,
-            html`<${ui.Column} key="bench" style=${{ flex: 1, minWidth: 0 }}>
-                <${ui.Row} aria-label="Open sessions" style=${{ gap: "8px", padding: "8px" }}>
-                    ${bench.tabs
-                        .map(find)
-                        .filter(Boolean)
-                        .map(
-                            ({ id, title }) =>
-                                html`<${ui.Button}
-                                    key=${id}
-                                    class=${id === front ? "button primary" : "button"}
-                                    aria-current=${id === front ? "page" : undefined}
-                                    onClick=${() => actions.open(id)}
-                                >
-                                    ${title}
-                                </${ui.Button}>`,
-                        )}
-                    <${ui.Spacer} />
-                    ${others.slice(0, 1).map(
-                        ({ id, title }) =>
-                            html`<${ui.Button} key=${id} onClick=${() => place(id)}>
-                                ${`Open ${title} beside`}
-                            </${ui.Button}>`,
-                    )}
-                </${ui.Row}>
-                <${ui.Divider} />
-                <${ui.Row} style=${{ flex: 1, minHeight: 0 }}>
-                    <${parts.Main} key="main" />
-                    ${
-                        beside.length > 0 &&
-                        html`<${ui.Column} key="beside" style=${{ flex: 1, minWidth: 0 }}>
-                            ${beside.map(({ id }) => {
-                                const Pane = parts[`pane:${id}`];
-
-                                return html`<${Pane} key=${id} />`;
-                            })}
-                        </${ui.Column}>`
-                    }
-                </${ui.Row}>
-            </${ui.Column}>`,
-            html`<${parts.Panel} key="panel" />`,
-        ];
-    }
-
-    pocket.contribute("workspace", {
-        id: "bench",
-        title: "Workbench",
-        data: { panes: true },
-        component: Workspace,
-    });
-}
-
 export default function setup(pocket) {
-    if (pocket.host?.runtime === "desktop") {
-        setupDesktop(pocket);
-
-        return;
-    }
-
     // An app from before points and personal preferences: nothing to add, and nothing to break.
     if (typeof pocket.contribute !== "function" || typeof pocket.preferences !== "function") {
         return;
     }
 
     const { html, Icon, useEffect, useLayoutEffect, useRef, useState } = pocket;
+    /** Forms, the Files bar and the cards of Pi's steps need the browser's own elements. */
+    const browser = pocket.host?.runtime !== "desktop";
 
-    pocket.style("workbench.css");
+    pocket.style?.("workbench.css");
 
-    // ─── What this browser keeps, and what the person chose ──────────────────
+    // ─── What this client keeps, and what the person chose ───────────────────
 
     const key = "x.workbench.bench";
+
+    /** The browser's store. A client that keeps nothing after its window has the window's. Reading either can throw. */
+    const store = () => globalThis.localStorage ?? globalThis.sessionStorage;
 
     function kept() {
         const ids = (list) => (Array.isArray(list) ? list.filter(Number.isSafeInteger) : []);
 
         try {
-            const bench = JSON.parse(localStorage.getItem(key)) ?? {};
+            const bench = JSON.parse(store().getItem(key)) ?? {};
 
             return { ...NONE, ...bench, tabs: ids(bench.tabs), beside: ids(bench.beside) };
         } catch {
@@ -217,9 +151,9 @@ export default function setup(pocket) {
 
         if (state.bench !== bench) {
             try {
-                localStorage.setItem(key, JSON.stringify(state.bench));
+                store().setItem(key, JSON.stringify(state.bench));
             } catch {
-                // Storage is full or off: the bench stays as it is until the page goes.
+                // The store is full, off, or not there: the bench stays as it is until the page goes.
             }
         }
 
@@ -251,31 +185,38 @@ export default function setup(pocket) {
             },
         );
 
-    function besideFront(id) {
+    function besideFront(id, open = pocket.openConversation) {
         if (shows) {
             turn((bench) => ({ ...toggleBeside(bench, id, state.beside), open: true }));
         } else {
-            pocket.openConversation(id);
+            open?.(id);
         }
     }
 
     // ─── Pieces ──────────────────────────────────────────────────────────────
 
     /** A state is a shape first, then a color. */
-    const Mark = ({ session }) =>
-        html`<span
+    function Mark({ session }) {
+        const state = session.needsYou === "ask" ? "waiting" : session.state;
+
+        return html`<span
             class="workbench-mark"
-            data-state=${session.needsYou === "ask" ? "waiting" : session.state}
+            data-state=${state}
+            aria-hidden=${true}
+            style=${{ flex: "none", width: "8px", height: "8px", ...MARKS[state] }}
         />`;
+    }
 
     const said = (session) => WORDS[session.needsYou === "ask" ? "waiting" : session.state] ?? "";
 
-    function Tab({ session, front, beside, alone, open, close }) {
+    /** `beside` puts it at the side, or takes it away. Without it, this client cannot draw the session there. */
+    function Tab({ session, front, standsBeside, open, beside, close }) {
         const words = [session.title, said(session)].filter(Boolean).join(" ");
 
         return html`<div
             class="workbench-tab"
-            data-place=${front ? "front" : beside ? "beside" : ""}
+            data-place=${front ? "front" : standsBeside ? "beside" : ""}
+            style=${TAB}
         >
             <button
                 type="button"
@@ -283,26 +224,27 @@ export default function setup(pocket) {
                 aria-current=${front ? "page" : undefined}
                 aria-label=${words}
                 title=${words}
+                style=${{ ...ROW, flex: 1, alignSelf: "stretch" }}
                 onClick=${open}
             >
-                <${Mark} session=${session} />
-                <span>${session.title}</span>
+                ${said(session) !== "" && html`<${Mark} session=${session} />`}
+                <span style=${TITLE}>${session.title}</span>
             </button>
             ${
-                !front &&
+                beside &&
                 html`<button
                     type="button"
                     class="workbench-tool"
-                    aria-pressed=${beside}
+                    aria-pressed=${standsBeside}
                     aria-label=${`Show ${session.title} beside`}
-                    title=${beside ? "Take it from the side" : "Open beside"}
-                    onClick=${() => besideFront(session.id)}
+                    title=${standsBeside ? "Take it from the side" : "Open beside"}
+                    onClick=${beside}
                 >
-                    <${Icon} path=${COLUMN} size=${14} />
+                    <${Icon} name="sidebar" path=${COLUMN} size=${14} />
                 </button>`
             }
             ${
-                !alone &&
+                close &&
                 html`<button
                     type="button"
                     class="workbench-tool"
@@ -317,19 +259,24 @@ export default function setup(pocket) {
     }
 
     /** Nothing stands beside yet: the sessions that could, the latest first. */
-    function Choose({ sessions }) {
-        return html`<section class="workbench-choose" aria-label="Open a session beside">
-            <h2>Open beside</h2>
+    function Choose({ sessions, beside }) {
+        return html`<section
+            class="workbench-choose"
+            aria-label="Open a session beside"
+            style=${{ padding: "14px 8px" }}
+        >
+            <h2 style=${{ padding: "0 8px" }}>Open beside</h2>
             ${sessions.map(
                 (session) =>
                     html`<button
                         type="button"
                         class="workbench-row"
                         key=${session.id}
-                        onClick=${() => besideFront(session.id)}
+                        style=${{ ...ROW, width: "100%" }}
+                        onClick=${() => beside(session.id)}
                     >
                         <${Mark} session=${session} />
-                        <span>${session.title}</span>
+                        <span style=${TITLE}>${session.title}</span>
                     </button>`,
             )}
         </section>`;
@@ -337,42 +284,43 @@ export default function setup(pocket) {
 
     // ─── The point: what stands under the sessions at the side ───────────────
 
-    const panel = pocket.definePoint("panel", {
+    const panel = pocket.definePoint?.("panel", {
         mode: "list",
         title: "Workbench panel",
         validate: ({ draws }) => draws || "a panel needs a component",
     });
 
     /** One panel at a time, each under its title. A panel gets `model` { front, sessions } and `actions` { open, beside }. */
-    function Panels({ front, sessions, open, chosen }) {
-        const panels = pocket.usePoint(panel.id) ?? [];
+    function Panels({ panels, model, actions, chosen, panes, first }) {
         const shown = panels.find(({ id }) => id === chosen) ?? panels[0];
 
-        return (
-            shown &&
-            html`<section class="workbench-panel" aria-label=${shown.title}>
-                <header>
-                    ${panels.map(
-                        ({ id, title }) =>
-                            html`<button
-                                type="button"
-                                key=${id}
-                                aria-pressed=${id === shown.id}
-                                onClick=${() => turn((bench) => ({ ...bench, panel: id }))}
-                            >
-                                ${title}
-                            </button>`,
-                    )}
-                </header>
-                <div class="workbench-scroll">
-                    <${shown.Component}
-                        key=${shown.id}
-                        model=${{ front, sessions }}
-                        actions=${{ open, beside: besideFront }}
-                    />
-                </div>
-            </section>`
-        );
+        return html`<section
+            class="workbench-panel"
+            aria-label=${shown.title}
+            style=${{
+                ...PANELS,
+                borderTop: first ? undefined : EDGE,
+                maxHeight: panes ? "50%" : "none",
+            }}
+        >
+            <header style=${{ display: "flex", flex: "none", gap: "4px", padding: "8px 8px 0" }}>
+                ${panels.map(
+                    ({ id, title }) =>
+                        html`<button
+                            type="button"
+                            key=${id}
+                            aria-pressed=${id === shown.id}
+                            style=${{ padding: "4px 8px" }}
+                            onClick=${() => turn((bench) => ({ ...bench, panel: id }))}
+                        >
+                            ${title}
+                        </button>`,
+                )}
+            </header>
+            <div class="workbench-scroll" style=${SCROLL}>
+                <${shown.Component} key=${shown.id} model=${model} actions=${actions} />
+            </div>
+        </section>`;
     }
 
     // ─── The brief of a session ──────────────────────────────────────────────
@@ -380,6 +328,8 @@ export default function setup(pocket) {
     function Brief({ id }) {
         const [brief, setBrief] = useState(null);
         const [error, setError] = useState(null);
+        /** The goal as the person writes it. The app draws again when any session changes: the words must stay. */
+        const [goal, setGoal] = useState(null);
 
         useEffect(() => {
             const stop = new AbortController();
@@ -404,9 +354,14 @@ export default function setup(pocket) {
         }, [id]);
 
         const save = (some) =>
-            pocket.api(`briefs/${id}`, some, { method: "PATCH" }).then(setBrief, (failure) => {
-                pocket.notify("error", failure.message);
-            });
+            pocket.api(`briefs/${id}`, some, { method: "PATCH" }).then(
+                (next) => {
+                    setBrief(next);
+                    // Saved, and nothing newer is in the field: it shows the saved words again.
+                    setGoal((now) => (now === some.goal ? null : now));
+                },
+                (failure) => pocket.notify("error", failure.message),
+            );
 
         const add = (event) => {
             event.preventDefault();
@@ -430,7 +385,8 @@ export default function setup(pocket) {
                 maxlength="500"
                 aria-label="Goal"
                 placeholder="What is this session for?"
-                value=${brief.goal}
+                value=${goal ?? brief.goal}
+                onInput=${(event) => setGoal(event.currentTarget.value)}
                 onChange=${(event) => save({ goal: event.currentTarget.value })}
             ></textarea>
             ${brief.points.map(
@@ -468,16 +424,22 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    pocket.contribute(panel.id, {
-        id: "brief",
-        title: "Brief",
-        component: ({ model }) => html`<${Brief} key=${model.front} id=${model.front} />`,
-    });
+    if (browser && panel) {
+        pocket.contribute(panel.id, {
+            id: "brief",
+            title: "Brief",
+            component: ({ model }) => html`<${Brief} key=${model.front} id=${model.front} />`,
+        });
+    }
 
     /** Where the bench has no column, such as on a phone, the brief is a panel of the app. */
     let place = null;
 
     function setPlace(on) {
+        if (!browser) {
+            return;
+        }
+
         if (!on) {
             place?.remove();
             place = null;
@@ -499,12 +461,17 @@ export default function setup(pocket) {
 
     // ─── The window ──────────────────────────────────────────────────────────
 
-    /** How wide the split is, as it changes. 0 until it is known: then nothing is mounted only to go again. */
+    const measures = typeof ResizeObserver === "function";
+
+    /**
+     * How wide the split is, as it changes. 0 until it is known: then nothing is mounted only to go again. Null where
+     * this client cannot measure: then the app's own word, `model.wide`, is enough.
+     */
     function useWidth(box, on) {
-        const [width, setWidth] = useState(0);
+        const [width, setWidth] = useState(measures ? 0 : null);
 
         useLayoutEffect(() => {
-            if (!on) {
+            if (!on || !measures) {
                 return undefined;
             }
 
@@ -520,8 +487,11 @@ export default function setup(pocket) {
         return width;
     }
 
-    /** Between the front session and the side: drag it, or use the arrow keys. A double click puts it back. */
-    function Grip({ box, width, side }) {
+    /**
+     * Between the front session and the side: drag it, or use the arrow keys. A double click puts it back. The drag sets
+     * the column's basis, which goes when the drag ends: the width itself is always the one that the bench draws.
+     */
+    function Grip({ box, column, width, side }) {
         const most = width - FRONT;
         const fit = (each) => Math.round(Math.min(most, Math.max(SIDE, each)));
         const set = (each) => turn((bench) => ({ ...bench, side: each }));
@@ -548,8 +518,8 @@ export default function setup(pocket) {
             onDblClick=${() => set(null)}
             onPointerDown=${(event) =>
                 pocket.dragWidth(event, {
-                    element: box.current,
-                    property: "--workbench-side",
+                    element: column.current,
+                    property: "flex-basis",
                     widthAt: ({ clientX }) =>
                         fit(box.current.getBoundingClientRect().right - clientX),
                     done: set,
@@ -559,7 +529,9 @@ export default function setup(pocket) {
 
     function Bench({ model, actions, parts }) {
         const { bench, beside: most } = useBench();
+        const panels = (panel && pocket.usePoint(panel.id)) ?? [];
         const box = useRef(null);
+        const column = useRef(null);
         const { conversationId: front } = model;
         const inSession = model.route === "session" && front !== null;
         const width = useWidth(box, inSession);
@@ -571,22 +543,24 @@ export default function setup(pocket) {
             }
         }, [inSession, front]);
 
+        // The store has only ids: what shows is what the app lets this person see now.
         const sessions = model.panes ?? [];
         const find = (id) =>
             sessions.find((each) => each.id === id && (!each.archived || id === front));
+        const draws = (id) => id !== front && parts[`pane:${id}`] !== undefined;
         const tabs = withTab(bench.tabs, front).map(find).filter(Boolean);
-        const fits = inSession && width >= FRONT + SIDE;
-        // Without tabs there is no button to open the side again.
-        const room = fits && (bench.open || tabs.length === 0);
-        const beside = bench.beside
-            .filter((id) => id !== front)
-            .map(find)
-            .filter((session) => session && parts[`pane:${session.id}`])
-            .slice(0, most);
+        const fits = inSession && (width === null || width >= FRONT + SIDE);
+        const beside = bench.beside.filter(draws).map(find).filter(Boolean).slice(0, most);
         const others = sessions
-            .filter(({ id, archived, parentId }) => id !== front && !archived && parentId === null)
+            .filter(({ id, archived, parentId }) => draws(id) && !archived && parentId === null)
             .slice(0, 5);
-        const side = Math.min(width - FRONT, Math.max(SIDE, bench.side ?? width * 0.4));
+        // A client that draws no panel and no other session has no side, and no button for one.
+        const useful = panels.length + beside.length + others.length > 0;
+        // Without tabs there is no button to open the side again.
+        const room = fits && useful && (bench.open || tabs.length === 0);
+        const side =
+            width !== null &&
+            Math.round(Math.min(width - FRONT, Math.max(SIDE, bench.side ?? width * 0.4)));
 
         useLayoutEffect(() => {
             shows = fits;
@@ -602,10 +576,13 @@ export default function setup(pocket) {
             return () => setPlace(true);
         }, [room]);
 
-        const close = (id) => {
-            const { bench: after, next } = closeTab(state.bench, id);
+        const putBeside = (id) => besideFront(id, actions.open);
 
-            change({ bench: after });
+        const close = (id) => {
+            const seen = { ...state.bench, tabs: tabs.map((each) => each.id) };
+            const { next } = closeTab(seen, id);
+
+            change({ bench: closeTab(state.bench, id).bench });
 
             if (next !== null) {
                 actions.open(next);
@@ -613,64 +590,100 @@ export default function setup(pocket) {
         };
 
         // Main is always at this place in the tree: the conversation keeps its scroll and its draft.
-        return html`<div class="workbench">
+        return html`<div class="workbench" style=${STACK}>
             ${
                 inSession &&
                 tabs.length > 0 &&
-                html`<nav class="workbench-tabs" key="tabs" aria-label="Open sessions">
+                html`<nav
+                    class="workbench-tabs"
+                    key="tabs"
+                    aria-label="Open sessions"
+                    style=${{ ...TABS, borderBottom: EDGE }}
+                >
                     ${tabs.map(
                         (session) =>
                             html`<${Tab}
                                 key=${session.id}
                                 session=${session}
                                 front=${session.id === front}
-                                beside=${beside.includes(session)}
-                                alone=${tabs.length === 1}
+                                standsBeside=${beside.includes(session)}
                                 open=${() => actions.open(session.id)}
-                                close=${() => close(session.id)}
+                                beside=${draws(session.id) && (() => putBeside(session.id))}
+                                close=${tabs.length > 1 && (() => close(session.id))}
                             />`,
                     )}
-                    <button
-                        type="button"
-                        class="workbench-tool workbench-toggle"
-                        aria-pressed=${bench.open}
-                        aria-label="Show the side"
-                        title=${bench.open ? "Hide the side" : "Show the side"}
-                        onClick=${() => turn((each) => ({ ...each, open: !each.open }))}
-                    >
-                        <${Icon} path=${COLUMN} size=${16} />
-                    </button>
+                    <div key="space" style=${{ flex: 1 }}></div>
+                    ${
+                        useful &&
+                        html`<button
+                            type="button"
+                            key="toggle"
+                            class="workbench-tool"
+                            aria-pressed=${bench.open}
+                            aria-label="Show the side"
+                            title=${bench.open ? "Hide the side" : "Show the side"}
+                            style=${{ alignSelf: "center" }}
+                            onClick=${() => turn((each) => ({ ...each, open: !each.open }))}
+                        >
+                            <${Icon} name="sidebar" path=${COLUMN} size=${16} />
+                        </button>`
+                    }
                 </nav>`
             }
-            <div
-                class="workbench-split"
-                key="split"
-                ref=${box}
-                style=${{ "--workbench-side": `${Math.round(side)}px` }}
-            >
-                <div class="workbench-front" key="front"><${parts.Main} /></div>
-                ${room && html`<${Grip} key="grip" box=${box} width=${width} side=${Math.round(side)} />`}
+            <div class="workbench-split" key="split" ref=${box} style=${FILL}>
+                <div class="workbench-front" key="front" style=${FILL}><${parts.Main} /></div>
                 ${
                     room &&
-                    html`<aside class="workbench-side" key="side" aria-label="Beside">
+                    width !== null &&
+                    html`<${Grip}
+                        key="grip"
+                        box=${box}
+                        column=${column}
+                        width=${width}
+                        side=${side}
+                    />`
+                }
+                ${
+                    room &&
+                    html`<aside
+                        class="workbench-side"
+                        key="side"
+                        ref=${column}
+                        aria-label="Beside"
+                        style=${{
+                            ...SIDES,
+                            width: width === null ? "40%" : `${side}px`,
+                            minWidth: `${SIDE}px`,
+                        }}
+                    >
                         ${beside.map(
-                            ({ id, title }) =>
-                                html`<section class="workbench-pane" key=${id} aria-label=${title}>
+                            ({ id, title }, at) =>
+                                html`<section
+                                    class="workbench-pane"
+                                    key=${id}
+                                    aria-label=${title}
+                                    style=${{ ...PANE, borderTop: at > 0 ? EDGE : undefined }}
+                                >
                                     <${parts[`pane:${id}`]} />
                                 </section>`,
                         )}
                         ${
                             beside.length === 0 &&
                             others.length > 0 &&
-                            html`<${Choose} key="choose" sessions=${others} />`
+                            html`<${Choose} key="choose" sessions=${others} beside=${putBeside} />`
                         }
-                        <${Panels}
-                            key="panels"
-                            front=${front}
-                            sessions=${sessions}
-                            open=${actions.open}
-                            chosen=${bench.panel}
-                        />
+                        ${
+                            panels.length > 0 &&
+                            html`<${Panels}
+                                key="panels"
+                                panels=${panels}
+                                model=${{ front, sessions }}
+                                actions=${{ open: actions.open, beside: putBeside }}
+                                chosen=${bench.panel}
+                                panes=${beside.length > 0}
+                                first=${beside.length + others.length === 0}
+                            />`
+                        }
                     </aside>`
                 }
             </div>
@@ -710,17 +723,19 @@ export default function setup(pocket) {
             .map((id) => model.sessions.find((each) => each.id === id && !each.archived))
             .filter(Boolean);
 
-        return html`${
-                first &&
+        return [
+            first &&
                 html`<button
                     type="button"
                     class="workbench-resume"
+                    key="resume"
                     onClick=${() => actions.open(first.id)}
                 >
                     <span>Back to <strong>${first.title}</strong></span>
                     ${rest.length > 0 && html`<span class="muted">with ${rest.length} beside</span>`}
-                </button>`
-            } <${BuiltIn} />`;
+                </button>`,
+            html`<${BuiltIn} key="welcome" />`,
+        ];
     }
 
     pocket.contribute("pocket-home.welcome", {
@@ -728,6 +743,13 @@ export default function setup(pocket) {
         title: "Back to the workbench",
         component: Welcome,
     });
+
+    void read();
+    pocket.onPreferences(read);
+
+    if (!browser) {
+        return;
+    }
 
     pocket.contribute("pocket-files.action", {
         id: "check",
@@ -826,6 +848,7 @@ export default function setup(pocket) {
             html`<button
                 type="button"
                 class="button small"
+                style=${{ alignSelf: "flex-start" }}
                 onClick=${() =>
                     pocket
                         .api(
@@ -862,7 +885,4 @@ export default function setup(pocket) {
             run(id);
         }
     });
-
-    void read();
-    pocket.onPreferences(read);
 }
