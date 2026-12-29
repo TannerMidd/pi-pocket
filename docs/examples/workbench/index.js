@@ -840,6 +840,7 @@ export default function setup(pocket) {
             html`<button
                 type="button"
                 class="button small"
+                style=${{ alignSelf: "flex-start" }}
                 onClick=${() =>
                     pocket
                         .api(

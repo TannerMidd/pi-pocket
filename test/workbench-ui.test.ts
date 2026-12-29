@@ -188,8 +188,11 @@ test(
         const count = (selector: string) =>
             read<number>(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 
-        const click = async (target: { selector: string } | { label: string }) =>
+        /** The app lets go of a press less than 280 ms after the window changed under the mouse. A person is slower. */
+        const click = async (target: { selector: string } | { label: string }) => {
+            await new Promise((resolve) => setTimeout(resolve, 300));
             assert.equal((await page.click(target)).covered, undefined);
+        };
 
         const send = async (text: string) => {
             await page.type({ selector: box }, text);

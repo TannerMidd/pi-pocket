@@ -111,5 +111,11 @@ export default function setup(pocket) {
         });
     }
 
-    pocket.contribute("workbench.panel", { id: "next", title: "Next up", component: Next });
+    // The app lists modules in the order in which they went on. `after` keeps the brief first when Workbench comes back.
+    pocket.contribute("workbench.panel", {
+        id: "next",
+        title: "Next up",
+        after: "ext:workbench:brief",
+        component: Next,
+    });
 }

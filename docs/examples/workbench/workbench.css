@@ -259,27 +259,25 @@
 
 .workbench-step {
     min-width: 0;
-    padding-inline-start: 8px;
-    border-inline-start: 2px solid transparent;
 }
 
 .workbench-step[data-state="running"] {
-    border-color: var(--accent);
+    box-shadow: inset 2px 0 var(--accent);
 }
 
 .workbench-step[data-state="error"] {
-    border-color: var(--err);
+    box-shadow: inset 2px 0 var(--err);
 }
 
 .workbench-line {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--step-gap, 10px);
     box-sizing: border-box;
     width: 100%;
     min-height: 30px;
     margin: 0;
-    padding: 0 8px 0 0;
+    padding: 0 14px 0 calc(var(--timeline-x, 22.5px) - var(--step-mark-size, 19px) / 2);
     border: 0;
     border-radius: var(--r-row, 2px);
     background: none;
@@ -300,6 +298,13 @@
     color: var(--muted);
     font-size: inherit;
     font-weight: 400;
+}
+
+/* The sign stands on the timeline's rule, where the app has its marks. */
+.workbench-line b {
+    width: var(--step-mark-size, 19px);
+    background: var(--bg);
+    text-align: center;
 }
 
 .workbench-step[data-state="error"] .workbench-line :is(b, small) {
@@ -328,7 +333,9 @@
 .workbench-resume {
     display: flex;
     align-items: baseline;
+    align-self: center;
     gap: 8px;
+    margin-block-start: 24px;
     box-sizing: border-box;
     max-width: 100%;
     min-height: 36px;
