@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -265,10 +265,26 @@ test("back to the built-in views, nothing of it is left", real, async () => {
     assert.equal(await read(`return document.querySelector("[class^=atlas-]") === null`), true);
 });
 
+/** A starter can create sessions outside the 2 projects on the board. Leave the board as it was. */
+function keepProjects(t: TestContext) {
+    const existing = new Set(app.sessions().map(({ id }) => id));
+
+    t.after(async () => {
+        for (const { id } of app.sessions()) {
+            if (!existing.has(id)) {
+                await app.commands.updateSession(id as unknown as typeof first, owner(app), {
+                    archived: true,
+                });
+            }
+        }
+    });
+}
+
 test(
-    "Customize Pi Pocket with Pi begins a message in the extensions' folder, and sends nothing",
+    "Customize Pi Pocket with Pi on Home starts a local draft and sends nothing",
     real,
-    async () => {
+    async (t) => {
+        keepProjects(t);
         await page.setViewport({ width: 1280, height: 820, scale: 1, mobile: false });
         await page.navigate(`${base}/`);
         await see(`document.querySelector('[data-part~="session-row"]')`);
@@ -284,7 +300,9 @@ test(
         await page.evaluate(
             `[...document.querySelectorAll(".launcher [role=option], .launcher button")].find((each) => each.textContent.includes("Customize Pi Pocket with Pi")).click(); return ""`,
         );
-        await see(`document.querySelector(".composer textarea")?.value.endsWith("What I want: ")`);
+        await see(
+            `document.querySelector(".composer textarea:focus")?.value.endsWith("live here: ")`,
+        );
         await noErrors();
         assert.deepEqual(
             await read(
@@ -295,6 +313,103 @@ test(
         await shot("customize");
     },
 );
+
+test("Edit with Pi keeps a phone's local session, draft and attachment", real, async (t) => {
+    keepProjects(t);
+    const id = await newSession(app);
+    const theme = await app.themes.duplicate("pocket", "Paper");
+
+    const edit = async (selector: string, target: string) => {
+        const button = `[...document.querySelectorAll("${selector} button")].find((each) => each.textContent.includes("Edit with Pi"))`;
+
+        await see(button);
+        await page.evaluate(`(${button}).click()`);
+        await see(
+            `!document.querySelector(".sheet-host") && document.querySelector(".composer textarea:focus")?.value.includes("${target}")`,
+        );
+    };
+
+    await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+    await page.navigate(`${base}/s/${id}`);
+    await see(
+        `(await import("/store.js")).viewSynced(${id}) && document.querySelector(".composer textarea")`,
+    );
+    await see(
+        `(await import("/store.js")).store.state.themeList?.some((each) => each.id === "${theme}")`,
+    );
+    await page.evaluate(`
+        (await import("/theme.js")).chooseLook("${theme}");
+        const box = document.querySelector(".composer textarea");
+        box.value = "Keep these notes.";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        const files = new DataTransfer();
+        files.items.add(new File(["Notes"], "notes.txt", { type: "text/plain" }));
+        document.querySelector(".composer").dispatchEvent(new DragEvent("drop", { dataTransfer: files, bubbles: true }));
+    `);
+    await see(
+        `document.querySelector(".composer .files .chip") && document.querySelector(".send-button.ready")`,
+    );
+    await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
+    await edit(".look-tools", `theme “${theme}”`);
+    await page.evaluate(
+        `(await import("/store.js")).openSheet({ type: "extensions", tab: "installed" })`,
+    );
+    await see(`document.querySelector('.library-row[data-file="atlas.ts"]')`);
+    await page.evaluate(`document.querySelector('.library-row[data-file="atlas.ts"]').click()`);
+    await edit(".ext-inspector", "atlas.ts");
+    const result = await read(`
+        const { state } = (await import("/store.js")).store;
+        const box = document.querySelector(".composer textarea");
+        return [state.conversationId, state.view.entries.size, box.value, box.selectionStart === box.value.length,
+            document.querySelector(".composer .files .chip")?.innerText.includes("notes.txt"),
+            document.documentElement.scrollWidth <= innerWidth];
+    `);
+
+    assert.deepEqual(result, [
+        id,
+        0,
+        `Keep these notes.\n\nChange my Pi Pocket theme “${theme}” and show the result live here:\n\nChange my Pi Pocket extension "atlas.ts" and show the result live here: `,
+        true,
+        true,
+        true,
+    ]);
+    await noErrors();
+    await page.evaluate(`(await import("/theme.js")).chooseLook("pocket")`);
+});
+
+test("a workspace URI starts a local draft and leaves the remote draft alone", real, async (t) => {
+    const remove = app.registerWorkspaceProvider("sandbox", {
+        isolated: true,
+        env: () => {
+            throw new Error("no tool should run");
+        },
+        resolveCwd: async (cwd: string) => cwd,
+    });
+
+    keepProjects(t);
+    t.after(remove);
+    const id = await newSession(app, "sandbox://host/work");
+
+    await page.navigate(`${base}/s/${id}`);
+    await see(
+        `(await import("/store.js")).viewSynced(${id}) && document.querySelector(".composer textarea")`,
+    );
+    await page.evaluate(`
+        const box = document.querySelector(".composer textarea");
+        box.value = "Stay in the sandbox.";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        await (await import("/customize.js")).startCustomizing();
+    `);
+    await see(`document.querySelector(".composer textarea:focus")?.value.endsWith("live here: ")`);
+    assert.deepEqual(
+        await read(`
+        const { drafts, store: { state } } = await import("/store.js");
+        return [state.conversationId !== ${id}, state.view.agent.cwd, state.view.entries.size, drafts.get(${id})];
+    `),
+        [true, join(root, "data", "extensions"), 0, "Stay in the sandbox."],
+    );
+    await noErrors();
+});
 
 test("the focus action is there only where it works, and goes with its view", real, async () => {
     const wide = () => page.setViewport({ width: 1280, height: 820, scale: 1, mobile: false });

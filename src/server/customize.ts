@@ -1,15 +1,7 @@
-/**
- * Changing the app with Pi: where a session that makes or changes a drop-in works, and what its message box starts with,
- * as `themes.edit` does for a theme. It sends nothing and turns nothing on: the person ends the sentence and sends it,
- * and the owner turns the drop-in on (Menu → Extensions).
- */
+/** An unsent request to change the app, and a local folder for when there is no suitable session open. */
 import { join } from "node:path";
 import type { PocketApp } from "./app.ts";
-import { APP_ROOT } from "./config.ts";
 import { HttpError } from "./errors.ts";
-
-/** The guide such a session reads first: the steps, the check on a throwaway copy, and what each part can change. */
-export const CUSTOMIZE_GUIDE = join(APP_ROOT, "docs", "extensions", "customize.md");
 
 export function customizeDraft(
     app: PocketApp,
@@ -28,15 +20,19 @@ export function customizeDraft(
         throw new HttpError(400, "slot must be the name of a view");
     }
 
+    // Pi's system prompt supplies the playbook and folders. The person's message needs neither.
     const what =
         module !== undefined
-            ? `Help me change the extension ${module.file} in this folder.`
+            ? `my Pi Pocket extension ${JSON.stringify(module.file)}`
             : slot === null
-              ? "Help me change how Pi Pocket looks or works, with an extension in this folder or something lighter."
-              : `Help me make my own view for the “${slot}” slot of Pi Pocket, with an extension in this folder.`;
+              ? "Pi Pocket"
+              : `the “${slot}” view in Pi Pocket`;
 
     return {
         cwd: join(app.dataDir, "extensions"),
-        draft: `${what} Read ${CUSTOMIZE_GUIDE} first. What I want: `,
+        draft:
+            app.config.extensionChoice("customization.ts") === false
+                ? `Help me change ${what}: `
+                : `Change ${what} and show the result live here: `,
     };
 }
