@@ -11,6 +11,7 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -148,6 +149,7 @@ before(async () => {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     await page.navigate(`${base}/s/${id}`);
     await has('.md code[data-path="hptnet/AGENTS.md"]');
+    await waitForModules(page, "pocket-files");
 });
 
 after(async () => {
@@ -262,6 +264,7 @@ test("a table is opt-in, remembers its type, and never takes over a line link", 
     await close();
     await page.navigate(await evaluate<string>("return JSON.stringify(location.href)"));
     await has('.md code[data-path="hptnet/AGENTS.md"]');
+    await waitForModules(page, "pocket-files", "table-viewer");
     await open("data.CSV:3050");
     await has('.sheet .file-line.on[data-line="3050"]');
     await close();
