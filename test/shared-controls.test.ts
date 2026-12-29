@@ -83,7 +83,14 @@ test("widgets and artifacts are independent, also in the names that people saved
             shown: () => shown,
             open: (name: string) => opened.push(name),
             widgets: () => [
-                { id: "thg_1", name: "Tea timer", short: "Tea", icon: "T", open: true, folds: true },
+                {
+                    id: "thg_1",
+                    name: "Tea timer",
+                    short: "Tea",
+                    icon: "T",
+                    open: true,
+                    folds: true,
+                },
             ],
             openWidget: (id: string) => opened.push(id),
         },

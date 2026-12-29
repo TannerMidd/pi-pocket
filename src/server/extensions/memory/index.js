@@ -85,14 +85,15 @@ export default function setup(pocket) {
                         ["card", "Card"],
                         ["badge", "Badge"],
                     ].map(
-                        ([value, label]) => html`<button
-                            key=${value}
-                            class=${memory().folded() === value ? "on" : ""}
-                            aria-pressed=${memory().folded() === value}
-                            onClick=${() => memory().setFolded(value)}
-                        >
-                            ${label}
-                        </button>`,
+                        ([value, label]) =>
+                            html`<button
+                                key=${value}
+                                class=${memory().folded() === value ? "on" : ""}
+                                aria-pressed=${memory().folded() === value}
+                                onClick=${() => memory().setFolded(value)}
+                            >
+                                ${label}
+                            </button>`,
                     )}
                 </div>
             </div>`,

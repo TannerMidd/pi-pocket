@@ -35,7 +35,8 @@ export function addButtons(pocket) {
                 <div class="setting-text">
                     <span>Peek tiles</span>
                     <span
-                        >Active sessions beside this one${touch ? "" : pocket.keyHint("peeks")}</span
+                        >Active sessions beside this
+                        one${touch ? "" : pocket.keyHint("peeks")}</span
                     >
                 </div>
                 <${Switch} on=${on()} label="Peek tiles" onChange=${toggle} />

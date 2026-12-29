@@ -76,9 +76,11 @@ test("a malformed dock fails registration, a bad availability check fails closed
     assert.throws(() => checkDock("rail", { getBadge: 3 }), /getBadge/);
     assert.throws(() => checkDock("rail", { label: () => "Name" }), /label/);
     assert.throws(() => checkDock("place", { news: true }), /news/);
+
     for (const group of [undefined, "tools", "activity", "navigation"]) {
         checkDock("rail", { group, label: "Notes", keepMenu: true, pins: () => [] });
     }
+
     assert.throws(
         () => checkDock("launcher", { slash: { name: "/notes", description: "Notes", run() {} } }),
         /slash/,

@@ -281,6 +281,7 @@ test("the key a person gives Done when starts its command, and is free while it 
 
     const spec = adds.get("until")!;
     const record = { title: "Done when", gone: false, adds: { launcher: adds } };
+
     // As `extension-ui.js` gives the module's action, with the name that people's choices are saved under.
     const offered = () => {
         extensions = [

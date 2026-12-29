@@ -15,6 +15,7 @@ const library = (tool) =>
 export const artifactsAvailable = () =>
     featureOn("artifacts") || (shownArtifacts(store.state)?.length ?? 0) > 0;
 export const allArtifactsAvailable = () => library("artifacts") || artifactsAvailable();
+
 /** This person's widgets, once they are here. */
 const loadedWidgets = () => {
     const { widgetIndex, me } = store.state;

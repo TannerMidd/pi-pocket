@@ -66,7 +66,9 @@ const load = async (page: BrowserPage) => {
         "the page loaded",
         30_000,
     );
-    await see(page, 'document.querySelector(".composer textarea")');
+    // A viewer has no message box.
+    await see(page, 'document.querySelector(".topbar .title-open:enabled")');
+    await see(page, '(await import("/extension-ui.js")).extensionRailItems().length > 0');
 };
 
 /** Open a sheet, and give the names of its rows and tiles. */
@@ -111,10 +113,7 @@ before(async () => {
     const drop = join(root, "data", "extensions");
 
     mkdirSync(drop, { recursive: true });
-    writeFileSync(
-        join(drop, "crew.ts"),
-        `export default (_, web) => { web.client("crew.js"); };`,
-    );
+    writeFileSync(join(drop, "crew.ts"), `export default (_, web) => { web.client("crew.js"); };`);
     writeFileSync(join(drop, "crew.js"), DROP_IN);
     app = await openApp(
         scriptedModel((context) => {
@@ -223,49 +222,55 @@ test("one module off takes its own controls, and no others", real, async () => {
     await see(page, '(await import("/keys.js")).actionText("core:peeks") !== ""');
 });
 
-test("without their modules, saved work and what runs stay in reach for each role", real, async () => {
-    const files = ["pocket-artifact-views.ts", "pocket-widget-views.ts", "pocket-running.ts"];
+test(
+    "without their modules, saved work and what runs stay in reach for each role",
+    real,
+    async () => {
+        const files = ["pocket-artifact-views.ts", "pocket-widget-views.ts", "pocket-running.ts"];
 
-    for (const file of files) {
-        await turn(file, false);
-    }
+        for (const file of files) {
+            await turn(file, false);
+        }
 
-    for (const role of roles) {
-        const page = pages[role];
+        for (const role of roles) {
+            const page = pages[role];
+
+            await see(
+                page,
+                '!(await import("/store.js")).store.state.server.ui.some((each) => each.module === "pocket-running")',
+            );
+            const activity = await names(page, ACTIVITY);
+
+            assert.ok(activity.includes("Running now"), role);
+            assert.ok(!activity.includes("Subagents"), `${role}: on, and none are left`);
+            assert.ok((await names(page, PLACES)).includes("Artifacts"), role);
+            assert.ok((await names(page, TOOLS)).includes("All artifacts"), role);
+            await press(page, "All artifacts");
+            await see(
+                page,
+                'document.querySelector(".sheet-host:not(.leaving)").innerText.includes("Yearly report")',
+            );
+        }
+
+        for (const file of files) {
+            await turn(file, true);
+        }
 
         await see(
-            page,
-            '!(await import("/store.js")).store.state.server.ui.some((each) => each.module === "pocket-running")',
+            pages.owner,
+            '(await import("/extension-ui.js")).extensionRailItems("activity").some((each) => each.id === "core:subagents")',
         );
-        const activity = await names(page, ACTIVITY);
-
-        assert.ok(activity.includes("Running now"), role);
-        assert.ok(!activity.includes("Subagents"), `${role}: on, and none are left`);
-        assert.ok((await names(page, PLACES)).includes("Artifacts"), role);
-        assert.ok((await names(page, TOOLS)).includes("All artifacts"), role);
-        await press(page, "All artifacts");
-        await see(
-            page,
-            'document.querySelector(".sheet-host:not(.leaving)").innerText.includes("Yearly report")',
-        );
-    }
-
-    for (const file of files) {
-        await turn(file, true);
-    }
-
-    await see(
-        pages.owner,
-        '(await import("/extension-ui.js")).extensionRailItems("activity").some((each) => each.id === "core:subagents")',
-    );
-});
+    },
+);
 
 test("a drop-in has the same places, and cannot hide Running now", real, async () => {
     const page = pages.owner;
 
     await turn("crew.ts", true);
     await see(page, `document.querySelector('.desktop-rail [data-nav="ext:crew:talk"]')`);
-    await page.evaluate(`document.querySelector('.desktop-rail [data-nav="ext:crew:talk"]').click()`);
+    await page.evaluate(
+        `document.querySelector('.desktop-rail [data-nav="ext:crew:talk"]').click()`,
+    );
 
     const activity = await names(page, ACTIVITY);
 
@@ -287,7 +292,10 @@ test("a drop-in has the same places, and cannot hide Running now", real, async (
     await page.setViewport(VIEWPORTS.mobile);
     await see(page, 'document.querySelector(".mobile-rail")');
     assert.equal(
-        await read(page, `return document.querySelector('.mobile-rail [data-nav="ext:crew:talk"]')`),
+        await read(
+            page,
+            `return document.querySelector('.mobile-rail [data-nav="ext:crew:talk"]')`,
+        ),
         null,
     );
     await page.setViewport(VIEWPORTS.desktop);
@@ -296,11 +304,15 @@ test("a drop-in has the same places, and cannot hide Running now", real, async (
 test("a message's menu has the modules' rows, and a row that fails goes alone", real, async () => {
     const entry =
         '[...(await import("/store.js")).store.state.view.entries.values()].findLast((each) => each.kind === "assistant").id';
+
     const rows = async (page: BrowserPage) => {
         await page.evaluate(
             `const entryId = ${entry}; const { closeSheet, openSheet } = await import("/store.js"); closeSheet(); openSheet({ type: "message", entryId });`,
         );
-        await see(page, 'document.querySelector(".message-actions")?.innerText.includes("Copy text")');
+        await see(
+            page,
+            'document.querySelector(".message-actions")?.innerText.includes("Copy text")',
+        );
 
         return read<string[]>(
             page,
@@ -318,7 +330,10 @@ test("a message's menu has the modules' rows, and a row that fails goes alone", 
     await press(pages.owner, "Count words");
     assert.equal(await read(pages.owner, "return globalThis.counted"), "Done with the page.");
     await press(pages.owner, "Remember…");
-    await see(pages.owner, 'document.querySelector(".lesson-add textarea")?.value === "Done with the page."');
+    await see(
+        pages.owner,
+        'document.querySelector(".lesson-add textarea")?.value === "Done with the page."',
+    );
     assert.ok((await rows(pages.guest)).includes("Remember…"));
     assert.ok(!(await rows(pages.viewer)).includes("Remember…"));
 
@@ -332,24 +347,34 @@ test("a message's menu has the modules' rows, and a row that fails goes alone", 
     await turn("crew.ts", false);
 });
 
-test("Appearance has the rows of peek tiles and lessons while their modules are on", real, async () => {
-    const page = pages.owner;
-    const text = 'document.querySelector(".appearance-settings").innerText';
+test(
+    "Appearance has the rows of peek tiles and lessons while their modules are on",
+    real,
+    async () => {
+        const page = pages.owner;
+        const text = 'document.querySelector(".appearance-settings").innerText';
 
-    await names(page, '{ type: "appearance" }');
-    await see(page, `${text}.includes("Lessons in folded activity")`);
-    await page.evaluate(`
+        await names(page, '{ type: "appearance" }');
+        await see(page, `${text}.includes("Lessons in folded activity")`);
+        await page.evaluate(`
         [...document.querySelectorAll(".appearance-settings .segmented button")]
             .find((each) => each.innerText === "Badge").click();
     `);
-    await see(page, '(await import("/theme.js")).prefs().foldedLessons === "badge"');
-    await page.evaluate(`document.querySelector('[role=switch][aria-label="Peek tiles"]').click()`);
-    await see(page, '(await import("/theme.js")).prefs().peeks === true');
-    await page.evaluate(`document.querySelector('[role=switch][aria-label="Peek tiles"]').click()`);
-    await turn("pocket-peeks.ts", false);
-    await see(page, `!${text}.includes("Peek tiles")`);
-    await turn("pocket-peeks.ts", true);
-});
+        await see(page, '(await import("/theme.js")).prefs().foldedLessons === "badge"');
+        await page.evaluate(
+            `document.querySelector('[role=switch][aria-label="Peek tiles"]').click()`,
+        );
+        await see(page, '(await import("/theme.js")).prefs().peeks === true');
+        await page.evaluate(
+            `document.querySelector('[role=switch][aria-label="Peek tiles"]').click()`,
+        );
+        await turn("pocket-peeks.ts", false);
+        // Layout still names the view of that name.
+        await see(page, `!document.querySelector('[role=switch][aria-label="Peek tiles"]')`);
+        assert.ok(await read(page, `return ${text}.includes("Lessons in folded activity")`));
+        await turn("pocket-peeks.ts", true);
+    },
+);
 
 test("safe mode has 1 plain control for each", real, async () => {
     const page = pages.owner;

@@ -524,7 +524,13 @@ export function MessageSheet({ entryId }) {
                 !filesAlone &&
                 !noWords &&
                 !waiting &&
-                textRows({ conversationId, id: entry.id, from: toPi ? "person" : "pi", text, busy: branching })
+                textRows({
+                    conversationId,
+                    id: entry.id,
+                    from: toPi ? "person" : "pi",
+                    text,
+                    busy: branching,
+                })
             }
             ${!filesAlone && !noWords && !waiting && actionItem("Copy text", copy, undefined, branching)}
         </div>

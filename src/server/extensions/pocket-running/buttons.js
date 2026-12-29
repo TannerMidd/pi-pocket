@@ -23,7 +23,8 @@ export function addButtons(pocket) {
         icon: "pulse",
         group: "activity",
         getBadge: () => now().running.sessions,
-        getHint: () => words([now().running.working, "working"], [now().running.waiting, "waiting"]),
+        getHint: () =>
+            words([now().running.working, "working"], [now().running.waiting, "waiting"]),
         pressed: () => now().board === "running",
         press: () => boards().prefetch(),
         run: running,
@@ -59,8 +60,7 @@ export function addButtons(pocket) {
     pocket.launcher({
         id: "subagents",
         label: "Subagents",
-        getLabel: () =>
-            now().board === "subagents" ? "Close the subagents board" : "Subagents",
+        getLabel: () => (now().board === "subagents" ? "Close the subagents board" : "Subagents"),
         detail: "across sessions",
         icon: "fork",
         available: () => now().board === "subagents" || now().subagents.available,

@@ -2824,8 +2824,7 @@ export function moduleEntryPoints(moduleName) {
             continue;
         }
 
-        const where =
-            { activity: "Activity", navigation: "Navigation" }[spec.group] ?? "Tools";
+        const where = { activity: "Activity", navigation: "Navigation" }[spec.group] ?? "Tools";
 
         seen.add(key);
         points.push({
@@ -2966,7 +2965,11 @@ const moduleTitle = (record) => (record === PLAIN ? undefined : record.title);
  * gives now (`plainControls`).
  */
 function controls(kind) {
-    const list = added(kind).map(({ record, spec }) => ({ record, spec, id: itemId(record, spec) }));
+    const list = added(kind).map(({ record, spec }) => ({
+        record,
+        spec,
+        id: itemId(record, spec),
+    }));
     const given = new Set(list.map(({ id }) => id));
 
     return [
@@ -2983,9 +2986,7 @@ function controls(kind) {
  */
 const railHides = (id) =>
     id !== "core:running" &&
-    order.some((module) =>
-        readyRecord(module)?.arrangements.get("rail")?.hide.includes(id),
-    );
+    order.some((module) => readyRecord(module)?.arrangements.get("rail")?.hide.includes(id));
 
 /**
  * The rail buttons' rows in one of the navigation menus, `"tools"` or `"activity"`, in their order. A panel target names

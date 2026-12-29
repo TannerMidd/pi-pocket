@@ -111,11 +111,13 @@ function check(id, name) {
 
 async function schedule(id, when) {
     check(id, "schedule");
+
     if (typeof when !== "string") {
         throw new Error("Give a time and message.");
     }
 
     const person = store.state.me.id;
+
     try {
         const added = await actions.schedule(when);
 
@@ -129,11 +131,13 @@ async function schedule(id, when) {
 
 async function watch(id, pr) {
     check(id, "watch");
+
     if (pr !== undefined && typeof pr !== "string") {
         throw new Error("Give a PR number or URL.");
     }
 
     const person = store.state.me.id;
+
     try {
         const { number } = await actions.watchPr(pr);
 

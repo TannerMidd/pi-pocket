@@ -6304,9 +6304,7 @@ export type AutomationViews = {
                 to: number;
                 item: AutomationAttempt;
             }>;
-            jobs(
-                after?: string,
-            ): AutomationRead<{
+            jobs(after?: string): AutomationRead<{
                 current: AutomationJob[];
                 failures: AutomationJob[];
                 truncated: boolean;
