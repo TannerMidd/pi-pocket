@@ -196,17 +196,19 @@ It draws for each answer in the transcript, and again as one streams. Keep it li
 
 ### `activity`: Pi's work between answers
 
-|           |                                                                                                            |
-| --------- | ---------------------------------------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `key`, `summary`, `open`, `live`, `thinking`, `count`, `failed`, `start`, `end`, `steps` |
-| `actions` | `toggle()`, `open(stepId)`                                                                                 |
-| `parts`   | `Header`, `Skills`, `Lessons`, `Timeline`                                                                  |
+|           |                                                                                                                                                                                   |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `key`, `summary`, `open`, `live`, `thinking`, `count`, `failed`, `start`, `end`, `steps`; unreleased: `items`, `hidden`, `opening`, `symbol`, `changes`, `part` |
+| `actions` | `toggle()`, `open(stepId)`; unreleased: `earlier()`                                                                                                                               |
+| `parts`   | `Header`, `Skills`, `Lessons`, `Timeline`; unreleased: `Summary`, `Badge`, and `parts[name]` for each of `items`                                                                  |
 
-One view draws one group of steps, also in earlier history. Use the group's own `open` state and `toggle()` rather than keeping another copy. `Timeline` draws the real steps when open. Keep it in the view so that `open(step.id)` can open a tool's own details. The action ignores unknown, ambiguous or missing ids. Find and citations open the built-in group; fold it to go back. The app draws groups with pending reviews, unresolved lessons, decisions or interrupted work itself.
+One view draws one group of steps, also in earlier history. Use the group's own `open` state and `toggle()` rather than keeping another copy. `Timeline` draws the real steps when open. Keep it in the view so that `open(step.id)` can open a tool's own details. The action ignores unknown, ambiguous or missing ids. Find and citations open the built-in group; fold it to go back. Groups with pending reviews, unresolved lessons, decisions or interrupted work keep the built-in view.
 
 `summary` uses the app's own vocabulary. `count` includes earlier steps in the group; `steps` covers the current window of its timeline. `failed` counts failed calls. `thinking` is true while Pi is writing a thought. `start` and `end` are times in milliseconds since the epoch, or null when unknown. `end` is null while live.
 
 Each step has a text `key`, `kind` (`tool` or `thinking`), `state` (`running`, `done` or `error`), and `label`. `id` is the tool call's text id, or null. `tool` is a recognized built-in name. `subject` is the kind of thing the summary counts, such as `file`, not a file name. Both are null for thoughts and unknown tools. The model gives no thought text, commands, arguments, paths or output. Do not parse the summary or infer test results from a failed command.
+
+To arrange the steps yourself, draw `parts[name]` for each of `items`, with `key`, in place of `Timeline`. Each one is the app's whole step: its line, input, output, links and controls. `items` is empty while the group is folded. `hidden` counts older steps, which `earlier()` shows. `parts.Summary` has the words of the built-in line, which can quote a path or an extension; `summary` never does. The built-in group is the `activity` view of `pocket-transcript`, and it uses only this.
 
 For example, show only the failures next to the summary. A tap opens the real step:
 

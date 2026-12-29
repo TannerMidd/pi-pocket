@@ -1,6 +1,16 @@
 // The conversation's module: it stands on what any module gets, a person can replace each part of it, and the app's own
 // plain page, approvals, place and focus are there without it.
-import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
+import {
+    cleanUp,
+    context,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -11,6 +21,13 @@ import ts from "typescript";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
+import {
+    appendTurns,
+    assistantTurn,
+    compactionTurn,
+    toolResultTurn,
+    userTurn,
+} from "./recall-helpers.ts";
 // @ts-expect-error A browser file, with no types.
 import * as words from "../src/server/extensions/pocket-transcript/words.js";
 
@@ -179,7 +196,7 @@ const MARKUP = `
     for (const each of copy.querySelectorAll("*")) {
         each.removeAttribute("data-arrived");
         each.removeAttribute("data-reply-arrive");
-        each.classList.remove("sent", "enter");
+        each.classList.remove("sent", "enter", "arriving", "unrolling");
     }
     return copy.innerHTML;`;
 
@@ -531,5 +548,251 @@ test(
                 return store.state.server.ui.some((each) => each.module === "pocket-transcript") &&
                     !store.state.server.ui.some((each) => each.module === "copy")`),
         );
+    },
+);
+
+test(
+    "Pi's steps: the shipped group and the same file as a drop-in, now and in history, with the app's own controls",
+    real,
+    async (t) => {
+        const { app, base, drop, open } = await start(t);
+        const id = await newSession(app);
+        const call = (name: string, tool: string, args: Record<string, string>) =>
+            assistantTurn([{ type: "toolCall", id: name, name: tool, arguments: args }]);
+
+        // The owner wrote here, so a review in it can be allowed.
+        await say(app, id, "Start");
+
+        const older = await appendTurns(app, id, [
+            userTurn("Before"),
+            assistantTurn([
+                { type: "thinking", thinking: "Old reasoning" },
+                { type: "toolCall", id: "old", name: "read", arguments: { path: "old.txt" } },
+            ]),
+            toolResultTurn("old", "read", "Old result"),
+            assistantTurn("Read it"),
+        ]);
+
+        await appendTurns(app, id, [
+            compactionTurn(older.at(-1)!, "Continue"),
+            userTurn("Stop"),
+            call("stop", "bash", { command: "sleep 9" }),
+            toolResultTurn("stop", "bash", "Operation aborted", { isError: true }),
+            userTurn("Long"),
+            ...Array.from({ length: 26 }, (_, n) => [
+                call(`long${n}`, "read", { path: `${n}.txt` }),
+                toolResultTurn(`long${n}`, "read", `Words ${n}`),
+            ]).flat(),
+            assistantTurn("Done"),
+            userTurn("Now"),
+            call("now", "bash", { command: "make" }),
+            toolResultTurn("now", "bash", "Made it"),
+            assistantTurn("Made"),
+        ]);
+
+        const { page, read, see } = await open(app.config.ownerToken);
+        const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
+        const count = (selector: string, many: number) =>
+            see(`document.querySelectorAll(${JSON.stringify(selector)}).length === ${many}`);
+        const click = (selector: string) =>
+            page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        const edited = join(drop, "pocket-transcript", "activity.js");
+        const code = readFileSync(edited, "utf8");
+
+        const update = async (from: string, to: string) => {
+            assert.ok(code.includes(from));
+            writeFileSync(edited, code.replace(from, to));
+            await app.loader.reload("copy.ts");
+        };
+
+        const review = (name: string) =>
+            app.approvals.request(
+                {
+                    id: name,
+                    conversationId: id,
+                    taskId: 1 as never,
+                    tool: "bash",
+                    ownerOnly: true,
+                    subject: "make install",
+                    reason: "Allow once?",
+                    createdAt: Date.now(),
+                },
+                context,
+            );
+
+        await page.navigate(`${base}/s/${id}`);
+        await count(".activity-head .chev", 3);
+        // The long group, by the answer of its first call.
+        const first = await read<number>(`const { view } = (await import("/store.js")).store.state;
+            return view.order.find((each) => view.entries.get(each).blocks?.[0]?.id === "long0")`);
+        const group = `.activity:has(#entry-${first})`;
+
+        // The shipped group: folded, then its newest steps, the older ones a tap away, in the order they ran.
+        await count(`${group} .step`, 0);
+        await click(`${group} .activity-head`);
+        await count(`${group} .step`, 24);
+
+        const markup = await read<string>(MARKUP);
+
+        assert.match(markup, /Show 2 earlier steps/);
+        await turn("copy.ts", true);
+        await see(
+            `(await import("/views.js")).viewOptions("activity").some((each) => each.id === "ext:copy:activity")`,
+        );
+        assert.equal(await read(`return (await import("/views.js")).hasView("activity")`), false);
+        await page.evaluate(
+            `(await import("/view-choices.js")).setViewChoices({ activity: "ext:copy:activity" })`,
+        );
+        await see(`(await import("/views.js")).hasView("activity")`);
+        assert.equal(await read<string>(MARKUP), markup);
+
+        await click(`${group} .timeline-earlier`);
+        await count(`${group} .step`, 26);
+        assert.deepEqual(
+            await read(
+                `return [...document.querySelectorAll("${group} .step")].map((each) => each.dataset.callId)`,
+            ),
+            Array.from({ length: 26 }, (_, n) => `long${n}`),
+        );
+        await click(`${group} .activity-head`);
+        await count(`${group} .step`, 0);
+
+        // Changed as it runs. What was cut off keeps the shipped group.
+        await update('class="activity-head"', 'class="activity-head mine"');
+        await count(".activity-head.mine", 2);
+        await count(".activity-head:not(.mine) .chev", 1);
+
+        // History has the same group and the same steps, opened by its own line.
+        await click(".transcript .divider button");
+        await see(`document.querySelector(".history .activity-head.mine")`);
+        await click(".history .activity-head");
+        await count(".history .timeline > .step", 2);
+        assert.deepEqual(
+            await read(
+                `return [...document.querySelectorAll(".history .step")].map((each) => each.dataset.part)`,
+            ),
+            ["thinking", "tool-call"],
+        );
+        await click('.history [data-call-id="old"] .step-head');
+        await see(
+            `document.querySelector(".history .step.open .output")?.textContent === "Old result"`,
+        );
+
+        // Someone invited sees the shipped group and opens the same step.
+        const guest = await open(app.config.addUser("Vic", "viewer", [String(id)]).token);
+
+        await guest.page.navigate(`${base}/s/${id}`);
+        await guest.see(`document.querySelectorAll(".activity-head .chev").length === 3`);
+        await guest.see(`document.querySelector('[data-call-id="now"] .step-head')`);
+        await guest.page.evaluate(
+            `document.querySelector('[data-call-id="now"] .step-head').click()`,
+        );
+        await guest.see(
+            `document.querySelector('[data-call-id="now"] .output')?.textContent === "Made it"`,
+        );
+
+        // A review: the newest group is the shipped one for as long as it waits, and the real buttons answer it.
+        const theirs = await guest.read<string>(MARKUP);
+        const denied = review("first");
+
+        await see(`document.querySelector('[data-part="approval"] .deny')`);
+        await see(
+            `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 1`,
+        );
+        await click('[data-part="approval"] .deny');
+        assert.equal((await denied).allow, false);
+        await see(
+            `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 2`,
+        );
+        // The review was the owner's alone: nothing of it reached the other person.
+        assert.equal(await guest.read<string>(MARKUP), theirs);
+        assert.doesNotMatch(theirs, /make install|data-part="approval"/);
+
+        // At work: the clock ticks. A result folds an edit into one line, but not a step that someone uses.
+        const work = (name: string, result: string) =>
+            page.evaluate(`
+                const { store } = await import("/store.js");
+                const view = globalThis.kept ??= store.state.view;
+                const last = Math.max(...view.order);
+                const entries = new Map(view.entries);
+                const at = Date.now() - 5000;
+                globalThis.entry ??= {};
+                entries.set(last + 1, entry["${name}"] ??= { kind: "assistant", id: last + 1, at, stopReason: "toolUse",
+                    blocks: [{ type: "toolCall", id: "${name}", name: "edit", args: { path: "a.txt", edits: [] } }] });
+                const more = ${result} ? [last + 1, last + 2] : [last + 1];
+                if (${result}) entries.set(last + 2, { kind: "toolResult", id: last + 2, at: at + 2000, callId: "${name}",
+                    name: "edit", text: "ok", isError: false, details: { diff: "- 1 a\\n+ 1 b\\n+ 2 c" } });
+                store.set({ view: { ...view, entries, order: [...view.order, ...more], live: { ...view.live, busy: !${result},
+                    tools: ${result} ? [] : [{ callId: "${name}", status: "running" }] } } });`);
+
+        await work("quiet", "false");
+        await see(`document.querySelector(".activity-head.mine .activity-time.live")`);
+
+        const clock = await read<string>(
+            `return document.querySelector(".activity-time.live").textContent`,
+        );
+
+        await see(
+            `document.querySelector(".activity-time.live").textContent !== ${JSON.stringify(clock)}`,
+        );
+        await work("quiet", "true");
+        await see(
+            `document.querySelector(".single-edit .mine .step-meta")?.textContent.trim() === "+2 −1"`,
+        );
+        await work("used", "false");
+        await see(`document.querySelector('[data-call-id="used"] .step-head')`);
+        await page.evaluate(
+            `globalThis.used = document.querySelector('[data-call-id="used"]'); used.querySelector(".step-head").click()`,
+        );
+        await work("used", "true");
+        await see(`document.querySelector('[data-call-id="used"][data-status="done"]')`);
+        assert.ok(await read(`return used.isConnected && !document.querySelector(".single-edit")`));
+        await page.evaluate(`(await import("/store.js")).store.set({ view: globalThis.kept })`);
+
+        // One that breaks leaves the shipped group.
+        await update(
+            "return function Activity({ model, actions, parts }) {",
+            "return function Activity() { throw new Error('broken');",
+        );
+        await count(".transcript > .activity > .activity-head .chev", 3);
+        await count(".activity-head.mine", 0);
+
+        // With neither: a plain line that opens the same steps, and the same review.
+        await turn("copy.ts", false);
+        await turn("pocket-transcript.ts", false);
+        await count(".activity-head .chev", 0);
+        await count(".transcript > .activity > .activity-head", 3);
+        await click(`${group} .activity-head`);
+        await count(`${group} .step`, 26);
+        await click(`${group} [data-call-id="long3"] .step-head`);
+        await see(
+            `document.querySelector('${group} [data-call-id="long3"] .output')?.textContent === "Words 3"`,
+        );
+
+        const allowed = review("second");
+
+        await see(`document.querySelector('[data-part="approval"] .primary')`);
+        await click('[data-part="approval"] .primary');
+        await until(() => app.approvals.forConversation(id).length === 0, "the answer");
+        assert.equal((await allowed).allow, true);
+
+        // Stopped in a call, with nothing after it: the way on is there, without a module too.
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+            const { view } = store.state;
+            const end = view.order.findIndex((each) => view.entries.get(each).callId === "stop");
+            store.set({ view: { ...view, order: view.order.slice(0, end + 1) } });`);
+        await see(
+            `document.querySelector(".transcript > .reply .stopped-end .turn-recovery button")`,
+        );
+
+        await page.navigate(`${base}/s/${id}?noext=1`);
+        await count(".activity-head", 3);
+        await count(".activity-head .chev", 0);
+        await click(".activity-head");
+        await see(`document.querySelector('[data-call-id="stop"][data-status="stopped"]')`);
+        await page.evaluate(`(await import("/safe-mode.js")).leaveSafeMode()`);
+        await turn("pocket-transcript.ts", true);
+        await count(".activity-head .chev", 3);
     },
 );

@@ -3649,9 +3649,30 @@ export type ViewMap = {
                 subject: string | null;
                 state: "running" | "done" | "error";
             }>[];
+            /** A request for one piece of the installed group, or null for all of it. */
+            part: "Header" | "Timeline" | null;
+            /**
+             * The steps that show, in order: none while it is folded. Mount parts[name] for each. A thought alone in
+             * its group has only its words there. A step that waits, or was denied or stopped, is not in `steps`.
+             */
+            items: readonly string[];
+            /** How many older steps `earlier()` would show before them. */
+            hidden: number;
+            /** The person opened it just now, so it can unroll. */
+            opening: boolean;
+            /** One finished or failed edit, or several steps. */
+            symbol: "edit" | "steps" | null;
+            /** The lines that a single finished edit added and removed. */
+            changes: Readonly<{ added: number; removed: number }> | null;
         },
-        { toggle(): void; open(stepId: string): void },
-        "Header" | "Timeline" | "Skills" | "Lessons"
+        {
+            toggle(): void;
+            open(stepId: string): void;
+            /** Show the older steps of the group too. */
+            earlier(): void;
+        },
+        /** `Summary` has the app's own words for the group; `Badge` its lessons that wait, when they stay folded. */
+        "Header" | "Timeline" | "Skills" | "Lessons" | "Summary" | "Badge" | (string & {})
     >;
     composer: ViewData<
         {
@@ -4265,6 +4286,8 @@ export interface Added<S> {
 export interface IconProps {
     /** Extra CSS class on the icon. @since unreleased */
     class?: string;
+    /** Its `data-part`, for themes. @since unreleased */
+    part?: string;
     /** Stroke width in the 24 × 24 icon. @since unreleased */
     stroke?: number;
     /**
