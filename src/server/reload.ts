@@ -65,7 +65,7 @@ const REQUIRED = new Set(["prompt.ts", "claude-code.ts"]);
  */
 export const RESERVED_EXTENSIONS = /^(pocket-.*|coding-tools)$/;
 
-/** The tools of Pi Durable's coding tools, and those that the built-in modules declare, on or off. */
+/** The tools of Pi Durable's coding tools, and those that the built-in modules keep, on or off. */
 export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "read",
     "write",

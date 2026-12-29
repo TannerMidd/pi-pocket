@@ -165,7 +165,7 @@ test("the declared tools and Pi's own are the names a drop-in cannot take", () =
     assert.deepEqual([...BUILT_IN_MODULES].map((name) => `${name}.ts`).sort(), [...files].sort());
 });
 
-test("each tool that a module installs is one that it declares", async () => {
+test("each tool that a module installs is one that it keeps, but for the one written down", async () => {
     const app = await openApp(scriptedModel(), join(root, "all-on"));
 
     try {
@@ -177,6 +177,7 @@ test("each tool that a module installs is one that it declares", async () => {
 
         const modules = app.loader.list();
         const unused = catalog.tools();
+        const notKept: Record<string, string[]> = {};
 
         assert.deepEqual(
             modules.filter((module) => module.error !== undefined).map((module) => module.file),
@@ -195,15 +196,54 @@ test("each tool that a module installs is one that it declares", async () => {
                 unused.delete(tool);
             }
 
-            assert.deepEqual(
-                installed.filter((tool) => !declared.includes(tool)),
-                [],
-                `${file} installs only what it declares`,
-            );
+            const others = installed.filter((tool) => !declared.includes(tool));
+
+            if (others.length > 0) {
+                notKept[file] = others;
+            }
         }
+
+        // Free for a drop-in while Gondolin is off, as before there were declarations. Add no more here.
+        assert.deepEqual(notKept, { "gondolin.ts": ["sandbox"] });
 
         // Old sessions hold calls of this one, so its name stays taken (`legacyInline`).
         assert.deepEqual([...unused], ["artifact_inline"]);
+    } finally {
+        await app.close();
+    }
+});
+
+test("a drop-in can use a tool name no module keeps, until the module with that tool runs", async () => {
+    const dataDir = join(root, "same-tool");
+
+    mkdirSync(join(dataDir, "extensions"), { recursive: true });
+    writeFileSync(
+        join(dataDir, "extensions", "mine.ts"),
+        `import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+export default () => defineExtension({ name: "mine", tools: [defineTool({
+    name: "sandbox", description: "Mine.", parameters: { type: "object", properties: {} }, execute: async () => ({ output: [] }),
+})] });
+`,
+    );
+
+    const app = await openApp(scriptedModel(), dataDir);
+    const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
+
+    try {
+        await turn("mine.ts", true);
+        assert.deepEqual(
+            app.loader
+                .list()
+                .find((module) => module.file === "mine.ts")
+                ?.extensions.flatMap((extension) => extension.tools),
+            ["sandbox"],
+        );
+        await turn("mine.ts", false);
+        await turn("gondolin.ts", true);
+        await assert.rejects(
+            turn("mine.ts", true),
+            /gondolin\.ts already has a tool named sandbox/,
+        );
     } finally {
         await app.close();
     }
