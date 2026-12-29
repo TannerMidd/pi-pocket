@@ -8,14 +8,18 @@ import {
     newSession,
     openApp,
     owner,
+    root,
     say,
     scriptedModel,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { SYSTEM_FILE } from "pi-pocket/api/design";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { SubagentsDoc } from "../src/server/docs.ts";
 
@@ -240,6 +244,34 @@ test("any design tool shows the design guide's section once it is loaded", async
     assert.ok(offered.includes("design_system"));
     assert.ok(!offered.includes("design_preview"));
     assert.match(sections.design_mode ?? "no section", /Design canvas/);
+});
+
+test("the Codemode design guide reads only the searching session's project", async () => {
+    const project = async (name: string) => {
+        const cwd = join(root, name);
+        const file = join(cwd, SYSTEM_FILE);
+
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, `# ${name}\n`);
+
+        return newSession(app, cwd);
+    };
+    const blue = await project("blue-guide");
+    const red = await project("red-guide");
+
+    assert.equal(app.webs.provider("cap:design"), "design");
+    for (const id of [blue, red]) {
+        await say(app, id, "need the design system");
+        const search = (await app.transcripts.allEntries(id, false)).find(
+            (entry) => entry.kind === "toolResult" && entry.name === "tool_search",
+        );
+
+        assert.ok(search?.kind === "toolResult");
+        assert.match(search.text, /await tools\.design_system/);
+        assert.match(search.text, /<project_design_system>/);
+        assert.match(search.text, id === blue ? /blue-guide/ : /red-guide/);
+        assert.doesNotMatch(search.text, id === blue ? /red-guide/ : /blue-guide/);
+    }
 });
 
 test("on any other model, a search leaves the tool list alone and the tool is called from codemode", async () => {
