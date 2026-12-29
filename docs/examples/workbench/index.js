@@ -328,6 +328,8 @@ export default function setup(pocket) {
     function Brief({ id }) {
         const [brief, setBrief] = useState(null);
         const [error, setError] = useState(null);
+        /** The goal as the person writes it. The app draws again when any session changes: the words must stay. */
+        const [goal, setGoal] = useState(null);
 
         useEffect(() => {
             const stop = new AbortController();
@@ -352,9 +354,14 @@ export default function setup(pocket) {
         }, [id]);
 
         const save = (some) =>
-            pocket.api(`briefs/${id}`, some, { method: "PATCH" }).then(setBrief, (failure) => {
-                pocket.notify("error", failure.message);
-            });
+            pocket.api(`briefs/${id}`, some, { method: "PATCH" }).then(
+                (next) => {
+                    setBrief(next);
+                    // Saved, and nothing newer is in the field: it shows the saved words again.
+                    setGoal((now) => (now === some.goal ? null : now));
+                },
+                (failure) => pocket.notify("error", failure.message),
+            );
 
         const add = (event) => {
             event.preventDefault();
@@ -378,7 +385,8 @@ export default function setup(pocket) {
                 maxlength="500"
                 aria-label="Goal"
                 placeholder="What is this session for?"
-                value=${brief.goal}
+                value=${goal ?? brief.goal}
+                onInput=${(event) => setGoal(event.currentTarget.value)}
                 onChange=${(event) => save({ goal: event.currentTarget.value })}
             ></textarea>
             ${brief.points.map(

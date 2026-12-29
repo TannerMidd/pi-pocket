@@ -269,6 +269,13 @@ test(
 
         // The brief: the person writes it, and Pi reads the same one with its tool.
         await page.type({ selector: ".workbench-brief textarea" }, "Beds that a child can reach");
+        // Another session works while the person writes: the app draws again, and the words that are not saved yet stay.
+        await say(app, seeds, "Which seeds do I have?");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal(
+            await read(`document.querySelector(".workbench-brief textarea").value`),
+            "Beds that a child can reach",
+        );
         await page.type({ selector: ".workbench-brief form input" }, "No bed is over 60 cm", {
             submit: true,
         });
