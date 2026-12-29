@@ -649,6 +649,7 @@ test(
                 "pocket-home.ts",
                 "pocket-navigation.ts",
                 "pocket-topbar.ts",
+                "pocket-transcript.ts",
                 "updates.ts",
             ],
         );

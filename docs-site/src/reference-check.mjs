@@ -95,6 +95,7 @@ export const PAGES = {
         "RailSpec",
         "ViewSlot",
         "ViewSession",
+        "TranscriptRow",
         "ViewMap",
         "ViewProps",
         "ViewSpec",

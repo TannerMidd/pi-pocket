@@ -37,6 +37,7 @@ const GROUPS = {
         "pocket-navigation": ["grid", "Switch sessions and reach Activity, Tools and Account."],
         "pocket-topbar": ["more", "Show the session title, status and buttons that fit."],
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
+        "pocket-transcript": ["chat", "Read messages, answers and earlier history."],
         things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
         diagrams: ["grid", "Render diagrams and math in the conversation."],

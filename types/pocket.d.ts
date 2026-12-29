@@ -3318,6 +3318,25 @@ type ViewData<Model, Actions, Parts extends string> = {
 };
 
 /**
+ * A row of the conversation. It stays the same object for as long as what it shows is the same, so a view can skip it.
+ * Put `message` and `answer` in a frame of your own with the id `anchor`, where Find and links lead. The app draws the
+ * other kinds whole: `activity` (steps), `card`, and `event` (a command, a note, a divider). A `mark` is only its anchor.
+ * @since unreleased
+ * @experimental
+ */
+export interface TranscriptRow {
+    readonly key: string;
+    readonly kind: "message" | "answer" | "activity" | "card" | "event" | "mark";
+    readonly id: string | null;
+    readonly anchor: string | null;
+    /** The person who looks wrote it. */
+    readonly mine: boolean;
+    /** How many blocks of words an answer has, and whether its last words are here. */
+    readonly blocks: number;
+    readonly end: boolean;
+}
+
+/**
  * Public snapshots, actions and composable built-in parts for each view. Actions run for the current mount only.
  * @since 0.38.0
  * @experimental
@@ -3506,9 +3525,40 @@ export type ViewMap = {
                 text: string;
                 at: number | null;
             }>[];
+            /** A request for one piece of the installed page, or null for all of it. */
+            part: "Start" | "Body" | "Empty" | "Transcript" | null;
+            /** Every row that shows, in order. Mount parts[key] for each. */
+            items: readonly TranscriptRow[];
+            /** What was said before the context began again, once the person asked for it. */
+            history: Readonly<{
+                items: readonly TranscriptRow[];
+                /** There is more before it. */
+                older: boolean;
+                /** Later messages between it and the rows of now are left out, around the entry `around`. */
+                gap: boolean;
+                around: string | null;
+            }> | null;
+            /** Earlier messages that are on their way: of this context, or from before it. */
+            loading: "rows" | "history" | null;
+            /** New rows of this draw come while the person watches, so they can move in. */
+            arriving: boolean;
+            /** For a session with nothing in it. `place` is a display name, never a path. */
+            empty: Readonly<{ place: string | null; mention: boolean }> | null;
+            /** `id` is null when the person cannot open that session. */
+            forkedFrom: Readonly<{ id: number | null; title: string | null }> | null;
         },
-        { open(id: string): void; bottom(): void },
-        "Empty" | "Transcript"
+        {
+            open(id: string): void;
+            bottom(): void;
+            /** Show earlier messages, and keep the reader's place. */
+            earlier(): void;
+            /** Leave the history for the current context. */
+            current(): void;
+            /** Open the session that this one was forked from. */
+            source(): void;
+        },
+        /** `Where` is the folder's path under an empty session's name. The rest are the row mounts, by key. */
+        "Empty" | "Transcript" | "Where" | (string & {})
     >;
     message: ViewData<
         {
@@ -3519,9 +3569,31 @@ export type ViewMap = {
             author: string | null;
             mine: boolean;
             attached: boolean;
+            /** A request for one piece of the installed message, or null for all of it. */
+            part: "Header" | "Body" | null;
+            /** You, another person, or no one whom the app knows. */
+            from: "me" | "person" | "other";
+            /** The time as the app says it. */
+            time: string | null;
+            /** The author's color, as a CSS value; their initials; and the address of their picture. */
+            color: string;
+            initials: string | null;
+            picture: string | null;
+            /** What a module calls this kind of input. */
+            label: string | null;
+            /** What sent it for a person. `text` is then empty: its words show only in `parts.Words`. */
+            via: string | null;
+            /** The skill that it runs. `text` begins with it, and `parts.Skill` opens it. */
+            skill: string | null;
+            multiline: boolean;
         },
-        { open(): void },
-        "Header" | "Body"
+        {
+            open(): void;
+            /** Open a file or a widget that the text names. Anything else does nothing. */
+            file(path: string): void;
+            widget(id: string): void;
+        },
+        "Header" | "Body" | "Words" | "Skill" | "Files"
     >;
     turn: ViewData<
         {
@@ -3533,9 +3605,28 @@ export type ViewMap = {
             streaming: boolean;
             latest: boolean;
             end: boolean;
+            /** A request for one piece of the installed answer, or null for all of it. */
+            part: "Text" | "Actions" | null;
+            /** The same words, block by block. A growing one is still being written. */
+            blocks: readonly Readonly<{ key: string; text: string; growing: boolean }>[];
+            /** The actions under a finished answer, in the person's order. Mount parts[id] for each. */
+            items: readonly (`core:${string}` | `ext:${string}`)[];
+            /** `label` names who gave it. */
+            reactions: readonly Readonly<{
+                emoji: string;
+                count: number;
+                mine: boolean;
+                label: string;
+            }>[];
+            /** The choice of reactions is open. */
+            picking: boolean;
         },
-        { open(): void },
-        "Text" | "Actions"
+        {
+            open(): void;
+            /** Give one of the app's reactions, or take it back. */
+            react(emoji: string): void;
+        },
+        "Text" | "Actions" | `core:${string}` | `ext:${string}`
     >;
     activity: ViewData<
         {
@@ -4227,6 +4318,18 @@ export interface MarkdownProps {
      * @experimental
      */
     base?: string | null;
+    /**
+     * More classes for its element.
+     * @since unreleased
+     * @experimental
+     */
+    class?: string;
+    /**
+     * `false` for text that is still being written: its pages, images, and diffs show as code until it is whole.
+     * @since unreleased
+     * @experimental
+     */
+    cache?: boolean;
 }
 
 /**

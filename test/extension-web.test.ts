@@ -327,6 +327,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
         "pocket-home",
         "pocket-navigation",
         "pocket-topbar",
+        "pocket-transcript",
     ]);
     assert.equal(sidUi.find((each) => each.module === "diagrams")!.url, diagramsUrl);
     assert.equal(sidUi.find((each) => each.module === "browser")!.url, browserUrl);
