@@ -38,18 +38,42 @@ const AREAS = [
 
 const slots = Object.keys(SLOTS);
 const listed = (area) => (area.slot === undefined ? [] : layoutItems(area.slot));
-const areaOf = (id) => AREAS.find((each) => each.id === id || each.slot === id)?.id;
+/** The part that `area` names, by its own id or its slot's: none when Appearance opens at no part. */
+const areaOf = (id) =>
+    id === undefined ? undefined : AREAS.find((each) => each.id === id || each.slot === id)?.id;
 
 // ─── Undo ────────────────────────────────────────────────────────────────────
 
-/** This person's layout before the last change to all of it at once: `{ person, views, layout, railPins }`, or null. */
-let before = null;
-
-function changeAll(change) {
+/** This person's layout as it stands: who draws each part, what the parts hold, and the rail's pins. */
+function arrangement() {
     const { layout, railPins } = prefs();
+    const views = Object.fromEntries(Object.keys(VIEW_SLOTS).map((id) => [id, viewChoice(id)]));
 
-    before = { person: store.state.me?.id, views: viewChoices(), layout, railPins };
-    change();
+    return { person: store.state.me?.id, views, layout, railPins };
+}
+
+const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
+
+/** The last change made here, as the arrangements `before` and `after` it, or null. */
+let last = null;
+
+/** Undo holds only while the layout is as that change left it: it never takes back what came later, from elsewhere. */
+const undoable = () => last !== null && same(last.after, arrangement());
+
+/** Read what another tab saved since, so a change and its Undo start from there. */
+const refresh = () => setPrefs({});
+
+/** Every change here goes through this, one item's or the whole layout's, so that Undo takes back the last one. */
+function change(run) {
+    refresh();
+    const before = arrangement();
+
+    run();
+    const after = arrangement();
+
+    if (!same(before, after)) {
+        last = { before, after };
+    }
 }
 
 /** A whole layout changes only its own parts, not the viewers chosen for file types. */
@@ -68,16 +92,21 @@ function setLayoutViews(views) {
 }
 
 function undo() {
-    const { views, layout, railPins } = before;
+    refresh();
 
-    before = null;
-    setPrefs({ layout, railPins });
-    setLayoutViews(views);
+    if (undoable()) {
+        const { views, layout, railPins } = last.before;
+
+        setPrefs({ layout, railPins });
+        setLayoutViews(views);
+    }
+
+    last = null;
 }
 
 /** Every part and item as the app has them. */
 const resetAll = () =>
-    changeAll(() => {
+    change(() => {
         slots.filter(slotChanged).forEach(resetSlot);
         setLayoutViews({});
     });
@@ -120,13 +149,7 @@ function Choice({ name, label, detail, on, onChoose }) {
     </label>`;
 }
 
-function WholeLayouts() {
-    const wholes = wholeLayouts();
-
-    if (wholes.length === 0) {
-        return null;
-    }
-
+function WholeLayouts({ wholes }) {
     const chosen = viewChoices();
     const uses = (views) =>
         AREAS.every(({ id, view }) => !view || (chosen[id] ?? null) === (views[id] ?? null));
@@ -139,7 +162,7 @@ function WholeLayouts() {
                 label=${title}
                 detail=${parts.join(", ")}
                 on=${uses(views)}
-                onChoose=${() => changeAll(() => setLayoutViews(views))}
+                onChoose=${() => change(() => setLayoutViews(views))}
             />`,
         )}
     </div>`;
@@ -151,7 +174,7 @@ function WholeLayouts() {
 function moveItem(slot, id, by, event) {
     const button = event.currentTarget;
 
-    move(slot, id, by);
+    change(() => move(slot, id, by));
     requestAnimationFrame(() => {
         const other = button.parentElement?.querySelector("button:not(:disabled)");
 
@@ -206,7 +229,7 @@ function Items({ slot }) {
                     html`<${Switch}
                         on=${!hidden}
                         label=${`Show ${item.label}`}
-                        onChange=${() => setShown(slot, item.id, hidden)}
+                        onChange=${() => change(() => setShown(slot, item.id, hidden))}
                     />`
                 }
             <//>`;
@@ -224,7 +247,7 @@ function Views({ slot, options }) {
             name=${`view-${slot}`}
             label="Built-in"
             on=${chosen === null}
-            onChoose=${() => setViewChoice(slot, null)}
+            onChoose=${() => change(() => setViewChoice(slot, null))}
         />
         ${options.map(
             ({ id, title, moduleTitle, failed }) => html`<${Choice}
@@ -238,7 +261,7 @@ function Views({ slot, options }) {
                     .filter(Boolean)
                     .join(" · ")}
                 on=${chosen === id}
-                onChoose=${() => setViewChoice(slot, id)}
+                onChoose=${() => change(() => setViewChoice(slot, id))}
             />`,
         )}
         ${
@@ -275,15 +298,16 @@ function Area({ area, options, items, open, onToggle }) {
     const state = stateOf(area, options);
     const body = `layout-${id}`;
 
-    const reset = () => {
-        if (area.view) {
-            setViewChoice(id, null);
-        }
+    const reset = () =>
+        change(() => {
+            if (area.view) {
+                setViewChoice(id, null);
+            }
 
-        if (slot !== undefined) {
-            resetSlot(slot);
-        }
-    };
+            if (slot !== undefined) {
+                resetSlot(slot);
+            }
+        });
 
     return html`<div class=${`layout-area ${open ? "open" : ""}`} data-area=${id}>
         <button
@@ -329,7 +353,7 @@ function Area({ area, options, items, open, onToggle }) {
 export function LayoutParts({ area }) {
     const [open, setOpen] = useState(() => areaOf(area));
     const parts = useRef(null);
-    const undoable = before !== null && before.person === store.state.me?.id;
+    const wholes = wholeLayouts();
     const areas = AREAS.map((each) => ({
         area: each,
         options: each.view ? viewOptions(each.id) : [],
@@ -347,14 +371,18 @@ export function LayoutParts({ area }) {
     }, []);
 
     return html`<div class="label layout-label">
-            <span>Layout</span>
-            ${undoable && html`<button class="button ghost small" onClick=${undo}>Undo</button>`}
+            <span>${wholes.length > 0 ? "Whole layout" : "Layout"}</span>
+            ${undoable() && html`<button class="button ghost small" onClick=${undo}>Undo</button>`}
             ${
                 changed &&
                 html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`
             }
         </div>
-        <${WholeLayouts} />
+        ${
+            wholes.length > 0 &&
+            html`<${WholeLayouts} wholes=${wholes} />
+                <div class="label">Parts</div>`
+        }
         <div class="sheet-list layout-areas" ref=${parts}>
             ${areas.map(
                 (each) => html`<${Area}
