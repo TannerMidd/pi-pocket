@@ -41,7 +41,7 @@ import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
-import type { Things } from "./things.ts";
+import type { Widgets } from "./api/widgets.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -956,8 +956,8 @@ export interface PocketHost {
     cwdOf(conversationId: ConversationId): string;
     /** Messages to Pi for later: the schedule tool sets up Pi's own. */
     readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "relevant" | "task">;
-    /** Saved Widget Things: the built-in widget tool runs its actions through `things.ts`. */
-    readonly things: Pick<Things, "tool">;
+    /** Widget operations act only for the requester of the current tool call. */
+    readonly widgets: Widgets;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,

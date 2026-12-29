@@ -26,6 +26,7 @@ import {
     type RelayReceipt,
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
+import { widgetsFor } from "./widgets-api.ts";
 import { pocketVersion } from "../versions.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
@@ -176,7 +177,7 @@ export function createPocketHost(
         compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
         schedules: app.schedules,
-        things: app.things,
+        widgets: widgetsFor(app),
         sessionCleanup: app.sessionCleanup,
         background: app.background,
         jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),

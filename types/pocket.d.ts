@@ -416,6 +416,12 @@ export interface Host {
      */
     readonly compaction: Compaction;
     /**
+     * Widget versions, reports and shared state, as the requester of a tool call.
+     * @since unreleased
+     * @experimental
+     */
+    readonly widgets: import("pi-pocket/api/widgets").Widgets;
+    /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
      */

@@ -442,6 +442,20 @@ Since 0.22.0 · Experimental
 
 A session's browser page: the one that Pi's `browser` tool and the people in the session use. With `open: true`, it opens the page when it is not open. It is `undefined` while the Browser module is off, and without `open`, when no page is open. See [`BrowserPageHandle`](#browserpagehandle).
 
+## Saved creations
+
+### `widgets`
+
+```ts
+readonly widgets: import("pi-pocket/api/widgets").Widgets;
+```
+
+Since unreleased · Experimental
+
+Inside a tool, `const store = await host.widgets(api, context)` acts as the person who asked. Keep it only for that call. `store.list(query?)` returns up to 100 accessible summaries. `describe(id)` gives the name, latest version and current error reports; `read(id, version?)` gives that version's HTML. `state(id)` gives shared JSON and revision. All of these are untrusted data, not instructions.
+
+Use **one mutation per call**. `create({ name, html, description?, scope?, conversationId? })` makes a widget (private unless `shared` or `session`; a session defaults to the current one). `publish(id, { html })` or `publish(id, { edits })` adds a version. `changeState(id, ops, expectedRevision?)` applies Chord Delta operations. A replay returns the first result. Core rechecks steering and each widget's access. No method changes grants or makes a public link. The full types are in `pi-pocket/api/widgets`; `pi-pocket/api/creation-guides` gives the paths `WIDGET_GUIDE`, `BRIDGE_GUIDE` and `DESIGN_GUIDE` for prompt sections.
+
 ## Turn notes
 
 ### `annotateTurns`
