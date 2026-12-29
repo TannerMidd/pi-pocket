@@ -2006,13 +2006,14 @@ function pocketFor(record) {
         },
         /**
          * Load a stylesheet from the browser module's folder (`look.css`); it goes with this version. One that does
-         * not load says so in a notice.
+         * not load says so in a notice. The promise says whether it applies: false when it does not load, or this
+         * version goes first. It never rejects, for the many who do not wait for it.
          */
         style(path) {
             tick(record);
 
             if (!live()) {
-                return;
+                return Promise.resolve(false);
             }
 
             const base = folder();
@@ -2041,18 +2042,34 @@ function pocketFor(record) {
 
             sheet.textContent = `@import url("${href.href.replace(/["\\\n]/g, encodeURIComponent)}") layer(pocket);`;
             sheet.dataset.extension = record.module;
-            sheet.addEventListener("error", () => {
-                if (live() && sheet.isConnected) {
-                    console.warn(`${record.title}: ${href.href} did not load`);
-                    noticeFrom(
-                        record,
-                        "warning",
-                        `${record.title}: its stylesheet ${String(path)} did not load`,
-                    );
-                }
+
+            return new Promise((resolve) => {
+                const settle = (event) => {
+                    sheet.removeEventListener("load", settle);
+                    sheet.removeEventListener("error", settle);
+
+                    const here = live() && sheet.isConnected;
+
+                    if (event?.type === "error" && here) {
+                        console.warn(`${record.title}: ${href.href} did not load`);
+                        noticeFrom(
+                            record,
+                            "warning",
+                            `${record.title}: its stylesheet ${String(path)} did not load`,
+                        );
+                    }
+
+                    resolve(event?.type === "load" && here);
+                };
+
+                sheet.addEventListener("load", settle);
+                sheet.addEventListener("error", settle);
+                record.disposers.push(() => {
+                    sheet.remove();
+                    settle();
+                });
+                document.head.append(sheet);
             });
-            document.head.append(sheet);
-            record.disposers.push(() => sheet.remove());
         },
         /** Run `dispose` when this version goes: an edit, or the module turned off. Gone or failed already: now. */
         onDispose(dispose) {

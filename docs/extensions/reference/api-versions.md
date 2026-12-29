@@ -55,6 +55,7 @@ These features are experimental. The extension API version stays at 2. Check eac
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
 - On the server: [`host.canSteer`](host.md#cansteer), and `access` in [`web.settings`](web.md#settings).
+- [`pocket.style`](pocket.md#style) gives a promise of whether the stylesheet applies.
 - Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
 
 ### Customization since 0.38.0

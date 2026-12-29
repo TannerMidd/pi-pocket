@@ -1044,12 +1044,14 @@ Shows a notice, as the app's own notices: `"info"`, `"warning"`, or `"error"`. A
 ### `style`
 
 ```ts
-style(path: string): void;
+style(path: string): Promise<boolean>;
 ```
 
 Since 0.14.0 · Stable
 
 Loads a stylesheet from the browser module's folder, such as `pocket.style("look.css")`, into the app's own cascade layer (a theme's rules win over it). The stylesheet goes with this version. A path out of the folder throws. When the stylesheet does not load, a notice says so. A browser module that is one file has no folder, so it cannot load a stylesheet.
+
+The promise is unreleased and experimental. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit: show the rest of the module meanwhile, and do not `await` it in the default export, which would hold back all that the module adds. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
 
 ### `onDispose`
 

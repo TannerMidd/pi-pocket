@@ -4502,10 +4502,11 @@ export interface Pocket {
      */
     closePanel(): void;
     /**
-     * Loads a stylesheet from the browser module's folder.
+     * Loads a stylesheet from the browser module's folder. The promise (unreleased, experimental) is true once the
+     * stylesheet applies, and false when it does not load or this version of the module goes first. It never rejects.
      * @since 0.14.0
      */
-    style(path: string): void;
+    style(path: string): Promise<boolean>;
     /**
      * Runs `dispose` when this version of the browser module goes.
      * @since 0.14.0
