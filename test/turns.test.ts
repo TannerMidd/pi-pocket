@@ -22,6 +22,13 @@ type Item = {
 };
 type Items = Item[] & { state: unknown };
 type Turns = {
+    activityStep(
+        block: Block,
+        key: string,
+        state: string,
+    ): { label: string; subject: string | null };
+    summarize(steps: { block: Block }[], thinking: boolean, safe?: boolean): string;
+    setCallSummary(summary: () => { verb: string } | undefined): void;
     itemsOf: (
         rows: Entry[],
         partial: Entry | null,
@@ -220,6 +227,34 @@ test("the conversation reuses committed rows and follows a growing reply through
 
     assert.equal(show(turns.itemsOf([rows[0]!, corrected], null))[1]!.text, "two\nwords");
     assert.equal(viewRows(turns.itemsOf(rows, null), {}, () => "")[0]!.role, "assistant");
+});
+
+test("activity models count distinct subjects without copying private labels or text", () => {
+    const blocks = [
+        { type: "thinking", text: "PRIVATE reasoning" } as const,
+        call("one", "edit", { path: "PRIVATE-file.txt" }),
+        call("two", "edit", { path: "PRIVATE-file.txt" }),
+        call("three", "bash", { command: "PRIVATE command" }),
+        call("four", "PRIVATE-tool"),
+    ];
+    const items = blocks.map((block) => ({ block }));
+    const steps = blocks.map((block, n) => turns.activityStep(block, String(n), "done"));
+
+    turns.setCallSummary(() => ({ verb: "PRIVATE from extension" }));
+
+    try {
+        assert.match(turns.summarize(items, false), /PRIVATE from extension/);
+        assert.equal(
+            turns.summarize(items, false, true),
+            "Thought, edited 1 file, ran 1 command, used 1 tool",
+        );
+        assert.equal(steps[1]!.subject, "file");
+        assert.equal(steps[4]!.label, "Tool");
+        assert.ok(steps.every(Object.isFrozen));
+        assert.doesNotMatch(JSON.stringify(steps), /PRIVATE/);
+    } finally {
+        turns.setCallSummary(() => undefined);
+    }
 });
 
 test("two inline calls with one id get keys of their own", () => {
