@@ -44,11 +44,11 @@ A shaper can change what a provider bills, or how it answers. Tell the owner tha
 
 `host.registerModelProvider(provider, config)` adds a model provider to Pi, or changes one, with Pi's own provider config. Pass the returned function to `web.onDispose`, so the provider goes with the module. The last registration of a name wins, and a registration with a built-in provider's name and another `baseUrl` sends the owner's stored key there. See [`registerModelProvider`](reference/host.md#registermodelprovider).
 
-`host.registerNativeProvider(provider, options)` (experimental since 0.38.0) is for a provider that answers by itself, such as one that asks another program on this computer. Claude Code in Pi Pocket is one: `src/server/extensions/claude-code.ts`. `host.requestPlace` says which conversation a request is from, and `host.agentEnv` makes the environment for the program. See [`registerNativeProvider`](reference/host.md#registernativeprovider).
+`host.registerNativeProvider(provider, options)` (experimental since 1.0.0) is for a provider that answers by itself, such as one that asks another program on this computer. Claude Code in Pi Pocket is one: `src/server/extensions/claude-code.ts`. `host.requestPlace` says which conversation a request is from, and `host.agentEnv` makes the environment for the program. See [`registerNativeProvider`](reference/host.md#registernativeprovider).
 
 ## Local models
 
-Experimental since 0.38.0. A module can run a model of its own on the server, as Hush and Pippen voice do. Both use only what is here:
+Experimental since 1.0.0. A module can run a model of its own on the server, as Hush and Pippen voice do. Both use only what is here:
 
 - `pi-pocket/api/local-models` downloads a model's files, checked by size and SHA-256 against a manifest that the module pins, swaps them in, and runs the model in a child process that ends when it is idle.
 - `pi-pocket/api/onnx-runtime` gives the version of ONNX Runtime that Pi Pocket pins, and whether it runs on this platform.

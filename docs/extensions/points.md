@@ -1,6 +1,6 @@
 # Points and services
 
-A browser module can let other modules extend it. It defines a **point**: a place with a name. Any module can contribute to it. A module can also offer a **service**: an object that other modules call. Pi Pocket's own modules use the same functions as yours. All of this is experimental since 0.38.0 ([API versions](reference/api-versions.md)).
+A browser module can let other modules extend it. It defines a **point**: a place with a name. Any module can contribute to it. A module can also offer a **service**: an object that other modules call. Pi Pocket's own modules use the same functions as yours. All of this is experimental since 1.0.0 ([API versions](reference/api-versions.md)).
 
 ## Define a point
 

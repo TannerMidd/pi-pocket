@@ -49,9 +49,9 @@ Each member in the reference and in [types/pocket.d.ts](../../../types/pocket.d.
 
 ## Older and newer Pi Pocket
 
-### Customization since 0.38.0
+### Customization since 1.0.0
 
-These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.
+These features are experimental. They first appear in 1.0.0-beta.1. The extension API version stays at 2.
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
 - On the server: [`host.canSteer`](host.md#cansteer), [`host.ownerOnlySession`](host.md#owneronlysession), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
@@ -70,7 +70,7 @@ These features are experimental. They first appear in 0.38.0-beta.1. The extensi
 - In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).
 - On existing registrations: [action keys](../action-keys.md) and [tool results](../tool-calls.md#draw-the-result). Older apps ignore those optional fields.
 
-Check each function where you use it, such as `pocket.contribute?.(…)`. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `0.38.0`.
+Check each function where you use it, such as `pocket.contribute?.(…)`. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `1.0.0`.
 
 ### Members that are new
 

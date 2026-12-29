@@ -48,14 +48,14 @@ These members are public:
 - `roleOf(personId)` (experimental, since 0.27.0)
 - `skillPaths()`, `skills(cwd)`
 - `heldBack(conversationId)`, `onLimitsChanged(listener)`
-- [`agentRuns`](../reference/host.md#agentruns), `LinkedSupervision` on `linkedSessions`, and the public `agents`, `subagent-runs`, `models`, `stall-facts` and `team-tool-policy` modules (experimental, since 0.38.0).
+- [`agentRuns`](../reference/host.md#agentruns), `LinkedSupervision` on `linkedSessions`, and the public `agents`, `subagent-runs`, `models`, `stall-facts` and `team-tool-policy` modules (experimental, since 1.0.0).
 - `linkedSessions`: `start`, `send`, `list` (experimental in 0.14, see [Experimental](#experimental)); `stop`, `archive` (experimental, since 0.28.0); `accept` and `LinkedSession.worktree` (experimental, since 0.36.0: [Starting and messaging sessions](../linked-sessions.md))
 - `sessions.start` (experimental, since 0.28.0: [Starting an ordinary session](../sessions.md))
 - `text`: `quoted`, `defang`
 - `thinkingLevels`
 - `fetchPublic(url, init)` (experimental, since 0.20.0)
 - `ask(request, context)`, `hide(value)`, `commandEnv(provider)`, `browser(conversationId, options)` (experimental, since 0.22.0: [People's values and the browser](../people-values.md))
-- [`guard`](../reference/host.md#guard), [`background`](../reference/host.md#background), [`browserForCall`](../reference/host.md#browserforcall), [`runtimeFacts`](../reference/host.md#runtimefacts), [`toolNames`](../reference/host.md#toolnames), and [`folderPlaces`](../reference/host.md#folderplaces): verdicts of Lancet Guard, background commands, the browser for a running tool call, and places in a session's folder (experimental, since 0.38.0)
+- [`guard`](../reference/host.md#guard), [`background`](../reference/host.md#background), [`browserForCall`](../reference/host.md#browserforcall), [`runtimeFacts`](../reference/host.md#runtimefacts), [`toolNames`](../reference/host.md#toolnames), and [`folderPlaces`](../reference/host.md#folderplaces): verdicts of Lancet Guard, background commands, the browser for a running tool call, and places in a session's folder (experimental, since 1.0.0)
 - [`pendingApprovals`](../reference/host.md#pendingapprovals): read-only approval snapshots and events (experimental, since 0.30.0)
 - [`annotateTurns(name, annotate)`](../reference/host.md#annotateturns), `Turn`, and `TurnAnnotator`: notes for the model after a person's message (experimental, since 0.30.0: [Turn notes](../turn-notes.md))
 - `on(event, listener)` and the events of `AppEvents` (experimental, since 0.22.0: [Events, services, and settings](../services-settings.md))
@@ -86,7 +86,7 @@ The host's members do not change while modules reload. A new member comes only a
 - `version`, `module`, `title`, and `pocketVersion` (connected-server package version, since 0.16.0; not the API level).
 - `h`, `html`, `Fragment`, and the hooks: `useState`, `useEffect`, `useLayoutEffect`, `useRef`, `useMemo`, `useCallback`, and `useReducer`.
 - The pieces `Icon`, `Loader`, `Spinner`, `Markdown`, and `Switch`, with the props that [pocket](../reference/pocket.md) gives.
-- The runtime name in `pocket.host` and the shared components in `pocket.ui` (experimental since 0.38.0, with `PortableProps` and `PortableUI`: [Portable components](../browser-modules.md#portable-components)).
+- The runtime name in `pocket.host` and the shared components in `pocket.ui` (experimental since 1.0.0, with `PortableProps` and `PortableUI`: [Portable components](../browser-modules.md#portable-components)).
 - `api`, `on`, `rail`, `menu`, `launcher`, `page`, `sheet`, `toolCall`, `openPage`, `closePage`, `openSheet`, `closeSheet`, `notify`, `me`, `conversationId`, `openConversation` (since 0.16.0; its `options.artifact` and `options.version` are experimental, since 0.29.0), `style`, and `onDispose`.
 - What a page's or a sheet's component gets: `pocket`, `close`, and a sheet's `props`.
 - The icon names that [pocket](../reference/pocket.md) lists. Other icon names can go. An unknown name shows `grid`, so a module does not fail.
@@ -181,9 +181,9 @@ Since 0.28.0, `host.registerWorkspaceProvider`, `WorkspaceProvider`, `host.cwdOf
 
 Since 0.28.0, `pocket.fence` and `pocket.mathInline` are experimental, with `FenceSpec`, `MathInlineSpec`, and `FenceProps`.
 
-Since 0.38.0, `pocket.view`, `pocket.openHome`, the `rail` slot, `web.preferences`, `pocket.preferences`, `pocket.onPreferences`, `outcome` and `component` of `pocket.toolCall`, `pocket.fileViewer`, `pocket.mention`, and `keys` of `pocket.launcher` are experimental, with `ToolCallView`, `ToolCallProps`, `FileViewerSpec`, `FileViewerProps`, `MentionSpec`, and `MentionItem`.
+Since 1.0.0, `pocket.view`, `pocket.openHome`, the `rail` slot, `web.preferences`, `pocket.preferences`, `pocket.onPreferences`, `outcome` and `component` of `pocket.toolCall`, `pocket.fileViewer`, `pocket.mention`, and `keys` of `pocket.launcher` are experimental, with `ToolCallView`, `ToolCallProps`, `FileViewerSpec`, `FileViewerProps`, `MentionSpec`, and `MentionItem`.
 
-Since 0.38.0, `host.registerNativeProvider`, `requestPlace`, `agentEnv`, and `installOnnxRuntime` are experimental, with `NativeProviderOptions`, `OutsideSignIn`, `RequestPlace`, and `OnnxRuntimeInstall`. So are the event `session.accepted`, `pi-pocket/api/local-models`, and `pi-pocket/api/local-classifier`.
+Since 1.0.0, `host.registerNativeProvider`, `requestPlace`, `agentEnv`, and `installOnnxRuntime` are experimental, with `NativeProviderOptions`, `OutsideSignIn`, `RequestPlace`, and `OnnxRuntimeInstall`. So are the event `session.accepted`, `pi-pocket/api/local-models`, and `pi-pocket/api/local-classifier`.
 
 Since 0.28.0, `run.ended` carries `outcome` (`done`, `failed`, or `aborted`) and, when the run gave up, `failure`: the same short line the session list shows. `LinkedSession.failed` carries that line for a linked session's last run, with the same audience rule as its title, and only while the failure stands. Both are experimental.
 

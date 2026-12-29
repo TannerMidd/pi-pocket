@@ -58,7 +58,7 @@ The conversation's current working folder, or its canonical workspace URI for a 
 readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Register `tasks: host.schedules.recovery` in the extension that supplies your tool. In its `execute` pass the **actual** `api` and `context` from that invocation. `list(api, context)`, `add(api, { when, text, compactBefore? }, context)` and `cancel(api, id, context)` work in its conversation only. `relevant(input, context)` is for that extension's prompt sections. The host assigns the requester and replay key, checks the owner's limits and counts PiP's actions. A retry finds the original addition. Use one addition per call. A list contains display fields, not task IDs, credentials or private request keys.
 
@@ -98,7 +98,7 @@ export default (host: Host) =>
 readonly watches: import("pi-pocket/api/messages").WatchActions;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `tasks: host.watches.recovery` registers PR and repository watch recovery. In a tool use `get(api, context)`, `start(api, { pr?, once? }, context)` or `stop(api, context)`. A subagent acts in its parent session. The host enforces GitHub access and session rights. Starting a watch from Pi cannot authorize an untrusted repository or turn on public webhooks. `pi-pocket/api/messages` supplies `endedText`, `WATCH_VIA`, `MAX_SENT` and the public view types. Treat PR titles, notes and other external words as data: use `quoted` from `pi-pocket/api/fence`.
 
@@ -108,7 +108,7 @@ Since 0.38.0 · Experimental
 readonly pip: import("pi-pocket/api/messages").PipActions;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Use `export const pip = true` to make a module available to the private assistant, and `tasks: host.pip.recovery` on its extension for the call-scoped actions. This is not an access grant. Only a live call in the owner's active PiP can act for the owner. Other sessions cannot use these actions. The host checks visibility, recent reads, model choices, action budgets and requester access. Tools can inspect and deny waiting approvals, never grant them.
 
@@ -149,7 +149,7 @@ projectPrompt(
 }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The project's `AGENTS.md` files and Pi's skills for a session that works in `cwd`, as Pi's own prompt has them. A project that the owner does not trust gives none of its own. A folder that does not answer holds this call, not the server, and the session says so. A part that fails is its error.
 
@@ -159,7 +159,7 @@ The project's `AGENTS.md` files and Pi's skills for a session that works in `cwd
 trustRevision(): Promise<number>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A number that changes when someone answers "trust this project?", also in Pi's own CLI: what `projectPrompt` gave before is then out of date. Rejects while Pi's folder does not answer.
 
@@ -279,7 +279,7 @@ Second, every refresh, even a local one, calls `refreshModels`. When `allowNetwo
 registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Registers a provider that answers model requests itself: pi-ai's `Provider`, as its `createProvider` makes one. Use it for models that another program on this computer runs. For an address with an API that Pi knows, use `registerModelProvider`.
 
@@ -299,7 +299,7 @@ web.onDispose(host.registerNativeProvider(provider, { close: () => program.end()
 requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Where a request to a provider comes from. `sessionId` is the one in the options that the provider's stream gets. It is `undefined` for a request that is not from a run or a compaction, such as one for a title.
 
@@ -309,7 +309,7 @@ Where a request to a provider comes from. `sessionId` is the one in the options 
 agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 An environment for a program that a module starts, made from `env`, most often `process.env`. It leaves out the variables that are there for Pi Pocket's own server alone, as the commands of agents have it. It is not a filter for secrets: a key that the owner set for the server stays in it.
 
@@ -319,7 +319,7 @@ An environment for a program that a module starts, made from `env`, most often `
 installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's local model, and resolves to its folder: `models/<name>/runtime` in the data folder. No install script runs, and a failed install leaves the runtime from before in place.
 
@@ -334,7 +334,7 @@ interface NativeProviderOptions {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `signIn`: for a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own for it.
 - `close`: ends what the provider holds, such as its processes. After `stop`, it has 5 seconds.
@@ -349,7 +349,7 @@ interface OutsideSignIn {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `check`: asks the other program again, as the Providers sheet opens. `true` when the sign-in changed: Pi Pocket then loads the provider's models again.
 - `about`: the line of the provider's row in Providers, when the usual one would leave something out. Pi Pocket shows its first 300 characters.
@@ -366,7 +366,7 @@ interface RequestPlace {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `conversationId`: the conversation that sends the request, a session's or a subagent's.
 - `session`: its session. For a subagent, the one that it works for.
@@ -383,7 +383,7 @@ interface OnnxRuntimeInstall {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `name`: the model's folder in `models/`: 1 to 40 lowercase letters, digits, and `-`. Pi Pocket's own models (`pulse-nano`, `pulse-nano-runtime`, `lancet-guard`) are refused.
 - `feature`: what people call the model, for the words of an error.
@@ -455,7 +455,7 @@ The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefine
 ownerOnlySession(conversationId: ConversationId): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 True only when the owner can see this conversation and no guest or viewer can. A subagent has its parent session's audience. Unknown and removed sessions return false. This grants no access: check the requester separately and check again after a wait. Use `host.ownerOnlySession?.(id) === true` to refuse on older hosts. If someone shares the session later, earlier tool results stay in its history.
 
@@ -465,7 +465,7 @@ True only when the owner can see this conversation and no guest or viewer can. A
 canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether a person may steer Pi in a session now: the owner or a guest, in a session that the person can see. It is `false` for a viewer, and for an id that is not a person here. It only reads, and gives no access. Check it again before work that waited, because access can end. Check that it is there first: `host.canSteer?.(id, personId)`.
 
@@ -479,7 +479,7 @@ canDrive(
 ): Promise<boolean>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 In a commit: whether a person may drive a session now. They may steer it, and while Take turns is on they have the wheel. Read only: it gives no access. A commit that waits for others gets the answer of its own time.
 
@@ -489,7 +489,7 @@ In a commit: whether a person may drive a session now. They may steer it, and wh
 canDraftPlan(conversationId: ConversationId): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether a session can keep a draft of a plan: a main session, never a worker, a subagent, PiP, or a session in Freehand.
 
@@ -499,7 +499,7 @@ Whether a session can keep a draft of a plan: a main session, never a worker, a 
 isBuiltInTool(name: string): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether a tool's name is one that Pi Pocket keeps for itself, with its module on or off. Another module can wrap such a tool, so do not trust what its annotations say.
 
@@ -553,7 +553,7 @@ web.onDispose(
 readonly approvals: import("pi-pocket/api/approvals").ToolApprovals;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 For a running tool, not for observing or answering someone else's card. The types are in `pi-pocket/api/approvals`.
 
@@ -567,7 +567,7 @@ For a running tool, not for observing or answering someone else's card. The type
 redactHidden(text: string, conversationId: ConversationId): string;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Replaces the values hidden in this conversation with their placeholders before text leaves the session. It does not detect other secrets or authorize sharing.
 
@@ -581,7 +581,7 @@ A module that does something for a tool call passes the call: the `api` that the
 readonly guard: Guard;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `guard.judge({ name, arguments }, { conversationId })` gives Lancet Guard's verdict on a call before it runs: `{ action, subject, reason, score? }`, with `action` `"allow"`, `"block"`, or `"ask"`. It is `undefined` when the guard does not apply. Core finds the session's folder. The verdict does nothing by itself: a module that gets `"block"` must not make the call, and one that gets `"ask"` asks with [`approvals`](#approvals). A module cannot change the guard, or answer for a person.
 
@@ -595,7 +595,7 @@ In PiP and Freehand, core keeps the Lancet check when a replacement is on and th
 readonly background: Background;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Commands that run in the background of a session, also while the server restarts. What it returns is a frozen copy (`BackgroundJob`), with the owner's hidden values hidden in `command`.
 
@@ -615,7 +615,7 @@ Commands that run in the background of a session, also while the server restarts
 runtimeFacts(): string;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One line about the running server for Pi: when it started, whether it needs a restart, and how loaded the machine is.
 
@@ -625,7 +625,7 @@ One line about the running server for Pi: when it started, whether it needs a re
 toolNames(): string[];
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The names of the tools that the modules that are on install now, built-in and drop-in.
 
@@ -635,7 +635,7 @@ The names of the tools that the modules that are on install now, built-in and dr
 readonly folderPlaces: FolderPlaces;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Places inside a session's folder, for a module that works there. Core looks in another process, so a folder that does not answer (a network disk) fails in time and never holds the server. `folder(root, folder)` gives a real folder, and throws when it is outside `root`, also through a link. `file(root, path)` gives `{ shown, file, parent?, exists }` for a file that can be missing. Its error has a `status` for a route: 400, 403, or 404. It checks a place, not a person: a route checks `sessions()` before it reads.
 
@@ -752,7 +752,7 @@ What they type comes back in the answer's `values`, and nowhere else: not to Pi,
 readonly cards: CardsApi;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Import `CardsApi` and `CardInput` from `pi-pocket/api/cards`. In a tool, pass the current invocation's `api` and `context` to `host.cards.forTool(api, context)`. The result can `show`, `patch`, `wait` for or `close` a card. `source(name)` returns a copy for an A2UI update. Core checks the session, the requester, who may act, and the complete card on each write. An update does not transfer ownership.
 
@@ -809,7 +809,7 @@ browserForCall(
 ): Promise<BrowserCallPage>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The same page for a tool call that runs now, with all that Pi's own `browser` tool does: also screenshots, the page's size, its console, and `evaluate`, which runs a script in the page. It opens the page, at its last address unless `restore` is `false`. Each action checks that the call still runs. It throws while no module offers the Browser, and in an isolated workspace. The browser's own connection is not in reach.
 
@@ -823,7 +823,7 @@ A module that takes the place of the built-in Browser calls `web.provide(service
 readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Use `host.artifacts.tool(api, context)` inside a tool, or `host.artifacts.route(request)` inside a conversation route. Neither accepts a person, a document name or a session ID. Keep the object only for that call or request. Read the types in `pi-pocket/api/artifacts`.
 
@@ -850,7 +850,7 @@ The Artifacts plugin provides `ArtifactsService` from `pi-pocket/api/artifacts` 
 readonly design: import("pi-pocket/api/design").Design;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `host.design.tool(api, context)` reads, scans and changes the current local project's design system. `host.design.route(request)` reads the current project's system and lets a steering write route edit tokens, modes and guidelines, or save a file in `exports/`. Call `read()` for the system or `undefined`. `export(path, bytes)` checks the path and writes inside that project. Remote workspaces do not name local folders. `host.design.guide(conversationId, signal?)` reads the bounded summary or legacy text for a prompt. Treat all project text as untrusted. The Design plugin provides `guide(model, cwd?, conversationId?)` under `cap:design`.
 
@@ -862,7 +862,7 @@ Both objects have `render(bundle, signal, async page => …)`. The callback gets
 readonly widgets: import("pi-pocket/api/widgets").Widgets;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Inside a tool, `const store = await host.widgets(api, context)` acts as the person who asked. Keep it only for that call. `store.list(query?)` returns up to 100 accessible summaries. `describe(id)` gives the name, latest version and current error reports; `read(id, version?)` gives that version's HTML. `state(id)` gives shared JSON and revision. All of these are untrusted data, not instructions.
 
@@ -1085,7 +1085,7 @@ It throws an error with a `status`: 400 for a delivery that cannot be right, 410
 readonly relay: RelayApi;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Import `RelayApi`, `RelayPolicy` and `RelaySession` from `pi-pocket/api/relay`. Call `host.relay.open(web, policy, status)` once with this module's `web`. The policy controls connection timing and instructions. Core binds the session to the module, keeps credentials and delivery permissions, and stops connections on disposal. Do not publish this handle to peers.
 
@@ -1099,7 +1099,7 @@ Pass the original owner request to `list`, `create`, `update` or `remove`. `boun
 readonly agentRuns: AgentRuns;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Use `import type { AgentRuns, AgentTask } from "pi-pocket/api/agents"`. These calls support Durable tools and background tasks, not browser requests. Pass the real API, task runtime, transaction and context from that invocation. Never build them from a model's arguments. The server checks the task, direct relationship, and recorded requester. A service capability does not confer a role or access to a session.
 
@@ -1247,7 +1247,7 @@ The sessions linked to `source`, at any distance, that the person Pi works for c
 
 #### Supervision and command proposals
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `LinkedSessions` includes the optional `LinkedSupervision` operations from `pi-pocket/api/agents`. For task and tool arguments use the API of the active invocation as above. Do not persist an approval, an approved command, or a generation-only instruction.
 
@@ -1282,7 +1282,7 @@ A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
-- `left` (since 0.38.0): the commands of background jobs still running, for their direct lead only.
+- `left` (since 1.0.0): the commands of background jobs still running, for their direct lead only.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
 - `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged. Since 0.37.0, `accepted` also means archived by the lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of uncommitted work that was saved before the worktree went.
 
@@ -1294,7 +1294,7 @@ A linked session, as `list` gives it.
 readonly goals: GoalChecks;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Runs and counts the check of a session's goal ("Done when"), for the module that provides `goals`.
 
@@ -1308,7 +1308,7 @@ run(
 ): Promise<{ passed: boolean; code: number; tail: string } | undefined>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Runs the check of the session's goal in its folder, for 10 minutes at most. `command` must be the goal's own, as the caller read it. Undefined, and nothing runs, when the goal changed, is not at work, or whoever set it cannot steer the session now.
 
@@ -1323,7 +1323,7 @@ record(
 ): Promise<{ status: "working" | "met" | "gave-up"; tries: number; max: number } | undefined>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Counts the check of one answer, once for each `answer.taskId`, and says where the goal stands. Undefined when the goal is gone, or is another one by now.
 
@@ -1333,7 +1333,7 @@ Counts the check of one answer, once for each `answer.taskId`, and says where th
 readonly memory: Lessons;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Lessons that Pi keeps across sessions. A module reads those in force and proposes changes; only the owner approves.
 
@@ -1343,7 +1343,7 @@ Lessons that Pi keeps across sessions. A module reads those in force and propose
 readonly maxText: number;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How many characters a lesson can have.
 
@@ -1357,7 +1357,7 @@ inForce(
 ): Promise<{ project?: string; lessons: readonly Lesson[] }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The lessons in force for a session that works in `cwd`, and its project's name, for a prompt section.
 
@@ -1367,7 +1367,7 @@ The lessons in force for a session that works in `cwd`, and its project's name, 
 list(call: ToolCallRef, context: Context): Promise<readonly Lesson[]>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The lessons for the call's session. Of those that wait, only the ones that the same person asked for.
 
@@ -1381,7 +1381,7 @@ add(
 ): Promise<Lesson>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Proposes a lesson, once for each call. With no project (PiP), the scope `project` is `everywhere`.
 
@@ -1396,7 +1396,7 @@ update(
 ): Promise<{ lesson: Lesson; proposed: boolean }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Changes a lesson's text. `proposed`: the old text stays in force until the owner approves this one.
 
@@ -1410,7 +1410,7 @@ remove(
 ): Promise<{ lesson: Lesson; proposed: boolean }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Forgets a lesson. `proposed`: it stays in force until the owner approves.
 
@@ -1420,7 +1420,7 @@ Forgets a lesson. `proposed`: it stays in force until the owner approves.
 readonly transcriptRecall: TranscriptRecall;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Earlier turns of the session that a tool call runs in, for the module that provides `transcript-recall`.
 
@@ -1442,7 +1442,7 @@ search(
 ): Promise<{ text: string; details: JsonObject }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Searches the session, newest first.
 
@@ -1462,7 +1462,7 @@ read(
 ): Promise<{ text: string; details: JsonObject }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Reads one entry, with the visible ones around it.
 
@@ -1478,7 +1478,7 @@ applyCustomization(
 ): Promise<string>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Shows a change of the app (a drop-in, a theme, or one layout item) in the owner's tab that asked for it, and returns what Pi can say about it. Core checks that the owner wrote the message that this call answers. A drop-in that is off waits for the owner's tap on its own card. The tab gets an Undo.
 
@@ -1488,7 +1488,7 @@ Shows a change of the app (a drop-in, a theme, or one layout item) in the owner'
 readonly sessionCleanup: SessionCleanup;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Cleans up archived sessions, for the owner. Each member takes the request of an owner-only route.
 
@@ -1498,7 +1498,7 @@ Cleans up archived sessions, for the owner. Each member takes the request of an 
 plan(request: WebRequest, ids: readonly unknown[]): Promise<readonly object[]>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a cleanup of these sessions would remove, and what stands in its way.
 
@@ -1508,7 +1508,7 @@ What a cleanup of these sessions would remove, and what stands in its way.
 cleanUp(request: WebRequest, ids: readonly unknown[]): Promise<readonly CleanupOutcome[]>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Removes the clean worktrees of these sessions.
 
@@ -1521,7 +1521,7 @@ remove(
 ): Promise<{ outcomes: readonly CleanupOutcome[] }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Takes these sessions out of the app, and answers when it is done.
 
@@ -1531,7 +1531,7 @@ Takes these sessions out of the app, and answers when it is done.
 startRemove(request: WebRequest, ids: readonly unknown[]): object;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Starts `remove` as a job, for `job` to follow.
 
@@ -1541,7 +1541,7 @@ Starts `remove` as a job, for `job` to follow.
 job(request: WebRequest): object | null;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The removal at work now, or the last one, or null.
 
@@ -1551,7 +1551,7 @@ The removal at work now, or the last one, or null.
 storage(request: WebRequest): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How large the database is, and what a purge would free.
 
@@ -1561,7 +1561,7 @@ How large the database is, and what a purge would free.
 schedulePurge(request: WebRequest, options?: { compact?: boolean }): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Purges removed sessions from the database at the next start. `compact` also makes its file smaller.
 
@@ -1571,7 +1571,7 @@ Purges removed sessions from the database at the next start. `compact` also make
 cancelPurge(request: WebRequest): { cancelled: boolean };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Takes a scheduled purge back.
 
@@ -1581,7 +1581,7 @@ Takes a scheduled purge back.
 worktreeInventory(request: WebRequest): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The worktrees and branches that Pi Pocket made and that are still there.
 
@@ -1591,7 +1591,7 @@ The worktrees and branches that Pi Pocket made and that are still there.
 deleteKeptBranch(request: WebRequest, sessionId: unknown, commit: unknown): Promise<void>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Deletes the branch that a released worktree of a session left, while it is still at `commit`.
 
@@ -1601,7 +1601,7 @@ Deletes the branch that a released worktree of a session left, while it is still
 autoStatus(request: WebRequest): object;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The automatic cleanup of idle worktrees: the owner's choice, and its last run.
 
@@ -1611,7 +1611,7 @@ The automatic cleanup of idle worktrees: the owner's choice, and its last run.
 setAuto(request: WebRequest, patch: { enabled?: unknown; idleDays?: unknown }): object;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Changes the owner's choice about the automatic cleanup.
 
@@ -1621,7 +1621,7 @@ Changes the owner's choice about the automatic cleanup.
 previewAuto(request: WebRequest, idleDays?: unknown): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the automatic cleanup would remove now.
 
@@ -1631,7 +1631,7 @@ What the automatic cleanup would remove now.
 readonly gallery: Gallery;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The extension gallery, for the owner. Core checks each download against its pinned hash and installs it off.
 
@@ -1641,7 +1641,7 @@ The extension gallery, for the owner. Core checks each download against its pinn
 listing(request: WebRequest, fresh?: boolean): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The index's entries for this Pi Pocket, each with how it stands here. `fresh` reads the index again.
 
@@ -1651,7 +1651,7 @@ The index's entries for this Pi Pocket, each with how it stands here. `fresh` re
 installed(request: WebRequest): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The extensions that the gallery installed.
 
@@ -1661,7 +1661,7 @@ The extensions that the gallery installed.
 reach(request: WebRequest): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a scan found that each entry's code reaches.
 
@@ -1671,7 +1671,7 @@ What a scan found that each entry's code reaches.
 source(request: WebRequest, name: string): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 An entry's files to read, as installed or from its pinned commit.
 
@@ -1681,7 +1681,7 @@ An entry's files to read, as installed or from its pinned commit.
 install(request: WebRequest, name: string, pin: unknown): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Installs the entry that the owner saw (`pin`), off.
 
@@ -1691,7 +1691,7 @@ Installs the entry that the owner saw (`pin`), off.
 updatePreview(request: WebRequest, name: string): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What an update would change, as a diff.
 
@@ -1701,7 +1701,7 @@ What an update would change, as a diff.
 update(request: WebRequest, name: string, pin: unknown, enabled: unknown): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Applies the update that the owner saw (`pin`), while the extension is on or off as they saw it (`enabled`).
 
@@ -1711,7 +1711,7 @@ Applies the update that the owner saw (`pin`), while the extension is on or off 
 uninstall(request: WebRequest, name: string): Promise<void>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Turns an extension off and removes its files, or moves a theme out of the way.
 
@@ -1721,7 +1721,7 @@ Turns an extension off and removes its files, or moves a theme out of the way.
 review(request: WebRequest, name: string): Promise<{ cwd: string; prompt: string }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Where a session can review an installed extension, and what it asks Pi.
 
@@ -1731,7 +1731,7 @@ Where a session can review an installed extension, and what it asks Pi.
 share(request: WebRequest, file: string): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A draft of an index entry for one of the owner's drop-ins.
 
@@ -1741,7 +1741,7 @@ A draft of an index entry for one of the owner's drop-ins.
 shareTheme(request: WebRequest, id: string): Promise<object>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A draft of an index entry for one of the owner's themes.
 
@@ -1751,7 +1751,7 @@ A draft of an index entry for one of the owner's themes.
 settings(request: WebRequest): Promise<{ index: string; default: string }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The address of the index.
 
@@ -1761,7 +1761,7 @@ The address of the index.
 setIndex(request: WebRequest, address: unknown): Promise<{ index: string; default: string }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Changes the address of the index.
 
@@ -1771,7 +1771,7 @@ Changes the address of the index.
 check(): Promise<void>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Reads the index again while something from it is installed, and tells the owner of a revoked version. For a timer.
 
@@ -1781,7 +1781,7 @@ Reads the index again while something from it is installed, and tells the owner 
 readonly updates: Updates;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Updates of Pi Pocket itself. An install needs the owner's request, or the owner's own setting.
 
@@ -1791,7 +1791,7 @@ Updates of Pi Pocket itself. An install needs the owner's request, or the owner'
 status(): Promise<UpdateStatus>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How this copy stands, with no look at the network.
 
@@ -1801,7 +1801,7 @@ How this copy stands, with no look at the network.
 check(signal?: AbortSignal): Promise<UpdateStatus>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Looks for a new release now.
 
@@ -1811,7 +1811,7 @@ Looks for a new release now.
 subscribe(listener: (status: UpdateStatus) => void): () => void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Hears each change of the status. Returns how to stop: pass it to `web.onDispose`.
 
@@ -1824,7 +1824,7 @@ apply(
 ): Promise<{ restarting: true; version: string }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Installs the newest release and restarts, for the owner whose live request this is. It refuses a release with a warning, or sessions at work, unless the owner confirmed it.
 
@@ -1838,7 +1838,7 @@ applyUnattended(
 ): Promise<{ restarting: true; version: string }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Installs the newest release with nobody asked, only while the owner has turned on `setting`: one of the calling module's own on/off settings, off by default. It never confirms a warning or interrupts a session. `stillWanted` is asked again when the packages are there: a reason to stop, or undefined.
 
@@ -1848,7 +1848,7 @@ Installs the newest release with nobody asked, only while the owner has turned o
 followBetas(web: Web, setting: string): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether betas count as new releases: the owner's value of `setting`, one of the calling module's own on/off settings. True when that changed it.
 
@@ -1898,7 +1898,7 @@ What each event's listener gets.
 
 - `session.created`: a session in the list was made, by a person, a fork (`forkedFrom`), a linked start (`linkedFrom`), or a resend. `createdBy` is a person's id. Subagents are not sessions in the list, and send none.
 - `session.renamed`, `session.archived`: its new title, or whether it is archived now.
-- `session.accepted` (since 0.38.0): a lead accepted the finished work of a session that it started. More work can still come there, but seldom does: a good time to end what your module holds for it.
+- `session.accepted` (since 1.0.0): a lead accepted the finished work of a session that it started. More work can still come there, but seldom does: a good time to end what your module holds for it.
 - `session.removed` (since 0.30.0): the owner removed an archived session from the app (Session cleanup). Its id is not shown again: drop what your module keeps for it.
 - `message.sent`: a person's message to Pi, a steer or a queued one too. `by` is their id. `text` is the words as stored, with values that extensions hide already hidden and attachments left out. `via` names what sent it for them, such as PiP or a schedule.
 - `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts. Since 0.33.0, `stop` says why an `aborted` session run was stopped, when Pi Pocket knows: a person's Stop, its lead, a spend limit, an Interrupt, lost access, or the stall watch (`deadline`). `who` is the person, and `note` the lead's reason, the limit, or how long it made no progress.
@@ -2148,7 +2148,7 @@ interface TaskRef {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The task that a module's hook or tool runs in: pass its `api`. Core refuses one that ended, or of another session.
 
@@ -2165,7 +2165,7 @@ interface ToolCallRef {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A tool call that runs now: pass the `api` that the tool's `execute` got. A durable task of a module passes its own `conversationId` and `taskId`, and a name for the step as `callId`. Core checks that the task runs in that session.
 
@@ -2175,7 +2175,7 @@ A tool call that runs now: pass the `api` that the tool's `execute` got. A durab
 type LessonScope = "project" | "everywhere" | "session";
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Where a lesson applies: its project, everywhere, or the rest of one session.
 
@@ -2192,7 +2192,7 @@ interface Lesson {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A lesson, as Pi may read it: on one line, with no invisible characters.
 
@@ -2210,7 +2210,7 @@ interface TranscriptRecallProvider {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a module that provides `transcript-recall` offers core: the owner's choices, from its own settings. While none provides it, core indexes and cites nothing.
 
@@ -2232,7 +2232,7 @@ type CustomizationChange = { summary: string } & (
 );
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A change of the app for `host.applyCustomization`. `summary` says what changes, in a few words.
 
@@ -2247,7 +2247,7 @@ interface CleanupOutcome {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What became of one session in a cleanup. `why`: the reason when it was not done.
 
@@ -2267,7 +2267,7 @@ interface Release {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A release of Pi Pocket.
 
@@ -2294,7 +2294,7 @@ interface UpdateStatus {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How this copy stands against the newest release.
 

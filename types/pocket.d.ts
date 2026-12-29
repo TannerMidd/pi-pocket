@@ -137,7 +137,7 @@ export interface ToolOptions {
     /**
      * Ask Codemode to call this tool through Durable's `executeTool` with its own persisted task and hooks.
      * Only for tools already callable from scripts. Does not grant access or make a tool replay-safe.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly codemode?: "durable";
@@ -260,7 +260,7 @@ export interface Host {
      * The project's `AGENTS.md` files and Pi's skills for a session that works in `cwd`, as Pi's own prompt has them. A
      * project that the owner does not trust gives none of its own. A folder that does not answer holds this call, not
      * the server, and the session says so. A part that fails is its error.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     projectPrompt(
@@ -274,7 +274,7 @@ export interface Host {
     /**
      * A number that changes when someone answers "trust this project?", also in Pi's own CLI: what `projectPrompt` gave
      * before is then out of date. Rejects while Pi's folder does not answer.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     trustRevision(): Promise<number>;
@@ -327,21 +327,21 @@ export interface Host {
      * Use it for models that another program on this computer runs. Use `registerModelProvider` for an address with an
      * API that Pi knows. Registrations of a name replace each other in the same way. The return value removes this one:
      * pass it to `web.onDispose`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
     /**
      * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
      * run or compaction sends it now. `undefined` for any other request, such as one for a title.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
     /**
      * An environment for a program that a module starts, made from `env` (most often `process.env`): without the
      * variables that are there for Pi Pocket's own server alone, as the commands of agents have it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
@@ -349,7 +349,7 @@ export interface Host {
      * Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's local model, and resolves to its
      * folder: `models/<name>/runtime` in the data folder. No install script runs. `request` is the owner's request to a
      * route of the module: core checks it again, and nobody else can install.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
@@ -382,13 +382,13 @@ export interface Host {
     readonly pendingApprovals: PendingApprovals;
     /**
      * Ask for a decision about a running call or restrict nested requests. No power to decide.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly approvals: import("pi-pocket/api/approvals").ToolApprovals;
     /**
      * Replace hidden values in text for this conversation. Does not identify arbitrary secrets.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     redactHidden(text: string, conversationId: ConversationId): string;
@@ -400,19 +400,19 @@ export interface Host {
     cwdOf(conversationId: ConversationId): string;
     /**
      * Schedule messages for the caller's session and recover this provider's tasks.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
     /**
      * Manage checked pull request and repository watches with provider-local recovery.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly watches: import("pi-pocket/api/messages").WatchActions;
     /**
      * Actions for the owner's active PiP and recovery of this provider's tasks.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly pip: import("pi-pocket/api/messages").PipActions;
@@ -424,21 +424,21 @@ export interface Host {
     roleOf(personId: string): Role | undefined;
     /**
      * Whether only the owner can see this conversation now. This checks the audience, not the requester.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     ownerOnlySession(conversationId: ConversationId): boolean;
     /**
      * Whether a person may steer Pi in a session now, by core's own rules. Read only: it gives no access. Check it
      * again before work that waited.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
     /**
      * In a commit: whether a person may drive a session now. They may steer it, and while Take turns is on they have the
      * wheel. Read only: it gives no access. A commit that waits for others gets the answer of its own time.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     canDrive(
@@ -449,14 +449,14 @@ export interface Host {
     /**
      * Whether a session can keep a draft of a plan: a main session, never a worker, a subagent, PiP, or a session in
      * Freehand.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     canDraftPlan(conversationId: ConversationId): boolean;
     /**
      * Whether a tool's name is one that Pi Pocket keeps for itself, with its module on or off. Another module can wrap
      * such a tool, so do not trust what its annotations say.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     isBuiltInTool(name: string): boolean;
@@ -525,13 +525,13 @@ export interface Host {
     readonly inbox?: InboxApi;
     /**
      * Validated conversation cards bound to the current tool call.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly cards: CardsApi;
     /**
      * A module-scoped relay. Core retains private connector configuration, route proofs and delivery permissions.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly relay: RelayApi;
@@ -543,7 +543,7 @@ export interface Host {
     readonly linkedSessions: LinkedSessions;
     /**
      * Delegate and supervise a session's own children from a live Durable invocation.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly agentRuns: AgentRuns;
@@ -562,37 +562,37 @@ export interface Host {
     readonly compaction: Compaction;
     /**
      * Widget versions, reports and shared state, as the requester of a tool call.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly widgets: import("pi-pocket/api/widgets").Widgets;
     /**
      * Versioned pages and assets for this tool or conversation request, including personal state and design notes.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
     /**
      * Local design system operations and isolated renderers. No browser transport or arbitrary folder access.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly design: import("pi-pocket/api/design").Design;
     /**
      * Runs and counts the check of a session's goal ("Done when"), for the module that provides `goals`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly goals: GoalChecks;
     /**
      * Lessons that Pi keeps across sessions. A module reads those in force and proposes changes; only the owner approves.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly memory: Lessons;
     /**
      * Earlier turns of the session that a tool call runs in, for the module that provides `transcript-recall`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly transcriptRecall: TranscriptRecall;
@@ -600,7 +600,7 @@ export interface Host {
      * Shows a change of the app (a drop-in, a theme, or one layout item) in the owner's tab that asked for it, and
      * returns what Pi can say about it. Core checks that the owner wrote the message that this call answers. A drop-in
      * that is off waits for the owner's tap on its own card. The tab gets an Undo.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     applyCustomization(
@@ -610,19 +610,19 @@ export interface Host {
     ): Promise<string>;
     /**
      * Cleans up archived sessions, for the owner. Each member takes the request of an owner-only route.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly sessionCleanup: SessionCleanup;
     /**
      * The extension gallery, for the owner. Core checks each download against its pinned hash and installs it off.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly gallery: Gallery;
     /**
      * Updates of Pi Pocket itself. An install needs the owner's request, or the owner's own setting.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly updates: Updates;
@@ -649,13 +649,13 @@ export interface Host {
     /**
      * Lancet Guard's verdict on a tool call. It decides nothing by itself: the module that asks blocks the call, or asks
      * a person with an approval.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly guard: Guard;
     /**
      * Commands that run in the background of a session, across server restarts: start, read, and stop them.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly background: Background;
@@ -663,7 +663,7 @@ export interface Host {
      * A session's browser page for a tool call that runs now, with everything Pi's own `browser` tool does. It opens the
      * page. It throws while no module that is on offers the capability `browser`, and in an isolated workspace. The page
      * stops working when the call ends.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     browserForCall(
@@ -673,20 +673,20 @@ export interface Host {
     ): Promise<BrowserCallPage>;
     /**
      * One line about the running server, for Pi: when it started, whether a restart is needed, and how loaded the machine is.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     runtimeFacts(): string;
     /**
      * The names of the tools that the modules that are on install now, built-in and drop-in.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     toolNames(): string[];
     /**
      * Finds places inside a session's folder without holding the server: a folder that does not answer (a network disk)
      * fails in time.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly folderPlaces: FolderPlaces;
@@ -694,13 +694,13 @@ export interface Host {
 
 /**
  * What a provider of `host.registerNativeProvider` tells about itself.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface NativeProviderOptions {
     /**
      * For a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly signIn?: OutsideSignIn;
@@ -708,7 +708,7 @@ export interface NativeProviderOptions {
      * Ends what the provider holds, such as its processes. `removed`: the module was turned off or replaced, and no
      * request comes after those on their way. `stop`: the server ends, and the work that goes on is stored. End all of
      * it then, in 5 seconds at most.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     close?(reason: "removed" | "stop"): void | Promise<void>;
@@ -716,27 +716,27 @@ export interface NativeProviderOptions {
 
 /**
  * A provider's sign-in in another program on this computer.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface OutsideSignIn {
     /**
      * Asks that program again, as the Providers sheet opens. True when the sign-in changed, so that Pi Pocket loads the
      * provider's models again and forgets what it knew of the account's limits.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     check(): Promise<boolean>;
     /**
      * The line of the provider's row in Providers, when the usual one would leave something out, such as what to do.
      * Pi Pocket shows its first 300 characters.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     about?(): string | undefined;
     /**
      * What to do instead, for a person who signs in here.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly help: string;
@@ -744,31 +744,31 @@ export interface OutsideSignIn {
 
 /**
  * Where a request to a provider comes from: what `host.requestPlace` gives.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface RequestPlace {
     /**
      * The conversation that sends it: a session's, or a subagent's.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly conversationId: ConversationId;
     /**
      * Its session: itself, or the one that its subagent works for.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly session: ConversationId;
     /**
      * The folder it works in, only when that is on this computer.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly folder?: string;
     /**
      * Whether a run of the conversation goes on now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     running(): boolean;
@@ -776,26 +776,26 @@ export interface RequestPlace {
 
 /**
  * What `host.installOnnxRuntime` installs for a module's local model.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface OnnxRuntimeInstall {
     /**
      * The model's folder in `models/` of the data folder: 1 to 40 lowercase letters, digits, and `-`. Pi Pocket's own
      * models are refused.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly name: string;
     /**
      * What people call the model, for the words of an error.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly feature: string;
     /**
      * Stops the install.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly signal: AbortSignal;
@@ -803,19 +803,19 @@ export interface OnnxRuntimeInstall {
 
 /**
  * The task that a module's hook or tool runs in: pass its `api`. Core refuses one that ended, or of another session.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface TaskRef {
     /**
      * The session.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly conversationId: ConversationId;
     /**
      * The running task.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly taskId: TaskId;
@@ -824,21 +824,21 @@ export interface TaskRef {
 /**
  * Places inside a folder, for a module that works in a session's folder (`host.folderPlaces`). They are checked where
  * they really are: a link that leads out of `root` is refused.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface FolderPlaces {
     /**
      * `folder`, relative to `root`, as a real path; left out: `root` itself. Throws when it is not a folder, or is
      * outside `root`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     folder(root: string, folder?: string): Promise<string>;
     /**
      * The place of `path`, absolute or relative to `root`. It can be a file that does not exist. The error of one
      * outside `root`, or of what is not a plain file, has a `status` for a route: 400, 403, or 404.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     file(root: string, path: string): Promise<FilePlace>;
@@ -847,7 +847,7 @@ export interface FolderPlaces {
 /**
  * Where a file is: as people read it, from the folder (`shown`), and its real path. `parent` is the real folder it is
  * in, left out when that is not there.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface FilePlace {
@@ -860,7 +860,7 @@ export interface FilePlace {
 /**
  * A tool call that runs now: pass the `api` that the tool's `execute` got. A durable task of a module passes its own
  * `conversationId` and `taskId`, and a name for the step as `callId`. Core checks that the task runs in that session.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ToolCallRef {
@@ -872,7 +872,7 @@ export interface ToolCallRef {
 /**
  * Checks of a session's goal. The goal itself is `GoalDoc` in `pi-pocket/api/goals`: people set and clear it, and Lancet
  * Guard allowed its command then.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface GoalChecks {
@@ -880,7 +880,7 @@ export interface GoalChecks {
      * Runs the check of the session's goal in its folder, for 10 minutes at most. `command` must be the goal's own, as
      * the caller read it. Undefined, and nothing runs, when the goal changed, is not at work, or whoever set it cannot
      * steer the session now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     run(
@@ -891,7 +891,7 @@ export interface GoalChecks {
     /**
      * Counts the check of one answer, once for each `answer.taskId`, and says where the goal stands. Undefined when the
      * goal is gone, or is another one by now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     record(
@@ -904,14 +904,14 @@ export interface GoalChecks {
 
 /**
  * Where a lesson applies: its project, everywhere, or the rest of one session.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type LessonScope = "project" | "everywhere" | "session";
 
 /**
  * A lesson, as Pi may read it: on one line, with no invisible characters.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Lesson {
@@ -930,19 +930,19 @@ export interface Lesson {
 /**
  * Lessons, as `host.memory` gives them. A change acts for the person that Pi works for in the call's session, and waits
  * for the owner. An error has a `status`: 404 for a lesson that is not there, 403, 409 when a list is full, or 413.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Lessons {
     /**
      * How many characters a lesson can have.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly maxText: number;
     /**
      * The lessons in force for a session that works in `cwd`, and its project's name, for a prompt section.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     inForce(
@@ -952,13 +952,13 @@ export interface Lessons {
     ): Promise<{ project?: string; lessons: readonly Lesson[] }>;
     /**
      * The lessons for the call's session. Of those that wait, only the ones that the same person asked for.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     list(call: ToolCallRef, context: Context): Promise<readonly Lesson[]>;
     /**
      * Proposes a lesson, once for each call. With no project (PiP), the scope `project` is `everywhere`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     add(
@@ -968,7 +968,7 @@ export interface Lessons {
     ): Promise<Lesson>;
     /**
      * Changes a lesson's text. `proposed`: the old text stays in force until the owner approves this one.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     update(
@@ -979,7 +979,7 @@ export interface Lessons {
     ): Promise<{ lesson: Lesson; proposed: boolean }>;
     /**
      * Forgets a lesson. `proposed`: it stays in force until the owner approves.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     remove(
@@ -993,13 +993,13 @@ export interface Lessons {
  * Earlier turns of a tool call's own session, never of another one. Core keeps the limits for each turn (the numbers are
  * in `pi-pocket/api/transcript-recall`), what a reset or an edit took out, hidden values, and the owner's choice about
  * other providers. It throws while no module provides `transcript-recall`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface TranscriptRecall {
     /**
      * Searches the session, newest first.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     search(
@@ -1017,7 +1017,7 @@ export interface TranscriptRecall {
     ): Promise<{ text: string; details: JsonObject }>;
     /**
      * Reads one entry, with the visible ones around it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     read(
@@ -1036,7 +1036,7 @@ export interface TranscriptRecall {
 /**
  * What a module that provides `transcript-recall` offers core: the owner's choices, from its own settings. While none
  * provides it, core indexes and cites nothing.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface TranscriptRecallProvider {
@@ -1048,7 +1048,7 @@ export interface TranscriptRecallProvider {
 
 /**
  * A change of the app for `host.applyCustomization`. `summary` says what changes, in a few words.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type CustomizationChange = { summary: string } & (
@@ -1064,7 +1064,7 @@ export type CustomizationChange = { summary: string } & (
 
 /**
  * What became of one session in a cleanup. `why`: the reason when it was not done.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface CleanupOutcome {
@@ -1077,25 +1077,25 @@ export interface CleanupOutcome {
 /**
  * Cleanup of archived sessions. Each member needs the live request of an owner-only route, and reads the person's role
  * again. `ids` come from a browser: core checks each one. A result typed `object` is JSON for the module's own screen.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionCleanup {
     /**
      * What a cleanup of these sessions would remove, and what stands in its way.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     plan(request: WebRequest, ids: readonly unknown[]): Promise<readonly object[]>;
     /**
      * Removes the clean worktrees of these sessions.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     cleanUp(request: WebRequest, ids: readonly unknown[]): Promise<readonly CleanupOutcome[]>;
     /**
      * Takes these sessions out of the app, and answers when it is done.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     remove(
@@ -1104,61 +1104,61 @@ export interface SessionCleanup {
     ): Promise<{ outcomes: readonly CleanupOutcome[] }>;
     /**
      * Starts `remove` as a job, for `job` to follow.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     startRemove(request: WebRequest, ids: readonly unknown[]): object;
     /**
      * The removal at work now, or the last one, or null.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     job(request: WebRequest): object | null;
     /**
      * How large the database is, and what a purge would free.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     storage(request: WebRequest): Promise<object>;
     /**
      * Purges removed sessions from the database at the next start. `compact` also makes its file smaller.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     schedulePurge(request: WebRequest, options?: { compact?: boolean }): Promise<object>;
     /**
      * Takes a scheduled purge back.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     cancelPurge(request: WebRequest): { cancelled: boolean };
     /**
      * The worktrees and branches that Pi Pocket made and that are still there.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     worktreeInventory(request: WebRequest): Promise<object>;
     /**
      * Deletes the branch that a released worktree of a session left, while it is still at `commit`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     deleteKeptBranch(request: WebRequest, sessionId: unknown, commit: unknown): Promise<void>;
     /**
      * The automatic cleanup of idle worktrees: the owner's choice, and its last run.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     autoStatus(request: WebRequest): object;
     /**
      * Changes the owner's choice about the automatic cleanup.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     setAuto(request: WebRequest, patch: { enabled?: unknown; idleDays?: unknown }): object;
     /**
      * What the automatic cleanup would remove now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     previewAuto(request: WebRequest, idleDays?: unknown): Promise<object>;
@@ -1167,91 +1167,91 @@ export interface SessionCleanup {
 /**
  * The gallery. Each member but `check` needs the live request of an owner-only route, and reads the person's role again.
  * A result typed `object` is JSON for the module's own screen. An error has a `status`, with words for the owner.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Gallery {
     /**
      * The index's entries for this Pi Pocket, each with how it stands here. `fresh` reads the index again.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     listing(request: WebRequest, fresh?: boolean): Promise<object>;
     /**
      * The extensions that the gallery installed.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     installed(request: WebRequest): Promise<object>;
     /**
      * What a scan found that each entry's code reaches.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     reach(request: WebRequest): Promise<object>;
     /**
      * An entry's files to read, as installed or from its pinned commit.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     source(request: WebRequest, name: string): Promise<object>;
     /**
      * Installs the entry that the owner saw (`pin`), off.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     install(request: WebRequest, name: string, pin: unknown): Promise<object>;
     /**
      * What an update would change, as a diff.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     updatePreview(request: WebRequest, name: string): Promise<object>;
     /**
      * Applies the update that the owner saw (`pin`), while the extension is on or off as they saw it (`enabled`).
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     update(request: WebRequest, name: string, pin: unknown, enabled: unknown): Promise<object>;
     /**
      * Turns an extension off and removes its files, or moves a theme out of the way.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     uninstall(request: WebRequest, name: string): Promise<void>;
     /**
      * Where a session can review an installed extension, and what it asks Pi.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     review(request: WebRequest, name: string): Promise<{ cwd: string; prompt: string }>;
     /**
      * A draft of an index entry for one of the owner's drop-ins.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     share(request: WebRequest, file: string): Promise<object>;
     /**
      * A draft of an index entry for one of the owner's themes.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     shareTheme(request: WebRequest, id: string): Promise<object>;
     /**
      * The address of the index.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     settings(request: WebRequest): Promise<{ index: string; default: string }>;
     /**
      * Changes the address of the index.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     setIndex(request: WebRequest, address: unknown): Promise<{ index: string; default: string }>;
     /**
      * Reads the index again while something from it is installed, and tells the owner of a revoked version. For a timer.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     check(): Promise<void>;
@@ -1259,7 +1259,7 @@ export interface Gallery {
 
 /**
  * A release of Pi Pocket.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Release {
@@ -1279,7 +1279,7 @@ export interface Release {
 
 /**
  * How this copy stands against the newest release.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface UpdateStatus {
@@ -1307,32 +1307,32 @@ export interface UpdateStatus {
 
 /**
  * Updates of Pi Pocket itself. An error has a `status`, with words for the owner.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Updates {
     /**
      * How this copy stands, with no look at the network.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     status(): Promise<UpdateStatus>;
     /**
      * Looks for a new release now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     check(signal?: AbortSignal): Promise<UpdateStatus>;
     /**
      * Hears each change of the status. Returns how to stop: pass it to `web.onDispose`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     subscribe(listener: (status: UpdateStatus) => void): () => void;
     /**
      * Installs the newest release and restarts, for the owner whose live request this is. It refuses a release with a
      * warning, or sessions at work, unless the owner confirmed it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     apply(
@@ -1343,7 +1343,7 @@ export interface Updates {
      * Installs the newest release with nobody asked, only while the owner has turned on `setting`: one of the calling
      * module's own on/off settings, off by default. It never confirms a warning or interrupts a session. `stillWanted`
      * is asked again when the packages are there: a reason to stop, or undefined.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     applyUnattended(
@@ -1354,7 +1354,7 @@ export interface Updates {
     /**
      * Whether betas count as new releases: the owner's value of `setting`, one of the calling module's own on/off
      * settings. True when that changed it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     followBetas(web: Web, setting: string): boolean;
@@ -1362,7 +1362,7 @@ export interface Updates {
 
 /**
  * Lancet Guard's verdict on one call. `subject` is what it is about: a command or a path.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface GuardVerdict {
@@ -1371,7 +1371,7 @@ export interface GuardVerdict {
     readonly reason: string;
     /**
      * How risky the classifier finds a command, from 0 to 1, when it ran.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly score?: number;
@@ -1379,14 +1379,14 @@ export interface GuardVerdict {
 
 /**
  * Lancet Guard, for a module that checks calls (`host.guard`). It cannot be changed, turned off, or answered here.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Guard {
     /**
      * Judges a call before it runs, in the session's own folder. `undefined`: the guard does not apply (it is off, or the
      * tool runs no command and changes no file). A guard that is on but cannot load answers `block`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     judge(
@@ -1397,51 +1397,51 @@ export interface Guard {
 
 /**
  * A command in the background of a session, as it is now. A copy: changing it changes nothing.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BackgroundJob {
     /**
      * This attempt: its processes and its output.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly id: string;
     /**
      * The job it is an attempt of: a resume makes the next attempt. Left out for one from an old server.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly jobId?: string;
     readonly attempt?: number;
     /**
      * Who started it: `<source>:<taskId>:<callId>`, or without a source for Pi's own background tool.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly key?: string;
     /**
      * The command, with the owner's hidden values hidden.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly command: string;
     readonly cwd: string;
     /**
      * `lost`: it ended, but nothing says how.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly status: "starting" | "running" | "exited" | "stopped" | "lost";
     /**
      * It waits for its turn among the heavy commands of this machine.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly queued?: true;
     /**
      * The id of its process, to show; 0 while it starts.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly pid: number;
@@ -1450,44 +1450,44 @@ export interface BackgroundJob {
     readonly code?: number;
     /**
      * The exit code of what writes its log, when that failed: its output may stop short.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly logFailed?: number;
     /**
      * Why Pi Pocket stopped it by itself.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly why?: string;
     /**
      * A person stopped it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly by?: "person";
     /**
      * The ids of processes it left running when it ended.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly left?: readonly number[];
     /**
      * Whether a process of it was seen the last time core looked. Left out when that is not known.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly processAlive?: boolean;
     readonly lastOutputAt?: number;
     /**
      * Whether Pi gets a message when it ends.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly notify: boolean;
     /**
      * The id of the person Pi worked for when it started.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly requestedBy?: string;
@@ -1495,56 +1495,56 @@ export interface BackgroundJob {
 
 /**
  * What `host.background.start` starts.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BackgroundStart {
     /**
      * A bash command of up to 16,000 characters. It runs in the session's folder.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly command: string;
     /**
      * A short name for the module's own commands (lowercase letters, digits, and hyphens), such as `antigravity`. It is
      * the start of `BackgroundJob.key`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly source?: string;
     /**
      * Whether Pi gets a message when it ends. Default: true.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly notify?: boolean;
     /**
      * Stop it after this many minutes with no output; 0: never. Default: the owner's setting.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly quietMinutes?: number;
     /**
      * It loads the machine: it waits for its turn among the heavy commands, where they take turns.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly heavy?: boolean;
     /**
      * It never ends by itself: it is closed when the linked worker that started it is finished.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly server?: boolean;
     /**
      * Refuse the start unless it is for this person. Core decides whom it is for: this only checks it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly requester?: string;
     /**
      * Resume a job that ended: the attempt that `expectedAttempt` names must be its newest.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly resume?: { readonly jobId: string; readonly expectedAttempt: string };
@@ -1552,31 +1552,31 @@ export interface BackgroundStart {
 
 /**
  * What the owner sets for background commands. A quiet limit of 0 is no limit.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BackgroundLimits {
     /**
      * How many run at once in one session, 1 to 50.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly running: number;
     /**
      * How long a bash command of Pi's may print nothing, in milliseconds, up to a day.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly commandQuietMs: number;
     /**
      * The same for a background command, up to a week.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly taskQuietMs: number;
     /**
      * How many heavy ones run at once on this machine, 1 to 16.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly heavy: number;
@@ -1585,39 +1585,39 @@ export interface BackgroundLimits {
 /**
  * Commands in the background of a session (`host.background`). A read does not check who asks: a route checks that with
  * `sessions()` before it reads.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface Background {
     /**
      * Whether they run now: a module that is on installs `task`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly running: boolean;
     /**
      * The durable task that watches them. The module that gives Pi background commands installs it (`tasks` of its
      * extension); two modules cannot both install it. With no such module, no command starts.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly task: AnyTask;
     /**
      * The limits now. A copy.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly limits: BackgroundLimits;
     /**
      * Sets the limits, from the settings of the module that installs `task`. One left out goes back to its default, and
      * one out of range is made to fit.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     setLimits(limits: Partial<BackgroundLimits>): void;
     /**
      * Whether heavy commands take turns on this machine (Linux with `flock`).
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     takesTurns(): boolean;
@@ -1625,14 +1625,14 @@ export interface Background {
      * Starts a command for the person Pi works for, who must be able to steer here. While Lancet Guard is on it judges
      * the command: a block throws, and when it asks, an approval that a person gave for this same call counts, or a card
      * asks now. One call starts one command: the same call again, also after a restart, returns the first.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     start(call: ToolCallRef, request: BackgroundStart, context: Context): Promise<BackgroundJob>;
     /**
      * Stops a command as Pi, which gets no message about it. By its id: `undefined` when there is none. By its job and
      * newest attempt: throws when that attempt is not the newest any more.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     stop(call: ToolCallRef, id: string, context: Context): Promise<BackgroundJob | undefined>;
@@ -1644,7 +1644,7 @@ export interface Background {
     /**
      * Stops a command as the person of a route's request, who must see the session and be able to steer. Pi gets a
      * message that it ended.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     stopFor(
@@ -1654,27 +1654,27 @@ export interface Background {
     ): Promise<BackgroundJob | undefined>;
     /**
      * The commands of a session: those that run first, then the last to end.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     list(conversationId: ConversationId): Promise<BackgroundJob[]>;
     /**
      * The state of the jobs here and in the workers this session leads, as JSON without commands or output, for the
      * person Pi works for. `after` is the last answer's `next`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     jobs(conversationId: ConversationId, after?: string): Promise<object>;
     /**
      * The heavy commands that have their turn now, the oldest first. A title only when everyone here may see it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     heavyTurns(conversationId: ConversationId): Promise<{ title?: string; since: number }[]>;
     /**
      * What a command printed since Pi last read it, up to 20,000 characters, and moves Pi's place past it. `pin` keeps
      * the part this call reads (with `api.memo`), so the call run again reads the same.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     read(
@@ -1684,7 +1684,7 @@ export interface Background {
     ): Promise<{ item: BackgroundJob; text: string; skipped: number } | undefined>;
     /**
      * The start of a command's output, whole lines up to `bytes` (32,768). It moves nothing.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     head(
@@ -1695,7 +1695,7 @@ export interface Background {
     /**
      * Whole lines from byte `from`, which is 0 or an earlier answer's `to`: for a reader that goes through all of it.
      * `gone` counts the bytes before them that are no longer kept. It moves nothing.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     lines(
@@ -1706,7 +1706,7 @@ export interface Background {
     ): Promise<{ item: BackgroundJob; text: string; to: number; gone: number } | undefined>;
     /**
      * What a command printed from byte `from` on, or the end of its output, up to `chars` (20,000). It moves nothing.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     output(
@@ -1719,7 +1719,7 @@ export interface Background {
     /**
      * Writes the message to Pi about how the commands of `source` ended, from the end of their output, in place of its
      * raw end. `undefined` keeps that. Returns how to stop; pass it to `web.onDispose`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     summarizeEnd(
@@ -1734,7 +1734,7 @@ export interface Background {
 
 /**
  * A part of a command's output, in bytes from its start.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type ByteRange = { from: number; to: number };
@@ -1856,7 +1856,7 @@ export interface AppEvents {
     "session.archived": { conversationId: number; archived: boolean };
     /**
      * A lead accepted the finished work of a session that it started. More work can still come there, but seldom does.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     "session.accepted": { conversationId: number };
@@ -2446,7 +2446,7 @@ export interface BrowserPageHandle {
 
 /**
  * The size of a browser page in CSS pixels. `mobile`: it acts as a phone or tablet.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BrowserViewport {
@@ -2458,7 +2458,7 @@ export interface BrowserViewport {
 
 /**
  * A line of a page's console. The level `nav` marks where the page went to another address, and `dialog` a dialog.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BrowserLogEntry {
@@ -2471,7 +2471,7 @@ export interface BrowserLogEntry {
 
 /**
  * A session's browser page for one tool call (`host.browserForCall`). Each action stops waiting when the call is stopped.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BrowserCallPage {
@@ -2481,7 +2481,7 @@ export interface BrowserCallPage {
     /**
      * Opens an address: http(s), `host:port`, or a file path, from the session's folder. An address that it does not open
      * throws; a page that does not load answers with its `error`. `slow`: it still loads.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     navigate(
@@ -2490,14 +2490,14 @@ export interface BrowserCallPage {
     ): Promise<{ url: string; error?: string; status?: number; slow?: boolean }>;
     /**
      * Back (-1) or forward (1): false when there is no such page.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     go(by: -1 | 1): Promise<boolean>;
     reload(): Promise<void>;
     /**
      * `mobile`, `tablet`, `desktop`, or `WIDTHxHEIGHT`. Returns the size it has now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     setViewport(size: string): Promise<BrowserViewport>;
@@ -2505,7 +2505,7 @@ export interface BrowserCallPage {
     /**
      * A JPEG (base64) of the viewport, or of the whole page. `width` and `height` are CSS pixels; the image has `scale`
      * image pixels for each.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     screenshot(options?: { fullPage?: boolean }): Promise<{
@@ -2517,14 +2517,14 @@ export interface BrowserCallPage {
     }>;
     /**
      * `covered`: something else was on top of the target, and got the click.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     click(target: BrowserTarget): Promise<{ label: string; covered?: string; navigated: boolean }>;
     hover(target: BrowserTarget): Promise<string>;
     /**
      * Types into a target, or into what has the focus.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     type(
@@ -2537,19 +2537,19 @@ export interface BrowserCallPage {
     scroll(target?: BrowserTarget, dy?: number): Promise<string>;
     /**
      * Waits for text or a selector, or with neither for `timeoutMs`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     waitFor(options: { text?: string; selector?: string; timeoutMs?: number }): Promise<boolean>;
     /**
      * Runs JavaScript in the page and returns its value as text.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     evaluate(script: string, options?: { timeoutMs?: number }): Promise<string>;
     /**
      * The console's lines, or those after the `seq` that `consoleSeq` gave.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     console(after?: number): readonly BrowserLogEntry[];
@@ -2861,7 +2861,7 @@ export interface LinkedSession {
      * @experimental
      */
     jobs?: number;
-    /** Commands of jobs still running, for the direct lead only. @experimental @since 0.38.0 */
+    /** Commands of jobs still running, for the direct lead only. @experimental @since 1.0.0 */
     left?: string[];
     /**
      * While it works: when its run started.
@@ -3480,14 +3480,14 @@ export interface Web {
     /**
      * Declares the module's settings, while it loads. Core keeps the owner's values, and shows the settings in the
      * Extensions sheet. Its browser module reads them in the tabs of the people it is for, or of fewer with `access`
-     * (experimental since 0.38.0). Only the owner changes them.
+     * (experimental since 1.0.0). Only the owner changes them.
      * @since 0.22.0
      * @experimental
      */
     settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
     /**
      * Declares non-secret preferences for the browser module, separate for each person. Declare once while loading.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     preferences(fields: readonly (SettingField & { secret?: false })[]): void;
@@ -3615,7 +3615,7 @@ export type Action =
 
 /**
  * One of several pins that a rail item gives at once.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface RailPin {
@@ -3647,7 +3647,7 @@ export type RailSpec = (
     | {
           /**
            * The pins that show now, for a list that changes, 40 at most. It has no row in Tools.
-           * @since 0.38.0
+           * @since 1.0.0
            * @experimental
            */
           pins: () => readonly RailPin[];
@@ -3684,88 +3684,88 @@ export type RailSpec = (
     badge?: number | string | null | false;
     /**
      * The words under its pin in the rail, when `title` is too long for it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     label?: string;
     /**
      * Where it goes: a row in Tools (the default) or Activity, which the person can pin, or with `"navigation"` a place of its
      * own in the rail and in a phone's bar.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     group?: "tools" | "activity" | "navigation";
     /**
      * Whether the button is available now. A failed check hides it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     available?: () => boolean;
     /**
      * With `group: "navigation"`: whether it shows in this place. `touchWide` is a large touch screen. Without it, it shows in
      * both.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     shows?: (where: { location: "bar" | "rail"; touchWide: boolean }) => boolean;
     /**
      * The pin's tooltip now, instead of `title`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     getTitle?: () => string;
     /**
      * Short words after the label in the row, instead of the badge.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     getHint?: () => string;
     /**
      * The current badge, instead of a fixed one.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     getBadge?: () => number | string;
     /**
      * Whether it is on now, for a `run` that turns something on and off.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     pressed?: () => boolean;
     /**
      * Whether what it opens shows now, for a `run` that opens one of the app's sheets.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     current?: () => boolean;
     /**
      * Whether something works behind it now.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     lit?: () => boolean;
     /**
      * Whether there is something new behind it: a dot.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     news?: () => boolean;
     /**
      * Whether something behind it needs attention: a mark on the pin.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     alert?: () => boolean;
     /**
      * Runs as the pointer goes down on it, before `run`: to load ahead, or to hear a hold. `leave` closes the sheet or drawer
      * that the button is in.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     press?: (event: PointerEvent, leave: () => void) => void;
     /**
      * With `true`, `run` leaves the menu open, as in a `MenuSpec`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     keepMenu?: boolean;
@@ -3773,7 +3773,7 @@ export type RailSpec = (
 
 /**
  * A tile among the session's places, in the menu and in the sheet beside the message box.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PlaceSpec = Action & {
@@ -3807,25 +3807,25 @@ export type PlaceSpec = Action & {
 export type MenuSpec = Action & {
     /**
      * Whether the action is available now. A failed check hides it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     available?: () => boolean;
     /**
      * The current hint, instead of a fixed one.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     getHint?: () => string;
     /**
      * An app icon for the menu row.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     icon?: string;
     /**
      * A stroked path in a 24 × 24 box.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     iconPath?: string;
@@ -3846,7 +3846,7 @@ export type MenuSpec = Action & {
     hint?: string;
     /**
      * The menu group. Defaults to "app". The others show only in a session: "session" in its menu, "agent" and
-     * "automation" (since 0.38.0) on its Context page, and "activity" (since 0.38.0) under This session in Activity.
+     * "automation" (since 1.0.0) on its Context page, and "activity" (since 1.0.0) under This session in Activity.
      * Older apps ignore this field and use the App group.
      * @since 0.21.0
      * @experimental
@@ -3855,7 +3855,7 @@ export type MenuSpec = Action & {
     /**
      * With `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets: back from the
      * sheet is then the menu again. A row with `sheet` does this already.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     keepMenu?: boolean;
@@ -3868,49 +3868,49 @@ export type MenuSpec = Action & {
 export type LauncherSpec = Action & {
     /**
      * Whether the action is available now. A failed check hides it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     available?: () => boolean;
     /**
      * With `false`, the launcher has no row for it: it is there for its `slash` command and its key only.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     listed?: boolean;
     /**
      * The current launcher label, instead of a fixed one.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     getLabel?: () => string;
     /**
      * A display hint when the action has no bound key. It never binds a key.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     getHint?: () => string;
     /**
      * The label in Keyboard shortcuts.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     keyLabel?: string;
     /**
      * What the keyboard runs instead of the launcher action.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     runKey?: () => void;
     /**
      * The app keeps the key while a panel forwards keys to a remote page.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     overPage?: boolean;
     /**
      * A local command. It cannot replace an app command, a template or a server command.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     slash?: {
@@ -3952,7 +3952,7 @@ export type LauncherSpec = Action & {
     /**
      * A key that runs the action, as `"Alt+Shift+D"`: with Ctrl, Alt, or Cmd, or a function key. The person's own keys
      * and the app's come first. Older apps ignore this field.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     keys?: string;
@@ -4057,19 +4057,19 @@ export interface SheetSpec<P extends object = object> {
 
 /**
  * Props of a panel, while docked or covering the conversation.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PanelProps extends PageProps {
     /**
      * The panel is beside the conversation, not over it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     beside: boolean;
     /**
      * The panel is closing. Its controls must no longer take input.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     leaving: boolean;
@@ -4077,19 +4077,19 @@ export interface PanelProps extends PageProps {
 
 /**
  * Props of a panel or top bar control.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface DockControlProps extends PageProps {
     /**
      * The target page or panel is open.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     active: boolean;
     /**
      * Run the action, or open the panel.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     open(): void;
@@ -4097,31 +4097,31 @@ export interface DockControlProps extends PageProps {
 
 /**
  * Controls a panel and a top bar action can both add.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface DockControls {
     /**
      * Whether the action is available now. A failed check hides it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     available?: () => boolean;
     /**
      * A custom top bar button.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     button?: ComponentType<DockControlProps>;
     /**
      * A tile in Places, instead of a panel’s default tile.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     place?: ComponentType<DockControlProps>;
     /**
      * Show a dot on the Places button while the tile has news.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     news?: () => boolean;
@@ -4136,7 +4136,7 @@ export interface DockControls {
 export interface PanelSpec extends DockControls {
     /**
      * Draw the entire frame, including its close button and Back handler. Mark its root with `data-dock`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     frame?: "own";
@@ -4286,20 +4286,20 @@ export type ComposerButtonSpec = Action &
     Omit<TopbarSpec, "place" | "news" | "available" | "button" | keyof Action> & {
         /**
          * Whether the button is in the row now. A failed check hides it. Layout still lists it.
-         * @since 0.38.0
+         * @since 1.0.0
          * @experimental
          */
         available?: () => boolean;
         /**
          * Draw the button yourself, for example with words. `open` runs the action. In a narrow box the button is in the
          * row's ⋯ menu instead, by its `title` and icon. When it fails, the app draws its own.
-         * @since 0.38.0
+         * @since 1.0.0
          * @experimental
          */
         button?: ComponentType<DockControlProps>;
         /**
          * Whether the button is on now, for one that turns something on and off.
-         * @since 0.38.0
+         * @since 1.0.0
          * @experimental
          */
         pressed?: () => boolean;
@@ -4915,7 +4915,7 @@ export interface SpeechOptions {
 /**
  * A place in the app built from named items: `"topbar"` (the buttons after the session's title), `"status"` (the
  * status line under the message box), `"places"` (the tiles of the places and the menu), `"composer"` (the buttons on
- * the left of the message box's row), `"reply"` (the actions under Pi's answers), or `"rail"` (navigation, since 0.38.0).
+ * the left of the message box's row), `"reply"` (the actions under Pi's answers), or `"rail"` (navigation, since 1.0.0).
  * @since 0.19.0
  * @experimental
  */
@@ -4923,7 +4923,7 @@ export type SlotName = "topbar" | "status" | "places" | "composer" | "reply" | "
 
 /**
  * A session in a view. The state is the same as on a session row. A linked session has a parent.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ViewSession extends SessionInfo {
@@ -4945,7 +4945,7 @@ type ViewData<Model, Actions, Parts extends string> = {
  * A row of the conversation. It stays the same object for as long as what it shows is the same, so a view can skip it.
  * Put `message` and `answer` in a frame of your own with the id `anchor`, where Find and links lead. The app draws the
  * other kinds whole: `activity` (steps), `card`, and `event` (a command, a note, a divider). A `mark` is only its anchor.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface TranscriptRow {
@@ -4962,7 +4962,7 @@ export interface TranscriptRow {
 
 /**
  * A row of PiP's conversation in its panel. `text` is Markdown in an `answer` and a `report`, and plain text elsewhere.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PipRow = { readonly key: string; readonly text: string } & (
@@ -4998,7 +4998,7 @@ export type PipRow = { readonly key: string; readonly text: string } & (
 /**
  * How loud the person and the spoken reply are, as numbers from 0 to 1. It never has the sound, and it reads 0 once the
  * voice screen is gone.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface VoiceLevels {
@@ -5010,7 +5010,7 @@ export interface VoiceLevels {
 
 /**
  * Public snapshots, actions and composable built-in parts for each view. Actions run for the current mount only.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type ViewMap = {
@@ -5021,7 +5021,7 @@ export type ViewMap = {
             wide: boolean;
             sidebar: "open" | "folded" | "none";
             panel: "files" | "browser" | "extension" | "people" | "peeks" | null;
-            /** A request for one window from the standard workspace, or null for the whole layout. @since 0.38.0 @experimental */
+            /** A request for one window from the standard workspace, or null for the whole layout. @since 1.0.0 @experimental */
             part: "Main" | "Sessions" | "Sidebar" | "Panel" | null;
             /** Available layers, including those under a board. No page payload or index parameters. */
             board: "running" | "subagents" | null;
@@ -5679,7 +5679,7 @@ type ShownTool = {
 
 /**
  * `pocket.contribute<TranscriptTool>("pocket-transcript.tool", ...)`. No arguments or output in the model.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type TranscriptTool = TranscriptStep<
@@ -5719,7 +5719,7 @@ export type TranscriptTool = TranscriptStep<
 
 /**
  * `pocket.contribute<TranscriptThought>("pocket-transcript.thought", ...)`. Words mount only while open.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type TranscriptThought = TranscriptStep<
@@ -5737,7 +5737,7 @@ export type TranscriptThought = TranscriptStep<
 
 /**
  * `pocket.contribute<TranscriptExtra>("pocket-transcript.step-extra", ...)`. Optional data selects a display or panel.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type TranscriptExtra = TranscriptStep<
@@ -5749,7 +5749,7 @@ export type TranscriptExtra = TranscriptStep<
 /**
  * The read-only conversation of another visible session. Use `pocket.contribute<WorkspacePane>("pocket-workspace.pane", …)`.
  * `open()` makes it the active route. Only that route owns the editor, reviews and Stop.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type WorkspacePane = ViewData<
@@ -5769,7 +5769,7 @@ export type WorkspacePane = ViewData<
  * How PiP's message box is laid out: `pocket.contribute<PipBox>("core:pip-box", …)`. `Strips` (what waits and what goes
  * with the message), `Editor`, and `Send` are required, and `Model` too where there is one. The app keeps the draft, its
  * files, dictation, and sending.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PipBox = ViewData<
@@ -5788,7 +5788,7 @@ export type PipBox = ViewData<
 
 /**
  * PiP's mark in the corner: `pocket.contribute<PipMark>("core:pip-mark", …)`. A hold on it talks to PiP.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PipMark = ViewData<
@@ -5799,7 +5799,7 @@ export type PipMark = ViewData<
 
 /**
  * One row of `core:settings`. Only this row's section, available choices and host controls are supplied.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type SettingsRow = {
@@ -5822,7 +5822,7 @@ export type SettingsRow = {
 
 /**
  * A `core:passage` button for the current selection. No selection text, author or draft.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PassageAction = ViewData<
@@ -5833,7 +5833,7 @@ export type PassageAction = ViewData<
 
 /**
  * The owner's `core:assistant-setup` card. Render each offered part except optional `Speech` exactly once.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type AssistantSetup = {
@@ -5855,7 +5855,7 @@ export type AssistantSetup = {
 
 /**
  * A strip over PiP's message box: `pocket.contribute<PipStrip>("core:pip-strip", …)`. Draw nothing with nothing to say.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PipStrip {
@@ -5868,7 +5868,7 @@ export interface PipStrip {
 /**
  * A subagent, on the board and on a peek tile. Times are milliseconds on this device's clock. Frozen, and the same
  * object until something of it changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SubagentFacts {
@@ -5896,7 +5896,7 @@ export interface SubagentFacts {
 /**
  * A worker or a subagent in the work bar. Times are milliseconds on this device's clock. Frozen, and the same object
  * until something of it changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface WorkItem {
@@ -5940,7 +5940,7 @@ export interface WorkItem {
 
 /**
  * A session on the Running now board: its run, its schedules, or both. Times are milliseconds on the server's clock.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface RunningRow {
@@ -5993,7 +5993,7 @@ export interface RunningRow {
 
 /**
  * A schedule on the Running now board. Times are milliseconds on the server's clock.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface RunningSchedule {
@@ -6019,7 +6019,7 @@ export interface RunningSchedule {
 
 /**
  * A session as a peek tile. Frozen, and the same object until something of it changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PeekFacts {
@@ -6066,7 +6066,7 @@ export interface PeekFacts {
 /**
  * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.
  * The original ViewMap["composer"] still gets its automatic frame and only the 3 editor actions.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type ComposerFrame = ViewMap["composer"] &
@@ -6110,7 +6110,7 @@ export type ComposerFrame = ViewMap["composer"] &
 
 /**
  * A replaceable view, not a list of ordered items (`SlotName`).
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type ViewSlot = keyof ViewMap;
@@ -6118,7 +6118,7 @@ export type ViewSlot = keyof ViewMap;
 /**
  * Draw BuiltIn once to wrap the view, or draw individual parts. Workspace requires Main or its essentials; composer requires Editor
  * and either Footer or Delivery. Draw each part at most once. Use actions only for a person's own gestures.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type ViewProps<S extends ViewSlot = ViewSlot> = {
@@ -6131,7 +6131,7 @@ export type ViewProps<S extends ViewSlot = ViewSlot> = {
 
 /**
  * A view to offer in Appearance → Layout. Give each view in the module a different id, across all slots.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ViewSpec<S extends ViewSlot = ViewSlot> {
@@ -6143,14 +6143,14 @@ export interface ViewSpec<S extends ViewSlot = ViewSlot> {
 
 /**
  * How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PointMode = "slot" | "list" | "keyed";
 
 /**
  * What `validate` gets of a contribution: its plain data, and whether it draws and runs.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PointCandidate<D = unknown> {
@@ -6168,7 +6168,7 @@ export interface PointCandidate<D = unknown> {
 
 /**
  * A place that other modules can contribute to.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PointSpec<P extends object = object, D = unknown> {
@@ -6183,7 +6183,7 @@ export interface PointSpec<P extends object = object, D = unknown> {
 
 /**
  * The props of a contribution's component: what the point's owner gives it, and these.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PointProps<P extends object = object> = P & {
@@ -6197,7 +6197,7 @@ export type PointProps<P extends object = object> = P & {
 
 /**
  * What a module contributes to a point.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ContributionSpec<P extends object = object, D = unknown, I = unknown> {
@@ -6217,7 +6217,7 @@ export interface ContributionSpec<P extends object = object, D = unknown, I = un
 
 /**
  * A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PointEntry<P extends object = object, D = unknown, I = unknown> {
@@ -6233,7 +6233,7 @@ export interface PointEntry<P extends object = object, D = unknown, I = unknown>
 
 /**
  * What `usePoint` gives for a `keyed` point.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
@@ -6247,7 +6247,7 @@ export interface KeyedPoint<P extends object = object, D = unknown, I = unknown>
 
 /**
  * Facts for launchers and commands, not authority to run one. Registration and saved work are separate.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface AutomationService {
@@ -6361,7 +6361,7 @@ type AutomationPill = { conversationId: number; count: number; title: string };
 /**
  * Props for the 6 independently selectable automation slots. A retired read resolves to undefined.
  * Use pocket.contribute<AutomationViews["core:background"]>("core:background", ...).
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type AutomationViews = {
@@ -6486,7 +6486,7 @@ export type AutomationViews = {
 
 /**
  * The app's service `core:media`. These destinations can outlive their creation tools.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MediaService {
@@ -6516,7 +6516,7 @@ export interface MediaService {
 
 /**
  * The boards of what runs: the app's service `core:boards`. The counts are of the sessions this person can see.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface BoardsService {
@@ -6545,7 +6545,7 @@ export interface BoardsService {
 
 /**
  * Peek tiles, other sessions beside the open one: the app's service `core:peeks`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PeeksService {
@@ -6561,7 +6561,7 @@ export interface PeeksService {
 
 /**
  * What the point `core:message` gives a row in a message's menu: `pocket.contribute<MessageRow>("core:message", …)`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MessageRow {
@@ -6580,7 +6580,7 @@ export interface MessageRow {
 /**
  * Props for `pocket.contribute<MediaViews["core:widgets"]>("core:widgets", …)` and the other media slots.
  * A part is a zero-prop component. The controls that grant access never come as actions.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MediaViews {
@@ -6746,7 +6746,7 @@ export interface MediaViews {
 
 /**
  * What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ShownSession {
@@ -6776,7 +6776,7 @@ export interface ShownSession {
 
 /**
  * The app's service `core:sessions`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionsService {
@@ -6789,7 +6789,7 @@ export interface SessionsService {
 
 /**
  * One entry of the current session's artifact list. No content, saved state, asset names or share tokens.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ArtifactFacts {
@@ -6807,7 +6807,7 @@ export interface ArtifactFacts {
 
 /**
  * One inspected element. These are untrusted strings, including `html`: never insert them as markup.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ArtifactTarget {
@@ -6822,7 +6822,7 @@ export interface ArtifactTarget {
 
 /**
  * Only for one mounted interactive frame. False for a stale frame, invalid input or a refused action.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ArtifactControls {
@@ -6842,7 +6842,7 @@ export interface ArtifactControls {
 
 /**
  * An existing version of an HTML artifact, in the app's sandbox. The inspector sends checked but untrusted data.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ArtifactFrameProps {
@@ -6877,7 +6877,7 @@ export interface ArtifactFrameProps {
 
 /**
  * The `core:artifacts` service. Only the session open in this tab, and only HTML for the frame, URL and sharing.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ArtifactsService {
@@ -6891,7 +6891,7 @@ export interface ArtifactsService {
 
 /**
  * Plan mode in the session that this tab shows: the app's service `core:plan`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PlanService {
@@ -6903,7 +6903,7 @@ export interface PlanService {
 /**
  * Done when, in the session that this tab shows: the app's service `core:goals`. It says what is on now, also when
  * another module than Pi Pocket's own does the work.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface GoalsService {
@@ -6915,7 +6915,7 @@ export interface GoalsService {
 
 /**
  * The lessons that Pi keeps: the app's service `core:memory`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MemoryService {
@@ -6945,7 +6945,7 @@ export interface MemoryService {
 /**
  * What the point `core:plan-bar` gives, over the message box: `pocket.contribute<PlanBar>("core:plan-bar", …)`. It also
  * shows with plan mode off, for a plan that Pi wrote before. Mount `Approve` when `parts` has it.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PlanBar = ViewData<
@@ -6973,7 +6973,7 @@ export type PlanBar = ViewData<
 /**
  * What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts`
  * has them: a person approves what they read.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type PlanDraft = ViewData<
@@ -6996,7 +6996,7 @@ export type PlanDraft = ViewData<
 
 /**
  * What the point `core:goal-bar` gives, over the message box, while a session has a check.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type GoalBar = ViewData<
@@ -7017,7 +7017,7 @@ export type GoalBar = ViewData<
 /**
  * What the point `core:context-summary` gives, for the summary that stands for earlier messages. Mount `Text` while it
  * is open.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type ContextSummary = ViewData<
@@ -7039,7 +7039,7 @@ export type ContextSummary = ViewData<
 
 /**
  * A lesson, with what this person may do with it.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MemorySheetLesson {
@@ -7066,7 +7066,7 @@ export interface MemorySheetLesson {
 /**
  * What the point `core:memory` gives, in the sheet of lessons. For the owner, `parts` has `lesson:<id>` for each lesson
  * in `waiting`, with its words, Approve and Discard: mount them all.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type MemorySheet = ViewData<
@@ -7115,7 +7115,7 @@ export type MemorySheet = ViewData<
 
 /**
  * What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface HomeFacts {
@@ -7149,7 +7149,7 @@ export interface HomeFacts {
 
 /**
  * How the app's own rows show a session.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface HomeRow {
@@ -7169,7 +7169,7 @@ export interface HomeRow {
 
 /**
  * The app's service `core:home`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface HomeService {
@@ -7199,7 +7199,7 @@ export interface HomeService {
 
 /**
  * A session as `core:session-list` gives it. Frozen, and the same object until a fact of it changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionFacts extends ViewSession {
@@ -7262,7 +7262,7 @@ export interface SessionFacts extends ViewSession {
 
 /**
  * A workspace of the session list.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionWorkspace {
@@ -7276,7 +7276,7 @@ export interface SessionWorkspace {
 
 /**
  * What a session list shows. Frozen, and the same object until a fact changes.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionListFacts {
@@ -7303,7 +7303,7 @@ export interface SessionListFacts {
 
 /**
  * What a module added to the session list: a chip, an action (`run(ids)`), or a filter (`run()`).
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionListAdd {
@@ -7322,7 +7322,7 @@ export interface SessionListAdd {
 
 /**
  * The list's own selection, for the Select of a session's menu.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionSelection {
@@ -7334,7 +7334,7 @@ export interface SessionSelection {
 /**
  * The app's service `core:pip`: where PiP is, and to open and close it. It gives no conversation, no draft, and no way to
  * send a module's own text: that is `pocket.pip.ask`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PipService {
@@ -7372,7 +7372,7 @@ export interface PipService {
 
 /**
  * The app's service `core:session-list`: what a session list shows, and what it can do.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SessionListService {
@@ -7435,7 +7435,7 @@ export interface SessionListService {
 
 /**
  * A tile of the app's places.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PlaceTileProps {
@@ -7612,14 +7612,14 @@ export interface ToolCallSpec<A = Record<string, unknown>> {
     /**
      * What a finished call came to, in a few words on the right of its line: `"3 failed"`. The error of a failed call
      * and the decisions of people stay the app's.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     outcome?: (call: ToolCallView<A>) => string | undefined;
     /**
      * Draws the opened call in the place of its input and output, which the person can still show. The app draws a call
      * that waits, or was denied or stopped, and one whose component throws.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     component?: ComponentType<ToolCallProps<A>>;
@@ -7627,7 +7627,7 @@ export interface ToolCallSpec<A = Record<string, unknown>> {
 
 /**
  * One call of a module's tool, as a frozen copy.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ToolCallView<A = Record<string, unknown>> {
@@ -7651,7 +7651,7 @@ export interface ToolCallView<A = Record<string, unknown>> {
 
 /**
  * The props of a tool call's `component`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ToolCallProps<A = Record<string, unknown>> {
@@ -7665,7 +7665,7 @@ export interface ToolCallProps<A = Record<string, unknown>> {
 
 /**
  * A path tap for `core:open-file`. The app expands a leading `~/` and separates the line number.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface OpenFileInput {
@@ -7675,7 +7675,7 @@ export interface OpenFileInput {
 
 /**
  * One request to `core:suggest-mentions`. Only the words after `@` are shared.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface SuggestMentionsInput {
@@ -7704,7 +7704,7 @@ export interface SuggestMentionsInput {
 
 /**
  * A file or folder from `core:files`, with its full path and the name to display.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type FilePreview = { path: string; display: string } & (
@@ -7715,7 +7715,7 @@ export type FilePreview = { path: string; display: string } & (
 
 /**
  * The app's `core:files` service. Session requests check the current person and session before and after the request.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface FilesService {
@@ -7779,7 +7779,7 @@ export interface FilesService {
 
 /**
  * One file parsed from a unified diff or Pi's edit output.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ParsedDiffFile {
@@ -7805,14 +7805,14 @@ export interface ParsedDiffFile {
 
 /**
  * How many context lines a diff shows from each end of each gap, by gap index.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export type DiffExpansion = Record<number, { top: number; bottom: number }>;
 
 /**
  * How this device shows diffs.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface DiffPreferences {
@@ -7822,7 +7822,7 @@ export interface DiffPreferences {
 
 /**
  * The app's `core:diff` service for parsing and showing diffs.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface DiffService {
@@ -7855,7 +7855,7 @@ export interface DiffService {
 
 /**
  * Another way to show files of some types, which the person can choose in the file viewer.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface FileViewerSpec {
@@ -7873,7 +7873,7 @@ export interface FileViewerSpec {
 
 /**
  * The props of a file viewer's `component`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface FileViewerProps {
@@ -7899,7 +7899,7 @@ export interface FileViewerProps {
 
 /**
  * A source of things to mention with @ in the message box.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MentionSpec {
@@ -7920,7 +7920,7 @@ export interface MentionSpec {
 
 /**
  * One thing to mention.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface MentionItem {
@@ -7951,7 +7951,7 @@ export interface Added<S> {
 
 /**
  * Props for the portable components. Use layout and theme values that both hosts understand.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PortableProps {
@@ -7969,7 +7969,7 @@ export interface PortableProps {
 
 /**
  * Components shared by web and Desktop modules. Use `pocket.h` or `pocket.html`.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface PortableUI {
@@ -7990,11 +7990,11 @@ export interface PortableUI {
  * @since 0.14.0
  */
 export interface IconProps {
-    /** Extra CSS class on the icon. @since 0.38.0 @experimental */
+    /** Extra CSS class on the icon. @since 1.0.0 @experimental */
     class?: string;
-    /** Its `data-part`, for themes. @since 0.38.0 @experimental */
+    /** Its `data-part`, for themes. @since 1.0.0 @experimental */
     part?: string;
-    /** Stroke width in the 24 × 24 icon. @since 0.38.0 @experimental */
+    /** Stroke width in the 24 × 24 icon. @since 1.0.0 @experimental */
     stroke?: number;
     /**
      * The name of one of the app's icons.
@@ -8037,32 +8037,32 @@ export interface MarkdownProps {
     text: string;
     /**
      * `false` for a Markdown file, where a single line break is a space.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     breaks?: boolean;
     /**
      * The folder that the text's relative file links start from.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     base?: string | null;
     /**
      * More classes for its element.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     class?: string;
     /**
      * `false` for text that is still being written: its pages, images, and diffs show as code until it is whole.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     cache?: boolean;
     /**
      * The session that the text's file and image paths are of; the session in view when left out. The server checks who
      * can read them.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     conversationId?: number | null;
@@ -8084,7 +8084,7 @@ export interface FenceProps {
 
 /**
  * The app's inline confirmation. Only the module's callbacks run; this does not answer an approval.
- * @since 0.38.0
+ * @since 1.0.0
  * @experimental
  */
 export interface ConfirmProps {
@@ -8176,13 +8176,13 @@ export interface Pocket {
     readonly title: string;
     /**
      * Which host draws this module. This is not the server's `Host` and grants no permissions.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly host: { readonly runtime: "web" | "desktop" };
     /**
      * The portable components.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly ui: PortableUI;
@@ -8263,31 +8263,31 @@ export interface Pocket {
     readonly Switch: FunctionComponent<SwitchProps>;
     /**
      * An inline question with Keep it and an action of the module's own. It grants no permission.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly Confirm: FunctionComponent<ConfirmProps>;
     /**
      * HTML drawn as a page, with its scripts off.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly HtmlPreview: FunctionComponent<{ source: string; title?: string }>;
     /**
      * Text with the letters at `hits` (indexes) marked.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly Marked: FunctionComponent<{ text: string; hits?: readonly number[] }>;
     /**
      * A tile of the app's places: an icon with a count or a dot, and a label.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly PlaceTile: FunctionComponent<PlaceTileProps>;
     /**
      * The bar that a `useSlide` box draws.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     readonly Slide: FunctionComponent<{
@@ -8296,25 +8296,25 @@ export interface Pocket {
     }>;
     /**
      * A hook: while `open` is true, back calls `close`, which must make `open` false.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     useBack(open: boolean, close: () => void): void;
     /**
      * A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
     /**
      * A ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     useScrollMore(): (element: HTMLElement | null) => void;
     /**
      * A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     useSlide(
@@ -8325,7 +8325,7 @@ export interface Pocket {
     ): { at: number; size: number; instant: boolean } | null;
     /**
      * Drags an element's width from a `pointerdown`. `done` gets the width when the pointer lets go.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     dragWidth(
@@ -8339,13 +8339,13 @@ export interface Pocket {
     ): void;
     /**
      * Whether panels stand beside the conversation now. In a narrower window they cover it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     panelsBeside(): boolean;
     /**
      * Lines of code in the app's colors, one node for each line.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     highlight(lines: readonly string[], lang: string): VNode[];
@@ -8387,7 +8387,7 @@ export interface Pocket {
     /**
      * Goes home as the app's own Home does, from a session, a page, or a board: the page closes, drafts stay, and Back
      * works as usual. A version of the module that is gone goes nowhere.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     openHome(): void;
@@ -8457,7 +8457,7 @@ export interface Pocket {
     onSettings(run: () => void): () => void;
     /**
      * Reads this person's preferences, or changes the given fields and returns the result. Null resets a field.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     preferences(change?: Record<string, SettingValue | null>): Promise<{
@@ -8467,7 +8467,7 @@ export interface Pocket {
     }>;
     /**
      * Calls `run` when this person's preferences change. Returns a function that stops it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     onPreferences(run: () => void): () => void;
@@ -8483,13 +8483,13 @@ export interface Pocket {
     rail(spec: RailSpec): Added<RailSpec>;
     /**
      * Adds a tile among the session's places. A panel has one of its own.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     place(spec: PlaceSpec): Added<PlaceSpec>;
     /**
      * Defines a place that other modules contribute to. Its full name is `<module>.<id>`.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     definePoint<P extends object = object, D = unknown>(
@@ -8499,7 +8499,7 @@ export interface Pocket {
     /**
      * Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a
      * point that is not there yet.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     contribute(
@@ -8517,19 +8517,19 @@ export interface Pocket {
     /**
      * A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and
      * null when no module defines it. Give the shape you expect as the type.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     usePoint<T = unknown>(point: string): T | null;
     /**
      * Offers other modules a service, one for each module. It counts from when the module is set up.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     provide(service: object): void;
     /**
      * What a module offers now, or the app through a `core:` service. Undefined when it does not run. Do not keep it.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
@@ -8549,13 +8549,13 @@ export interface Pocket {
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     onService(service: string, run: () => void): () => void;
     /**
      * Offers a replacement for one view. Only the person can select it. Missing or failed views use the built-in.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     view<S extends ViewSlot>(spec: ViewSpec<S>): Added<Pick<ViewSpec<S>, "title" | "component">>;
@@ -8653,13 +8653,13 @@ export interface Pocket {
     speech(spec: SpeechSpec): Added<SpeechSpec>;
     /**
      * Offers another way to show files of some types. Only the person can choose it over the app's own view.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     fileViewer(spec: FileViewerSpec): Added<FileViewerSpec>;
     /**
      * Adds a source to the @ list of the message box.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     mention(spec: MentionSpec): Added<MentionSpec>;
@@ -8684,7 +8684,7 @@ export interface Pocket {
     mathInline(spec: MathInlineSpec): Added<MathInlineSpec>;
     /**
      * Puts text into the message box, after what is there, for the person to send. It never sends. With
-     * `mention: true` (experimental since 0.38.0), the text is a file mention, as the Files panel puts one.
+     * `mention: true` (experimental since 1.0.0), the text is a file mention, as the Files panel puts one.
      * @since 0.19.0
      * @experimental
      */
@@ -8740,24 +8740,24 @@ export interface Pocket {
     closePanel(): void;
     /**
      * Whether this module’s panel is selected.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     isPanelOpen(id: string): boolean;
     /**
      * A launcher action’s current key as a tooltip suffix, or an empty string. Give its local id.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     keyHint(id: string): string;
     /**
      * Whether to leave the key to the app instead of forwarding it to a remote page.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     reservedKey(event: KeyboardEvent): boolean;
     /**
-     * Loads a stylesheet from the browser module's folder. The promise (experimental since 0.38.0) is true once the
+     * Loads a stylesheet from the browser module's folder. The promise (experimental since 1.0.0) is true once the
      * stylesheet applies, and false when it does not load or this version of the module goes first. It never rejects.
      * @since 0.14.0
      */

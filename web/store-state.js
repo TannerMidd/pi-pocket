@@ -214,7 +214,7 @@ export const store = {
         /** The Files panel shows (the `pocket-files` module); kept for each session, like the browser's. */
         filesOpen: false,
         /**
-         * The Files panel's tab, `files` or `changes`, as a layout from before 0.38.0 has it. Nothing here changes it: the
+         * The Files panel's tab, `files` or `changes`, as a layout from before 1.0.0 has it. Nothing here changes it: the
          * module keeps the tab now, and reads this for a session where it kept none (`olderTab`, `files-service.js`).
          */
         filesTab: "files",

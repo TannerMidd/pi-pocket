@@ -2,7 +2,7 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [0.38.0-beta.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.38.0-beta.1) · Change the web app as you chat.** As the owner, [ask Pi](extensions/customize.md) in your current local session to move a button or put the session list on the right. You see the change in that browser. Themes, button moves and views already turned on need no approval.
+**First 1.0 beta: [1.0.0-beta.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.1) · Change the web app as you chat.** As the owner, [ask Pi](extensions/customize.md) in your current local session to move a button or put the session list on the right. You see the change in that browser. Themes, button moves and views already turned on need no approval.
 
 - **New extensions** start off. Tap **Turn on** in the conversation only if you trust the code. It runs on the server with your rights, and later edits go live without another prompt.
 - **Undo** restores your previous choice. It can turn off an extension it just enabled if nothing changed since. To restore an edited file, ask Pi to undo the edit.
@@ -10,9 +10,9 @@ Pi Pocket ships a stable release every Friday. Between two Fridays, the next rel
 - **Compare notes across private sessions.** As the owner, turn on the optional [Agent Board](extensions.md#built-in-starter-agent-board) starter to exchange messages and feedback with Pi.
 - **Change one part at a time.** Choose views in **Appearance → Layout** and press `?` to change shortcuts. Your choices stay in this browser. You can change a menu or a tool card without replacing the whole screen.
 - **Keep access to your work.** Installed extensions supply screens and controls, from Home and Files to Running now and scheduled messages. If a control goes away, the app still lets you find and stop running work. It keeps approvals and [safe mode](extensions/browser-modules.md#safe-mode).
-- **For extension authors:** built-in modules and drop-ins share [one public host](extensions/host.md#one-public-host). Connect them through [points and services](extensions/points.md). The [new APIs](extensions/reference/api-versions.md#customization-since-0380) are experimental.
+- **For extension authors:** built-in modules and drop-ins share [one public host](extensions/host.md#one-public-host). Connect them through [points and services](extensions/points.md). The [new APIs](extensions/reference/api-versions.md#customization-since-100) are experimental. The extension API version stays at 2.
 
-This beta is for the web app. Pi Pocket Desktop draws its own interface.
+This beta is for the web app. Pi Pocket Desktop draws its own interface. [Beta updates](#running-betas) are optional. Turning them off does not take you back to 0.37.4. The next stable update must be 1.0.0 or newer.
 
 **Latest release: [0.37.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.4) · Crisp corners for widgets.** Minimized widgets and the widget sheet on phones now have the same crisp corners as the rest of the app. The Pocket theme's description and the docs agree ([#677](https://github.com/TannerMidd/pi-pocket/pull/677)).
 
@@ -89,7 +89,7 @@ A week with nothing to ship has no release. A change that is not ready by the fr
 
 ## Versions
 
-- **A weekly release is a minor version**: 0.26.0, then 0.27.0. Pi Pocket is before 1.0, so a minor version can also change behavior. The notes say so.
+- **A weekly release is normally a minor version**: for example, 0.26.0, then 0.27.0. Before 1.0, a minor version can also change behavior. The notes say so.
 - **A beta is the next release with a number**: `0.27.0-beta.1`, `0.27.0-beta.2`. Its commit is "Version 0.27.0-beta.N", and only `package.json` and `package-lock.json` change in it.
 - **A fix that cannot wait for Friday is a patch release** (0.27.1), from the last release's tag, on any day. It goes into the open release branch too.
 

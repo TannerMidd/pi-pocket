@@ -1,5 +1,5 @@
 // Link check's browser module: how its tool's calls show. The line says how many links are broken, and the opened step
-// lists them. On an app before 0.38, the line shows, and the step has the tool's input and output.
+// lists them. On an app before 1.0, the line shows, and the step has the tool's input and output.
 
 /** The version of `pocket` this module was written for: an older app does not load it. */
 export const pocketApi = 1;

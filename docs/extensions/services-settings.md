@@ -17,7 +17,7 @@ if (typeof host.on !== "function" || typeof web.provide !== "function") {
 | `session.created`  | A session is made: by a person, a fork, a linked start, or a resend.                 |
 | `session.renamed`  | A session gets a new title.                                                          |
 | `session.archived` | A session is archived, or brought back.                                              |
-| `session.accepted` | A lead accepted the finished work of a session that it started (since 0.38.0).       |
+| `session.accepted` | A lead accepted the finished work of a session that it started (since 1.0.0).       |
 | `session.removed`  | The owner removed an archived session from the app (since 0.30.0).                   |
 | `message.sent`     | A person sends Pi a message, a steer or a queued one too.                            |
 | `run.started`      | Pi starts to work in a session or a subagent.                                        |
@@ -106,12 +106,12 @@ web.onSettings(() => restartTimer(every()));
 - **Types:** `boolean`, `text`, `number` (with `min` and `max`), and `choice`. Each has a `label`, a `description` if you want one, and a `default`.
 - **Secrets:** a `text` setting with `secret: true` never leaves the server. The sheet shows only that it is set, and the owner can replace or clear it. Read it on the server with `web.setting`. It is kept in `config.json`, which the server keeps private (mode 0600), with the owner's token.
 - **Only the owner changes settings.** Read them with `web.setting(name)` when you need them, and hear changes with `web.onSettings`.
-- **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes. To keep them to fewer people than load the browser module, give an audience: `web.settings(fields, { access: "owner" })` (since 0.38.0). It never opens them to more. For anyone else `pocket.settings()` rejects, and `pocket.onSettings` hears nothing.
+- **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes. To keep them to fewer people than load the browser module, give an audience: `web.settings(fields, { access: "owner" })` (since 1.0.0). It never opens them to more. For anyone else `pocket.settings()` rejects, and `pocket.onSettings` hears nothing.
 - **Versions:** when a new version of the module drops a setting, its value goes at the next save. A value that no longer fits a changed field gives the default until the owner sets it again.
 
 ## Personal preferences
 
-Use `web.preferences` for choices each person makes, such as how many recent items to show. Use `web.settings` for a value the owner sets for everyone. A module can declare both. Personal preferences are experimental since 0.38.0.
+Use `web.preferences` for choices each person makes, such as how many recent items to show. Use `web.settings` for a value the owner sets for everyone. A module can declare both. Personal preferences are experimental since 1.0.0.
 
 ```typescript
 // In the module's default export. Declare the fields once, not in a route.

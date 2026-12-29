@@ -74,7 +74,7 @@ The module's title, as the Extensions sheet shows it.
 readonly host: { readonly runtime: "web" | "desktop" };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Which client draws this module. The browser and an installed web app give `"web"`. The native Desktop runtime gives `"desktop"`. Check `pocket.host?.runtime` before using a host-specific feature. This is not the server's `Host` and grants no permissions.
 
@@ -192,7 +192,7 @@ The app's own components, so that a module looks like the rest of the app.
 readonly ui: PortableUI;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Shared components for `pocket.h` and `pocket.html`. Use [a portable component](../browser-modules.md#portable-components) where both hosts can draw your view. Check for `pocket.ui` on older clients. See [`PortableUI`](#portableui).
 
@@ -252,7 +252,7 @@ The app's on and off switch. See [`SwitchProps`](#switchprops).
 readonly Confirm: FunctionComponent<ConfirmProps>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 An inline question with Keep it and an action of the module’s own. It grants no permission and cannot answer an approval. See [`ConfirmProps`](#confirmprops).
 
@@ -262,7 +262,7 @@ An inline question with Keep it and an action of the module’s own. It grants n
 readonly HtmlPreview: FunctionComponent<{ source: string; title?: string }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 HTML drawn as a page, with its scripts off.
 
@@ -272,7 +272,7 @@ HTML drawn as a page, with its scripts off.
 readonly Marked: FunctionComponent<{ text: string; hits?: readonly number[] }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Text with the letters at `hits` (indexes) marked.
 
@@ -282,7 +282,7 @@ Text with the letters at `hits` (indexes) marked.
 readonly PlaceTile: FunctionComponent<PlaceTileProps>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A tile of the app's places: an icon with a count or a dot, and a label.
 
@@ -295,7 +295,7 @@ readonly Slide: FunctionComponent<{
 }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The bar that a `useSlide` box draws.
 
@@ -305,7 +305,7 @@ The bar that a `useSlide` box draws.
 useBack(open: boolean, close: () => void): void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A hook: while `open` is true, back calls `close`, which must make `open` false.
 
@@ -315,7 +315,7 @@ A hook: while `open` is true, back calls `close`, which must make `open` false.
 usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
 
@@ -325,7 +325,7 @@ A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives 
 useScrollMore(): (element: HTMLElement | null) => void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A hook: a ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits. The ref watches scrolling, size and content changes and stops when the element goes.
 
@@ -340,7 +340,7 @@ useSlide(
 ): { at: number; size: number; instant: boolean } | null;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
 
@@ -358,7 +358,7 @@ dragWidth(
 ): void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Drags an element's width from a `pointerdown`. `done` gets the width when the pointer lets go.
 
@@ -368,7 +368,7 @@ Drags an element's width from a `pointerdown`. `done` gets the width when the po
 panelsBeside(): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether panels stand beside the conversation now. In a narrower window they cover it.
 
@@ -378,7 +378,7 @@ Whether panels stand beside the conversation now. In a narrower window they cove
 highlight(lines: readonly string[], lang: string): VNode[];
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Lines of code in the app's colors, one node for each line.
 
@@ -460,7 +460,7 @@ html`<button
 openHome(): void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Goes home as the app's own Home does, from a session, a page of any module, or a board. The page closes, an unsent draft stays with its session, and Back works as usual. On a phone, home is the session list, or the `home` view that the person chose. Use it only for a person's own action. A sheet can stay open over home when home is already under it: call `pocket.closeSheet()` first to close your own. A version of the module that is gone goes nowhere.
 
@@ -622,7 +622,7 @@ rail(spec: RailSpec): Added<RailSpec>;
 
 Since 0.14.0 · Stable
 
-Adds a button under **Tools** in the navigation rail or phone's bottom bar. A person can pin it to the rail. Since 0.38.0, `group` can put it in **Activity**, or in the navigation itself. See [`RailSpec`](#railspec).
+Adds a button under **Tools** in the navigation rail or phone's bottom bar. A person can pin it to the rail. Since 1.0.0, `group` can put it in **Activity**, or in the navigation itself. See [`RailSpec`](#railspec).
 
 ### `place`
 
@@ -630,7 +630,7 @@ Adds a button under **Tools** in the navigation rail or phone's bottom bar. A pe
 place(spec: PlaceSpec): Added<PlaceSpec>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Adds a tile among the session's places: in the menu, and in the sheet beside the message box. A [panel](#panel) has a tile without it. A person can hide and move it in Appearance → Layout. See [`PlaceSpec`](#placespec).
 
@@ -847,7 +847,7 @@ Registers the renderer for inline `$…$` and display `$$…$$` math. The app ca
 fileViewer(spec: FileViewerSpec): Added<FileViewerSpec>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Offers another way to show files of some types, wherever a file opens: a path in a reply, a step, or the Files panel. The app's own view of text, Markdown, pages, and images comes first, and the person can choose the viewer there. For a binary file, which the app does not show, the first viewer shows at once. See [`FileViewerSpec`](#fileviewerspec) and [`Added`](#added).
 
@@ -857,7 +857,7 @@ Offers another way to show files of some types, wherever a file opens: a path in
 mention(spec: MentionSpec): Added<MentionSpec>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Adds a source to the list that `@` opens in the message box, below widgets and files. The module gets only the words after `@`, never the draft. A choice puts its text in the box, and sends nothing. See [`MentionSpec`](#mentionspec) and [`Added`](#added).
 
@@ -869,7 +869,7 @@ insertText(text: string, options?: { inline?: boolean; mention?: boolean }): voi
 
 Since 0.19.0 · Experimental
 
-Puts text into the message box of the session that the tab shows, after what is there: on a new paragraph, or with `inline: true`, after a space. With `mention: true` (experimental since 0.38.0), it is a file mention, as the Files panel puts one. The person sends it, or not: it never sends. A sheet that shows closes, so the box shows. With no session open, it does nothing. Text past 100,000 characters throws.
+Puts text into the message box of the session that the tab shows, after what is there: on a new paragraph, or with `inline: true`, after a space. With `mention: true` (experimental since 1.0.0), it is a file mention, as the Files panel puts one. The person sends it, or not: it never sends. A sheet that shows closes, so the box shows. With no session open, it does nothing. Text past 100,000 characters throws.
 
 ### `pip`
 
@@ -900,7 +900,7 @@ definePoint<P extends object = object, D = unknown>(
 ): Added<PointSpec<P, D>> & { readonly id: string };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Defines a place that other modules contribute to. Its full name is `<module>.<id>`. See [Points and services](../points.md).
 
@@ -921,7 +921,7 @@ contribute<P extends object = object, D = unknown, I = unknown>(
 ): Added<ContributionSpec<P, D, I>>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a point that is not there yet. See [Points and services](../points.md).
 
@@ -931,7 +931,7 @@ Contributes to a point: another module's (`<module>.<id>`), or one of the app's 
 usePoint<T = unknown>(point: string): T | null;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and null when no module defines it. Give the shape you expect as the type. See [Points and services](../points.md).
 
@@ -941,7 +941,7 @@ A hook: what a point holds now. A component for a `slot`, an array for a `list`,
 provide(service: object): void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Offers other modules a service, one for each module. It counts from when the module is set up. See [Points and services](../points.md).
 
@@ -965,7 +965,7 @@ use(service: "core:memory"): MemoryService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a module offers now, or the app through a `core:` service. Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
 
@@ -975,7 +975,7 @@ What a module offers now, or the app through a `core:` service. Undefined when i
 onService(service: string, run: () => void): () => void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Calls `run` when a service comes, changes, or goes. Returns how to stop. See [Points and services](../points.md).
 
@@ -987,7 +987,7 @@ view<S extends ViewSlot>(
 ): Added<Pick<ViewSpec<S>, "title" | "component">>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Offers the module's own version of a part of the app, such as the session list or the whole window. It shows only for a person who chooses it in Appearance → Layout. When it throws, is off, or still loads, the built-in part shows. The `id` must be the only one of the module's views, in all slots. [Views](../views.md) has the rules, and what each slot gives. See [`ViewSpec`](#viewspec) and [`ViewMap`](#viewmap).
 
@@ -1001,7 +1001,7 @@ preferences(change?: Record<string, SettingValue | null>): Promise<{
 }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The preferences that the module declared with [`web.preferences`](web.md#preferences), as this person has them. They are the person's own, on all their devices. Without `change`, it reads them. With `change`, it saves those fields first, and the answer has the new values. `null` puts a field back to its default.
 
@@ -1022,7 +1022,7 @@ await pocket.preferences({ compact: !values.compact });
 onPreferences(run: () => void): () => void;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Calls `run` when this person's preferences of the module change, in this tab or another one. Read them again with [`preferences`](#preferences). It returns how to stop, and stops when this version goes.
 
@@ -1106,7 +1106,7 @@ Closes the module's panel that shows, whichever panel it is.
 isPanelOpen(id: string): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether this module's panel is selected. A stale handle returns `false`.
 
@@ -1116,7 +1116,7 @@ Whether this module's panel is selected. A stale handle returns `false`.
 keyHint(id: string): string;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A tooltip suffix for this module's launcher action, such as ` (Alt+J)`. Give its local id. Without a key the suffix is empty.
 
@@ -1126,7 +1126,7 @@ A tooltip suffix for this module's launcher action, such as ` (Alt+J)`. Give its
 reservedKey(event: KeyboardEvent): boolean;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Whether to leave the key to the app instead of forwarding it to a remote page. This includes the launcher, session numbers and global shortcuts.
 
@@ -1152,7 +1152,7 @@ Since 0.14.0 · Stable
 
 Loads a stylesheet from the browser module's folder, such as `pocket.style("look.css")`, into the app's own cascade layer (a theme's rules win over it). The stylesheet goes with this version. A path out of the folder throws. When the stylesheet does not load, a notice says so. A browser module that is one file has no folder, so it cannot load a stylesheet.
 
-The promise is experimental since 0.38.0. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit. An `await` in the default export holds back all that the module adds, so do that only when nothing of it should show without its styles. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
+The promise is experimental since 1.0.0. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit. An `await` in the default export holds back all that the module adds, so do that only when nothing of it should show without its styles. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
 
 ### `onDispose`
 
@@ -1225,7 +1225,7 @@ A button on the rail.
 - `iconPath`: an icon of your own, as the `d` of a stroked SVG path in a 24 × 24 box.
 - `badge`: a short count or word on the button. `0`, `NaN`, `-Infinity`, `""`, `"0"`, `null`, and `false` show no badge, as the app's own counts do at 0. A count that is too large shows a maximum with `+`. Long text is cut, also in the button's label, without cutting a character in two. [Limits](limits.md#browser-modules) gives the numbers.
 
-The rest is since 0.38.0 and experimental. A function that throws, or returns another type, counts as not there.
+The rest is since 1.0.0 and experimental. A function that throws, or returns another type, counts as not there.
 
 - `group`: `"tools"` (the default) or `"activity"` for a row in that menu, which the person can pin to the rail. `"navigation"` gives the button a place of its own in the rail and in a phone's bar, with no row and no pin. The person can hide it in Layout.
 - `shows`: for `"navigation"`, whether it shows in the rail or in the bar. `touchWide` is a large touch screen.
@@ -1260,7 +1260,7 @@ interface RailPin {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One of the pins that a rail item with `pins` gives, 40 at most. `open` shows it as on, and `toggles` says that a press turns it on or off. `widget` is the id of the widget that it opens: while that widget says something short, those words show in the icon's place.
 
@@ -1282,7 +1282,7 @@ type PlaceSpec = Action & {
 };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A tile among the session's places. The fields are as in [`RailSpec`](#railspec). `newsLabel` says in words what the dot of `news` means. A top bar button with the same id in the module gets no second row in the menu.
 
@@ -1306,14 +1306,14 @@ Since 0.14.0 · Stable
 
 A row in the menu. It goes in the App group by default.
 
-- `available`, `getHint` (since 0.38.0 · experimental): whether to show this row now, and its current hint instead of a fixed hint.
+- `available`, `getHint` (since 1.0.0 · experimental): whether to show this row now, and its current hint instead of a fixed hint.
 - `icon`, `iconPath`: the row's icon, as for a rail button.
 
 - `id`: the row's id in the module.
 - `label`: the row's words.
 - `hint`: short words on the right of the row.
-- `group` (since 0.21.0 · experimental): `"app"` (the default) shows the row in the App group, including without a session. `"session"` shows it in the Session group only when a session is open. Since 0.38.0, `"agent"` and `"automation"` show it in those groups of the session menu's Context page, and `"activity"` shows it under **This session** in Activity. Older apps ignore the field and use the App group.
-- `keepMenu` (since 0.38.0 · experimental): with `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets, so that back from the sheet is the menu again. A row with `sheet` does this already.
+- `group` (since 0.21.0 · experimental): `"app"` (the default) shows the row in the App group, including without a session. `"session"` shows it in the Session group only when a session is open. Since 1.0.0, `"agent"` and `"automation"` show it in those groups of the session menu's Context page, and `"activity"` shows it under **This session** in Activity. Older apps ignore the field and use the App group.
+- `keepMenu` (since 1.0.0 · experimental): with `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets, so that back from the sheet is the menu again. A row with `sheet` does this already.
 
 ### `LauncherSpec`
 
@@ -1346,17 +1346,17 @@ Since 0.14.0 · Stable
 
 An action in the launcher.
 
-- `available`, `getLabel` (since 0.38.0 · experimental): whether to offer the action now, and its current label.
-- `getHint` (since 0.38.0 · experimental): a key hint to show when there is no assigned key. It does not bind a key.
-- `keyLabel`, `runKey`, `overPage` (since 0.38.0 · experimental): the label in Keyboard shortcuts, a different keyboard action and whether the key stays with the app over a remote page.
-- `listed` (since 0.38.0 · experimental): with `false`, the launcher shows no row for it. Its `slash` command and its key work.
-- `slash` (since 0.38.0 · experimental): a local command, without a leading slash. It cannot replace app commands, server commands or prompt templates. Removing the action removes its command.
+- `available`, `getLabel` (since 1.0.0 · experimental): whether to offer the action now, and its current label.
+- `getHint` (since 1.0.0 · experimental): a key hint to show when there is no assigned key. It does not bind a key.
+- `keyLabel`, `runKey`, `overPage` (since 1.0.0 · experimental): the label in Keyboard shortcuts, a different keyboard action and whether the key stays with the app over a remote page.
+- `listed` (since 1.0.0 · experimental): with `false`, the launcher shows no row for it. Its `slash` command and its key work.
+- `slash` (since 1.0.0 · experimental): a local command, without a leading slash. It cannot replace app commands, server commands or prompt templates. Removing the action removes its command.
 - `id`: the action's id in the module.
 - `label`: the action's words.
 - `detail`: a line under the label. The default is the module's title.
 - `icon`, `iconPath`: the action's icon, as for a rail button.
 - `keywords`: more words that find the action when a person types them.
-- `keys` (since 0.38.0 · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field. See [Action keys](../action-keys.md).
+- `keys` (since 1.0.0 · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field. See [Action keys](../action-keys.md).
 
 ### `PageSpec`
 
@@ -1430,7 +1430,7 @@ A panel beside the conversation.
 - `id`: the panel's id in the module.
 - `title`: the panel's title, and the label of its buttons.
 - `component`: what the panel shows. It gets [`PanelProps`](#panelprops). The panel's body scrolls unless it supplies its own frame.
-- `frame` (since 0.38.0 · experimental): `"own"` draws the whole panel. Give the root `data-dock`, `tabindex="-1"` and a close button. When it covers the session, give it `role="dialog"`, `aria-modal="true"` and an accessible name. Call `pocket.useBack(!beside && !leaving, close)`. During exit set `inert` and the `leaving` class. The host supplies a way to close a failed frame.
+- `frame` (since 1.0.0 · experimental): `"own"` draws the whole panel. Give the root `data-dock`, `tabindex="-1"` and a close button. When it covers the session, give it `role="dialog"`, `aria-modal="true"` and an accessible name. Call `pocket.useBack(!beside && !leaving, close)`. During exit set `inert` and the `leaving` class. The host supplies a way to close a failed frame.
 - See [DockControls](#dockcontrols) for custom controls.
 - `icon`, `iconPath`: the icon of its buttons, as for a rail button.
 - `badge`: a short count or word on its buttons, as for a rail button.
@@ -1447,7 +1447,7 @@ interface PanelProps extends PageProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 In addition to `pocket` and `close`, a panel gets `beside` (beside the session, not covering it) and `leaving` (closing, no longer interactive).
 
@@ -1460,7 +1460,7 @@ interface DockControlProps extends PageProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A custom button or tile gets `pocket`, `open` to activate its target, `active` while the target is selected, and `close` to close its own page or panel.
 
@@ -1475,7 +1475,7 @@ interface DockControls {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A panel or a top bar action can supply a top bar `button` and a `place` tile. Both use the existing layout and visibility settings. `available` controls whether the item is available now. `news` shows a dot on the phone's Places button.
 
@@ -1536,7 +1536,7 @@ A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a r
 
 ### `ComposerFrame`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The full [message box](../views.md#composer-the-message-box), as opposed to a layout inside it. Pass this type as the first type argument of `pocket.contribute` with `"composer"` and `data: { frame: true }`. It adds display facts, the visible toolbar ids and their parts, suggestion and hint mounts, the individual delivery controls and actions to manage overflow. The draft, suggestion text and file data stay in the actual controls. See [the exact type](../../../types/pocket.d.ts).
 
@@ -1553,7 +1553,7 @@ type ComposerButtonSpec = Action &
 
 Since 0.19.0 · Experimental
 
-A button in the message box's row, with the same fields as a top bar button except its dock controls, and these, all since 0.38.0:
+A button in the message box's row, with the same fields as a top bar button except its dock controls, and these, all since 1.0.0:
 
 - `available`: whether the button is in the row now. A failed check hides it. Layout still lists it.
 - `button`: draws the button, for example with words. `open` runs the action. In a box up to 480 px wide, the row's **⋯** sheet lists the button by its `title` and icon instead. When your component fails, the app draws its own button.
@@ -1597,7 +1597,7 @@ An action under Pi's answers: its `label`, an icon before it when you give one, 
 type ViewSlot = keyof ViewMap;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, `"activity"`, `"composer"`, `"work"`, `"links"`, `"running"`, `"subagents"`, or `"peeks"`.
 
@@ -1612,7 +1612,7 @@ interface ViewSpec<S extends ViewSlot = ViewSlot> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `id`: the view's id in the module. The module's views share one set of ids, also in different slots.
 - `slot`: the part of the app. It does not change later.
@@ -1631,7 +1631,7 @@ type ViewProps<S extends ViewSlot = ViewSlot> = {
 }[S];
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a view's component gets: the `model`, `actions`, and `parts` of its slot, and:
 
@@ -1644,7 +1644,7 @@ What a view's component gets: the `model`, `actions`, and `parts` of its slot, a
 type PointMode = "slot" | "list" | "keyed";
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
 
@@ -1659,7 +1659,7 @@ interface PointSpec<P extends object = object, D = unknown> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A place that other modules can contribute to.
 
@@ -1681,7 +1681,7 @@ interface PointCandidate<D = unknown> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What `validate` gets of a contribution: its plain data, and whether it draws and runs.
 
@@ -1704,7 +1704,7 @@ interface ContributionSpec<P extends object = object, D = unknown, I = unknown> 
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a module contributes to a point.
 
@@ -1723,7 +1723,7 @@ type PointProps<P extends object = object> = P & {
 };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The props of a contribution's component: what the point's owner gives it, and these.
 
@@ -1744,7 +1744,7 @@ interface PointEntry<P extends object = object, D = unknown, I = unknown> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
 
@@ -1761,7 +1761,7 @@ interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What `usePoint` gives for a `keyed` point.
 
@@ -1791,7 +1791,7 @@ interface MediaService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's service `core:media`. `available` asks if the **destination** is available, not whether Pi can create more. `offered` is the same for a button that Layout names while no session is open. `shown` is the list that shows now. `open` checks again and opens that list. `nextWidget` steps through open widgets or returns false when there are none. See [Artifacts and widgets](../points.md#artifacts-and-widgets).
 
@@ -1818,7 +1818,7 @@ interface BoardsService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The boards of what runs: the app's service `core:boards`. The counts are of the sessions this person can see.
 
@@ -1835,7 +1835,7 @@ interface PeeksService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Peek tiles, other sessions beside the open one: the app's service `core:peeks`. `waiting`: another session waits for a person.
 
@@ -1853,7 +1853,7 @@ interface MessageRow {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point [`core:message`](../points.md#a-messages-menu) gives a row in a message's menu. `busy`: a fork of the message opens now, so do not start anything else.
 
@@ -1863,7 +1863,7 @@ What the point [`core:message`](../points.md#a-messages-menu) gives a row in a m
 pocket.contribute<MediaViews["core:widgets"]>("core:widgets", spec);
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The props of the 6 [media slots](../points.md#artifacts-and-widgets), by point id. Each has a read-only `model`, `actions` for that place and `parts` to mount without props. As with any other contribution, the component also gets [PointProps](#pointprops).
 
@@ -1887,7 +1887,7 @@ interface ShownSession {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
 
@@ -1911,7 +1911,7 @@ interface SessionsService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's service `core:sessions`.
 
@@ -1935,7 +1935,7 @@ interface ArtifactFacts {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 An entry in the current session's frozen list. `versions` runs from oldest to newest. `createdAt` is a Unix time in milliseconds and `size` counts bytes. `shareable` means this person can open sharing. No content, saved state, asset names or share tokens.
 
@@ -1953,7 +1953,7 @@ interface ArtifactTarget {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One inspected element. Treat all strings as untrusted data, including `html`: show them as text, never as markup.
 
@@ -1976,7 +1976,7 @@ interface ArtifactControls {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A control returns false when this frame is gone, its session changed, the input is invalid or the action is not allowed. `inspect(true)`, `editText(true)` and `tweak` need steering rights. Tweaks change this frame only; null removes a CSS property. Send at most 100 values or pins at once. `goto` takes the slide index, from 0.
 
@@ -2014,7 +2014,7 @@ interface ArtifactFrameProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app supplies the URL, sandbox and permissions. `preview` (the default) has no inspector. `thumbnail` also loads lazily and ignores focus and pointer input. Only `interactive` calls `onReady` with controls for that frame. The other inspector callbacks give checked but untrusted page data, never a message port. `onPin` gives a rectangle to reveal, or null for a tap. `onDeck` counts `current` from 0. `onSize` gives 0 for an unmeasurable page.
 
@@ -2030,7 +2030,7 @@ interface ArtifactsService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `pocket.use("core:artifacts")` gives this service. `get` returns null until this tab shows the requested session and can read its list. `subscribe` calls `run` on a list or person change and returns how to stop. `Frame`, `url` and `share` take an existing version of an HTML artifact only. Otherwise they render nothing, return null or return false, respectively. `share` opens the app's review sheet; it never publishes a link. See [Points and services](../points.md).
 
@@ -2043,7 +2043,7 @@ interface PlanService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Plan mode in the session that this tab shows: the app's service `core:plan`.
 
@@ -2058,7 +2058,7 @@ interface GoalsService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 Done when, in the session that this tab shows: the app's service `core:goals`. It says what is on now, also when another module than Pi Pocket's own does the work.
 
@@ -2081,7 +2081,7 @@ interface MemoryService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The lessons that Pi keeps: the app's service `core:memory`.
 
@@ -2115,7 +2115,7 @@ type PlanBar = ViewData<
 > & { readonly parts: { readonly Approve?: FunctionComponent } };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point `core:plan-bar` gives, over the message box: `pocket.contribute<PlanBar>("core:plan-bar", …)`. It also shows with plan mode off, for a plan that Pi wrote before. Mount `Approve` when `parts` has it.
 
@@ -2145,7 +2145,7 @@ type PlanDraft = ViewData<
 };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts` has them: a person approves what they read.
 
@@ -2170,7 +2170,7 @@ type GoalBar = ViewData<
 >;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point `core:goal-bar` gives, over the message box, while a session has a check.
 
@@ -2194,7 +2194,7 @@ type ContextSummary = ViewData<
 > & { readonly parts: { readonly Text?: FunctionComponent } };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point `core:context-summary` gives, for the summary that stands for earlier messages. Mount `Text` while it is open.
 
@@ -2221,7 +2221,7 @@ interface MemorySheetLesson {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A lesson, with what this person may do with it.
 
@@ -2273,7 +2273,7 @@ type MemorySheet = ViewData<
 >;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point `core:memory` gives, in the sheet of lessons. For the owner, `parts` has `lesson:<id>` for each lesson in `waiting`, with its words, Approve and Discard: mount them all.
 
@@ -2308,7 +2308,7 @@ interface HomeFacts {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
 
@@ -2337,7 +2337,7 @@ interface HomeRow {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How the app's own rows show a session.
 
@@ -2368,7 +2368,7 @@ interface HomeService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's service `core:home`.
 
@@ -2422,7 +2422,7 @@ interface SessionFacts extends ViewSession {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A session as `core:session-list` gives it: a [`ViewSession`](#viewsession), and what a row shows of it. Frozen, and the same object until a fact of it changes.
 
@@ -2460,7 +2460,7 @@ interface SessionWorkspace {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A workspace of the session list. `letter` is null for one that is only a folder.
 
@@ -2483,7 +2483,7 @@ interface SessionListFacts {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a session list shows. Frozen, and the same object until a fact changes.
 
@@ -2511,7 +2511,7 @@ interface SessionListAdd {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a module added to the session list: a chip, an action (`run(ids)`), or a filter (`run()`).
 
@@ -2528,7 +2528,7 @@ interface SessionSelection {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The list's own selection, for the Select of a session's menu. `select` adds a session to it, and `count` says how many it has.
 
@@ -2557,7 +2557,7 @@ interface PipService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's service `core:pip`. `get()` gives the same frozen object until a fact changes, and `subscribe` tells of a change.
 
@@ -2618,7 +2618,7 @@ interface SessionListService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's service `core:session-list`: what a session list shows, and what it can do.
 
@@ -2656,7 +2656,7 @@ interface PlaceTileProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A tile of the app's places.
 
@@ -2672,61 +2672,61 @@ type ViewMap = {
 };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data; only the `levels` of `assistant` have functions. An action returns nothing. A part is a component with no props.
 
 ### `WorkspacePane`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The props of `pocket-workspace.pane`: a [visible session beside the active one](../views.md#workspace-the-whole-window). The model gives its `conversationId`, `session` ([`ViewSession`](#viewsession)), public prose `rows`, `busy`, `hasEarlier` and `status` (`loading`, `ready`, `missing`, `earlier` or `retry`). `actions.earlier()` loads earlier prose in this context; `actions.open()` opens this session in `Main`. No draft, delivery or review controls. See [the exact type](../../../types/pocket.d.ts).
 
 ### `TranscriptTool`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A [tool card](../views.md#individual-steps) for `pocket-transcript.tool`. The model names the call and its display state. `toggle()` and `open()` change its disclosure. Parts include the header, extras, body, raw display and their smaller mounts. Use `pocket.contribute<TranscriptTool>(...)`.
 
 ### `TranscriptThought`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A visible [thought](../views.md#individual-steps) for `pocket-transcript.thought`. The model distinguishes a step, a lone thought and the live line. Only a step has `toggle()` and `Label`; only an open thought has `Words`. No thought text in the model.
 
 ### `TranscriptExtra`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 An addition to one [tool step](../views.md#individual-steps), for `pocket-transcript.step-extra`. Its model carries the call identity, tool, state and disclosure. `parts` and `actions.open` depend on the display requested with `data`.
 
 ### `SubagentFacts`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A subagent in the views [`subagents`](../views.md#subagents-the-subagents-board) and [`peeks`](../views.md#peeks-other-sessions-beside-the-open-one): `id`, `name`, `state`, what it does (`now`), the `call` it waits on, and what became of it. Times are on this device's clock. See [the exact type](../../../types/pocket.d.ts).
 
 ### `WorkItem`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A worker or a subagent in the view [`work`](../views.md#work-the-bar-over-the-message-box): its `state`, a worker's `step` and jobs, what it waits for, and how it ended. `key` is its name in the actions and parts. Times are on this device's clock. See [the exact type](../../../types/pocket.d.ts).
 
 ### `RunningRow`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A session in the view [`running`](../views.md#running-the-running-now-board): its `run` with the tasks, what it waits for (`request`, `question`), and its `schedules`. Times are on the server's clock: subtract `model.offset` from it for this device's. See [the exact type](../../../types/pocket.d.ts).
 
 ### `RunningSchedule`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A schedule in the view [`running`](../views.md#running-the-running-now-board): its `text`, the `next` and `upcoming` times, how it repeats in words, and why it is `held`. `key` is its name in the actions. Times are on the server's clock. See [the exact type](../../../types/pocket.d.ts).
 
 ### `PeekFacts`
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A session in the view [`peeks`](../views.md#peeks-other-sessions-beside-the-open-one): its `status`, its last `lines`, and its subagents at work. See [the exact type](../../../types/pocket.d.ts).
 
@@ -2743,7 +2743,7 @@ interface ViewSession extends SessionInfo {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A session as the `sessions` and `home` views get it: [`SessionInfo`](#sessioninfo), and:
 
@@ -2767,7 +2767,7 @@ interface TranscriptRow {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A row of the conversation, in the `items` of the [`conversation`](../views.md#conversation-the-transcript) view. It stays the same object for as long as what it shows is the same, so a view can skip it.
 
@@ -2805,7 +2805,7 @@ type PipRow = { readonly key: string; readonly text: string } & (
 );
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A row of PiP's conversation, in the `rows` of the [`pip`](../views.md#pip-inside-pips-panel) view. `text` is Markdown in an `answer` and a `report`, and plain text in the others.
 
@@ -2824,7 +2824,7 @@ interface VoiceLevels {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How loud the person and the spoken reply are, from 0 to 1, in the `levels` of the [`assistant`](../views.md#assistant-the-voice-screen) view. It never has the sound. `speech` is null when what speaks does not say how loud it is. Once the voice screen is gone, it reads 0 and calls no listener.
 
@@ -2845,7 +2845,7 @@ type PipBox = ViewData<
 >;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point [`core:pip-box`](../points.md#pip) gives the layout of PiP's message box.
 
@@ -2859,7 +2859,7 @@ type PipMark = ViewData<
 >;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point [`core:pip-mark`](../points.md#pip) gives the mark in the corner. `label` says it in words, and `hint` has the key that opens PiP, for a tooltip.
 
@@ -2885,7 +2885,7 @@ type SettingsRow = {
 };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One row of `core:settings`. Only this row's section, available choices and host controls are supplied. See [PiP](../points.md#pip).
 
@@ -2899,7 +2899,7 @@ type PassageAction = ViewData<
 >;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A `core:passage` button for the current selection. No selection text, author or draft. See [PiP](../points.md#pip).
 
@@ -2924,7 +2924,7 @@ type AssistantSetup = {
 };
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The owner's `core:assistant-setup` card. Render each offered part except optional `Speech` exactly once. See [PiP](../points.md#pip).
 
@@ -2937,7 +2937,7 @@ interface PipStrip {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What the point [`core:pip-strip`](../points.md#pip) gives a strip over PiP's message box: the `id` of PiP's conversation, and `before()`, which closes the panel ahead of a sheet. It does nothing where PiP is in the session's place.
 
@@ -3265,7 +3265,7 @@ type SlotName = "topbar" | "status" | "places" | "composer" | "reply" | "rail";
 
 Since 0.19.0 · Experimental
 
-A slot: `"topbar"`, the buttons after the session's title; `"status"`, the status line under the message box; `"places"`, the tiles in the places and at the top of the menu; `"composer"`, the buttons on the left of the message box's row; `"reply"`, the actions under Pi's answers; or `"rail"` (since 0.38.0), the navigation rail's destinations and pins.
+A slot: `"topbar"`, the buttons after the session's title; `"status"`, the status line under the message box; `"places"`, the tiles in the places and at the top of the menu; `"composer"`, the buttons on the left of the message box's row; `"reply"`, the actions under Pi's answers; or `"rail"` (since 1.0.0), the navigation rail's destinations and pins.
 
 ### `Arrangement`
 
@@ -3302,7 +3302,7 @@ The `core:time` item shows a completed reply's stored message time. Appearance �
 
 In `topbar`, `core:subagents`, `core:peeks`, `core:browser`, and `core:artifacts` are hidden until the person shows them in Appearance → Layout, and so are the buttons of Design and Session tags: the menu has them. Without room for every button, those that a person put back and those of modules go first. They keep their ids and places, so `before`, `after`, and `order` still work with them.
 
-In `rail` (since 0.38.0), a pin shows for the person who pinned it, in Tools or in Appearance → Layout. `core:new` and `core:tiles` show when the sidebar is folded. A phone's bar shows the destinations, and Tools has the pins.
+In `rail` (since 1.0.0), a pin shows for the person who pinned it, in Tools or in Appearance → Layout. `core:new` and `core:tiles` show when the sidebar is folded. A phone's bar shows the destinations, and Tools has the pins.
 
 An item that has nothing to show now shows nothing, wherever it is: Changes with no changes, the cache before the first answer, a quiet button.
 
@@ -3412,8 +3412,8 @@ How the calls of one tool show, from their arguments.
 - `subject`: what the call acts on.
 - `summary`: how a group of calls counts this call. See [`CallSummary`](#callsummary).
 - `icon`, `iconPath`: the call's icon in peek tiles, as for a rail button.
-- `outcome` (since 0.38.0 · experimental): what a finished call came to, in a few words on the right of its line. It gets a [`ToolCallView`](#toolcallview).
-- `component` (since 0.38.0 · experimental): draws the opened call. It gets [`ToolCallProps`](#toolcallprops). [Draw the result](../tool-calls.md#draw-the-result) tells you more.
+- `outcome` (since 1.0.0 · experimental): what a finished call came to, in a few words on the right of its line. It gets a [`ToolCallView`](#toolcallview).
+- `component` (since 1.0.0 · experimental): draws the opened call. It gets [`ToolCallProps`](#toolcallprops). [Draw the result](../tool-calls.md#draw-the-result) tells you more.
 
 `label`, `subject`, and `summary` get a copy of the call's arguments. What a function returns shows as one line of text, never as HTML. When a function throws, or returns something that is not text, the call shows the default way. The browser's console has the error.
 
@@ -3432,7 +3432,7 @@ interface ToolCallView<A = Record<string, unknown>> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One call, as a copy that cannot change.
 
@@ -3451,7 +3451,7 @@ interface ToolCallProps<A = Record<string, unknown>> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a tool call's `component` gets.
 
@@ -3467,7 +3467,7 @@ interface OpenFileInput {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A path tap for `core:open-file`. The app expands a leading `~/` and separates the line number.
 
@@ -3496,7 +3496,7 @@ interface SuggestMentionsInput {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One request to `core:suggest-mentions`. Only the words after `@` are shared. `query` is null on focus (get ready), empty after a bare @. `fresh` starts a new @. Call `show` at once or as results arrive. Stop on abort; later answers are ignored. `text` replaces the @ and its words. `labelHits` and `hintHits` are offsets to mark. With `more`, no space follows the text, so the next list opens. When `typed` matches the query, Enter can send instead of completing.
 
@@ -3510,7 +3510,7 @@ type FilePreview = { path: string; display: string } & (
 );
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 A file or folder from `core:files`, with its full path and the name to display.
 
@@ -3577,7 +3577,7 @@ interface FilesService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's `core:files` service. Session requests check the current person and session before and after the request. Use the current session id. A stale answer rejects with `AbortError`. The server checks access. `view` takes an exact path. `find` resolves a path from a message or reports matches or a missing path. `bytes` reads up to 25 MB. `url` builds an image or download address; it grants no access. `reveal` opens the owner's file manager. Ask first: `revert` discards uncommitted changes to the path.
 
@@ -3608,7 +3608,7 @@ interface ParsedDiffFile {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 One file parsed from a unified diff or Pi's edit output.
 
@@ -3618,7 +3618,7 @@ One file parsed from a unified diff or Pi's edit output.
 type DiffExpansion = Record<number, { top: number; bottom: number }>;
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How many context lines a diff shows from each end of each gap, by gap index.
 
@@ -3631,7 +3631,7 @@ interface DiffPreferences {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 How this device shows diffs.
 
@@ -3667,7 +3667,7 @@ interface DiffService {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The app's `core:diff` service for parsing and showing diffs. `parse` accepts a unified diff or Pi's edit output. `path` supplies a missing file name. `fingerprint` identifies the text for viewed marks. Give `File` one parsed file and its full path to open lines. With `expand`, the component can read missing context again when `version` changes. `kept` checks the context cache and `forget` clears it for a session.
 
@@ -3683,7 +3683,7 @@ interface FileViewerSpec {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `extensions`: 1 to 32 file extensions with no dot, such as `["csv", "tsv"]`. Only a name's last extension counts, and case does not.
 - `reads`: `"text"` offers the viewer only for files that the server reads as text. `"bytes"` offers it for binary files and images too.
@@ -3707,7 +3707,7 @@ interface FileViewerProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 What a file viewer's `component` gets. It reads the file, and cannot change it.
 
@@ -3730,7 +3730,7 @@ interface MentionSpec {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `search`: finds what matches the words after `@`. Give `signal` to `pocket.api`: it aborts when the words change. The first 3 items show ([limits](limits.md#mentions)). A search that fails shows nothing, and the browser's console has the error.
 - `icon`, `iconPath`: the icon of its items, as for a rail button.
@@ -3745,7 +3745,7 @@ interface MentionItem {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 - `label`, `hint`: the item's row, shown as text.
 - `text`: what goes in the message box, on one line, such as a Markdown link.
@@ -3799,7 +3799,7 @@ interface PortableProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 The common props of the portable components. Give `key` as usual for a list. Use a theme token for a color, for example `color: "var(--muted)"`. For layout, prefer flex, gaps, alignment, padding and margins. A host can leave out styles it does not support. Do not depend on browser CSS selectors on Desktop.
 
@@ -3820,7 +3820,7 @@ interface PortableUI {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `Row` and `Column` arrange their children across or down. `Spacer` takes free space. `Text` shows words. `Divider` draws a line. `Scroll` scrolls inside the space it gets. `Button` is a button, not a form submit. Put words or an `Icon` inside it. A portable action does not depend on a DOM event.
 
@@ -3841,8 +3841,8 @@ interface IconProps {
 
 Since 0.14.0 · Stable
 
-- `class`, `stroke` (experimental since 0.38.0): an extra CSS class and the stroke width in the 24 × 24 icon.
-- `part` (experimental since 0.38.0): its `data-part`, for themes.
+- `class`, `stroke` (experimental since 1.0.0): an extra CSS class and the stroke width in the 24 × 24 icon.
+- `part` (experimental since 1.0.0): its `data-part`, for themes.
 - `name`: the name of one of the app's icons.
 - `path`: an icon of your own, as for `iconPath`.
 - `size`: its width and height, in pixels.
@@ -3875,11 +3875,11 @@ interface MarkdownProps {
 Since 0.14.0 · Stable
 
 - `text`: the Markdown to show.
-- `breaks` (experimental since 0.38.0): `false` for a Markdown file, where a single line break is a space.
-- `base` (experimental since 0.38.0): the folder that the text's relative file links start from.
-- `class` (experimental since 0.38.0): more classes for its element.
-- `cache` (experimental since 0.38.0): `false` for text that is still being written. Its pages, images, and diffs show as code until it is whole.
-- `conversationId` (experimental since 0.38.0): the session that the text's file and image paths are of, or the one in view when left out. The server checks who can read them.
+- `breaks` (experimental since 1.0.0): `false` for a Markdown file, where a single line break is a space.
+- `base` (experimental since 1.0.0): the folder that the text's relative file links start from.
+- `class` (experimental since 1.0.0): more classes for its element.
+- `cache` (experimental since 1.0.0): `false` for text that is still being written. Its pages, images, and diffs show as code until it is whole.
+- `conversationId` (experimental since 1.0.0): the session that the text's file and image paths are of, or the one in view when left out. The server checks who can read them.
 
 ### `FenceProps`
 
@@ -3908,7 +3908,7 @@ interface ConfirmProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Since 1.0.0 · Experimental
 
 `open` defaults to true. `onNo` handles Keep it, Escape and Back. `onYes` runs for the action labeled `yes`; it cannot run twice while its promise is pending. Close the question in your handler.
 

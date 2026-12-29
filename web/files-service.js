@@ -100,7 +100,7 @@ export const filesService = Object.freeze({
         !store.state.sheet &&
         !store.state.launcher &&
         (store.state.openingAsk ?? null)?.approval.conversationId !== store.state.conversationId,
-    /** The panel's tab that the app itself kept for a session, before 0.38.0. */
+    /** The panel's tab that the app itself kept for a session, before 1.0.0. */
     olderTab: (id) => layoutFor(id).filesTab,
     /** The files that this person marked as viewed in a session's changes, `{ [path]: fingerprint }`, on this device. */
     viewed(id) {

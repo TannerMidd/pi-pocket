@@ -2,7 +2,7 @@
 
 A [browser module](browser-modules.md) can offer a different way to read a file. For example, show a CSV as a table where the file opens, in the Files panel or in a sheet. The app still finds the file, checks access and draws the toolbar. There is no new route.
 
-[`pocket.fileViewer`](reference/pocket.md#fileviewer) is experimental since 0.38.0. On an older app, check for it first.
+[`pocket.fileViewer`](reference/pocket.md#fileviewer) is experimental since 1.0.0. On an older app, check for it first.
 
 ## Try the table
 

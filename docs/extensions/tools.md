@@ -59,7 +59,7 @@ import type { ToolOptions } from "pi-pocket";
 Object.assign(tool, { codemode: "durable" } satisfies ToolOptions);
 ```
 
-Since 0.38.0, experimental. Codemode uses Durable's `api.executeTool` for this tool instead of calling `execute` itself. The session must already allow the tool. Durable validates the arguments and runs the hooks once. It gives each call a distinct task and key. Pass the actual `api` and `context` to checked actions. The option grants no permissions and does not change replay policy.
+Since 1.0.0, experimental. Codemode uses Durable's `api.executeTool` for this tool instead of calling `execute` itself. The session must already allow the tool. Durable validates the arguments and runs the hooks once. It gives each call a distinct task and key. Pass the actual `api` and `context` to checked actions. The option grants no permissions and does not change replay policy.
 
 For a tool without an output schema, the script gets its bounded text and diagnostics as usual. For a tool with an output schema it gets the program value as text, encoded as JSON unless already a string. A failed call rejects. A script waits for a parked Durable call. When the script ends, Durable cancels unfinished calls, not independent work they already started. Older versions ignore the option.
 

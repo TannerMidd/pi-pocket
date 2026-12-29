@@ -28,7 +28,7 @@ It returns `{ remove() }`. It goes with the version of the module that added it.
 
 ## Draw the result
 
-Experimental since 0.38.0. Two more fields show what the tool gave. Older apps ignore them.
+Experimental since 1.0.0. Two more fields show what the tool gave. Older apps ignore them.
 
 ```javascript
 pocket.toolCall({

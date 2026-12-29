@@ -17,7 +17,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 // Session plan drafts add two direct tools, about 700 characters, also available to strict leads.
 // Saved Widget Things add the `widget` tool and the `widgets` section, about 3,000 characters.
 // 0.37.0: Agent Teams says who approves a worker's command and what an accept deletes, about 130 characters.
-// 0.38.0: pocket_docs says that people can ask to change the app itself, and gives the playbook's path, about 370 characters.
+// 1.0.0: pocket_docs says that people can ask to change the app itself, and gives the playbook's path, about 370 characters.
 // The total has absolute paths in it, so a long checkout or temporary path adds about 100 more.
 const LEAN_LIMIT = 25_700;
 const DEFAULT_LIMIT = 50_000;

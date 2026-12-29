@@ -1,6 +1,6 @@
 # Sources for `@`
 
-A browser module can add rows to the list that `@` opens in the message box, below files and widgets: an issue of a tracker, a page of a team wiki, another session. This is experimental since 0.38.0.
+A browser module can add rows to the list that `@` opens in the message box, below files and widgets: an issue of a tracker, a page of a team wiki, another session. This is experimental since 1.0.0.
 
 ## Add a source
 

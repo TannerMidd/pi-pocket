@@ -741,7 +741,7 @@ export interface PocketHost {
     /**
      * Changes when a project's trust does, also from Pi's own CLI: what `projectPrompt` gave before is out of date.
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     trustRevision(): Promise<number>;
     /**
@@ -788,28 +788,28 @@ export interface PocketHost {
      * as one that asks another program on this computer (`app/model-providers-api.ts`). Registrations of a name replace
      * each other as those of `registerModelProvider` do, and the return value removes this one.
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
     /**
      * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
      * run or compaction sends it now. Undefined for any other request, such as one for a title.
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
     /**
      * An environment for a program that a module starts, made from `env` (most often `process.env`): without what is
      * there for Pi Pocket's own server alone, as the commands of agents have it (`agent-env.ts`).
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
     /**
      * Install the ONNX runtime that Pi Pocket pins, for a module's local model, in `models/<name>/runtime` of the data
      * folder (`app/local-models-api.ts`). `request` is the owner's request to a route of the module, checked again.
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
     /** @experimental @since 0.28.0 */
@@ -837,20 +837,20 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /**
      * Whether only the owner can see this conversation now. This checks the audience, not the requester.
-     * @since 0.38.0
+     * @since 1.0.0
      * @experimental
      */
     ownerOnlySession(conversationId: ConversationId): boolean;
     /**
      * Whether a person may steer Pi in a session now, such as the one recorded on deferred work. It gives no access.
      *
-     * @experimental In 0.38.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
+     * @experimental In 1.0.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
     /**
      * In a commit: whether a person may drive a session now (they may steer, and have the wheel while turns are on).
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     canDrive(
         tx: Tx,
@@ -860,13 +860,13 @@ export interface PocketHost {
     /**
      * Whether a session can keep a plan draft: never a worker, a subagent, PiP, or one in Freehand.
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     canDraftPlan(conversationId: ConversationId): boolean;
     /**
      * Whether Pi Pocket keeps this tool name for itself (`BUILT_IN_TOOLS`), with its module on or off.
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     isBuiltInTool(name: string): boolean;
     /**
@@ -921,7 +921,7 @@ export interface PocketHost {
         message: string,
         conversationId?: ConversationId,
     ): void;
-    /** Checked delegation, recovery and stall-watch operations. @experimental @since 0.38.0 */
+    /** Checked delegation, recovery and stall-watch operations. @experimental @since 1.0.0 */
     readonly agentRuns: AgentRuns;
     /** Redact hidden values from text before sending it to a classifier. */
     redactHidden(text: string, conversationId: ConversationId): string;
@@ -973,14 +973,14 @@ export interface PocketHost {
     readonly design: import("./api/design.ts").Design;
     /** Archived sessions cleaned up and removed from the app, for the owner's live request (`app/session-cleanup-api.ts`). */
     readonly sessionCleanup: SessionCleanup;
-    /** Commands Pi runs in the background, checked and as copies (`app/background-api.ts`). @experimental @since 0.38.0 */
+    /** Commands Pi runs in the background, checked and as copies (`app/background-api.ts`). @experimental @since 1.0.0 */
     readonly background: Background;
     /** Sessions' goals: the module that provides `goals` runs their checks and counts them (`app/goals-api.ts`). */
     readonly goals: GoalChecks;
     /**
      * A session's browser page for a tool call that runs now, with what Pi's own browser tool does (`app/browser-api.ts`).
      *
-     * @experimental @since 0.38.0
+     * @experimental @since 1.0.0
      */
     browserForCall(
         call: ToolCallRef,
@@ -1013,7 +1013,7 @@ export interface PocketHost {
     readonly updates: Updates;
     /** The names of the tools that the modules that are on install now, built-in and drop-in. */
     toolNames(): string[];
-    /** Places inside a session's folder (`folder-places.ts`), looked at in a helper. @experimental @since 0.38.0 */
+    /** Places inside a session's folder (`folder-places.ts`), looked at in a helper. @experimental @since 1.0.0 */
     readonly folderPlaces: FolderPlaces;
 }
 
