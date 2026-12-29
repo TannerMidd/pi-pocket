@@ -323,6 +323,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
     assert.deepEqual(sidUi.map((each) => each.module).sort(), [
         "browser",
         "diagrams",
+        "pocket-artifact-views",
         "pocket-composer",
         "pocket-files",
         "pocket-home",
@@ -330,6 +331,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
         "pocket-sessions",
         "pocket-topbar",
         "pocket-transcript",
+        "pocket-widget-views",
         "pocket-workspace",
     ]);
     assert.equal(sidUi.find((each) => each.module === "diagrams")!.url, diagramsUrl);

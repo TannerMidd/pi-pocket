@@ -106,6 +106,8 @@ export const PAGES = {
         "PointProps",
         "PointEntry",
         "KeyedPoint",
+        "MediaViews",
+        "MediaService",
         "ShownSession",
         "SessionsService",
         "HomeFacts",

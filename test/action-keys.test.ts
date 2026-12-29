@@ -76,9 +76,10 @@ const extension = (id: string, keys?: string) => ({
     run: () => ran.push(`ext:${id}`),
 });
 
-// These two actions now arrive through the launcher with the ids of the saved shortcuts.
+// These actions now arrive through the launcher with the ids of the saved shortcuts.
 const panels = [
     { id: "core:files", keyLabel: "Toggle Files & Changes panel", keys: "Alt+E" },
+    { id: "core:next-widget", keyLabel: "Go to the next widget", keys: "Alt+W" },
     { id: "core:browser", keyLabel: "Open or close the browser", keys: "Alt+B", overPage: true },
 ];
 

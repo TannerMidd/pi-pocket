@@ -1,21 +1,14 @@
 // Artifacts and images, each in a viewer of its own; and sharing an artifact to anyone with a link.
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useArtifactBridge } from "../artifact-bridge.js";
+import { artifactFacts, shownArtifacts } from "../artifact-service.js";
+import { featureOn } from "../features.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
+import { renderView } from "../views.js";
+import { ArtifactRows } from "./all-artifacts.js";
 import { modeOf, paletteOf, themeVars } from "../theme.js";
-import {
-    copyText,
-    formatBytes,
-    formatWhen,
-    html,
-    Icon,
-    Loader,
-    Sheet,
-    SheetBack,
-    SheetInfo,
-    timeAgo,
-} from "../ui.js";
+import { copyText, formatWhen, html, Icon, Loader, Sheet, SheetBack, SheetInfo } from "../ui.js";
 
 /**
  * The app's theme for a Markdown artifact's page, in its address: in its sandbox, the page cannot see the app's look,
@@ -64,54 +57,18 @@ export function deleteArtifact(conversationId, artifact) {
 }
 
 export function ArtifactsSheet() {
-    const { artifacts, conversation } = store.state.view;
+    const { conversation } = store.state.view;
+    const artifacts = shownArtifacts(store.state) ?? [];
     const canDelete = mayDelete(store.state.me);
     const items = [...artifacts].sort(
         (a, b) => (b.versions.at(-1)?.createdAt ?? 0) - (a.versions.at(-1)?.createdAt ?? 0),
     );
 
     return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true} size="list">
-        ${
-            items.length === 0 &&
-            html`<p class="muted">
-                No artifacts yet. Ask Pi to create a chart, demo, or page.
-            </p>`
-        }
-        <div class="artifact-grid">
-            ${items.map((artifact) =>
-                [...artifact.versions].reverse().map(
-                    (version) => html`<div class="artifact-tile">
-                        <button
-                            class="artifact-card dialog-row"
-                            onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: version.version })}
-                        >
-                            <span class="artifact-cover" aria-hidden="true">
-                                <${Icon} name="file" size=${28} />
-                                <span>${artifact.type}</span>
-                            </span>
-                            <span class="artifact-info">
-                                <span class="artifact-name">${artifact.title}</span>
-                                <span class="muted small mono">${artifact.id}</span>
-                                <span class="muted small mono">
-                                    ${artifact.type} v${version.version} · ${formatBytes(version.size)} · ${timeAgo(version.createdAt)}
-                                </span>
-                            </span>
-                        </button>
-                        ${
-                            canDelete &&
-                            html`<button
-                                class="icon-button artifact-delete"
-                                title="Delete this artifact"
-                                aria-label=${`Delete ${artifact.title}`}
-                                onClick=${() => deleteArtifact(conversation.id, artifact)}
-                            >
-                                <${Icon} name="trash" size=${16} />
-                            </button>`
-                        }
-                    </div>`,
-                ),
-            )}
-        </div>
+        <${ArtifactRows}
+            entries=${items}
+            remove=${canDelete ? (entry) => deleteArtifact(conversation.id, entry) : undefined}
+        />
     <//>`;
 }
 
@@ -201,7 +158,10 @@ export function ArtifactViewer({ id, version }) {
     const info = useContext(SheetInfo);
     const { view, me } = store.state;
     const viewer = useViewer();
-    const artifact = view.artifacts.find((each) => each.id === id);
+    const artifact = artifactFacts(
+        store.state,
+        view.artifacts.find((each) => each.id === id),
+    );
     const frame = useRef(null);
 
     // What its page may ask: a follow-up in the message box, and its own saved state (`artifact-bridge.js`). Only an HTML
@@ -216,16 +176,29 @@ export function ArtifactViewer({ id, version }) {
     const latest = artifact?.versions.at(-1)?.version;
     const theme = artifact?.type === "markdown" ? themeQuery() : "";
     const src = `/a/${view.conversation.id}/${encodeURIComponent(id)}/${shown ?? "latest"}${theme}`;
-    // A published page is out of the reach of an invite to one session, so only those who see every session publish.
-    const shareable = me?.role !== "viewer" && me?.sessions === undefined && me?.role !== undefined;
     // The Design canvas (a built-in module) shows an HTML page with its versions, comments, and tweaks.
     const designable =
         artifact?.type === "html" && browserModuleState("design")?.status === "ready";
     // Not in the session, and listed as deleted: someone deleted it.
     const deleted = artifact === undefined && Object.hasOwn(view.artifactsEnded ?? {}, id);
 
-    const remove = () =>
-        deleteArtifact(view.conversation.id, artifact).then((done) => done && closeSheet());
+    const { sheet } = store.state;
+    const here = () =>
+        me &&
+        me.id === store.state.me?.id &&
+        me.role === store.state.me.role &&
+        sheet === store.state.sheet &&
+        shownArtifacts(store.state)?.includes(artifact);
+
+    const remove = () => {
+        if (here() && mayDelete(store.state.me)) {
+            deleteArtifact(view.conversation.id, artifact).then((done) => {
+                if (done && sheet === store.state.sheet) {
+                    closeSheet();
+                }
+            });
+        }
+    };
 
     const openInDesign = () => {
         dispatchEvent(
@@ -235,6 +208,46 @@ export function ArtifactViewer({ id, version }) {
         );
         openExtPanel("design", "design");
     };
+
+    const model = {
+        ...artifact,
+        available: featureOn("artifacts"),
+        version: shown,
+    };
+    const actions = {
+        show: (next) =>
+            here() && artifact.versions.some((row) => row.version === next) && setShown(next),
+        reload: () => here() && setNonce((n) => n + 1),
+        design: designable
+            ? () => here() && browserModuleState("design")?.status === "ready" && openInDesign()
+            : undefined,
+        share:
+            artifact && me?.role !== undefined
+                ? () => here() && openSheet({ type: "artifact-share", id, version: shown })
+                : undefined,
+    };
+    const parts = {
+        Tab: () =>
+            html`<a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>`,
+        Close: () => html`<button class="icon-button viewer-close" onClick=${closeSheet} aria-label="Close">
+            <${Icon} name="close" />
+        </button>`,
+    };
+
+    if (mayDelete(me) && artifact) {
+        parts.Delete = () => html`<button
+            class="icon-button danger"
+            title="Delete this artifact"
+            aria-label="Delete this artifact"
+            onClick=${remove}
+        >
+            <${Icon} name="trash" />
+        </button>`;
+    }
+
+    const plain = () => html`<strong class="viewer-title">${model.title ?? id} · v${shown}</strong>
+        ${actions.share && html`<button class="button small" onClick=${actions.share}>Share</button>`}
+        ${parts.Close()}`;
 
     return html`<div
         class="viewer"
@@ -246,70 +259,7 @@ export function ArtifactViewer({ id, version }) {
         tabindex="-1"
     >
         <header class="viewer-head">
-            <div class="viewer-title">
-                <strong>${artifact?.title ?? id}</strong>
-                <span class="muted small">
-                    ${artifact?.type ?? ""} · version ${shown}
-                    ${latest && shown !== latest ? html` · <button class="link" onClick=${() => setShown(latest)}>latest is v${latest}</button>` : ""}
-                </span>
-            </div>
-            ${
-                artifact &&
-                artifact.versions.length > 1 &&
-                html`<select
-                    aria-label="Version"
-                    value=${shown}
-                    onChange=${(event) => setShown(Number(event.currentTarget.value))}
-                >
-                    ${[...artifact.versions]
-                        .reverse()
-                        .map(
-                            (each) => html`<option value=${each.version}>v${each.version}</option>`,
-                        )}
-                </select>`
-            }
-            <button class="icon-button" title="Reload" onClick=${() => setNonce(nonce + 1)}>
-                ↻
-            </button>
-            <div class="viewer-actions">
-                ${
-                    designable &&
-                    html`<button
-                        class="button small"
-                        title="Open it in the Design canvas"
-                        onClick=${openInDesign}
-                    >
-                        Open in Design
-                    </button>`
-                }
-                ${
-                    artifact &&
-                    me?.role !== undefined &&
-                    html`<button
-                        class="button small"
-                        title=${shareable ? "Download or publish a link" : "Download this artifact"}
-                        onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
-                    >
-                        Share
-                    </button>`
-                }
-                <a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>
-                ${
-                    mayDelete(me) &&
-                    artifact &&
-                    html`<button
-                        class="icon-button danger"
-                        title="Delete this artifact"
-                        aria-label="Delete this artifact"
-                        onClick=${remove}
-                    >
-                        <${Icon} name="trash" />
-                    </button>`
-                }
-            </div>
-            <button class="icon-button viewer-close" onClick=${closeSheet} aria-label="Close">
-                <${Icon} name="close" />
-            </button>
+            ${artifact ? renderView("core:artifact-viewer", plain, () => ({ model, actions, parts, required: ["Close"] })) : plain()}
         </header>
         ${
             deleted

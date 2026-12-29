@@ -1,7 +1,8 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
 import { widgetOf } from "./widget-target.js";
 import { startTouchHold } from "./assistant-hold.js";
-import { allArtifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
+import { subagentsAvailable } from "./features.js";
+import { allArtifactsAvailable, widgetsAvailable } from "./media.js";
 import { keyHint } from "./keys.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";

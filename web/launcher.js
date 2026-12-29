@@ -11,14 +11,8 @@ import {
     watchPr,
 } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
-import {
-    allArtifactsAvailable,
-    artifactsAvailable,
-    backgroundAvailable,
-    subagentsAvailable,
-    widgetsAvailable,
-    workersAvailable,
-} from "./features.js";
+import { backgroundAvailable, subagentsAvailable, workersAvailable } from "./features.js";
+import { widgetsAvailable } from "./media.js";
 import { canCustomize, startCustomizing } from "./customize.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
@@ -264,25 +258,6 @@ function actionItems() {
                 icon: "sparkle",
                 run: () => openSheet({ type: "model", id: "default", forDefault: true }),
             },
-        conversation &&
-            artifactsAvailable() && {
-                label: "Artifacts",
-                icon: "artifact",
-                run: () => openSheet({ type: "artifacts" }),
-            },
-        widgetsAvailable() && {
-            label: "Widgets",
-            detail: "all saved widgets across sessions",
-            keywords: "library html shared things",
-            icon: "widget",
-            run: () => openSheet({ type: "widgets" }),
-        },
-        allArtifactsAvailable() && {
-            label: "All artifacts",
-            detail: "across sessions",
-            icon: "artifact",
-            run: () => openSheet({ type: "all-artifacts" }),
-        },
         conversation &&
             branchAvailable() && {
                 label: "Switch branch",

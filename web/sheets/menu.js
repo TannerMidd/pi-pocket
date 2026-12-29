@@ -6,7 +6,8 @@ import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
-import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
+import { workersAvailable } from "../features.js";
+import { artifactsAvailable, openMedia, widgetsAvailable } from "../media.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
 import { openWalkthrough } from "../onboarding.js";
@@ -102,7 +103,7 @@ const PLACES = [
         place: () => ({
             icon: "artifact",
             count: store.state.view.artifacts.length,
-            run: () => openSheet({ type: "artifacts" }),
+            run: () => openMedia("artifacts"),
         }),
     },
     {
@@ -112,7 +113,7 @@ const PLACES = [
         place: () => ({
             icon: "widget",
             on: store.state.sheet?.type === "widgets",
-            run: () => openSheet({ type: "widgets" }),
+            run: () => openMedia("widgets"),
         }),
     },
     {

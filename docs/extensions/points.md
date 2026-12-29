@@ -87,6 +87,47 @@ pocket.contribute("pocket-files.action", {
 
 `file` is frozen: `name`, `path`, `display` (its path from the session's folder), `kind` (`text`, `image`, `binary`, `folder`, or `other`), `size`, `line`, `text`, and `truncated`. Its service, `pocket.use("pocket-files")`, has `open({ path, line })`, `show(tab)`, `hide()`, `toggle(tab)`, and `browse(path)`; a tab is `"files"` or `"changes"`.
 
+## Artifacts and widgets
+
+To open the current session's list, call `pocket.use("core:media").open("artifacts")`. The other destinations are `"all-artifacts"` and `"widgets"`. Check `available(place)` before you draw a button. A list can be available after the owner turned the creation tool off. In the slots below, `model.available` tells you whether that tool runs now. Never infer access from it.
+
+Here is a different list of artifacts. It opens a version by its **row key**, not by an address supplied by the module:
+
+```js
+export default function setup(pocket) {
+    const { h } = pocket;
+    pocket.contribute("core:artifacts", {
+        id: "small",
+        title: "Short artifact list",
+        component({ model, actions, BuiltIn }) {
+            if (!model.items.length) {
+                return h(BuiltIn);
+            }
+
+            return model.items.map(({ key, title, version }) =>
+                h("button", { key, onClick: () => actions.open(key) }, title, " · v", version),
+            );
+        },
+    });
+}
+```
+
+The 6 selectable slots use [MediaViews](reference/pocket.md#mediaviews). The app gives a frozen `model`, `actions`, and `parts` to mount with no props. Use `BuiltIn` **or** individual parts. A failure, including omitting a required part, restores the default. Without the installed module or in safe mode, a plain path still opens saved work.
+
+**Artifact views** (`pocket-artifact-views`):
+
+- `core:artifacts`: `items` contains each version here, or the current version in each visible session when `all` is true. Each row has a key, session, title, type, version, formatted size and age. `actions.open(key)` opens it in its session. `parts.Error` and `parts["delete:" + key]` are optional. The app handles confirmation.
+- `core:artifact-viewer`: controls above the page. The model gives its id, title, type, versions, current `version` and whether link publication is available (`shareable`). Call `show(version)` or `reload()`. Optional `design()` and `share()` only open a screen. Use `parts.Tab`, optional `parts.Delete` and **required** `parts.Close`.
+- `core:artifact-card`: the controls of an inline page, not the page itself. Read `state` (`loading`, `ready`, `failed` or `deleted`), `code` and `running`. Use `open()` or `showCode(boolean)` when present. Mount `parts.Copy` and `parts.Run` when present. Run is required while it offers Stop.
+
+**Widget views** (`pocket-widget-views`):
+
+- `core:widgets`: library `items` match `query`. Use `search(text)`, `open(id)`, `favorite(id)`, `share(id)` or, for a removable row, `remove(id)` to open its confirmation. Optional `ask()` prepares a draft. Mount `parts["preview:" + id]`, `parts["short:" + id]` and `parts.Error` as needed. If the owner can turn on the tool, `parts.Enable` is required.
+- `core:widget-card`: show the name and whether Pi is making or changed it. Mount the inert `parts.Preview` when present. A saved widget offers `open()`.
+- `core:widget-panel`: use `model.part`. A `pill` draws inside a button, with `parts.Title` and `parts.Short`. A `bar` gets `tabs`, actions `tab(id)`, `fold()` and `key(event)`, per-tab `title:` and optional `short:` parts, and **required** `parts.More`. A `menu` can offer `move(place)`, `pin(version)` (null follows latest), `favorite()`, `share()`, `edit()`, `change()` and `reload()`. Mount `parts.Close` and any `parts.Alerts` and `parts.Live` it has. Both the bar and menu can have `parts.Window`.
+
+The app keeps the running frames beside these slots. A change of view does not restart them. The models do not carry HTML, bridge messages, shared state, access tokens or publication links. The app owns access checks and changes, the editor, approval and send, not the controls that open them.
+
 ## Offer a service
 
 ```js

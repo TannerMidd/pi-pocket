@@ -131,6 +131,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
     // Always on, or chosen for a new profile (`updates.ts`), or declared on.
     assert.deepEqual(on(), [
         "customization.ts",
+        "pocket-artifact-views.ts",
         "pocket-composer.ts",
         "pocket-files.ts",
         "pocket-home.ts",
@@ -138,6 +139,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
         "pocket-sessions.ts",
         "pocket-topbar.ts",
         "pocket-transcript.ts",
+        "pocket-widget-views.ts",
         "pocket-workspace.ts",
         "updates.ts",
     ]);
@@ -147,6 +149,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
     config.setExtensionEnabled("goals.ts", true);
     assert.deepEqual(on(), [
         "goals.ts",
+        "pocket-artifact-views.ts",
         "pocket-composer.ts",
         "pocket-files.ts",
         "pocket-home.ts",
@@ -154,6 +157,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
         "pocket-sessions.ts",
         "pocket-topbar.ts",
         "pocket-transcript.ts",
+        "pocket-widget-views.ts",
         "pocket-workspace.ts",
         "updates.ts",
     ]);

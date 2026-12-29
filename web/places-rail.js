@@ -2,12 +2,8 @@
 // available destinations and live controls. Never give it the session view, a sheet payload, or a sign-out action.
 import { schedulesAvailable } from "./commands.js";
 import { extensionRailItems } from "./extension-ui.js";
-import {
-    allArtifactsAvailable,
-    backgroundAvailable,
-    subagentsAvailable,
-    widgetsAvailable,
-} from "./features.js";
+import { backgroundAvailable, subagentsAvailable } from "./features.js";
+import { allArtifactsAvailable, widgetsAvailable } from "./media.js";
 import { openWalkthrough } from "./onboarding.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";

@@ -15,8 +15,16 @@ const CONTRIBUTION = new RegExp(`^ext:${PART}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`
 const KEY = /^\S{1,128}$/;
 const KEYS_MAX = 32;
 
+const selectable = (id, title) => Object.freeze({ id, title, mode: "slot", selectable: true });
+
 /** The app's own points outside the view picker. A `runs` point answers an action instead of drawing. */
 export const CORE_POINTS = Object.freeze({
+    "core:artifacts": selectable("core:artifacts", "Artifact lists"),
+    "core:artifact-viewer": selectable("core:artifact-viewer", "Artifact viewer"),
+    "core:artifact-card": selectable("core:artifact-card", "Artifact cards"),
+    "core:widgets": selectable("core:widgets", "Widget library"),
+    "core:widget-card": selectable("core:widget-card", "Widget cards"),
+    "core:widget-panel": selectable("core:widget-panel", "Widget controls"),
     "core:navigation-menu": Object.freeze({
         id: "core:navigation-menu",
         mode: "slot",

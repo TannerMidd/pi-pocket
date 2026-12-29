@@ -1,5 +1,5 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
-import { artifactsAvailable, featureOn } from "./features.js";
+import { featureOn } from "./features.js";
 import { extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
@@ -424,13 +424,6 @@ const COMMANDS = [
         run: () => togglePeeks(),
     },
     {
-        name: "artifacts",
-        feature: ["artifacts", "Artifacts"],
-        description: "Show artifacts",
-        available: artifactsAvailable,
-        run: () => openSheet({ type: "artifacts" }),
-    },
-    {
         name: "login",
         description: "Sign in to a model provider",
         run: () => openSheet({ type: "providers" }),
@@ -556,7 +549,10 @@ export function parseCommand(text) {
 }
 
 // A shipped command goes with the module that provides it. Keep its disabled hint, not a second registration.
-const shippedCommands = new Map([["browser", ["browser", "Browser"]]]);
+const shippedCommands = new Map([
+    ["browser", ["browser", "Browser"]],
+    ["artifacts", ["artifacts", "Artifacts"]],
+]);
 
 /** The feature that the command `name` needs, when that feature is off: its name for people. */
 export function offFeature(name) {

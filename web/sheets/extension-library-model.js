@@ -44,6 +44,8 @@ const GROUPS = {
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
         "pocket-transcript": ["chat", "Read messages, answers and earlier history."],
         "pocket-composer": ["send", "Arrange suggestions and message controls to fit the screen."],
+        "pocket-artifact-views": ["artifact", "Show artifact lists, cards and viewer controls."],
+        "pocket-widget-views": ["widget", "Show the widget library, cards and panel controls."],
         things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
         diagrams: ["grid", "Render diagrams and math in the conversation."],

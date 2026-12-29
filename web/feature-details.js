@@ -284,6 +284,22 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-artifact-views.ts",
+        {
+            does: "Shows the artifacts from one session or all of them, and the controls for each version.",
+            helps: "Use it to find an earlier version of a page or open it in its own tab.",
+            note: "Without it, a plain list still opens your artifacts. A page that runs stays open.",
+        },
+    ],
+    [
+        "pocket-widget-views.ts",
+        {
+            does: "Shows saved widgets, their previews, and the controls to place them on the screen.",
+            helps: "Use it to find a widget, mark a favorite or move an open widget.",
+            note: "Without it, a plain library still opens widgets. The ones on screen keep running.",
+        },
+    ],
+    [
         "things.ts",
         {
             does: "Pi can make small tools that you reopen from any session. Each one keeps its data.",

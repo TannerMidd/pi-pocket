@@ -7,20 +7,6 @@ import { store } from "./store-state.js";
 export const featureOn = (name) =>
     store.state.server?.extensions?.includes(`pocket-${name}`) === true;
 
-/** Pi can publish artifacts, or this session has some from before. */
-export const artifactsAvailable = () =>
-    featureOn("artifacts") || (store.state.view.artifacts?.length ?? 0) > 0;
-
-/** The owner turned the module off, so it can have saved work. One that nobody chose, as in a new profile, has none. */
-const turnedOff = (file) => store.state.server?.choices?.off.includes(file) === true;
-
-/** Artifacts across sessions: Pi can publish them, or could before. */
-export const allArtifactsAvailable = () => featureOn("artifacts") || turnedOff("artifacts.ts");
-
-/** Pi can make widgets, or could before, or this person can turn that on: the Widgets sheet has the button for it. */
-export const widgetsAvailable = () =>
-    featureOn("things") || turnedOff("things.ts") || store.state.me?.role === "owner";
-
 /** Pi can start subagents, or sessions have some that the board shows. */
 export const subagentsAvailable = () =>
     featureOn("subagents") ||

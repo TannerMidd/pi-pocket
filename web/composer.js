@@ -26,7 +26,7 @@ import {
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
-import { widgetsAvailable } from "./features.js";
+import { widgetsAvailable } from "./media.js";
 import { mentionSources } from "./extension-ui.js";
 import { readyMentions, useMentionRows } from "./mention-rows.js";
 import { chosenIndex, mentionAt, searchMentions } from "./mention-search.js";
