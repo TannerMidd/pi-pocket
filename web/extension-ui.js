@@ -15,7 +15,7 @@ import {
     useState,
 } from "preact/hooks";
 import { useBack } from "./back.js";
-import { parseKeys, setBoxKeys } from "./box-keys.js";
+import { parseActionKey, parseKeys, setBoxKeys } from "./box-keys.js";
 import { describersChanged, setCallDescriber } from "./calls.js";
 import { jumpToEntry } from "./chat.js";
 import { modulePresentationMode, setPresentationMode } from "./entry-presentation.js";
@@ -88,10 +88,14 @@ const KINDS = [
     "fence",
     "mathInline",
     "surfaceComponent",
+    "fileViewer",
+    "mention",
 ];
 const MARKDOWN_KINDS = new Set(["fence", "mathInline"]);
 /** A surface component's type: `x.<module>.<Name>`. */
 const SURFACE_TYPE = /^x\.[a-z0-9-]{1,40}\.[A-Za-z][A-Za-z0-9]{0,39}$/;
+/** A file's extension, as a file viewer names it: without the dot. */
+const FILE_EXTENSION = /^[a-z0-9][a-z0-9_+-]{0,23}$/i;
 const FENCE_LANG = /^[\w+#.-]{1,24}$/;
 /** What a rail button, menu row, launcher action, or status item can open: one of the module's own. */
 const OPENS = ["page", "sheet", "panel"];
@@ -783,6 +787,47 @@ function check(kind, spec, module) {
         return;
     }
 
+    if (kind === "fileViewer") {
+        text("title");
+
+        if (
+            !Array.isArray(spec.extensions) ||
+            spec.extensions.length === 0 ||
+            spec.extensions.length > 32 ||
+            !spec.extensions.every((each) => typeof each === "string" && FILE_EXTENSION.test(each))
+        ) {
+            throw new Error(
+                `${name} ${spec.id}: extensions is a list of 1 to 32 file extensions with no dot, such as "csv"`,
+            );
+        }
+
+        if (!["text", "bytes"].includes(spec.reads)) {
+            throw new Error(`${name} ${spec.id}: reads is "text" or "bytes"`);
+        }
+
+        if (typeof spec.component !== "function") {
+            throw new Error(`${name} ${spec.id}: give it a component to show`);
+        }
+
+        return;
+    }
+
+    if (kind === "mention") {
+        text("title");
+
+        for (const field of ["icon", "iconPath"]) {
+            if (spec[field] !== undefined && typeof spec[field] !== "string") {
+                throw new Error(`${name} ${spec.id}: ${field} is text`);
+            }
+        }
+
+        if (typeof spec.search !== "function") {
+            throw new Error(`${name} ${spec.id}: give it a search function`);
+        }
+
+        return;
+    }
+
     // A recognizer for the mic: a label for its tooltip, and a function that makes one recognizer per dictation.
     if (kind === "dictation") {
         text("label");
@@ -875,6 +920,12 @@ function check(kind, spec, module) {
         !(Array.isArray(spec.keywords) && spec.keywords.every((each) => typeof each === "string"))
     ) {
         throw new Error(`${name} ${spec.id}: keywords are a list of words`);
+    }
+
+    if (kind === "launcher" && spec.keys !== undefined && parseActionKey(spec.keys) === null) {
+        throw new Error(
+            `${name} ${spec.id}: keys is one key with Ctrl, Alt, or Cmd, or a function key, that the app does not keep, such as "Alt+Shift+D"`,
+        );
     }
 
     if (kind === "menu" && spec.group !== undefined && !["app", "session"].includes(spec.group)) {
@@ -1459,6 +1510,8 @@ function pocketFor(record) {
         speech: (spec) => add("speech", spec),
         fence: (spec) => add("fence", spec),
         mathInline: (spec) => add("mathInline", spec),
+        fileViewer: (spec) => add("fileViewer", spec),
+        mention: (spec) => add("mention", spec),
         /** How this browser draws a surface component the module registered on the server (`web.surfaceComponent`). */
         surfaceComponent: (spec) =>
             add("surfaceComponent", { ...(spec ?? {}), id: String(spec?.type ?? "") }),
@@ -2326,6 +2379,8 @@ export function moduleEntryPoints(moduleName) {
             ["composerKey", "Keyboard shortcuts"],
             ["dictation", "Dictation"],
             ["speech", "Speech"],
+            ["fileViewer", "File viewer"],
+            ["mention", "@ in the message box"],
         ];
 
         for (const [kind, where] of places) {
@@ -2428,16 +2483,163 @@ export function extensionMenuItems(group = "app") {
         }));
 }
 
-/** The launcher's actions that extensions added, as launcher items. */
+/**
+ * The launcher's actions that extensions added, as launcher items. `id` names one for a person's own key, and `keys` is
+ * the key its module asks for (`keys.js` decides who gets it).
+ */
 export function extensionLauncherItems() {
     return added("launcher").map(({ record, spec }) => ({
         key: `action:ext:${record.module}:${spec.id}`,
+        id: itemId(record, spec),
+        module: record.title,
+        keys: spec.keys,
         label: spec.label,
         detail: spec.detail ?? record.title,
         iconPath: pathOf(spec),
         keywords: Array.isArray(spec.keywords) ? spec.keywords.join(" ") : "",
         run: () => activate(record, spec),
     }));
+}
+
+// ─── Files and mentions ──────────────────────────────────────────────────────
+
+/** A path's last extension, in lower case: "" for none, and for a dot file (`.env`). */
+export function fileExtension(path) {
+    const name = String(path).split(/[/\\]/).pop();
+    const dot = name.lastIndexOf(".");
+
+    return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+/** What a viewer gets of a file, made once for each answer of the server and line, so that its effects can depend on it. */
+const shownFiles = new WeakMap();
+
+function shownFile(file, line) {
+    let shown = shownFiles.get(file);
+
+    if (shown === undefined || shown.line !== (line ?? null)) {
+        shown = Object.freeze({
+            name: file.path.split(/[/\\]/).pop(),
+            path: file.path,
+            size: file.size ?? null,
+            line: line ?? null,
+            text: file.kind === "text" ? file.text : null,
+            truncated: file.truncated === true,
+        });
+        shownFiles.set(file, shown);
+    }
+
+    return shown;
+}
+
+/**
+ * The viewers that extensions offer for a file (what `actions.findFile` answered): `{ id, title, module, draw }`, where
+ * `draw({ file, line, bytes }, original)` gives a node. A viewer of text is there only when the server read it as text.
+ */
+export function fileViewers(file) {
+    const extension = fileExtension(file?.path ?? "");
+
+    if (extension === "" || !["text", "image", "binary"].includes(file.kind)) {
+        return [];
+    }
+
+    return added("fileViewer")
+        .filter(
+            ({ record, spec }) =>
+                liveRecord(record) &&
+                (spec.reads === "bytes" || file.kind === "text") &&
+                spec.extensions.some((each) => each.toLowerCase() === extension),
+        )
+        .map(({ record, spec }) => ({
+            id: itemId(record, spec),
+            title: spec.title,
+            module: record.title,
+            draw: ({ file: shown, line, bytes }, original) =>
+                inPlaceOf(original, {
+                    record,
+                    spec,
+                    name: spec.title,
+                    reset: shown,
+                    props: { file: shownFile(shown, line) },
+                    asks: { bytes },
+                }),
+        }));
+}
+
+/** The most a source gives the @ list for one search, and the longest of each part. */
+const MENTIONS_MAX = 3;
+const MENTION_LABEL = 100;
+const MENTION_HINT = 40;
+const MENTION_TEXT = 2000;
+const oneLine = (value) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+
+function mentionItems(found) {
+    const items = [];
+
+    for (const each of Array.isArray(found) ? found : []) {
+        const label = cutText(oneLine(each?.label), MENTION_LABEL);
+        const text = oneLine(each?.text);
+
+        // Half a link is worse than none: text that is too long goes, with its item.
+        if (label !== "" && text !== "" && text.length <= MENTION_TEXT) {
+            items.push({ label, hint: cutText(oneLine(each.hint), MENTION_HINT), text });
+        }
+
+        if (items.length === MENTIONS_MAX) {
+            break;
+        }
+    }
+
+    return items;
+}
+
+/**
+ * The sources that extensions add to the @ list: `{ id, title, module, iconPath, search }`. `search(query, signal)` never
+ * rejects, and answers `[]` at once when `signal` aborts, even when the module goes on.
+ */
+export function mentionSources() {
+    return added("mention")
+        .filter(({ record }) => liveRecord(record))
+        .map(({ record, spec }) => ({
+            id: itemId(record, spec),
+            title: spec.title,
+            module: record.title,
+            iconPath: pathOf(spec),
+            async search(query, signal) {
+                const over = () =>
+                    signal.aborted ||
+                    !liveRecord(record) ||
+                    record.adds.mention.get(spec.id) !== spec;
+
+                if (over()) {
+                    return [];
+                }
+
+                let stop;
+                const aborted = new Promise((resolve) => {
+                    stop = () => resolve([]);
+                    signal.addEventListener("abort", stop, { once: true });
+                });
+
+                try {
+                    const found = await Promise.race([
+                        (async () => spec.search(String(query), Object.freeze({ signal })))(),
+                        aborted,
+                    ]);
+
+                    return over() ? [] : mentionItems(found);
+                } catch (error) {
+                    if (!signal.aborted && !told.has(spec)) {
+                        told.add(spec);
+                        console.error(`${record.title}: mention ${spec.id} failed`, error);
+                    }
+
+                    return [];
+                } finally {
+                    signal.removeEventListener("abort", stop);
+                }
+            },
+        }));
 }
 
 // ─── The session list ────────────────────────────────────────────────────────
@@ -3034,6 +3236,76 @@ class Guard extends Component {
                   ${fallback}`
             : children;
     }
+}
+
+/** What a module added whose failure was said: once for each version of it. */
+const told = new WeakSet();
+
+/** A module's component in a place of the app's own: the functions it gets stay the same, and call the newest ones. */
+function InPlace({ record, component, props, asks, original }) {
+    const latest = useRef(null);
+
+    latest.current = { asks, original };
+
+    const stable = useMemo(
+        () => ({
+            pocket: record.pocket,
+            BuiltIn: () => latest.current.original(),
+            ...Object.fromEntries(
+                Object.keys(asks).map((name) => [
+                    name,
+                    async () => {
+                        if (!liveRecord(record)) {
+                            throw new Error("This version of the module is not loaded");
+                        }
+
+                        return latest.current.asks[name]();
+                    },
+                ]),
+            ),
+        }),
+        [record],
+    );
+
+    return h(component, { ...props, ...stable });
+}
+
+/**
+ * What a module draws in the place of `original()`, which its `BuiltIn` draws, and which shows when it fails, with a
+ * notice. It gets `props`, and the functions `asks`. It draws again after a failure when `reset` changes.
+ */
+function inPlaceOf(original, { record, spec, name, reset, props, asks }) {
+    if (!liveRecord(record)) {
+        return original();
+    }
+
+    const failed = (error) =>
+        queueMicrotask(() => {
+            if (!told.has(spec)) {
+                told.add(spec);
+                noticeFrom(
+                    record,
+                    "error",
+                    `${record.title}: ${name} failed: ${reason(error)}. Using the built-in view.`,
+                );
+            }
+        });
+
+    return html`<${Guard}
+        key=${`${record.url}#${revisionOf(spec)}`}
+        name=${name}
+        reset=${reset}
+        recover=${original}
+        onError=${failed}
+    >
+        <${InPlace}
+            record=${record}
+            component=${spec.component}
+            props=${props}
+            asks=${asks}
+            original=${original}
+        />
+    <//>`;
 }
 
 const openViewChoices = (slot) => openSheet({ type: "appearance", tab: "layout", area: slot });

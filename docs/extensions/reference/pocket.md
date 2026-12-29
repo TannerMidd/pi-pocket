@@ -659,6 +659,26 @@ Since 0.28.0 · Experimental
 
 Registers the renderer for inline `$…$` and display `$$…$$` math. The app calls `mount(element, source, display)` for each math element: `element` is the code element, `source` is the formula without delimiters, and `display` is true for display math. Math parsing is on only while a registration is active. When multiple registrations exist, the first one in server module order, then registration order, wins. See [`MathInlineSpec`](#mathinlinespec) and [`Added`](#added).
 
+### `fileViewer`
+
+```ts
+fileViewer(spec: FileViewerSpec): Added<FileViewerSpec>;
+```
+
+Since 0.38.0 · Experimental
+
+Offers another way to show files of some types, wherever a file opens: a path in a reply, a step, or the Files panel. The app's own view of text, Markdown, pages, and images comes first, and the person can choose the viewer there. For a binary file, which the app does not show, the first viewer shows at once. See [`FileViewerSpec`](#fileviewerspec) and [`Added`](#added).
+
+### `mention`
+
+```ts
+mention(spec: MentionSpec): Added<MentionSpec>;
+```
+
+Since 0.38.0 · Experimental
+
+Adds a source to the list that `@` opens in the message box, below widgets and files. The module gets only the words after `@`, never the draft. A choice puts its text in the box, and sends nothing. See [`MentionSpec`](#mentionspec) and [`Added`](#added).
+
 ### `insertText`
 
 ```ts
@@ -921,6 +941,7 @@ type LauncherSpec = Action & {
     icon?: string;
     iconPath?: string;
     keywords?: string[];
+    keys?: string;
 };
 ```
 
@@ -933,6 +954,7 @@ An action in the launcher.
 - `detail`: a line under the label. The default is the module's title.
 - `icon`, `iconPath`: the action's icon, as for a rail button.
 - `keywords`: more words that find the action when a person types them.
+- `keys` (since 0.38.0 · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field.
 
 ### `PageSpec`
 
@@ -1647,8 +1669,86 @@ How the calls of one tool show, from their arguments.
 - `subject`: what the call acts on.
 - `summary`: how a group of calls counts this call. See [`CallSummary`](#callsummary).
 - `icon`, `iconPath`: the call's icon in peek tiles, as for a rail button.
-
 Each function gets a copy of the call's arguments. What it returns shows as one line of text, never as HTML. When a function throws, or returns something that is not text, the call shows the default way. The browser's console has the error.
+
+### `FileViewerSpec`
+
+```ts
+interface FileViewerSpec {
+    id: string;
+    title: string;
+    extensions: string[];
+    reads: "text" | "bytes";
+    component: ComponentType<FileViewerProps>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `extensions`: 1 to 32 file extensions with no dot, such as `["csv", "tsv"]`. Only a name's last extension counts, and case does not.
+- `reads`: `"text"` offers the viewer only for files that the server reads as text. `"bytes"` offers it for binary files and images too.
+- `component`: draws the file. It gets [`FileViewerProps`](#fileviewerprops). When it throws, the app's own view shows.
+
+### `FileViewerProps`
+
+```ts
+interface FileViewerProps {
+    readonly pocket: Pocket;
+    readonly file: {
+        readonly name: string;
+        readonly path: string;
+        readonly size: number | null;
+        readonly line: number | null;
+        readonly text: string | null;
+        readonly truncated: boolean;
+    };
+    readonly bytes: () => Promise<ArrayBuffer>;
+    readonly BuiltIn: FunctionComponent;
+}
+```
+
+Since 0.38.0 · Experimental
+
+What a file viewer's `component` gets. It reads the file, and cannot change it.
+
+- `file`: a copy that cannot change. `text` is null when the file is not text, and `truncated` says that it is only the file's start.
+- `bytes`: gets the whole file. It rejects when the file is too large, or closes.
+- `BuiltIn`: the file as the app draws it.
+
+### `MentionSpec`
+
+```ts
+interface MentionSpec {
+    id: string;
+    title: string;
+    icon?: string;
+    iconPath?: string;
+    search(
+        query: string,
+        options: { readonly signal: AbortSignal },
+    ): readonly MentionItem[] | Promise<readonly MentionItem[]>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `search`: finds what matches the words after `@`. Give `signal` to `pocket.api`: it aborts when the words change. The first 3 items show ([limits](limits.md#mentions)). A search that fails shows nothing, and the browser's console has the error.
+- `icon`, `iconPath`: the icon of its items, as for a rail button.
+
+### `MentionItem`
+
+```ts
+interface MentionItem {
+    label: string;
+    hint?: string;
+    text: string;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `label`, `hint`: the item's row, shown as text.
+- `text`: what goes in the message box, on one line, such as a Markdown link.
 
 ### `CallSummary`
 
@@ -1675,7 +1775,7 @@ interface Added<S> {
 
 Since 0.14.0 · Stable
 
-What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, and `mathInline` return.
+What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, `fileViewer`, `mention`, and `mathInline` return.
 
 - `update`: changes the fields in `patch`. An update that changes nothing draws nothing again. Values count as the same only when they are the very same value: a new array or function is a change.
 - `remove`: removes what was added.

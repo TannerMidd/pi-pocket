@@ -86,6 +86,8 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     dictation: true,
     speech: true,
     fence: true,
+    fileViewer: true,
+    mention: true,
     surfaceComponent: true,
     mathInline: true,
     onConversation: true,
