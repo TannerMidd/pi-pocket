@@ -4,7 +4,7 @@
 // `auth-flow.js`. This module keeps the account, the connection to the server, and the routes, and re-exports the rest:
 // every other module imports the store from here. They load in the order imported below, which keeps the order of their
 // store subscribers and listeners.
-import { onRoute, popRoute, pushRoute, routeState, routeUnder } from "./back.js";
+import { goHome, onRoute, popRoute, pushRoute, routeState, routeUnder } from "./back.js";
 import { hostCan, onPageVisibility, pageVisible } from "./host.js";
 import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { moment } from "./clock.js";
@@ -1266,6 +1266,12 @@ export function navigate(
     }));
     showKept(conversationId);
 }
+
+/**
+ * Home, or a phone's session list: back past the sessions opened from it, as a phone's back would go, or to it in this
+ * session's place when history does not lead there.
+ */
+export const toSessions = () => goHome(() => navigate(null, { replace: true }));
 
 export function openFamily(scope, query = "", origin = document.activeElement, filter = "all") {
     scope = String(scope);

@@ -34,6 +34,7 @@ import {
     openSheet,
     panelsBeside,
     store,
+    toSessions,
 } from "./store.js";
 import { askPipFrom } from "./pip.js";
 import { setSpeeches } from "./speech.js";
@@ -1385,6 +1386,14 @@ function pocketFor(record) {
 
             return undefined;
         },
+        /** Go home as the app's own Home does, from a session, a page, or a board. */
+        openHome() {
+            tick(record);
+
+            if (change()) {
+                toSessions();
+            }
+        },
         /** Open through the app's normal navigation; the server checks access on connection. */
         openConversation: (id, options) => {
             tick(record);
@@ -2319,6 +2328,7 @@ export function moduleEntryPoints(moduleName) {
         points.push({
             kind: "menu",
             label: spec.label,
+            exact: `${spec.label} from the ${spec.group === "session" ? "session menu" : "menu"}`,
             where: `${spec.group === "session" ? "Session menu" : "Menu"} → ${spec.label}`,
             open: openerFor(spec),
         });
@@ -2335,6 +2345,7 @@ export function moduleEntryPoints(moduleName) {
         points.push({
             kind: "rail",
             label: spec.title,
+            exact: `${spec.title} from Tools`,
             where: `Tools → ${spec.title}`,
             open: openerFor(spec),
         });
@@ -2351,6 +2362,7 @@ export function moduleEntryPoints(moduleName) {
         points.push({
             kind: "panel",
             label: spec.title,
+            exact: `${spec.title} panel`,
             where: `Session panels → ${spec.title}`,
             open: canShowPanel(store.state) ? () => openExtPanel(record.module, spec.id) : null,
         });
@@ -2367,6 +2379,7 @@ export function moduleEntryPoints(moduleName) {
         points.push({
             kind: "page",
             label: spec.title,
+            exact: `${spec.title} page`,
             where: `${spec.title} page`,
             open: () => openPage(record.module, spec.id),
         });
@@ -2426,11 +2439,24 @@ export function moduleEntryPoints(moduleName) {
         }
     }
 
-    for (const { slot, title } of record.adds.view.values()) {
+    // A button's words say where it goes, when another one here has the same name.
+    for (const point of points) {
+        const alike = points.filter(({ open, label }) => open && label === point.label);
+
+        point.action = `Open ${alike.length > 1 ? (point.exact ?? point.label) : point.label}`;
+    }
+
+    // However many views it has, a person chooses them in one place: at their part of the app, or for more than one part
+    // at the top, where whole layouts are.
+    const slots = [...new Set(Array.from(record.adds.view.values(), ({ slot }) => slot))];
+
+    if (slots.length > 0) {
+        const slot = slots.length === 1 ? slots[0] : undefined;
+
         points.push({
             kind: "view",
-            label: title,
-            where: `Appearance → Layout → ${VIEW_SLOTS[slot]}`,
+            action: "Choose in Layout",
+            where: `Appearance → Layout${slot ? ` → ${VIEW_SLOTS[slot]}` : ""}`,
             open: () => openViewChoices(slot),
         });
     }

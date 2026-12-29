@@ -3192,6 +3192,8 @@ export type ViewMap = {
     navigation: ViewData<
         {
             location: "rail" | "bar";
+            /** It lies in a row: a phone's bar, or a wide rail in a column of the person's own workspace. */
+            across: boolean;
             folded: boolean;
             active: string | null;
             needsYou: number;
@@ -3873,6 +3875,13 @@ export interface Pocket {
         id: number | string,
         options?: { artifact?: string; version?: number; dictate?: boolean },
     ): void;
+    /**
+     * Goes home as the app's own Home does, from a session, a page, or a board: the page closes, drafts stay, and Back
+     * works as usual. A version of the module that is gone goes nowhere.
+     * @since 0.38.0
+     * @experimental
+     */
+    openHome(): void;
     /**
      * Hears which session the tab shows: the listener gets its id, or null, now and on each change. Returns how to stop.
      * @since 0.20.0

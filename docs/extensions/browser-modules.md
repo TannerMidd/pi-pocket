@@ -100,7 +100,7 @@ App menu rows show in the menu without a session. Session menu rows show only in
 
 The components of pages and sheets get `pocket` and `close`. A sheet's component also gets the `props` that it was opened with (`pocket.openSheet(id, props)`).
 
-- `close` closes only that page or sheet, of that version, while it shows. When you keep it for later, it closes nothing else. `pocket.closePage()` closes the module's page that shows.
+- `close` closes only that page or sheet, of that version, while it shows. When you keep it for later, it closes nothing else. `pocket.closePage()` closes the module's page that shows, and [`pocket.openHome()`](reference/pocket.md#openhome) goes home.
 - A page or sheet with an `id` that the module never added says that the module no longer has it.
 
 ### Desktop dialogs

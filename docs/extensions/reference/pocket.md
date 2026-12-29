@@ -298,6 +298,20 @@ html`<button
 </button>`;
 ```
 
+### `openHome`
+
+```ts
+openHome(): void;
+```
+
+Since 0.38.0 · Experimental
+
+Goes home as the app's own Home does, from a session, a page of any module, or a board. The page closes, an unsent draft stays with its session, and Back works as usual. On a phone, home is the session list, or the `home` view that the person chose. Use it only for a person's own action. A sheet can stay open over home when home is already under it: call `pocket.closeSheet()` first to close your own. A version of the module that is gone goes nowhere.
+
+```js
+pocket.rail({ id: "studio", title: "Studio", icon: "home", run: () => pocket.openHome() });
+```
+
 ### `onConversation`
 
 ```ts
