@@ -18,7 +18,10 @@
     margin-top: calc(12px * var(--space-y, 1));
 }
 
-:is(.atlas-head, .atlas-row, .atlas-more, .atlas-now button) {
+.atlas-head,
+.atlas-row,
+.atlas-more,
+.atlas-live {
     border: 0;
     background: none;
     color: inherit;
@@ -27,7 +30,7 @@
     cursor: pointer;
 }
 
-:is(.atlas-head, .atlas-row, .atlas-more, .atlas-now button):focus-visible {
+:is(.atlas-head, .atlas-row, .atlas-more, .atlas-live):focus-visible {
     outline: 2px solid var(--focus-ring, var(--accent));
     outline-offset: -2px;
 }
@@ -133,31 +136,33 @@
 
 .atlas-now {
     max-width: 34ch;
-    margin-bottom: clamp(32px, 6vh, 64px);
     color: var(--muted);
     font-size: clamp(22px, 2.6vw, 32px);
     line-height: 1.25;
     letter-spacing: -0.015em;
 }
 
-.atlas-now :is(p, button) {
-    display: block;
+.atlas-now p {
     margin: 0;
+}
+
+.atlas-live {
+    display: block;
     padding: 6px 0;
     text-wrap: balance;
 }
 
-.atlas-now strong {
+.atlas-live strong {
     color: var(--text);
     font-weight: 600;
 }
 
-.atlas-now [data-rank="0"] {
+.atlas-live[data-rank="0"] {
     color: var(--warn);
 }
 
 @media (hover: hover) {
-    .atlas-now button:hover strong {
+    .atlas-live:hover strong {
         text-decoration: underline;
         text-decoration-thickness: 1px;
         text-underline-offset: 0.16em;
@@ -167,14 +172,15 @@
 .atlas-actions {
     display: flex;
     gap: 8px;
-    margin-top: 20px;
-    letter-spacing: 0;
+    margin: 20px 0 clamp(32px, 6vh, 64px);
 }
 
 .atlas-board {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
     gap: 40px 32px;
+    /* Its rows have room for a hover: their words stand under the first lines all the same. */
+    margin-inline: -8px;
     align-items: start;
 }
 

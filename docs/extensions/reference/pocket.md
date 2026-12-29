@@ -1160,11 +1160,13 @@ Since 0.38.0 · Experimental
 ### `ViewProps`
 
 ```ts
-type ViewProps<S extends ViewSlot = ViewSlot> = ViewMap[S] & {
-    pocket: Pocket;
-    slot: S;
-    BuiltIn: FunctionComponent;
-};
+type ViewProps<S extends ViewSlot = ViewSlot> = {
+    [K in S]: ViewMap[K] & {
+        readonly pocket: Pocket;
+        readonly slot: K;
+        readonly BuiltIn: FunctionComponent;
+    };
+}[S];
 ```
 
 Since 0.38.0 · Experimental
@@ -1175,6 +1177,16 @@ What a view's component gets: the `model`, `actions`, and `parts` of its slot, a
 - `slot`, `pocket`: the slot's name, and the `pocket` of this version.
 
 ### `ViewMap`
+
+```ts
+type ViewMap = {
+    [Slot in ViewSlot]: {
+        readonly model: Readonly<object>;
+        readonly actions: Readonly<Record<string, (...args) => void>>;
+        readonly parts: Readonly<Record<string, FunctionComponent>>;
+    };
+};
+```
 
 Since 0.38.0 · Experimental
 
@@ -1522,12 +1534,12 @@ Since 0.20.0 · Experimental
 ### `SlotName`
 
 ```ts
-type SlotName = "topbar" | "status" | "places" | "composer" | "reply";
+type SlotName = "topbar" | "status" | "places" | "composer" | "reply" | "rail";
 ```
 
 Since 0.19.0 · Experimental
 
-A slot: `"topbar"`, the buttons after the session's title; `"status"`, the status line under the message box; `"places"`, the tiles in the places and at the top of the menu; `"composer"`, the buttons on the left of the message box's row; or `"reply"`, the actions under Pi's answers.
+A slot: `"topbar"`, the buttons after the session's title; `"status"`, the status line under the message box; `"places"`, the tiles in the places and at the top of the menu; `"composer"`, the buttons on the left of the message box's row; `"reply"`, the actions under Pi's answers; or `"rail"` (since 0.38.0), the navigation rail's destinations and pins.
 
 ### `Arrangement`
 
@@ -1551,17 +1563,20 @@ A slot is a place in the app that is a list of named items: the app's own items 
 
 What shows comes in layers, the last one wins: each item's default place, then the `before` or `after` of a module's own item, then each module's `arrange`, then the person's own choices in Appearance → Layout. These are kept in the browser.
 
-| Slot       | Ids, in their default order                                                                                                                                        | Fixed                                                                          | Modules' items go           |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | --------------------------- |
-| `topbar`   | `core:subagents`, `core:find`, `core:changes`, `core:peeks`, `core:files`, `core:browser`, `core:artifacts`, `core:people`, `core:menu`                            | `core:menu`, last                                                              | after `core:browser`        |
-| `status`   | `core:connection`, `core:schedules`, `core:here`, `core:speed`, `core:context`, `core:cache`, `core:spend`, `core:background`, `core:guard`                        | `core:connection`, `core:guard`                                                | after `core:cache`          |
-| `places`   | `core:files`, `core:changes`, `core:browser`, `core:artifacts`, `core:chat`, `core:find`, `core:launcher` (touch screens), `core:branch`, `core:pip`, `core:peeks` | none                                                                           | last: a tile for each panel |
-| `composer` | `core:places`, `core:attach`, `core:model`, `core:plan`                                                                                                            | none (Send, Stop, the mic, and Steer, Queue and Interrupt are not in the slot) | after `core:plan`           |
-| `reply`    | `core:time`, `core:react`, `core:discuss`, `core:pin`, `core:copy`, `core:more`                                                                                    | `core:more`, last                                                              | before `core:more`          |
+| Slot       | Ids, in their default order                                                                                                                                                                                                                                         | Fixed                                                                          | Modules' items go                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------- |
+| `topbar`   | `core:subagents`, `core:find`, `core:changes`, `core:peeks`, `core:files`, `core:browser`, `core:artifacts`, `core:people`, `core:menu`                                                                                                                             | `core:menu`, last                                                              | after `core:browser`             |
+| `status`   | `core:connection`, `core:schedules`, `core:here`, `core:speed`, `core:context`, `core:cache`, `core:spend`, `core:background`, `core:guard`                                                                                                                         | `core:connection`, `core:guard`                                                | after `core:cache`               |
+| `places`   | `core:files`, `core:changes`, `core:browser`, `core:artifacts`, `core:chat`, `core:find`, `core:launcher` (touch screens), `core:branch`, `core:pip`, `core:peeks`                                                                                                  | none                                                                           | last: a tile for each panel      |
+| `composer` | `core:places`, `core:attach`, `core:model`, `core:plan`                                                                                                                                                                                                             | none (Send, Stop, the mic, and Steer, Queue and Interrupt are not in the slot) | after `core:plan`                |
+| `reply`    | `core:time`, `core:react`, `core:discuss`, `core:pin`, `core:copy`, `core:more`                                                                                                                                                                                     | `core:more`, last                                                              | before `core:more`               |
+| `rail`     | `core:sessions`, `core:new`, `core:tiles`, `core:activity`, `core:assistant`, `core:tools`, then the pins: `core:running`, `core:subagents`, `core:pip`, `core:peeks`, `core:extensions`, `core:widgets`, `core:all-artifacts`; `core:open-widgets`, `core:account` | `core:account`, last. `core:sessions` always shows, but can move               | with the pins, for who pins them |
 
 The `core:time` item shows a completed reply's stored message time. Appearance → Layout can hide or move it.
 
 In `topbar`, `core:subagents`, `core:peeks`, `core:browser`, and `core:artifacts` are hidden until the person shows them in Appearance → Layout, and so are the buttons of Design and Session tags: the menu has them. Without room for every button, those that a person put back and those of modules go first. They keep their ids and places, so `before`, `after`, and `order` still work with them.
+
+In `rail` (since 0.38.0), a pin shows for the person who pinned it, in Tools or in Appearance → Layout. `core:new` and `core:tiles` show when the sidebar is folded. A phone's bar shows the destinations, and Tools has the pins.
 
 An item that has nothing to show now shows nothing, wherever it is: Changes with no changes, the cache before the first answer, a quiet button.
 

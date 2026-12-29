@@ -17,22 +17,27 @@ export default function setup(pocket) {
         return;
     }
 
-    const { html, useEffect, useState } = pocket;
+    const { html, useLayoutEffect, useState } = pocket;
 
     pocket.style("atlas.css");
 
     // ─── A person's choices, read once for all 3 views ───────────────────────
 
-    let choices = DEFAULTS;
+    // `board`: Atlas's home shows now. It has every session, so Atlas's workspace leaves out the list beside it.
+    let choices = { ...DEFAULTS, board: false };
     const listeners = new Set();
 
-    const take = ({ values }) => {
-        choices = { ...DEFAULTS, ...values };
-        focus.update({ title: focusTitle() });
+    const change = (some) => {
+        choices = { ...choices, ...some };
 
         for (const listener of listeners) {
             listener(choices);
         }
+    };
+
+    const take = ({ values }) => {
+        change({ ...DEFAULTS, ...values });
+        focus.update({ title: focusTitle() });
     };
 
     const read = () =>
@@ -43,7 +48,7 @@ export default function setup(pocket) {
     function useChoices() {
         const [current, setCurrent] = useState(choices);
 
-        useEffect(() => {
+        useLayoutEffect(() => {
             setCurrent(choices);
             listeners.add(setCurrent);
 
@@ -59,7 +64,7 @@ export default function setup(pocket) {
     const Mark = ({ session }) =>
         html`<span
             class="atlas-mark"
-            data-state=${session.needsYou ? "waiting" : session.state}
+            data-state=${session.needsYou === "ask" ? "waiting" : session.state}
         />`;
 
     const words = (session) => (session.needsYou === "ask" ? WORDS.waiting : WORDS[session.state]);
@@ -170,9 +175,16 @@ export default function setup(pocket) {
     function Home({ model, actions, BuiltIn }) {
         const { quiet } = useChoices();
         const [showQuiet, setShowQuiet] = useState(false);
+        const empty = !model.loaded || !model.sessions.some((session) => !session.archived);
+
+        useLayoutEffect(() => {
+            change({ board: !empty });
+
+            return () => change({ board: false });
+        }, [empty]);
 
         // Nothing yet, or still loading: the app's own welcome says it best.
-        if (!model.loaded || !model.sessions.some((session) => !session.archived)) {
+        if (empty) {
             return html`<${BuiltIn} />`;
         }
 
@@ -191,6 +203,7 @@ export default function setup(pocket) {
                               (session) =>
                                   html`<button
                                       type="button"
+                                      class="atlas-live"
                                       key=${session.id}
                                       data-rank=${rank(session)}
                                       onClick=${() => actions.open(session.id)}
@@ -199,16 +212,16 @@ export default function setup(pocket) {
                                   </button>`,
                           )
                 }
-                <div class="atlas-actions">
-                    ${
-                        actions.newSession &&
-                        html`<button class="button primary" onClick=${actions.newSession}>
-                            New session
-                        </button>`
-                    }
-                    <button class="button" onClick=${actions.launcher}>Find</button>
-                </div>
             </header>
+            <div class="atlas-actions">
+                ${
+                    actions.newSession &&
+                    html`<button class="button primary" onClick=${actions.newSession}>
+                        New session
+                    </button>`
+                }
+                <button class="button" onClick=${actions.launcher}>Find</button>
+            </div>
             <div class="atlas-board">
                 ${shown.map(
                     (project) =>
@@ -229,18 +242,19 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    // ─── The workspace: the list on either side, or away in a session ────────
+    // ─── The workspace: the list on either side, or away ────────
 
     function Workspace({ model, parts, BuiltIn }) {
-        const { side, focus: away } = useChoices();
+        const { side, focus: away, board } = useChoices();
 
         // A phone shows one thing at a time already.
         if (!model.wide) {
             return html`<${BuiltIn} />`;
         }
 
-        const list =
-            away && model.route === "session" ? null : html`<${parts.Sessions} key="list" />`;
+        // Without the list, Sessions in the rail (and Ctrl/⌘+B) opens it over the window: the app sees to that.
+        const hidden = model.route === "session" ? away : model.route === "home" && board;
+        const list = !hidden && html`<${parts.Sessions} key="list" />`;
 
         // Keys keep the conversation itself in place, with its scroll and its draft, while the rest moves around it.
         return [
