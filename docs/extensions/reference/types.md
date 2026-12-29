@@ -12,6 +12,33 @@ Use one of these:
 
 Where Pi Pocket cannot make links (on Windows, or when the system refuses them), `_pocket.d.ts` is a copy of the types file instead. Its first line says so, and Pi Pocket refreshes it at each start when the types change. Do not edit it.
 
+## Server imports
+
+Since 0.38.0 · Experimental
+
+The running package makes the same server imports available in the drop-in folder and in the app's own modules. Use `import type { Host, Web } from "pi-pocket"`. The local `_pocket.d.ts` import below still works. For server utilities, use a package name without a file ending, never an absolute path or the server's private files:
+
+```typescript
+import type { Host, Web } from "pi-pocket";
+import { snippet } from "pi-pocket/api/fence";
+
+export default function setup(host: Host, web: Web) {
+    web.provide({ version: snippet(host.pocketVersion) }, { capability: "version-label" });
+}
+```
+
+The shared helpers are:
+
+- `pi-pocket/api/fence`: `defang`, `attribute`, `quoted`, `snippet`, and `clip` format untrusted text. For ordinary quoting and fences you can also use [`host.text`](host.md#text).
+- `pi-pocket/api/errors`: `describe` turns a caught error into text. Use `web.error` for an error safe to show to a route's caller.
+- `pi-pocket/api/paths`: `expandHome`, `homePath`, `displayPath`, `workspaceScheme`, and `openNoFollow(root, path)`. The last opens a regular local file for reading under a root **you have already authorized**. It rejects a link at the last component and paths outside the real root. Close the returned file handle in `finally`. It is not a grant of access, or an environment for remote workspaces.
+- `pi-pocket/api/secrets`: `isEnvFile` checks a file name and `secretKinds` identifies common credential patterns without returning matches. Neither gives access to stored secrets or detects every secret.
+- `pi-pocket/api/classify`: classifier selection, length limits and deadlines. `pi-pocket/api/classifier-activity` tracks aggregate status and bounded verdicts for calls through the same host classifier, even across a reload. It does not give a module the provider's credentials or another module's raw answers.
+- `pi-pocket/api/model-facts` formats model facts. `pi-pocket/api/onnx-runtime` gives the compatible version and platform checks, not an installer.
+- `pi-pocket/api/tool-schema`: `literal` and `record` for tool schemas. `pi-pocket/api/when` parses and describes dates and repeat windows without scheduling work. `pi-pocket/api/approvals` gives types for [tool reviews](host.md#approvals).
+
+Use the [service registry](web.md#provide) for optional peers, not imports of another module. On an older server that lacks a required package export, import fails before setup. Set a minimum Pi Pocket release in a gallery entry. Browser modules use the browser API, not these server imports.
+
 ## Import the types
 
 Use `import type`. Node removes it, so the import has no effect when the module runs:
@@ -50,7 +77,7 @@ The types file imports types from Pi Durable, Pi AI, and Preact by package name.
 - `Module`, `ToolOptions`, `Person`, `Role`, and `NoticeLevel`, on this page.
 - Since 0.22.0, experimental: `PublicPageHandler`, `PublicPageRequest`, `PublicPageAnswer`, `PublicLinks`, `PublicLinkRequest`, and `PublicLinkInfo` ([Public pages](../public-pages.md)); `AskRequest`, `AskField`, `AskAnswer`, `HiddenValue`, `CommandRun`, `CommandEnvProvider`, `BrowserPageHandle`, `BrowserControl`, and `BrowserTarget` ([People's values](../people-values.md)); `AppEvents`, `AppEventName`, `SettingField`, and `SettingValue` ([Events, services, and settings](../services-settings.md)).
 
-The types file does not have the internal members of the host. It does not have Pi Durable's own API either: import `defineExtension`, `defineTool`, and the rest from `@earendil-works/pi-durable`.
+Both drop-ins and bundled modules use this host. The types file does not include Pi Durable's own API: import `defineExtension`, `defineTool`, and the rest from `@earendil-works/pi-durable`.
 
 Each member has `@since`, and `@experimental` when it applies. [API versions](api-versions.md) tells you what these mean.
 
@@ -162,7 +189,7 @@ How important a notice is.
 
 Pi Pocket's checks fail when the types file and its code do not agree:
 
-- In `npm run check`, `test/public-types.ts` compares the real host, `web`, and command context with the public types, in both directions. It also fails for a new host member that is neither in the types file nor in its list of internal members.
+- In `npm run check`, `test/public-types.ts` compares the real host, `web`, and command context with the public types, in both directions. It also fails for a host member missing from the types file.
 - In `npm run check`, `test/types-file.ts` checks the types file itself.
 - In `npm test`, `test/extension-ui.test.ts` compares the members of the real `pocket` with `Pocket`.
 

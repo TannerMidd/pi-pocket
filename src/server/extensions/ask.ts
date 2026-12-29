@@ -3,7 +3,7 @@
  */
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
-import type { AskField, PocketHost } from "../host.ts";
+import type { AskField, Host as PocketHost } from "pi-pocket";
 
 const DESCRIPTION =
     "Ask the person questions on a card, with answers to tap; they can also type their own. " +

@@ -54,8 +54,10 @@ function fixture() {
 
 test("a module asks for one live call without deciding, copying forms, taking over a card or leaking its contents", async () => {
     const { api, approvals, task, revoke } = fixture();
+
     assert.ok(Object.isFrozen(api));
     assert.deepEqual(Object.keys(api).sort(), ["limit", "request", "waits"]);
+
     for (const invalid of [
         { form: {} },
         { customization: {} },
@@ -66,10 +68,12 @@ test("a module asks for one live call without deciding, copying forms, taking ov
     ]) {
         await assert.rejects(api.request({ ...call, ...invalid }, context));
     }
+
     assert.deepEqual(approvals.all(), []);
     const shown = Promise.withResolvers<void>();
     const stop = approvals.subscribe(() => shown.resolve());
     const result = api.request({ ...call, ownerOnly: true }, context);
+
     await shown.promise;
     stop();
     await assert.rejects(api.request(call, context));
@@ -91,6 +95,7 @@ test("a module asks for one live call without deciding, copying forms, taking ov
     await assert.rejects(api.request(call, context));
     task.state.status = "running";
     const revoked = api.request(call, context);
+
     revoke();
     await assert.rejects(revoked);
     assert.deepEqual(approvals.all(), []);
@@ -100,12 +105,15 @@ test("approval limits affect only scoped nested calls until released", async () 
     const { api, approvals } = fixture();
     const release = api.limit(call, 0, "no more");
     const nested = { ...call, callId: "read/1", id: "10:read/1" };
+
     await assert.rejects(api.request(nested, context), /no more/);
     const direct = approvals.request(call, context);
+
     assert.ok(approvals.answer(call.id, { allow: false, by: "Person" }));
     assert.equal((await direct).allow, false);
     release();
     const pending = approvals.request(nested, context);
+
     assert.ok(approvals.answer(nested.id, { allow: false, by: "Person" }));
     assert.equal((await pending).allow, false);
 });

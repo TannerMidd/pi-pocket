@@ -1,7 +1,7 @@
 /** Session tags: shared labels on sessions, shown on their rows, found by search, and used to filter the session list. */
 import { defineDoc } from "@earendil-works/pi-durable";
 // Types only: at run time this module uses nothing of Pi Pocket's but the host and web, as a drop-in would.
-import type { ExtensionWeb, PocketHost, WebRequest } from "../host.ts";
+import type { Web as ExtensionWeb, Host as PocketHost, WebRequest } from "pi-pocket";
 
 /** Each session's tags, by session id. A session with no tags has no key. Stored data: never rename the kind. */
 const Tags = defineDoc<{ tags: Record<string, string[]> }>({
