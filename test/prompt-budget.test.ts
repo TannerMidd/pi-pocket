@@ -17,9 +17,9 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 // Session plan drafts add two direct tools, about 700 characters, also available to strict leads.
 // Saved Widget Things add the `widget` tool and the `widgets` section, about 3,000 characters.
 // 0.37.0: Agent Teams says who approves a worker's command and what an accept deletes, about 130 characters.
-// Temporary, for 0.38.0's work on changing the app: 1,000 tokens of room (2,750 characters) over 25,200. Once that work is
-// together, make the prompt smaller and take the room back.
-const LEAN_LIMIT = 27_950;
+// 0.38.0: pocket_docs says that people can ask to change the app itself, and gives the playbook's path, about 370 characters.
+// The total has absolute paths in it, so a long checkout or temporary path adds about 100 more.
+const LEAN_LIMIT = 25_700;
 const DEFAULT_LIMIT = 50_000;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);

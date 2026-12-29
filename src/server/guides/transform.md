@@ -46,7 +46,7 @@ Mix layers when the wish has layers: a theme for the look, 1 drop-in for the par
 Do not promise from memory. This server can be older or newer than what you know.
 
 - **What the API has:** `types/pocket.d.ts` in Pi Pocket's folder is what this version offers. Look for the member before you design on it. The version is in `package.json` there. An experimental member can change in a minor release.
-- **What is installed:** list `extensions/` and `themes/` in the data folder. `extensions/.status.json` gives each drop-in's `state`: `off`, `loaded`, `kept` (the last edit failed, and the version before runs), or `failed`, with the `error`. Compare `triedAt` with the time of your save. Without that file, ask the owner to look in Tools → Extensions → Installed.
+- **What is installed:** list `extensions/` and `themes/` in the data folder. `extensions/.status.json` gives each drop-in's `state`: `off`, `loaded`, `kept` (the last edit failed, and the version before runs), or `failed`, with the `error`. Compare `triedAt` with the time of your save. That is the server part: section 6 tells how to read `browser`, the part in the tab. Without that file, ask the owner to look in Tools → Extensions → Installed.
 - **What a drop-in does:** read its code. Change the one that already does most of it. Do not add a second one that fights it. One that came from the gallery has `<name>.gallery.json` beside it: an update replaces your edits, so make your own under a new name.
 - **What another person chose:** you cannot see it. Ask.
 
@@ -169,10 +169,15 @@ For `activity`, arrange how a group of steps shows:
 
 1. **Keep what was there.** Before you change a file of the person's, copy it to a folder outside `extensions/` and `themes/`, and say where the copy is. The app keeps the last version that loaded, but it has no undo for an edit that loads and is wrong.
 2. **Build outside the live folder** when the drop-in is on: each save there goes to everyone at once.
-3. **Check it:** `node --check` on each browser file. Then, in Pi Pocket's folder, `node bin/try-extension.js <path of the module .ts> --check`: it loads the drop-in in a throwaway Pi Pocket with its own data, and says what it adds or why it fails. This is quick, and draws nothing. If the tool's usage names `--browser`, add it to `--check` for a smoke test: the browser part then loads in an isolated browser. It does not try each view, size, or state, so step 4 stays. Without `--check` it stays open and prints sign-in links: start that in the background, and stop it when you are done. It is no sandbox: the module runs with your rights. Never try it on the live server.
+3. **Check it:** `node --check` on each browser file. Then, in Pi Pocket's folder, `node bin/try-extension.js <path of the module .ts> --check`: it loads the drop-in in a throwaway Pi Pocket with its own data, and says what it adds or why it fails. This is quick, and draws nothing. When the drop-in has a browser part and this machine has Chromium, `--check --browser` also loads it in an isolated, hidden browser and chooses each view 1 time. `drew` means that a view drew once. `drawing not observed` is not a pass. It tries no page, button, phone size, or other state, so step 4 stays. Without `--check` it stays open and prints sign-in links: start that in the background, and stop it when you are done. It is no sandbox: the module runs with your rights. Never try it on the live server.
    A theme needs no copy of the app: nobody has a new one until they choose it. For a theme in use, change a duplicate.
 4. **Look at it** when you have a browser tool: 390 px and 1280 px, light and dark, by keyboard, with an empty list, and with a session open. Read the console. Do what the person will do, not only a screenshot.
 5. **Put it in place:** a drop-in in `extensions/`, a theme in `themes/<id>/`. Then read `.status.json` again. A new drop-in is off there: that is right.
+6. **Read what the owner's tabs say** once it is on: `extensions["<file>.ts"].browser` in the same file.
+    - **No `browser`:** no tab of the owner has reported on this version. That is not success. Ask the owner to open the app, and read again.
+    - **`loaded`:** the module started. A view or page that throws is known only after a tab draws it. Ask the owner to use it, and read again.
+    - **`failed`:** `failures` gives the `problem`, and often the `part` and the place in your file (`at`). The error's own words are left out, as they can quote private text. Repeat it on the copy to see them.
+    - Trust it only when `reportedAt` is later than your last save. If `browser` never comes, ask what they see.
 
 Loading is not working, and working on a copy is not chosen by the person. Say which of the 3 you saw.
 
@@ -189,7 +194,7 @@ You cannot turn on a drop-in or choose a view for a person. Do not try another w
 >
 > I tried it on a copy at 390 and 1280 px, not in your app.
 
-For a drop-in with a server part, name what it reads, runs, and calls, and give the paths of its files. When another session asked you for this work, put the same lines in your answer to it. When the person says that it is on, read `.status.json`, and ask what they see. Then adjust: the next wish is usually small, and an edit of a drop-in that is on shows at once.
+For a drop-in with a server part, name what it reads, runs, and calls, and give the paths of its files. When another session asked you for this work, put the same lines in your answer to it. When the person says that it is on, do step 6 of section 6, and ask what they see. Then adjust: the next wish is usually small, and an edit of a drop-in that is on shows at once.
 
 ## 8. When it goes wrong
 
@@ -197,7 +202,7 @@ For a drop-in with a server part, name what it reads, runs, and calls, and give 
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The view is wrong, or they do not like it     | Appearance → Layout: **Undo**, **Reset**, or **Built-in** for the part or the whole layout                                                                 |
 | The view is not in the list                   | Is the drop-in on in Tools → Extensions → Installed? What does `.status.json` say? Does its `access` let this person in? Is `pocket.view` in this version? |
-| The built-in part shows and a notice says why | The view threw, or left out or repeated a part. The app went back by itself. Mend the file                                                                 |
+| The built-in part shows and a notice says why | The view threw, or left out or repeated a part. The app went back by itself. Read `browser` in `.status.json`, and mend the file                           |
 | The drop-in failed to load                    | The version before still runs, if there was one. Read the error, mend it, and check it again                                                               |
 | They cannot reach the menu, or the tab hangs  | Open the app with `?noext=1` at the end of its address: no drop-in's browser part and no theme loads in that tab. Turn it off there                        |
 | A theme hides something                       | The same address, then Appearance → **Pocket**                                                                                                             |
