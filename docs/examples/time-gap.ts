@@ -1,7 +1,7 @@
 /**
  * Time gap: tells Pi how long a session was quiet when a person writes after a long silence.
  */
-import type { Host, Turn, Web } from "../../types/pocket.d.ts";
+import type { Host, Turn, Web } from "pi-pocket";
 
 const HOUR = 3_600_000;
 
