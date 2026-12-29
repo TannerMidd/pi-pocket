@@ -391,10 +391,11 @@ test(
         const slot = "home";
         const previous = viewChoice(slot);
         const out = {};
-        let described = 0, calls = 0, editors = 0, last, toggle;
-        const draw = () => render(renderView(slot, () => "original", () => ({
-            model: { n: ++described },
-            actions: { open: () => calls++ },
+        const calls = [];
+        let described = 0, editors = 0, last, toggle;
+        const draw = (target = {}, revision = "initial") => render(renderView(slot, () => "original", () => ({
+            model: { ...target, n: ++described },
+            actions: revision === null ? {} : { open: () => calls.push(revision) },
             required: ["Editor", ["Footer", "Delivery"]],
             parts: {
                 Editor: () => { editors++; return h("input"); },
@@ -429,8 +430,26 @@ test(
             const key = viewKey(slot);
             out.wrapped = [host.innerHTML, last.pocket === pocket, last.slot,
                 Object.isFrozen(last.model), Object.isFrozen(last.actions), Object.isFrozen(last.parts)];
+            const retained = last.actions.open;
+            draw({}, "fresh");
+            retained();
+            draw({}, null);
+            retained();
+            let target = {};
+            draw(target);
+            for (const change of [{ conversationId: 42 }, { activeId: 8 }, { id: "x" }, { key: "row" }]) {
+                const stale = last.actions.open;
+                target = { ...target, ...change };
+                draw(target, "wrong target");
+                stale();
+            }
+            draw({}, "returned");
+            retained();
+            const unmounted = last.actions.open;
+            render(null, host);
+            draw({}, "remounted");
+            unmounted();
             const old = last.actions.open;
-            old();
             handle.update({ title: "Composed", component({ parts }) {
                 return [h(parts.Editor), h(parts.Delivery)];
             }});
@@ -496,7 +515,7 @@ test(
             "Composed",
             "<section><input>delivery</section>",
             true,
-            1,
+            ["fresh"],
             true,
         ]);
         assert.deepEqual(result.duplicate, [1, "original", true, false]);
