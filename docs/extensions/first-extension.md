@@ -70,7 +70,7 @@ What each part does:
 
 ## 2. Turn it on
 
-1. Open Menu → **Extensions**.
+1. Open Tools → **Extensions**.
 2. In **Installed**, select **my-words**. A new drop-in starts off.
 3. Choose **Enable extension**, then **Turn on**.
 
@@ -97,7 +97,7 @@ Pi Pocket loads the new version of the module a moment after you save. A tool ca
 
 ## 6. Turn it off, or remove it
 
-To stop the module, turn it off in Menu → **Extensions**. To remove it, delete the file.
+To stop the module, turn it off in Tools → **Extensions** → **Installed**. To remove it, delete the file.
 
 ## Next steps
 

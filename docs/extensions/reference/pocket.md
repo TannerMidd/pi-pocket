@@ -304,12 +304,14 @@ html`<button
 openHome(): void;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 Goes home as the app's own Home does, from a session, a page of any module, or a board. The page closes, an unsent draft stays with its session, and Back works as usual. On a phone, home is the session list, or the `home` view that the person chose. Use it only for a person's own action. A sheet can stay open over home when home is already under it: call `pocket.closeSheet()` first to close your own. A version of the module that is gone goes nowhere.
 
 ```js
-pocket.rail({ id: "studio", title: "Studio", icon: "home", run: () => pocket.openHome() });
+if (pocket.openHome) {
+    pocket.rail({ id: "studio", title: "Studio", icon: "home", run: () => pocket.openHome() });
+}
 ```
 
 ### `onConversation`
@@ -679,7 +681,7 @@ Registers the renderer for inline `$…$` and display `$$…$$` math. The app ca
 fileViewer(spec: FileViewerSpec): Added<FileViewerSpec>;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 Offers another way to show files of some types, wherever a file opens: a path in a reply, a step, or the Files panel. The app's own view of text, Markdown, pages, and images comes first, and the person can choose the viewer there. For a binary file, which the app does not show, the first viewer shows at once. See [`FileViewerSpec`](#fileviewerspec) and [`Added`](#added).
 
@@ -689,7 +691,7 @@ Offers another way to show files of some types, wherever a file opens: a path in
 mention(spec: MentionSpec): Added<MentionSpec>;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 Adds a source to the list that `@` opens in the message box, below widgets and files. The module gets only the words after `@`, never the draft. A choice puts its text in the box, and sends nothing. See [`MentionSpec`](#mentionspec) and [`Added`](#added).
 
@@ -731,7 +733,7 @@ view<S extends ViewSlot>(
 ): Added<Pick<ViewSpec<S>, "title" | "component">>;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 Offers the module's own version of a part of the app, such as the session list or the whole window. It shows only for a person who chooses it in Appearance → Layout. When it throws, is off, or still loads, the built-in part shows. The `id` must be the only one of the module's views, in all slots. [Views](../views.md) has the rules, and what each slot gives. See [`ViewSpec`](#viewspec) and [`ViewMap`](#viewmap).
 
@@ -745,7 +747,7 @@ preferences(change?: Record<string, SettingValue | null>): Promise<{
 }>;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 The preferences that the module declared with [`web.preferences`](web.md#preferences), as this person has them. They are the person's own, on all their devices. Without `change`, it reads them. With `change`, it saves those fields first, and the answer has the new values. `null` puts a field back to its default.
 
@@ -766,7 +768,7 @@ await pocket.preferences({ compact: !values.compact });
 onPreferences(run: () => void): () => void;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 Calls `run` when this person's preferences of the module change, in this tab or another one. Read them again with [`preferences`](#preferences). It returns how to stop, and stops when this version goes.
 
@@ -968,7 +970,7 @@ An action in the launcher.
 - `detail`: a line under the label. The default is the module's title.
 - `icon`, `iconPath`: the action's icon, as for a rail button.
 - `keywords`: more words that find the action when a person types them.
-- `keys` (since 0.38.0 · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field. See [Action keys](../action-keys.md).
+- `keys` (unreleased · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field. See [Action keys](../action-keys.md).
 
 ### `PageSpec`
 
@@ -1149,7 +1151,7 @@ An action under Pi's answers: its `label`, an icon before it when you give one, 
 type ViewSlot = keyof ViewMap;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, or `"composer"`.
 
@@ -1164,7 +1166,7 @@ interface ViewSpec<S extends ViewSlot = ViewSlot> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 - `id`: the view's id in the module. The module's views share one set of ids, also in different slots.
 - `slot`: the part of the app. It does not change later.
@@ -1183,7 +1185,7 @@ type ViewProps<S extends ViewSlot = ViewSlot> = {
 }[S];
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 What a view's component gets: the `model`, `actions`, and `parts` of its slot, and:
 
@@ -1202,7 +1204,7 @@ type ViewMap = {
 };
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data. An action returns nothing. A part is a component with no props.
 
@@ -1219,7 +1221,7 @@ interface ViewSession extends SessionInfo {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 A session as the `sessions` and `home` views get it: [`SessionInfo`](#sessioninfo), and:
 
@@ -1553,7 +1555,7 @@ type SlotName = "topbar" | "status" | "places" | "composer" | "reply" | "rail";
 
 Since 0.19.0 · Experimental
 
-A slot: `"topbar"`, the buttons after the session's title; `"status"`, the status line under the message box; `"places"`, the tiles in the places and at the top of the menu; `"composer"`, the buttons on the left of the message box's row; `"reply"`, the actions under Pi's answers; or `"rail"` (since 0.38.0), the navigation rail's destinations and pins.
+A slot: `"topbar"`, the buttons after the session's title; `"status"`, the status line under the message box; `"places"`, the tiles in the places and at the top of the menu; `"composer"`, the buttons on the left of the message box's row; `"reply"`, the actions under Pi's answers; or `"rail"` (unreleased), the navigation rail's destinations and pins.
 
 ### `Arrangement`
 
@@ -1590,7 +1592,7 @@ The `core:time` item shows a completed reply's stored message time. Appearance �
 
 In `topbar`, `core:subagents`, `core:peeks`, `core:browser`, and `core:artifacts` are hidden until the person shows them in Appearance → Layout, and so are the buttons of Design and Session tags: the menu has them. Without room for every button, those that a person put back and those of modules go first. They keep their ids and places, so `before`, `after`, and `order` still work with them.
 
-In `rail` (since 0.38.0), a pin shows for the person who pinned it, in Tools or in Appearance → Layout. `core:new` and `core:tiles` show when the sidebar is folded. A phone's bar shows the destinations, and Tools has the pins.
+In `rail` (unreleased), a pin shows for the person who pinned it, in Tools or in Appearance → Layout. `core:new` and `core:tiles` show when the sidebar is folded. A phone's bar shows the destinations, and Tools has the pins.
 
 An item that has nothing to show now shows nothing, wherever it is: Changes with no changes, the cache before the first answer, a quiet button.
 
@@ -1700,8 +1702,8 @@ How the calls of one tool show, from their arguments.
 - `subject`: what the call acts on.
 - `summary`: how a group of calls counts this call. See [`CallSummary`](#callsummary).
 - `icon`, `iconPath`: the call's icon in peek tiles, as for a rail button.
-- `outcome` (since 0.38.0 · experimental): what a finished call came to, in a few words on the right of its line. It gets a [`ToolCallView`](#toolcallview).
-- `component` (since 0.38.0 · experimental): draws the opened call. It gets [`ToolCallProps`](#toolcallprops). [Draw the result](../tool-calls.md#draw-the-result) tells you more.
+- `outcome` (unreleased · experimental): what a finished call came to, in a few words on the right of its line. It gets a [`ToolCallView`](#toolcallview).
+- `component` (unreleased · experimental): draws the opened call. It gets [`ToolCallProps`](#toolcallprops). [Draw the result](../tool-calls.md#draw-the-result) tells you more.
 
 `label`, `subject`, and `summary` get a copy of the call's arguments. What a function returns shows as one line of text, never as HTML. When a function throws, or returns something that is not text, the call shows the default way. The browser's console has the error.
 
@@ -1720,7 +1722,7 @@ interface ToolCallView<A = Record<string, unknown>> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 One call, as a copy that cannot change.
 
@@ -1739,7 +1741,7 @@ interface ToolCallProps<A = Record<string, unknown>> {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 What a tool call's `component` gets.
 
@@ -1758,7 +1760,7 @@ interface FileViewerSpec {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 - `extensions`: 1 to 32 file extensions with no dot, such as `["csv", "tsv"]`. Only a name's last extension counts, and case does not.
 - `reads`: `"text"` offers the viewer only for files that the server reads as text. `"bytes"` offers it for binary files and images too.
@@ -1782,7 +1784,7 @@ interface FileViewerProps {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 What a file viewer's `component` gets. It reads the file, and cannot change it.
 
@@ -1805,7 +1807,7 @@ interface MentionSpec {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 - `search`: finds what matches the words after `@`. Give `signal` to `pocket.api`: it aborts when the words change. The first 3 items show ([limits](limits.md#mentions)). A search that fails shows nothing, and the browser's console has the error.
 - `icon`, `iconPath`: the icon of its items, as for a rail button.
@@ -1820,7 +1822,7 @@ interface MentionItem {
 }
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 - `label`, `hint`: the item's row, shown as text.
 - `text`: what goes in the message box, on one line, such as a Markdown link.

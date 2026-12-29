@@ -195,7 +195,7 @@ Declares the module's settings, while it loads. Core keeps the owner's values in
 preferences(fields: readonly (SettingField & { secret?: false })[]): void;
 ```
 
-Since 0.38.0 · Experimental
+Unreleased · Experimental
 
 Declares a form of [personal preferences](../services-settings.md#personal-preferences) for this module's browser users. Call it once while loading, in a module that registers [`client`](#client). A bad field, a secret, a second declaration, or no browser module prevents the version from loading. On older servers check `typeof web.preferences === "function"`.
 

@@ -2,12 +2,12 @@
 
 A [browser module](browser-modules.md) can offer a different way to read a file. For example, show a CSV as a table where the file opens, in the Files panel or in a sheet. The app still finds the file, checks access and draws the toolbar. There is no new route.
 
-[`pocket.fileViewer`](reference/pocket.md#fileviewer) is experimental since 0.38.0. On an older app, check for it first.
+[`pocket.fileViewer`](reference/pocket.md#fileviewer) is experimental and unreleased. On an older app, check for it first.
 
 ## Try the table
 
 1. Read [table-viewer.ts](../examples/table-viewer/table-viewer.ts) and [table-viewer.js](../examples/table-viewer/table-viewer.js). Copy both files into `extensions/` in a [test copy](testing.md). The server file registers only the browser file, for the owner.
-2. Turn on the module in **Menu → Extensions → Installed**. Open a `.csv` or `.tsv` file. The app still shows **Source**.
+2. Turn on the module in **Tools → Extensions → Installed**. Open a `.csv` or `.tsv` file. The app still shows **Source**.
 3. Choose **Table** in the file's toolbar. The first row heads the columns. Quoted fields can contain separators, line breaks and doubled quotes. The table shows complete rows only, up to 2,000 cells. If it cannot draw a table, the source shows instead.
 4. Open another file of the same type. The choice stays for this person in this browser, even across a reload or a change of layout. Choose **Source** to go back. The choices for CSV and TSV are separate.
 
@@ -18,7 +18,7 @@ The example works on the preview alone. It never asks for a download, runs a for
 In the browser module's default export, register a component:
 
 ```js
-pocket.fileViewer({
+pocket.fileViewer?.({
     id: "table",
     title: "Table",
     extensions: ["csv", "tsv"],

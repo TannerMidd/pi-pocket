@@ -2043,7 +2043,7 @@ export interface Web {
     settings(fields: readonly SettingField[]): void;
     /**
      * Declares non-secret preferences for the browser module, separate for each person. Declare once while loading.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     preferences(fields: readonly (SettingField & { secret?: false })[]): void;
@@ -2268,7 +2268,7 @@ export type LauncherSpec = Action & {
     /**
      * A key that runs the action, as `"Alt+Shift+D"`: with Ctrl, Alt, or Cmd, or a function key. The person's own keys
      * and the app's come first. Older apps ignore this field.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     keys?: string;
@@ -3130,7 +3130,7 @@ export interface SpeechOptions {
 /**
  * A place in the app built from named items: `"topbar"` (the buttons after the session's title), `"status"` (the
  * status line under the message box), `"places"` (the tiles of the places and the menu), `"composer"` (the buttons on
- * the left of the message box's row), `"reply"` (the actions under Pi's answers), or `"rail"` (navigation, since 0.38.0).
+ * the left of the message box's row), `"reply"` (the actions under Pi's answers), or `"rail"` (navigation, unreleased).
  * @since 0.19.0
  * @experimental
  */
@@ -3138,7 +3138,7 @@ export type SlotName = "topbar" | "status" | "places" | "composer" | "reply" | "
 
 /**
  * A session in a view. The state is the same as on a session row. A linked session has a parent.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface ViewSession extends SessionInfo {
@@ -3158,7 +3158,7 @@ type ViewData<Model, Actions, Parts extends string> = {
 
 /**
  * Public snapshots, actions and composable built-in parts for each view. Actions run for the current mount only.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export type ViewMap = {
@@ -3293,7 +3293,7 @@ export type ViewMap = {
 
 /**
  * A replaceable view, not a list of ordered items (`SlotName`).
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export type ViewSlot = keyof ViewMap;
@@ -3301,7 +3301,7 @@ export type ViewSlot = keyof ViewMap;
 /**
  * Draw BuiltIn once to wrap the view, or draw individual parts. Workspace requires Main; composer requires Editor
  * and either Footer or Delivery. Draw each part at most once. Use actions only for a person's own gestures.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export type ViewProps<S extends ViewSlot = ViewSlot> = {
@@ -3314,7 +3314,7 @@ export type ViewProps<S extends ViewSlot = ViewSlot> = {
 
 /**
  * A view to offer in Appearance → Layout. Give each view in the module a different id, across all slots.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface ViewSpec<S extends ViewSlot = ViewSlot> {
@@ -3480,14 +3480,14 @@ export interface ToolCallSpec<A = Record<string, unknown>> {
     /**
      * What a finished call came to, in a few words on the right of its line: `"3 failed"`. The error of a failed call
      * and the decisions of people stay the app's.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     outcome?: (call: ToolCallView<A>) => string | undefined;
     /**
      * Draws the opened call in the place of its input and output, which the person can still show. The app draws a call
      * that waits, or was denied or stopped, and one whose component throws.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     component?: ComponentType<ToolCallProps<A>>;
@@ -3495,7 +3495,7 @@ export interface ToolCallSpec<A = Record<string, unknown>> {
 
 /**
  * One call of a module's tool, as a frozen copy.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface ToolCallView<A = Record<string, unknown>> {
@@ -3519,7 +3519,7 @@ export interface ToolCallView<A = Record<string, unknown>> {
 
 /**
  * The props of a tool call's `component`.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface ToolCallProps<A = Record<string, unknown>> {
@@ -3533,7 +3533,7 @@ export interface ToolCallProps<A = Record<string, unknown>> {
 
 /**
  * Another way to show files of some types, which the person can choose in the file viewer.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface FileViewerSpec {
@@ -3551,7 +3551,7 @@ export interface FileViewerSpec {
 
 /**
  * The props of a file viewer's `component`.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface FileViewerProps {
@@ -3577,7 +3577,7 @@ export interface FileViewerProps {
 
 /**
  * A source of things to mention with @ in the message box.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface MentionSpec {
@@ -3598,7 +3598,7 @@ export interface MentionSpec {
 
 /**
  * One thing to mention.
- * @since 0.38.0
+ * @since unreleased
  * @experimental
  */
 export interface MentionItem {
@@ -3878,7 +3878,7 @@ export interface Pocket {
     /**
      * Goes home as the app's own Home does, from a session, a page, or a board: the page closes, drafts stay, and Back
      * works as usual. A version of the module that is gone goes nowhere.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     openHome(): void;
@@ -3948,7 +3948,7 @@ export interface Pocket {
     onSettings(run: () => void): () => void;
     /**
      * Reads this person's preferences, or changes the given fields and returns the result. Null resets a field.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     preferences(change?: Record<string, SettingValue | null>): Promise<{
@@ -3958,7 +3958,7 @@ export interface Pocket {
     }>;
     /**
      * Calls `run` when this person's preferences change. Returns a function that stops it.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     onPreferences(run: () => void): () => void;
@@ -3974,7 +3974,7 @@ export interface Pocket {
     rail(spec: RailSpec): Added<RailSpec>;
     /**
      * Offers a replacement for one view. Only the person can select it. Missing or failed views use the built-in.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     view<S extends ViewSlot>(spec: ViewSpec<S>): Added<Pick<ViewSpec<S>, "title" | "component">>;
@@ -4072,13 +4072,13 @@ export interface Pocket {
     speech(spec: SpeechSpec): Added<SpeechSpec>;
     /**
      * Offers another way to show files of some types. Only the person can choose it over the app's own view.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     fileViewer(spec: FileViewerSpec): Added<FileViewerSpec>;
     /**
      * Adds a source to the @ list of the message box.
-     * @since 0.38.0
+     * @since unreleased
      * @experimental
      */
     mention(spec: MentionSpec): Added<MentionSpec>;

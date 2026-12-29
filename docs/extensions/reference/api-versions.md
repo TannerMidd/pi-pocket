@@ -41,12 +41,23 @@ The browser reads `pocketApi` after it imports the browser module. Thus keep the
 Each member in the reference and in [types/pocket.d.ts](../../../types/pocket.d.ts) has two marks:
 
 - **Since 0.14.0**: the first release of Pi Pocket that has the member. A pre-release counts as its release. In the types file, this is `@since`.
+- **Unreleased**: the member is in development builds only (`@since unreleased`). No published version is implied.
 - **Stable**: the member changes only as the stability policy says.
 - **Experimental**: the member can change, or go, in any minor release (`0.15.0`), but never in a patch release (`0.14.1`). See A4 and A14 in [API stability](../policies/api-stability.md#experimental). In the types file, this is `@experimental`. In 0.14.0, `host.linkedSessions` is the only experimental member.
 
 Some members of the host are **internal**: only Pi Pocket's built-in modules use them. They are not in the types file. They can change in any release. [host](host.md#internal-members) lists them.
 
 ## Older and newer Pi Pocket
+
+### In development
+
+These experimental features are **unreleased**. Do not infer support from `pocketApi` or `package.json`. A development build can have the same version number as a release without these features.
+
+- In the web app: [views](../views.md), the navigation rail slot, [`openHome`](pocket.md#openhome), [file viewers](../file-viewers.md), and [mention sources](../mentions.md).
+- In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).
+- On existing registrations: [action keys](../action-keys.md) and [tool results](../tool-calls.md#draw-the-result). Older apps ignore those optional fields.
+
+Check each function where you use it. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. Do not set a gallery minimum to a guessed release.
 
 ### Members that are new
 
