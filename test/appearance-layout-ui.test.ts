@@ -485,26 +485,30 @@ test(
         const asked = async (selector: string) => {
             await click(selector, "Change with Pi");
             await see(
-                '!document.querySelector(".sheet-host") && document.querySelector(".composer textarea")?.value',
+                '!document.querySelector(".sheet-host") && document.querySelector(".composer textarea:focus")?.value',
             );
 
-            return read<{ draft: string; sent: number }>(`
-            const { store } = await import("/store.js");
-            return {
-                draft: document.querySelector(".composer textarea").value,
-                sent: [...store.state.view.entries.values()].filter((each) => each.kind === "user").length,
-            };
-        `);
+            return read<{ id: number; draft: string; sent: number }>(`
+                const { store } = await import("/store.js");
+                return {
+                    id: store.state.conversationId,
+                    draft: document.querySelector(".composer textarea").value,
+                    sent: [...store.state.view.entries.values()].filter((each) => each.kind === "user").length,
+                };
+            `);
         };
 
         const part = await asked('[data-area="home"] .layout-actions button');
 
-        assert.match(part.draft, /“home” slot/);
+        assert.match(part.draft, /“home” view .*live here: $/);
         await open({ tab: "layout" });
         const any = await asked(whole);
 
-        assert.notEqual(any.draft, "");
-        assert.doesNotMatch(any.draft, /” slot/);
+        assert.equal(any.id, part.id);
+        assert.equal(
+            any.draft,
+            `${part.draft.trimEnd()}\n\nChange Pi Pocket and show the result live here: `,
+        );
         assert.deepEqual([part.sent, any.sent], [0, 0], "nothing is sent");
 
         await signIn(guest);

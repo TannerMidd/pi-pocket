@@ -1,17 +1,8 @@
 // Appearance: the theme and the colors, and how the app looks and moves.
 import { WHAT } from "./workspaces.js";
 import { useEffect, useRef, useState } from "preact/hooks";
-import {
-    actions,
-    api,
-    attempt,
-    closeSheet,
-    drafts,
-    navigate,
-    notify,
-    openSheet,
-    store,
-} from "../store.js";
+import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
+import { startThemeEdit } from "../customize.js";
 import {
     BASE_LOOK,
     chooseLook,
@@ -187,16 +178,6 @@ function Duplicate({ from, label, colors = false, onDone }) {
     </form>`;
 }
 
-/** Start a session in one of the owner's themes, with a message that says where its guide is. */
-async function editWithPi(id) {
-    const { cwd, draft } = await api(`themes/${encodeURIComponent(id)}/edit`);
-    const { id: conversationId } = await actions.createSession(cwd);
-
-    drafts.set(conversationId, draft);
-    closeSheet();
-    navigate(conversationId);
-}
-
 /** The owner's tools for the theme in use: copy it, change it with Pi, or remove it. */
 function LookTools() {
     const [naming, setNaming] = useState(false);
@@ -233,7 +214,7 @@ function LookTools() {
         ${
             look &&
             !look.builtIn &&
-            html`<button class="button" onClick=${() => attempt(() => editWithPi(id))}>
+            html`<button class="button" onClick=${() => attempt(() => startThemeEdit(id))}>
                     <${Icon} name="sparkle" size=${14} /> Edit with Pi
                 </button>
                 ${
@@ -472,7 +453,7 @@ function ColorsTools() {
         </button>
         ${
             own &&
-            html`<button class="button" onClick=${() => attempt(() => editWithPi(own.id))}>
+            html`<button class="button" onClick=${() => attempt(() => startThemeEdit(own.id))}>
                     <${Icon} name="sparkle" size=${14} /> Edit with Pi
                 </button>
                 <button class="button ghost" onClick=${remove}>Remove</button>`
