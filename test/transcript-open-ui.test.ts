@@ -11,7 +11,13 @@ import {
     until,
     work,
 } from "./helpers.ts";
-import { appendTurns, assistantTurn, compactionTurn, userTurn } from "./recall-helpers.ts";
+import {
+    appendTurns,
+    assistantTurn,
+    compactionTurn,
+    fillerTurns,
+    userTurn,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -41,6 +47,7 @@ let id: ConversationId;
 let other: ConversationId;
 /** While set, the module's own files wait: the app has started, and its own page shows the conversation. */
 let held: Promise<void> | undefined;
+let workspace: Promise<void> | undefined;
 
 const inPage = async <T>(expression: string): Promise<T> =>
     JSON.parse(await page.evaluate(`return JSON.stringify(${expression})`)) as T;
@@ -65,11 +72,14 @@ before(async () => {
     });
 
     server = createServer((request, response) => {
-        const asset = request.url?.includes(MODULE) === true && request.url.includes(".js");
+        const path = request.url ?? "";
+        const wait = path.startsWith(`/x/${MODULE}/`)
+            ? held
+            : path.startsWith("/x/pocket-workspace/")
+              ? workspace
+              : undefined;
 
-        void (asset ? Promise.resolve(held) : Promise.resolve()).then(() =>
-            handler(request, response),
-        );
+        void Promise.resolve(wait).then(() => handler(request, response));
     });
     await new Promise<void>((resolve) => server.listen(0, loopback, resolve));
     base = `http://${loopback}:${(server.address() as { port: number }).port}`;
@@ -178,5 +188,91 @@ test(
         }
 
         assert.equal(await isOpen(), false);
+    },
+);
+
+test(
+    "a late page keeps the archive jump, then a late workspace keeps the reader's new row",
+    real,
+    async () => {
+        const session = await newSession(app, work);
+        const past = await appendTurns(app, session, fillerTurns(500, "history"));
+        const target = past[32]!;
+        const row = `#entry-${target}`;
+        const pageReady = Promise.withResolvers<void>();
+        const workspaceReady = Promise.withResolvers<void>();
+
+        await appendTurns(app, session, [
+            compactionTurn(past.at(-1)!, `## Goal\n- Recall this note [src: e#${target}]`),
+            userTurn("Current context"),
+        ]);
+        held = pageReady.promise;
+        workspace = workspaceReady.promise;
+
+        try {
+            await page.navigate(`${base}/s/${session}`);
+            await shows(divider, "the plain transcript");
+            await page.click({ selector: divider });
+            await shows(".divider-body .evidence-chip", "the citation");
+            await page.click({ selector: ".divider-body .evidence-chip" });
+            await shows(row, "the archived prompt");
+            assert.equal(await inPage(runs), false);
+            assert.match(
+                await inPage<string>(`document.querySelector('.history-gap-label').textContent`),
+                new RegExp(`Archived context around e#${target}`),
+            );
+            await shows(".history-controls button", "load earlier in the plain page");
+            await shows(".history-gap button", "back to current context in the plain page");
+            await page.evaluate(`globalThis.oldPrompt = document.querySelector('${row}')`);
+            pageReady.resolve();
+            await until(
+                () => inPage<boolean>(`${runs} && !oldPrompt.isConnected`),
+                "the installed transcript",
+            );
+            const visible = (selector: string) =>
+                inPage<boolean>(`(() => {
+                    const view = document.querySelector('main.scroller').getBoundingClientRect();
+                    const entry = document.querySelector('${selector}').getBoundingClientRect();
+                    return entry.top >= view.top && entry.bottom <= view.bottom;
+                })()`);
+
+            await until(() => visible(row), "the citation in view after handover");
+
+            // A real wheel scroll is the reader taking over. The next handoff must not replay the jump.
+            const point = await inPage<{ x: number; y: number }>(`(() => {
+                globalThis.oldScroller = document.querySelector('main.scroller');
+                const { left, top, width, height } = oldScroller.getBoundingClientRect();
+                return { x: left + width / 2, y: top + height / 2 };
+            })()`);
+
+            await page.input([{ type: "wheel", ...point, dy: 900 }]);
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `document.querySelector('${row}').getBoundingClientRect().bottom < oldScroller.getBoundingClientRect().top`,
+                    ),
+                "the person scrolled past the target",
+            );
+            const reading = await inPage<string>(
+                `[...oldScroller.querySelectorAll('.history [id^="entry-"]')].find(item =>
+                    item.getBoundingClientRect().top > oldScroller.getBoundingClientRect().top + 20).id`,
+            );
+
+            workspaceReady.resolve();
+            await until(
+                () =>
+                    inPage<boolean>(
+                        `!oldScroller.isConnected && !!document.querySelector('.sidebar .resize-handle')`,
+                    ),
+                "the installed workspace",
+            );
+            assert.ok(await visible(`#${reading}`), "the reader's row stays in view");
+            assert.equal(await visible(row), false, "the jump does not replay");
+        } finally {
+            pageReady.resolve();
+            workspaceReady.resolve();
+            held = undefined;
+            workspace = undefined;
+        }
     },
 );
