@@ -1,0 +1,75 @@
+/* Next up. The app's own tokens only. */
+.workbench-next {
+    display: flex;
+    align-items: stretch;
+    min-height: 32px;
+    font-size: 13px;
+}
+
+.workbench-next button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-row, 2px);
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    text-align: start;
+}
+
+.workbench-next button:first-child {
+    flex: 1;
+    min-width: 0;
+}
+
+.workbench-next button:last-child {
+    color: var(--muted);
+}
+
+.workbench-next button:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: -2px;
+}
+
+.workbench-next span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workbench-next small {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.workbench-next small[data-state="waiting"] {
+    color: var(--warn);
+}
+
+.workbench-next small[data-state="failed"] {
+    color: var(--err);
+}
+
+.workbench-next-none {
+    margin: 0;
+    padding: 6px 8px;
+}
+
+@media (hover: hover) {
+    .workbench-next button:hover {
+        background: var(--hover, var(--card));
+        color: var(--text);
+    }
+}
+
+@media (pointer: coarse) {
+    .workbench-next {
+        min-height: 44px;
+    }
+}

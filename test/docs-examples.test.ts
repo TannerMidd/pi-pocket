@@ -103,8 +103,10 @@ before(async () => {
         copyFileSync(join(EXAMPLES, file), join(dropIns, file));
     }
 
-    // A browser module that is a folder.
-    cpSync(join(EXAMPLES, "atlas"), join(dropIns, "atlas"), { recursive: true });
+    // The browser modules that are folders.
+    for (const folder of ["atlas", "workbench", "workbench-next"]) {
+        cpSync(join(EXAMPLES, folder), join(dropIns, folder), { recursive: true });
+    }
 
     app = await openApp(scriptedModel(route), data);
 });
@@ -136,6 +138,8 @@ test("the example extensions load as drop-ins, off until the owner turns them on
             ["server-status.ts", false],
             ["session-mention.ts", false],
             ["time-gap.ts", false],
+            ["workbench-next.ts", false],
+            ["workbench.ts", false],
         ],
     );
 
