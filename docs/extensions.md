@@ -40,6 +40,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | Add rail buttons, pages, sheets, panels, status items, menus    | [Browser modules](extensions/browser-modules.md)                                                                |
 | Replace or rearrange a part of the app, or the whole window     | [Views](extensions/views.md)                                                                                    |
 | Run something from the message box, without Pi                  | [Slash commands](extensions/commands.md)                                                                        |
+| Add rows to the message box's `@` list                          | [Sources for `@`](extensions/mentions.md)                                                                       |
 | Show your tool's calls in words                                 | [How tool calls show](extensions/tool-calls.md)                                                                 |
 | Send live updates to the browser                                | [Events](extensions/events.md)                                                                                  |
 | Stop timers and close connections when a module loads again     | [Cleanups](extensions/cleanups.md)                                                                              |
