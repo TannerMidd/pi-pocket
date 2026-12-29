@@ -559,9 +559,11 @@ test(
 const desktop = { width: 1920, height: 1080, scale: 1, mobile: false };
 
 async function browseAndReturn(p: BrowserPage): Promise<void> {
-    await wait(p, explorer + " .session-row");
+    // The plain list also has rows. Wait for the paged index before typing into its search.
+    await wait(p, explorer + " .family-pager");
     await p.type({ selector: explorer + " input" }, "Sheet");
     await wait(p, explorer + " .session-row");
+    assert.equal((await indexState(p)).range, "1–12 of 1,389");
     await enter(p, '[aria-label="Next page"]');
     await enter(p, '[aria-label="Next page"]');
     await wait(p, explorer + " .session-row");
@@ -600,8 +602,7 @@ test("back to an index opened directly or reloaded keeps its results", real, asy
     await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
     await p.navigate(base + "/s/index/all");
     await browseAndReturn(p);
-    await run(p, "location.reload()");
-    await wait(p, ".family-explorer");
+    await p.reload();
     await browseAndReturn(p);
 });
 
@@ -617,11 +618,9 @@ test(
         await p.navigate(base + "/s/index/all");
         // A reload before the first tap or key: the entry still waits for the list to go under it.
         await wait(p, ".family-explorer");
-        await run(p, "location.reload()");
-        await wait(p, ".family-explorer");
+        await p.reload();
         await browseAndReturn(p);
-        await run(p, "location.reload()");
-        await wait(p, ".family-explorer");
+        await p.reload();
         await browseAndReturn(p);
     },
 );
