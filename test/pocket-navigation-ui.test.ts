@@ -17,10 +17,10 @@ const real = { skip: findBrowser() === undefined ? "no Chromium" : false };
 after(cleanUp);
 
 test("navigation ships only public client code and its own files", () => {
-    assert.doesNotMatch(
-        readFileSync(`${shipped}.ts`, "utf8"),
-        /from ["'](?!.*types\/pocket\.d\.ts)/,
-    );
+    const entry = readFileSync(`${shipped}.ts`, "utf8");
+
+    assert.match(entry, /^import type .* from ["']pi-pocket["'];$/m);
+    assert.doesNotMatch(entry, /from ["'](?!pi-pocket["'])/);
 
     for (const file of readdirSync(shipped).filter((each) => each.endsWith(".js"))) {
         const js = readFileSync(join(shipped, file), "utf8");
