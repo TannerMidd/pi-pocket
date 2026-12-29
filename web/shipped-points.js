@@ -13,6 +13,9 @@ export const DEFAULTS = Object.freeze({
     topbar: "ext:pocket-topbar:bar",
     sessions: "ext:pocket-sessions:list",
     "core:session-index": "ext:pocket-sessions:index",
+    conversation: "ext:pocket-transcript:page",
+    message: "ext:pocket-transcript:message",
+    turn: "ext:pocket-transcript:answer",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */

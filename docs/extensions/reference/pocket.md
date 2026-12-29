@@ -2044,6 +2044,31 @@ A session as the `sessions` and `home` views get it: [`SessionInfo`](#sessioninf
 - `unread`, `pinned`: as in the list.
 - `parentId`: the session that started this linked session, or null.
 
+### `TranscriptRow`
+
+```ts
+interface TranscriptRow {
+    readonly key: string;
+    readonly kind: "message" | "answer" | "activity" | "card" | "event" | "mark";
+    readonly id: string | null;
+    readonly anchor: string | null;
+    readonly mine: boolean;
+    readonly blocks: number;
+    readonly end: boolean;
+}
+```
+
+Unreleased · Experimental
+
+A row of the conversation, in the `items` of the [`conversation`](../views.md#conversation-the-transcript) view. It stays the same object for as long as what it shows is the same, so a view can skip it.
+
+- `key`: its name in `items`, and that of its mount in `parts`.
+- `kind`: `message` and `answer` stand in a frame that the view draws. The app draws `activity` (steps), `card` (an agent's message, a page, a question) and `event` (a command, a note, a divider) whole. A `mark` shows nothing.
+- `id`: the message's or answer's id, as text. Null while it is being written, and for the other kinds.
+- `anchor`: the `id` that the frame, or the `mark`, needs in the page. Find and links lead there. Null when there is none, or when the mount has its own.
+- `mine`: the person who looks wrote it.
+- `blocks`, `end`: how many blocks of words an answer has here, and whether its last words are among them.
+
 ### `SessionInfo`
 
 ```ts
@@ -2710,6 +2735,8 @@ interface MarkdownProps {
     text: string;
     breaks?: boolean;
     base?: string | null;
+    class?: string;
+    cache?: boolean;
 }
 ```
 
@@ -2718,6 +2745,8 @@ Since 0.14.0 · Stable
 - `text`: the Markdown to show.
 - `breaks` (unreleased, experimental): `false` for a Markdown file, where a single line break is a space.
 - `base` (unreleased, experimental): the folder that the text's relative file links start from.
+- `class` (unreleased, experimental): more classes for its element.
+- `cache` (unreleased, experimental): `false` for text that is still being written. Its pages, images, and diffs show as code until it is whole.
 
 ### `FenceProps`
 

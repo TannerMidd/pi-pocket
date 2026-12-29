@@ -136,6 +136,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
         "pocket-navigation.ts",
         "pocket-sessions.ts",
         "pocket-topbar.ts",
+        "pocket-transcript.ts",
         "pocket-workspace.ts",
         "updates.ts",
     ]);
@@ -150,6 +151,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
         "pocket-navigation.ts",
         "pocket-sessions.ts",
         "pocket-topbar.ts",
+        "pocket-transcript.ts",
         "pocket-workspace.ts",
         "updates.ts",
     ]);

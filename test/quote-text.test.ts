@@ -21,8 +21,6 @@ const {
     movePieces,
     outsideQuotes,
     piecesIn,
-    quoteBlocks,
-    quoteParts,
     quoteStep,
     splitQuote,
     withQuote,
@@ -45,8 +43,6 @@ const {
     movePieces: (before: string, after: string, caret: number, pieces: Block[]) => Block[];
     outsideQuotes: (text: string) => string;
     piecesIn: (text: string, pieces: Block[]) => Block[];
-    quoteBlocks: (text: string) => Block[];
-    quoteParts: (text: string) => ({ quote: string } | { text: string })[] | null;
     quoteStep: (
         text: string,
         blocks: Block[],
@@ -60,6 +56,13 @@ const {
     withQuote: (passage: string | null, reply: string) => string;
     withQuotes: (passages: string[], reply: string) => string;
     withoutQuote: (text: string, block: Block) => { text: string; at: number };
+};
+// How the message reads once it is in the conversation.
+const { quoteBlocks, quoteParts } = (await import(
+    new URL("../src/server/extensions/pocket-transcript/words.js", import.meta.url).href
+)) as {
+    quoteBlocks: (text: string) => Block[];
+    quoteParts: (text: string) => ({ quote: string } | { text: string })[] | null;
 };
 
 test("a quoted passage goes out first, and reads back as it was", () => {

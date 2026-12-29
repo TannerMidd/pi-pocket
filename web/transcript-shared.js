@@ -2,9 +2,42 @@
 // person opened, a kept map's bound, the subagents' key, and `Memo`. It imports no part of the transcript.
 import { Component } from "preact";
 import { fromServer } from "./seen.js";
+import { DEFAULTS } from "./shipped-points.js";
 import { stateOf } from "./subagents.js";
 import { clockTime } from "./ui.js";
 import { openSheet, store } from "./store.js";
+import { renderDefault } from "./views.js";
+
+/** What a module may ask for: done only for the person and the session it was drawn for, while that session shows. */
+export function inSession(conversationId, run) {
+    const person = store.state.me?.id;
+
+    return (...args) => {
+        const { conversationId: open, me, missing, view } = store.state;
+
+        if (
+            me?.id === person &&
+            open === conversationId &&
+            view.conversation?.id === conversationId &&
+            !missing
+        ) {
+            run(...args);
+        }
+    };
+}
+
+/**
+ * A point of the installed conversation, for what the app draws itself in a sealed row: its default, never the one a
+ * person chose, which has no business with an agent's words.
+ */
+export function installedPoint(point, original, props) {
+    const module = DEFAULTS.message?.split(":")[1];
+    const known = store.state.server?.ui?.some(
+        (entry) => entry.module === module && entry.shipped === true,
+    );
+
+    return known ? renderDefault(`${module}.${point}`, original, () => ({ props })) : original();
+}
 
 /** A view can ask to open a built-in sheet for its row, not navigate to an arbitrary entry or act on it. */
 export function openTranscriptEntry(conversationId, id) {

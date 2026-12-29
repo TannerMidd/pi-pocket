@@ -160,33 +160,52 @@ pocket.contribute("pocket-topbar.button", {
 
 ### `conversation`: the transcript
 
-|           |                                                                                                                                   |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `title`, `busy`, `hasEarlier`, `rows` (`{ key, id, role, text, at }`: what people and Pi wrote, not tool calls) |
-| `actions` | `open(rowId)`, `bottom()`                                                                                                         |
-| `parts`   | `Empty`, `Transcript`                                                                                                             |
+|           |                                                                                                                                                                                                                         |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `title`, `busy`, `hasEarlier`, `rows` (`{ key, id, role, text, at }`: what people and Pi wrote, not tool calls); unreleased: `items`, `history`, `loading`, `arriving`, `empty`, `forkedFrom`, `part` |
+| `actions` | `open(rowId)`, `bottom()`; unreleased: `earlier()`, `current()`, `source()`                                                                                                                                             |
+| `parts`   | `Empty`, `Transcript`; unreleased: `Where`, and `parts[key]` for each of `items`                                                                                                                                        |
 
 `key` stays the same while an answer streams. `id` is text, and null until the answer is stored. `Transcript` draws the chosen `message`, `activity` and `turn` views.
 
+The built-in conversation is the `pocket-transcript` module. It uses only what any view gets:
+
+- **`items`** has every row that shows, in order: [`TranscriptRow`](reference/pocket.md#transcriptrow). Draw `parts[item.key]` for each one, with `key`. Put a `message` or an `answer` in an element of your own, with `id=${item.anchor}`. A `mark` is only an element with that id. Without the anchors, Find shows the built-in conversation in place of yours. Draw `items` or `parts.Transcript`, not both.
+- **`history`** is what was said before a New context or a compaction, once the person asked for it: `items`, `older`, and a `gap` after it. `actions.earlier()` shows more, and `loading` says what is on its way. `actions.current()` leaves the history.
+- **`empty`** is there for a session with nothing in it. `parts.Where` shows its path.
+- **`part`** asks the built-in page for one piece. The app draws the fork link and the ways to earlier messages above your view, so yours gets `"Body"`.
+
+The app keeps the scroller, the reader's place, Find, the approvals, the live line, and the way on from a failure or a stop. Steps, output, cards and dividers come only as mounts: their data is not in the model. When no module draws the page, the app shows the same rows plainly.
+
 ### `message`: what a person wrote
 
-|           |                                                                           |
-| --------- | ------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `id` (text), `text`, `at`, `author`, `mine`, `attached` |
-| `actions` | `open()`                                                                  |
-| `parts`   | `Header`, `Body`                                                          |
+|           |                                                                                                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `id` (text), `text`, `at`, `author`, `mine`, `attached`; unreleased: `from`, `time`, `color`, `initials`, `picture`, `label`, `via`, `skill`, `multiline`, `part` |
+| `actions` | `open()`; unreleased: `file(path)`, `widget(id)`, for one that the text names                                                                                                       |
+| `parts`   | `Header`, `Body`, or the pieces of `Body` (unreleased): `Skill`, `Words`, `Files`                                                                                                   |
 
-Render `Body` when `attached` is true: the files show only there.
+Render `Body`, or `Files`, when `attached` is true: the files show only there. Only a message that a person wrote reaches a view of yours. What a schedule, a webhook or an agent sent stays in the built-in one.
+
+The words of a message are a [point](points.md) of `pocket-transcript`: `pocket-transcript.text`. It gets a run of `text`, without quotes and code, and `actions`:
+
+```js
+pocket.contribute?.("pocket-transcript.text", {
+    id: "loud",
+    title: "Loud words",
+    component: ({ text }) => text.toUpperCase(),
+});
+```
 
 ### `turn`: what Pi wrote
 
-|           |                                                                           |
-| --------- | ------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `key`, `id`, `text`, `at`, `streaming`, `latest`, `end` |
-| `actions` | `open()`                                                                  |
-| `parts`   | `Text`, `Actions`                                                         |
+|           |                                                                                                                                                                                                       |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `key`, `id`, `text`, `at`, `streaming`, `latest`, `end`; unreleased: `blocks` (`{ key, text, growing }`), `items`, `reactions` (`{ emoji, count, mine, label }`), `picking`, `part` |
+| `actions` | `open()`; unreleased: `react(emoji)`                                                                                                                                                                  |
+| `parts`   | `Text`, `Actions`, or `parts[id]` (unreleased) for each id in `items`                                                                                                                                 |
 
-It draws for each answer in the transcript, and again as one streams. Keep it light.
+It draws for each answer in the transcript, and again as one streams. Keep it light. `items` lists the actions under a finished answer, in the person's order. A failure or a stop, with its buttons, shows under any view.
 
 ### `activity`: Pi's work between answers
 

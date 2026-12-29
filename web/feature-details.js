@@ -260,6 +260,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-transcript.ts",
+        {
+            does: "Shows the conversation: people's messages, Pi's answers, and earlier history.",
+            helps: "Useful for reading a session, reacting to an answer, or replacing how messages look.",
+            note: "Without it, you can still read the words, answer approvals, and open each message's own menu.",
+        },
+    ],
+    [
         "artifacts.ts",
         {
             does: "Pi can make web pages, documents, and images that open inside the app. Each change is kept as a new version.",

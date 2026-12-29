@@ -159,6 +159,23 @@ function composition() {
         });
     }
 
+    const drawing = (name) => (name === "BuiltIn" ? scope.original : scope.data.parts?.[name]);
+
+    /**
+     * After each draw, every part draws again, also one that the view kept in a memo: it can read what changed. Only
+     * those in `steady` wait for a new function, so a long list stays cheap (`describe` in `renderView`).
+     */
+    function refresh() {
+        for (const [retry, each] of instances) {
+            const draw = drawing(each.name);
+            const same = draw === each.draw && scope.data.steady?.[each.name] === draw;
+
+            if (!each.waiting && !same && each.at !== scope.at) {
+                retry();
+            }
+        }
+    }
+
     function part(name) {
         return function Part() {
             const current = useContext(Drawing);
@@ -196,11 +213,15 @@ function composition() {
                 return null;
             }
 
-            return name === "BuiltIn" ? scope.original() : scope.data.parts?.[name]?.();
+            const draw = drawing(name);
+
+            Object.assign(instances.get(retry), { draw, at: scope.at });
+
+            return draw?.();
         };
     }
 
-    return Object.assign(scope, { check, part, BuiltIn: part("BuiltIn") });
+    return Object.assign(scope, { check, part, refresh, BuiltIn: part("BuiltIn") });
 }
 
 /** Between the extension error boundary and the provider, including the optional custom-only frame. */
@@ -215,8 +236,11 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
     const target = useMemo(() => ({}), [model.conversationId, model.activeId, model.id, model.key]);
     const parts = {};
     const actions = {};
+    // The same object for this mount's life: a new one would draw every place inside this one again, at each draw.
+    const here = useMemo(() => ({ scope, spec, up }), [scope, spec, up]);
 
-    Object.assign(scope, { original, data, fail, target });
+    // `at`: this draw, so a part that drew with it does not draw twice.
+    Object.assign(scope, { original, data, fail, target, at: {} });
     useLayoutEffect(() => {
         scope.mounted = true;
 
@@ -225,6 +249,7 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
         };
     }, []);
     useLayoutEffect(scope.check);
+    useLayoutEffect(scope.refresh);
 
     if (problem) {
         throw problem;
@@ -274,7 +299,7 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
         BuiltIn: scope.BuiltIn,
     });
 
-    return h(Drawing.Provider, { value: { scope, spec, up } }, wrap ? wrap(node) : node);
+    return h(Drawing.Provider, { value: here }, wrap ? wrap(node) : node);
 }
 
 /** One view in its place, `original` when it fails. `find` says which view stands there now. */
@@ -312,6 +337,9 @@ export function renderDefault(slot, original, describe) {
 /**
  * What shows in a place: the view this person chose, else the place's default from a module, else `original()`. A
  * failure goes one step down. With neither, there is no wrapper and no cost for the public model.
+ *
+ * `describe` gives `model`, `actions` and `parts`. A long list also gives its rows' parts as `steady`: each one keeps
+ * its function for as long as the row shows the same, so the others do not draw as one grows.
  */
 export function renderView(slot, original, describe, wrap) {
     const chosen = active(slot);
