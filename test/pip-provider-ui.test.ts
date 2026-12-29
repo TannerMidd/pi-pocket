@@ -79,12 +79,15 @@ const enable = (file: string, on: boolean) => app.setExtensionEnabled(owner(app)
 const openPanel = () => page.evaluate(`(await import("/pip.js")).openPip()`);
 const closePanel = () => page.evaluate(`(await import("/pip.js")).closePip()`);
 
-/** Nothing in it moves any more: it came in whole, so a click lands where it was measured. */
+/** It is open and nothing in it moves any more, so a click lands where it was measured. */
 const still = (selector: string) =>
-    see(
-        `document.querySelector(${JSON.stringify(selector)}).getAnimations({ subtree: true })
-            .every((each) => each.playState !== "running" || each.effect.getTiming().iterations === Infinity)`,
-    );
+    see(`(() => {
+        const layer = document.querySelector(${JSON.stringify(selector)});
+
+        return (!layer.matches(".assistant-overlay") || layer.matches(".is-open")) &&
+            layer.getAnimations({ subtree: true }).every((each) =>
+                each.playState !== "running" || each.effect.getTiming().iterations === Infinity);
+    })()`);
 
 /** A scripted recognizer: \`say\` gives it words. Clearly not a microphone. */
 const scriptSpeech = () =>
@@ -286,11 +289,11 @@ test("dictation into PiP's box goes on in the field of another provider", real, 
     await page.click({ selector: ".pip-panel .pip-mic" });
     await see(`globalThis.scriptedSpeech.now`);
     await page.evaluate(`globalThis.scriptedSpeech.now.say("tell the", false)`);
-    await see(`document.querySelector(".pip-panel textarea").value === "tell the"`);
+    await see(`document.querySelector(".pip-panel textarea").value === "Tell the"`);
     await choose("pip", "ext:other:mine");
     await has("#my-pip textarea");
     await page.evaluate(`globalThis.scriptedSpeech.now.say("tell the build session", true)`);
-    await see(`document.querySelector("#my-pip textarea").value === "tell the build session"`);
+    await see(`document.querySelector("#my-pip textarea").value === "Tell the build session"`);
     assert.deepEqual(
         await read(`[globalThis.scriptedSpeech.starts, globalThis.scriptedSpeech.aborts]`),
         [1, 0],
@@ -422,6 +425,71 @@ test("the mic stays where it is, and the hint fits, at every width", real, async
 });
 
 test(
+    "Stop shows beside the mic without moving it, and stops the simulated voice",
+    real,
+    async () => {
+        await scriptSpeech();
+        // SIMULATED too: a voice with no sound, which says its loudness and goes on until it is stopped.
+        await page.evaluate(`
+        const { setSpeeches } = await import("/speech.js");
+
+        (await import("/theme.js")).setPrefs({ assistantSpeak: true });
+        globalThis.scriptedVoice = { said: 0, stopped: 0 };
+        setSpeeches(() => [{ id: "quiet", label: "Scripted voice (test)",
+            speak: (text, { signal, onlevel }) => new Promise((done) => {
+                globalThis.scriptedVoice.said++;
+                onlevel?.(0.5);
+                signal.addEventListener("abort", () => { globalThis.scriptedVoice.stopped++; done(); });
+            }) }]);
+    `);
+
+        for (const width of [390, 700, 1280]) {
+            await page.setViewport({ width, height: 860, scale: 1, mobile: width < 700 });
+            await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
+            await has(".assistant-foot .assistant-hold");
+            await still(".assistant-overlay");
+
+            const middle = `(() => { const { left, width } = document.querySelector(".assistant-hold").getBoundingClientRect();
+            return Math.round(left + width / 2); })()`;
+            const rest = await read<number>(middle);
+
+            await page.evaluate(`(await import("/assistant-state.js")).startHold("pointer")`);
+            await see(`document.querySelector('.assistant-overlay[data-state="listening"]')`);
+            await page.evaluate(`globalThis.scriptedSpeech.now.say("say it aloud")`);
+            await page.evaluate(`(await import("/assistant-state.js")).releaseHold("pointer")`);
+            await has('.assistant-overlay[data-state="speaking"] .assistant-stop');
+            await still(".assistant-overlay");
+            assert.equal(await read<number>(middle), rest, `at ${width}`);
+            assert.deepEqual(
+                await read(`(() => {
+                const mic = document.querySelector(".assistant-hold").getBoundingClientRect();
+                const stop = document.querySelector(".assistant-stop").getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(document.querySelector(".assistant-hint"));
+                const hint = range.getBoundingClientRect();
+                const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+
+                return [apart(mic, stop), apart(stop, hint), stop.right <= innerWidth, hint.right <= innerWidth];
+            })()`),
+                [true, true, true, true],
+                `at ${width}`,
+            );
+            await page.click({ selector: ".assistant-stop" });
+            await see(`!document.querySelector('.assistant-overlay[data-state="speaking"]')`);
+            await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
+            await gone(".assistant-overlay");
+        }
+
+        assert.ok(await read<number>(`globalThis.scriptedVoice.stopped`));
+        await page.evaluate(`
+        (await import("/speech.js")).setSpeeches(() => []);
+        (await import("/theme.js")).setPrefs({ assistantSpeak: false });
+    `);
+        await page.setViewport(DESKTOP);
+    },
+);
+
+test(
     "in safe mode the app's own plain panel and voice screen keep every control",
     real,
     async () => {
@@ -443,6 +511,9 @@ test(
         await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
         await has(".assistant-plain .assistant-hold");
         await has(".assistant-plain .assistant-close");
+        await still(".assistant-overlay");
+        // The app lets go a click that follows the last tap (Close PiP) too soon after a layer opened (`back.js`).
+        await new Promise((done) => setTimeout(done, 300));
         await page.click({ selector: ".assistant-close" });
         await gone(".assistant-overlay");
         await page.evaluate(`(await import("/safe-mode.js")).leaveSafeMode()`);
@@ -471,7 +542,6 @@ test(
             `document.querySelector(".transcript, .scroller")?.textContent.includes("reply: plain words")`,
         );
         await enable("pip.ts", true);
-        await waitForModules(page, "pip");
         await page.navigate(`${base}/s/${sessionId}`);
         await waitForModules(page, "pip");
         await openPanel();
