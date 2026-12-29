@@ -15,8 +15,13 @@ const CONTRIBUTION = new RegExp(`^ext:${PART}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`
 const KEY = /^\S{1,128}$/;
 const KEYS_MAX = 32;
 
-/** The app's own points that run, rather than draw: what a tap somewhere in the app asks for. */
+/** The app's own points outside the view picker. A `runs` point answers an action instead of drawing. */
 export const CORE_POINTS = Object.freeze({
+    "core:navigation-menu": Object.freeze({
+        id: "core:navigation-menu",
+        mode: "slot",
+        title: "Navigation menus",
+    }),
     "core:open-file": Object.freeze({
         id: "core:open-file",
         mode: "slot",

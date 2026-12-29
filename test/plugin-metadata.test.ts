@@ -129,12 +129,17 @@ test("a new profile starts only what is declared on, and a choice from before wi
     const on = () => files.filter((file) => config.extensionChoice(file) !== false).sort();
 
     // Always on, or chosen for a new profile (`updates.ts`), or declared on.
-    assert.deepEqual(on(), ["customization.ts", "pocket-files.ts", "updates.ts"]);
+    assert.deepEqual(on(), [
+        "customization.ts",
+        "pocket-files.ts",
+        "pocket-navigation.ts",
+        "updates.ts",
+    ]);
     assert.equal(config.extensionChoice("somebodys.ts"), false);
 
     config.setExtensionEnabled("customization.ts", false);
     config.setExtensionEnabled("goals.ts", true);
-    assert.deepEqual(on(), ["goals.ts", "pocket-files.ts", "updates.ts"]);
+    assert.deepEqual(on(), ["goals.ts", "pocket-files.ts", "pocket-navigation.ts", "updates.ts"]);
 });
 
 test("the declarations give the library's rows and the features' needs", () => {

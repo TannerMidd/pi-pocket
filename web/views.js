@@ -60,6 +60,7 @@ export const hasView = (slot) => {
 
     return choice !== null && choice.spec !== standard(slot)?.spec;
 };
+
 export const viewKey = (slot) => (active(slot) ?? standard(slot))?.key ?? "";
 
 /**
@@ -283,7 +284,9 @@ function place(Boundary, view, find, original, describe, wrap) {
 export function renderDefault(slot, original, describe) {
     const base = standard(slot);
 
-    return base ? place(source.Boundary, base, () => standard(slot), original, describe) : original();
+    return base
+        ? place(source.Boundary, base, () => standard(slot), original, describe)
+        : original();
 }
 
 /**

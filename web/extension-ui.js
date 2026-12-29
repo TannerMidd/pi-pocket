@@ -2839,40 +2839,48 @@ export function moduleEntryPoints(moduleName) {
  * Rail buttons appear in Tools. A panel target names its place so Tools can show the button there only once.
  */
 export function extensionRailItems() {
-    const available = added("rail").filter(
-        ({ spec }) => spec.panel === undefined || canShowPanel(store.state),
-    );
+    return added("rail").filter(railAvailable).map(railItem);
+}
 
-    return available.map(({ record, spec }) => {
-        const id = itemId(record, spec);
-        const open = opened(record, spec);
-        const toggles = spec.page !== undefined || spec.panel !== undefined;
-        const badge = badgeFor(spec);
-        const iconPath = pathOf(spec);
+const railAvailable = ({ record, spec }) =>
+    liveRecord(record) &&
+    record.adds.rail.get(spec.id) === spec &&
+    (spec.panel === undefined || canShowPanel(store.state));
 
-        const onClick = () => {
-            if (spec.sheet === undefined) {
-                closeSheet();
-            }
+function railItem({ record, spec }) {
+    const id = itemId(record, spec);
+    const open = opened(record, spec);
+    const toggles = spec.page !== undefined || spec.panel !== undefined;
+    const badge = badgeFor(spec);
+    const iconPath = pathOf(spec);
 
-            if (open) {
-                closeOf(spec);
-            } else {
-                activate(record, spec);
-            }
-        };
+    const onClick = () => {
+        if (!railAvailable({ record, spec })) {
+            return;
+        }
 
-        return {
-            id,
-            title: spec.title,
-            module: record.title,
-            iconPath,
-            badge,
-            open,
-            toggles,
-            onClick,
-            panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
-            node: html`<button
+        if (spec.sheet === undefined) {
+            closeSheet();
+        }
+
+        if (opened(record, spec)) {
+            closeOf(spec);
+        } else {
+            activate(record, spec);
+        }
+    };
+
+    return {
+        id,
+        title: spec.title,
+        module: record.title,
+        iconPath,
+        badge,
+        open,
+        toggles,
+        onClick,
+        panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
+        node: html`<button
                 key=${`${record.module}:${spec.id}`}
                 class=${`list-item menu-row tool-row rail-button rail-ext ${open ? "open" : ""}`}
                 data-part="rail-button"
@@ -2886,8 +2894,7 @@ export function extensionRailItems() {
                 <span class="tool-label">${spec.title}</span>
                 ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
             </button>`,
-        };
-    });
+    };
 }
 
 /** Close what a button opened: its page or its panel. */
@@ -3667,12 +3674,14 @@ function replyItems() {
 
 const sources = {
     rail: () =>
-        extensionRailItems().map((item) => ({
-            id: item.id,
-            label: item.title,
-            module: item.module,
+        // Cache the registration, never an open flag, a badge or a session-specific handler.
+        added("rail").map((entry) => ({
+            id: itemId(entry.record, entry.spec),
+            label: entry.spec.title,
+            module: entry.record.title,
             pin: true,
-            render: ({ pin }) => pin?.(item) ?? null,
+            available: () => railAvailable(entry),
+            render: ({ pin }) => pin?.(railItem(entry)) ?? null,
         })),
     status: statusItems,
     topbar: topbarItems,

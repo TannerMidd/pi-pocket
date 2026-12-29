@@ -61,6 +61,12 @@ pocket.contribute("tasks.action", {
 
 `contribute` returns `{ update, remove }`. When the module goes, all that it added goes.
 
+## Navigation menus
+
+`core:navigation-menu` is a `slot` in the sheet that already handles Back, focus, and arrow keys. `pocket-navigation` contributes the bodies of Activity, Tools and Account here. Its `model` gives `type`, `conversationId`, available `routes`, hidden and pinned ids (`hidden`, `pinned`), whether the workspace or navigation is `custom`, and, for Activity, `working`, `waiting` and `agents` counts. `actions.open(id)` accepts only a route of this menu. `actions.pin(id)` toggles an available shortcut. `actions.prefetch()` can start loading Running now on pointer down.
+
+In Tools, `model.places` has the visible place ids in order. `model.buttons` has `{ id, title, panelPlace }` for the available rail buttons. Render `parts["place:" + id]` or `parts[id]` for their controls. `parts.Pip` and `parts.Peeks` are present when available. Account has `parts.SignOut`, never a sign-out action. A menu does not get a sheet payload, a list of people or the app's routing functions.
+
 ## Add to Files
 
 Files is a module of Pi Pocket's own, `pocket-files`. It has 2 points:
