@@ -1462,6 +1462,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, await app.extensions(user));
         }
 
+        // A tab of the owner's says how a drop-in's browser module did there: it goes into the drop-ins' status file.
+        if (
+            first === "extensions" &&
+            second !== undefined &&
+            third === "browser" &&
+            method === "POST"
+        ) {
+            requireOwner(user);
+            const body = await readJson<Record<string, unknown>>(request, 2048);
+
+            return json(response, 200, { current: app.loader.browserSays(second, body) });
+        }
+
         if (
             first === "extensions" &&
             second !== undefined &&

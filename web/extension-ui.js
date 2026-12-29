@@ -258,7 +258,7 @@ function tick(record) {
         spent.held = turn;
 
         if (liveRecord(record)) {
-            fail(record, new Error("it redraws without end"), "was stopped");
+            fail(record, new Error("it redraws without end"), "was stopped", "stopped");
         }
 
         throw stopped();
@@ -290,7 +290,7 @@ function chargeOpen(record) {
         spent.inTurn > HELD_OPENS ||
         (spent.inTurn >= SLOW_OPENS && now - spent.turnSince > HELD_MS)
     ) {
-        fail(record, new Error("it redraws without end"), "was stopped");
+        fail(record, new Error("it redraws without end"), "was stopped", "stopped");
 
         return false;
     }
@@ -526,6 +526,95 @@ function sync(list, known = true) {
     redraw();
 }
 
+// ─── What the agent that writes a drop-in hears ──────────────────────────────
+
+/** Where a tab keeps the version of a module that failed in it, so that it can say when that one works after a reload. */
+const failedKey = (module) => `pocket.failed:${module}`;
+/** The last report: they go one after another, so that none overtakes another. */
+let reporting = Promise.resolve();
+const ERRORS = [TypeError, ReferenceError, SyntaxError, RangeError];
+
+/**
+ * The first frame of an error that is in the module's own files, by its path there and its line. Frames only: what comes
+ * before them is the error's message, which can say anything.
+ */
+function placeOf(record, error) {
+    try {
+        const base = new URL(".", new URL(record.url, location.href));
+        const head = String(error);
+        const stack = String(error.stack);
+        const frames = stack.startsWith(head) ? stack.slice(head.length) : stack;
+
+        for (const frame of frames.split("\n")) {
+            // Chromium's `at name (address:line:column)`, and `name@address:line:column` of the others.
+            const found = /^(?:\s*at (?:.*\()?|[^@]*@)(https?:[^\s()]+):(\d+):\d+\)?$/.exec(frame);
+            const at = found && new URL(found[1]);
+
+            if (at?.origin === base.origin && at.pathname.startsWith(base.pathname)) {
+                return {
+                    file: decodeURIComponent(at.pathname.slice(base.pathname.length)),
+                    line: Number(found[2]),
+                };
+            }
+        }
+    } catch {
+        // Not an error, or one with no such place.
+    }
+
+    return {};
+}
+
+/**
+ * Tell the server how one of the owner's drop-ins did in this tab: `loaded`, or a problem by the name it has there
+ * (`dropin-status.ts`), which goes into `.status.json` for the agent that writes the drop-in. Never what the module threw:
+ * that can quote what a person wrote.
+ */
+function report(record, problem, error, part) {
+    // A version that was replaced has nothing more to say.
+    if (!record.reports || record.gone) {
+        return;
+    }
+
+    const { module, url } = record;
+    const key = failedKey(module);
+    let recovered = false;
+
+    try {
+        if (problem === "loaded") {
+            recovered = sessionStorage.getItem(key) === url;
+            sessionStorage.removeItem(key);
+        } else {
+            sessionStorage.setItem(key, url);
+        }
+    } catch {
+        // No storage: a failure then stays until the module's next version.
+    }
+
+    const kind = ERRORS.find((each) => error instanceof each)?.name;
+    const body = { url, problem, part, error: kind, ...placeOf(record, error), recovered };
+    const said = JSON.stringify(body);
+
+    if (record.reported.has(said)) {
+        return;
+    }
+
+    record.reported.add(said);
+    reporting = reporting
+        .then(() => api(`extensions/${encodeURIComponent(`${module}.ts`)}/browser`, body))
+        .catch(() => {});
+}
+
+/** Run a registration, keeping which member of `pocket` refused it, for a module that fails to load by it. */
+function registering(record, member, run) {
+    try {
+        return run();
+    } catch (error) {
+        record.refused = { member, error };
+
+        throw error;
+    }
+}
+
 async function load(entry) {
     const record = {
         module: entry.module,
@@ -542,6 +631,11 @@ async function load(entry) {
         tools: Array.isArray(entry.tools) ? entry.tools : null,
         disposers: [],
         listeners: new Set(),
+        // The owner's own drop-in: the server hears how it does here (`report`).
+        reports: entry.reports === true,
+        reported: new Set(),
+        // The last registration that `pocket` refused, while it loads.
+        refused: null,
         // Replaced or turned off.
         gone: false,
         // Failed, or stopped: what it set up went, and what it tries later (a timer) does nothing.
@@ -556,12 +650,17 @@ async function load(entry) {
     modules.set(entry.module, record);
     redraw();
 
+    // How far it came, in the words of a report.
+    let step = "import";
+
     try {
         const loaded = await import(entry.url);
 
         if (record.gone) {
             return;
         }
+
+        step = "api";
 
         const needs = loaded.pocketApi;
 
@@ -581,9 +680,13 @@ async function load(entry) {
             );
         }
 
+        step = "default-export";
+
         if (typeof loaded.default !== "function") {
             throw new Error("it has no default export function");
         }
+
+        step = "setup";
 
         const dispose = await loaded.default(record.pocket);
 
@@ -599,9 +702,10 @@ async function load(entry) {
         }
 
         record.status = "ready";
+        report(record, "loaded");
     } catch (error) {
         if (!record.gone && !record.dead) {
-            fail(record, error, "failed to load");
+            fail(record, error, "failed to load", step);
         }
 
         return;
@@ -612,9 +716,12 @@ async function load(entry) {
 
 /**
  * A module failed, while it loaded or later (`how`): what it added goes, its cleanups run, what it tries next does
- * nothing, and a notice, its page or sheet, and the Extensions sheet say why.
+ * nothing, and a notice, its page or sheet, and the Extensions sheet say why. `problem` is its name in a report.
  */
-function fail(record, error, how) {
+function fail(record, error, how, problem) {
+    const refused = problem === "setup" && record.refused?.error === error && record.refused;
+
+    report(record, refused ? "registration" : problem, error, refused ? refused.member : undefined);
     record.dead = true;
     teardown(record);
     record.status = "failed";
@@ -1065,7 +1172,9 @@ function pocketFor(record) {
     const change = () => live() && chargeOpen(record);
 
     /** Add something, or replace what has its id; what comes back changes or removes it. */
-    const add = (kind, spec) => {
+    const add = (kind, spec) => registering(record, kind, () => addNow(kind, spec));
+
+    const addNow = (kind, spec) => {
         tick(record);
 
         let current = specOf(kind, spec, record.module);
@@ -1584,7 +1693,7 @@ function pocketFor(record) {
         toolCall(spec) {
             tick(record);
 
-            const current = toolCallOf(record, spec);
+            const current = registering(record, "toolCall", () => toolCallOf(record, spec));
 
             if (current === null) {
                 return Object.freeze({ remove() {} });
@@ -1929,6 +2038,7 @@ setCallView((tool) => {
                     record,
                     spec,
                     current,
+                    problem: "tool-result",
                     name: `The result of ${tool}`,
                     // Another try once it ends, and once it is whole.
                     reset: `${call.state} ${call.clipped}`,
@@ -2630,6 +2740,7 @@ export function fileViewers(file) {
                         record,
                         spec,
                         current,
+                        problem: "file-viewer",
                         name: spec.title,
                         reset: shown,
                         props: { file: shownFile(shown, line) },
@@ -2780,7 +2891,7 @@ function drawCall(record, run, session, fallback, name) {
 
         return value;
     } catch (error) {
-        queueMicrotask(() => liveRecord(record) && fail(record, error, "failed"));
+        queueMicrotask(() => liveRecord(record) && fail(record, error, "failed", "session-list"));
 
         return fallback;
     }
@@ -3349,7 +3460,7 @@ function InPlace({ record, component, props, asks, original }) {
  * notice, or when it was replaced or taken away since (`current`). It gets `props`, and the functions `asks`. It draws
  * again after a failure when `reset` changes.
  */
-function inPlaceOf(original, { record, spec, current, name, reset, props, asks }) {
+function inPlaceOf(original, { record, spec, current, problem, name, reset, props, asks }) {
     if (!current()) {
         return original();
     }
@@ -3358,6 +3469,7 @@ function inPlaceOf(original, { record, spec, current, name, reset, props, asks }
         queueMicrotask(() => {
             if (!told.has(spec)) {
                 told.add(spec);
+                report(record, problem, error);
                 noticeFrom(
                     record,
                     "error",
@@ -3414,6 +3526,7 @@ setViewSource({
             const record = modules.get(pocket.module);
 
             if (record?.adds.view.get(spec.id) === spec) {
+                report(record, "view", error, spec.slot);
                 noticeFrom(
                     record,
                     "error",
@@ -3665,7 +3778,7 @@ function componentId(component) {
 }
 
 /** What a page or sheet shows: its component once its module is ready, else why not. */
-function Body({ record, spec, title, props, close }) {
+function Body({ kind, record, spec, title, props, close }) {
     if (record === undefined) {
         return html`<p class="muted">This extension is off.</p>`;
     }
@@ -3683,7 +3796,11 @@ function Body({ record, spec, title, props, close }) {
     }
 
     // A Guard that caught a failure stays with it until its component changes (the page added again, or updated).
-    return html`<${Guard} key=${`${record.url}#${componentId(spec.component)}`} name=${title}>
+    return html`<${Guard}
+        key=${`${record.url}#${componentId(spec.component)}`}
+        name=${title}
+        onError=${(error) => liveRecord(record) && report(record, kind, error)}
+    >
         <${Drawn}
             component=${spec.component}
             props=${{ ...props, pocket: record.pocket, close }}
@@ -3758,7 +3875,14 @@ export function ExtensionPage() {
             </button>
         </header>
         <div class="ext-page-body">
-            <${Body} record=${record} spec=${spec} title=${title} props=${{}} close=${close} />
+            <${Body}
+                kind="page"
+                record=${record}
+                spec=${spec}
+                title=${title}
+                props=${{}}
+                close=${close}
+            />
         </div>
     </section>`;
 }
@@ -3777,6 +3901,7 @@ export function ExtensionSheet({ sheet }) {
         size=${spec?.size}
     >
         <${Body}
+            kind="sheet"
             record=${record}
             spec=${spec}
             title=${title}
@@ -3854,7 +3979,14 @@ export function ExtensionPanel({ leaving = false }) {
             }
         </header>
         <div class="ext-panel-body">
-            <${Body} record=${record} spec=${spec} title=${title} props=${{}} close=${close} />
+            <${Body}
+                kind="panel"
+                record=${record}
+                spec=${spec}
+                title=${title}
+                props=${{}}
+                close=${close}
+            />
         </div>
     </section>`;
 }
