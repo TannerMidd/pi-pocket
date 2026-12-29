@@ -108,6 +108,66 @@ web.onSettings(() => restartTimer(every()));
 - **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes.
 - **Versions:** when a new version of the module drops a setting, its value goes at the next save. A value that no longer fits a changed field gives the default until the owner sets it again.
 
+## Personal preferences
+
+Use `web.preferences` for choices each person makes, such as how many recent items to show. Use `web.settings` for a value the owner sets for everyone. A module can declare both. Personal preferences are experimental since 0.38.0.
+
+```typescript
+// In the module's default export. Declare the fields once, not in a route.
+web.client("recent.js", { access: "view" });
+web.preferences?.([
+    { name: "count", type: "number", label: "Recent items", min: 1, max: 20, default: 5 },
+    { name: "compact", type: "boolean", label: "Compact rows", default: false },
+]);
+```
+
+That is the whole form. Open **Appearance → Layout → Your extension preferences** and select the module. Or select it in **Extensions → Installed → Your preferences**. Choose **Save preferences** to update all your devices. To follow the module's default again, reset the field and save. This does not change another person's choices.
+
+In the browser module, read once when your component opens and again on each change. The event carries no values. Listen before the first read, and ignore answers that arrive out of order:
+
+```javascript
+function useRecent(pocket) {
+    const [values, setValues] = pocket.useState({ count: 5, compact: false });
+
+    pocket.useEffect(() => {
+        if (!pocket.preferences) {
+            return; // Older browser: use the defaults.
+        }
+
+        let revision = 0;
+        const refresh = async () => {
+            const request = ++revision;
+
+            try {
+                const next = await pocket.preferences();
+
+                if (request === revision) {
+                    setValues(next.values);
+                }
+            } catch {
+                // An older server or a dropped connection: keep what is on screen.
+            }
+        };
+        const stop = pocket.onPreferences(refresh);
+
+        void refresh();
+
+        return () => {
+            revision++;
+            stop();
+        };
+    }, [pocket]);
+
+    return values;
+}
+```
+
+A control of your own can save just what changed: `await pocket.preferences({ compact: true })`. Send `{ compact: null }` to reset. The answer, like a read, has `fields`, `values` (the effective values, or `null` where there is no default or choice yet), and `set` (names with a saved choice). A bad field rejects the whole change.
+
+- **Who:** the browser module's [access](reference/web.md#webaccess) applies. With `view`, a viewer who sees all sessions can save their own preferences. This grants no rights to act in a session. There is no person ID to supply.
+- **What:** the same [fields](reference/web.md#settingfield) and [limits](reference/limits.md#events-services-and-settings) as owner settings, except **no secrets**. Never ask for a password or token here. These values go to the browser and are kept on the server.
+- **When:** changing a preference never calls `web.onSettings` or changes `web.setting`. While the module is off, its form is gone and the choices stay. As for owner settings, only values that still fit apply.
+
 ## Who can use what
 
 A drop-in runs inside the server with the owner's rights ([the security model](policies/security-model.md#s1-a-drop-in-runs-with-the-owners-rights)). Pi Pocket does not limit which parts of `host` a module uses: a module that wanted more could import `node:fs` and read the data folder itself. So the parts above are not permissions. The protections are that every drop-in starts off, the owner turns it on, the gallery pins and checks its files, and the owner can read every file first (**Ask Pi to review**). Write what your module reads and uses in its description: the gallery's review checks that the code matches it.

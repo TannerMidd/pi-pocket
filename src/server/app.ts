@@ -227,6 +227,7 @@ import { createPocketHost } from "./app/host-factory.ts";
 import {
     allowSubagentModel,
     classifierModels,
+    extensionPreferences,
     extensions,
     extensionSettings,
     GUARD_FILE,
@@ -5460,6 +5461,10 @@ export class PocketApp {
 
     extensionSettings(user: User, module: string) {
         return extensionSettings(this, user, module);
+    }
+
+    extensionPreferences(user: User, module: string, change?: unknown) {
+        return extensionPreferences(this, user, module, change);
     }
 
     setExtensionSettings(user: User, module: string, change: unknown) {

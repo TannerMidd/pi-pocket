@@ -37,6 +37,8 @@ export function dataDir(): string {
 /** owner: everything. guest: steers Pi (which can run commands here). viewer: reads, chats, and reacts, never steers. */
 export type Role = "owner" | "guest" | "viewer";
 
+type ModuleSettings = Record<string, Record<string, string | number | boolean>>;
+
 export interface User {
     id: string;
     name: string;
@@ -63,6 +65,8 @@ export interface User {
      * absent in people made before 0.37.0 had this, so an update moves nothing for them.
      */
     tilingOff?: boolean;
+    /** Personal display choices for extension clients. Not in hello or the owner's extensionSettings. */
+    extensionPreferences?: ModuleSettings;
 }
 
 /** Who is signed in, as `hello` says it to a tab, and as the app page carries it (`serveApp`). */
@@ -182,7 +186,7 @@ interface PocketConfig {
      * The owner's values for the settings extension modules declare (`web.settings`), by module and setting name. A
      * setting with no value here has its default. Since 0.22.0; an older Pi Pocket ignores it.
      */
-    extensionSettings?: Record<string, Record<string, string | number | boolean>>;
+    extensionSettings?: ModuleSettings;
     /**
      * Opt-in automatic cleanup of idle, clean, Pocket-owned archived session worktrees (`session-cleanup.ts`).
      * Disabled by default; an older Pi Pocket ignores it.
@@ -332,8 +336,22 @@ export class ConfigStore {
     }
 
     /** Keep a module's values, all of them at once; none drops its entry. */
-    setExtensionSettings(module: string, values: Record<string, string | number | boolean>): void {
-        const all = { ...(this.#config.extensionSettings ?? {}) };
+    setExtensionSettings(module: string, values: ModuleSettings[string]): void {
+        this.#saveModuleValues(this.#config, "extensionSettings", module, values);
+    }
+
+    setExtensionPreferences(user: User, module: string, values: ModuleSettings[string]): void {
+        this.#saveModuleValues(user, "extensionPreferences", module, values);
+    }
+
+    #saveModuleValues(
+        target: { extensionSettings?: ModuleSettings; extensionPreferences?: ModuleSettings },
+        key: "extensionSettings" | "extensionPreferences",
+        module: string,
+        values: ModuleSettings[string],
+    ): void {
+        const before = target[key];
+        const all = { ...before };
 
         if (Object.keys(values).length === 0) {
             delete all[module];
@@ -342,12 +360,18 @@ export class ConfigStore {
         }
 
         if (Object.keys(all).length === 0) {
-            delete this.#config.extensionSettings;
+            delete target[key];
         } else {
-            this.#config.extensionSettings = all;
+            target[key] = all;
         }
 
-        this.save();
+        try {
+            this.save();
+        } catch (error) {
+            target[key] = before;
+
+            throw error;
+        }
     }
 
     /** The owner's choice of when PiP compacts itself (`pip-compact.ts`); undefined: its default. */

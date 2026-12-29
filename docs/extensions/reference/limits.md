@@ -106,6 +106,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
 [Events, services, and settings](../services-settings.md)
 
 - **Settings of one module:** 30 at most. A name is up to 40 characters, a label up to 80, a description up to 300, and a text value up to 4096. A choice setting has 1 to 50 choices.
+- **[Personal preferences](../services-settings.md#personal-preferences):** 30 more fields per module, with the same limits but no secrets. A person's saved choices across all modules can take up to 128 KiB of JSON.
 - **Services:** one for each module.
 - **Events:** each listener gets each event once, after the change is stored; nothing is kept for a listener added later.
 

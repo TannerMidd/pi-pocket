@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     browserModuleState,
     leaveSafeMode,
@@ -7,7 +7,7 @@ import {
     safeMode,
 } from "../extension-ui.js";
 import { useBack } from "../back.js";
-import { api, attempt, openSheet, store } from "../store.js";
+import { api, attempt, onExtensionEvent, openSheet, store } from "../store.js";
 import { Collapse, focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
 import { iconOf, stateOf, summaryOf } from "./extension-library-model.js";
@@ -113,7 +113,7 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
     const selected = field.choices.find((choice) => choice.value === value);
 
     return html`<div class="ext-setting-choice">
-        <span aria-hidden="true">${selected?.label ?? value}</span>
+        <span aria-hidden="true">${selected?.label ?? "Choose…"}</span>
         <${Icon} name="down" size=${16} />
         <select
             id=${id}
@@ -123,6 +123,7 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
             aria-describedby=${describedBy}
             onChange=${onChange}
         >
+            ${!selected && html`<option disabled value="">Choose…</option>`}
             ${field.choices.map(
                 (choice) => html`<option value=${choice.value}>${choice.label}</option>`,
             )}
@@ -130,37 +131,103 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
     </div>`;
 }
 
-/**
- * A module's settings (`web.settings`), for the owner: each field as the module declared it, saved together. A secret
- * shows only whether it is set; typing a new one replaces it, and resetting puts its default back.
- */
-function ModuleSettings({ module, onChanged }) {
+/** The same personal controls under Appearance and in the installed module's inspector. */
+export function ExtensionPreferences({ module } = {}) {
+    const modules = store.state.server?.ui?.filter(
+        (item) => item.preferences && (!module || item.module === module),
+    );
+
+    if (!store.state.me || !modules?.length) {
+        return null;
+    }
+
+    return html`<div>
+        ${!module && html`<div class="label">Your extension preferences</div>`}
+        ${modules.map(
+            (item) => html`<${Preferences}
+                key=${`${store.state.me.id}:${item.module}`}
+                module=${item.module}
+                title=${module ? "Your preferences" : item.title}
+            />`,
+        )}
+    </div>`;
+}
+
+function Preferences({ title, module }) {
+    // Do not fetch each form on opening Appearance. Keep unsaved edits when it folds.
+    const [loaded, setLoaded] = useState(false);
+
+    return html`<details
+        class="ext-inspector-details"
+        onToggle=${(event) => event.currentTarget.open && setLoaded(true)}
+    >
+        <summary>${title}</summary>
+        ${loaded && html`<${ModuleSettings} module=${module} personal />`}
+    </details>`;
+}
+
+/** The module's declared fields, saved together. Only the owner's settings can include secrets. */
+function ModuleSettings({ module, onChanged, personal = false }) {
     const [shown, setShown] = useState(null);
     const [draft, setDraft] = useState({});
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
     const [saved, setSaved] = useState(false);
     const [invalid, setInvalid] = useState(null);
-    const path = `extension-settings/${encodeURIComponent(module)}`;
-    const errorId = `ext-settings-error-${module}`;
-    const fieldId = (name) => `ext-setting-${module}-${name}`;
+    const rev = useRef(0);
+    const id = useId();
+    const path = `extension-${personal ? "preferences" : "settings"}/${encodeURIComponent(module)}`;
+    const errorId = `ext-settings-error-${personal ? id : module}`;
+    const fieldId = (name) => `ext-setting-${personal ? id : module}-${name}`;
 
     useEffect(() => {
-        // Only the answer for the module shown now: a slower one for another module never takes its place.
-        let live = true;
+        // A late answer never replaces a newer one. A change from another tab keeps this tab's draft.
+        const read = async () => {
+            const request = ++rev.current;
+
+            try {
+                const answer = await api(path);
+
+                if (request === rev.current) {
+                    setShown(answer);
+                    setError(null);
+                    // A new declaration can remove a field while its form is open.
+                    setDraft((current) =>
+                        Object.fromEntries(
+                            Object.entries(current).filter(([name]) =>
+                                Object.hasOwn(answer.values, name),
+                            ),
+                        ),
+                    );
+                }
+            } catch (failure) {
+                if (request === rev.current) {
+                    setError(failure.message);
+                }
+            }
+        };
+
+        const stop =
+            personal &&
+            onExtensionEvent((message) => {
+                if (message.module === module && message.event === "pocket:preferences") {
+                    void read();
+                }
+            });
 
         setShown(null);
         setDraft({});
         setError(null);
-        api(path).then(
-            (answer) => live && setShown(answer),
-            (failure) => live && setError(failure.message),
-        );
+        void read();
 
         return () => {
-            live = false;
+            rev.current++;
+
+            if (stop) {
+                stop();
+            }
         };
-    }, [module]);
+    }, [path]);
 
     if (error && !shown) {
         return html`<div class="error-box small">${error}</div>`;
@@ -170,7 +237,7 @@ function ModuleSettings({ module, onChanged }) {
         return html`<${Loader} label="Settings" />`;
     }
 
-    // What a field shows: the owner's change, the default when they asked for it back (null), or the value now.
+    // What a field shows: the draft, the default when asked for (null), or the value now.
     const value = (field) => {
         if (!Object.hasOwn(draft, field.name)) {
             return shown.values[field.name] ?? "";
@@ -233,10 +300,16 @@ function ModuleSettings({ module, onChanged }) {
         );
 
         try {
-            setShown(await api(path, change, { method: "PUT" }));
+            const request = ++rev.current;
+            const answer = await api(path, change, { method: "PUT" });
+
+            if (request === rev.current) {
+                setShown(answer);
+            }
+
             setDraft({});
             setSaved(true);
-            await onChanged();
+            await onChanged?.();
         } catch (failure) {
             // The server names the field it refused first (`extension-settings.ts`).
             const field = shown.fields.find((each) =>
@@ -341,7 +414,7 @@ function ModuleSettings({ module, onChanged }) {
                 aria-disabled=${busy || Object.keys(draft).length === 0 ? "true" : undefined}
                 onClick=${save}
             >
-                ${busy ? "Saving…" : "Save settings"}
+                ${busy ? "Saving…" : personal ? "Save preferences" : "Save settings"}
             </button>
             <span class="small muted" role="status">${saved ? "Saved." : ""}</span>
         </div>
@@ -733,6 +806,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             }
         </details>`
         }
+        ${module.enabled && html`<${ExtensionPreferences} module=${slug} />`}
         <details class="ext-inspector-details">
             <summary><${Icon} name="terminal" size=${15} /> Technical details</summary>
             <div class="small mono">${
