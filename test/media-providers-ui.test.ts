@@ -226,10 +226,20 @@ test("media providers change in chat; the frames and private state stay in core"
     assert.deepEqual(await choices(), { "core:widgets": "ext:later:list" });
     await sameWidget();
     await apply("Use compact controls again");
+    // A replacement with no tabs still has the app's focus target for Alt+W.
+    await page.evaluate(
+        `document.querySelector('.composer textarea').focus(); mediaProbe.service().nextWidget()`,
+    );
+    await see(page, `document.activeElement.matches('.small-widget-panel [aria-label=More]')`);
+    await page.evaluate(`mediaProbe.service().nextWidget()`);
+    await see(page, `document.activeElement.matches('.composer textarea')`);
 
     await turn("things", false);
     await turn("artifacts", false);
-    await see(page, `!(await import('/features.js')).featureOn('artifacts')`);
+    await see(
+        page,
+        `mediaProbe.models['artifact-card'].available === false && mediaProbe.models['widget-card'].available === false`,
+    );
     await page.evaluate(`mediaProbe.service().open('widgets')`);
     await shown(page, ".small-widgets");
     assert.equal(await page.evaluate(`mediaProbe.models.widgets.available`), "false");

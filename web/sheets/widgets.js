@@ -3,6 +3,7 @@ import { actions } from "../actions.js";
 import { insertIntoComposer } from "../composer-state.js";
 import { api, canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
 import { featureOn } from "../features.js";
+import { canAskForWidget } from "../media.js";
 import { renderView } from "../views.js";
 import { formatBytes, html, Loader, Sheet } from "../ui.js";
 import {
@@ -140,14 +141,7 @@ function Library() {
     };
 
     const ask = () => {
-        const { turns } = store.state.view;
-
-        if (
-            current() &&
-            canSteer() &&
-            featureOn("things") &&
-            (!turns?.on || turns.driver === me.id)
-        ) {
+        if (current() && canAskForWidget()) {
             askPi(`Make a widget: ${query.trim()}`);
         }
     };
@@ -170,9 +164,15 @@ function Library() {
             }
         }),
         search: (text) => current() && typeof text === "string" && setQuery(text.slice(0, 200)),
-        ask: on && canSteer() ? ask : undefined,
     };
     const parts = {};
+
+    // A draft started at home may also create a session. Only a tap on this control may do it.
+    if (found?.length === 0 && canAskForWidget()) {
+        parts.Ask = () => html`<button class="button" onClick=${ask}>
+            ${needle ? `Ask Pi to make “${query.trim()}”` : "Ask Pi"}
+        </button>`;
+    }
 
     if (error) {
         parts.Error = () => html`<p class="warn">${error}</p>`;

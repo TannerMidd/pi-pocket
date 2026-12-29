@@ -2,6 +2,7 @@
 // it. A click opens it in the place the person had it.
 import { renderView } from "./views.js";
 import { featureOn } from "./features.js";
+import { canAskForWidget } from "./media.js";
 import { actions } from "./actions.js";
 import { navigate, store } from "./store.js";
 import { useState } from "preact/hooks";
@@ -48,6 +49,7 @@ export function WidgetCard({ call, result }) {
             thing &&
             me &&
             store.state.me?.id === me.id &&
+            store.state.me.role === me.role &&
             store.state.conversationId === conversationId
         ) {
             openThisWidget(thing);
@@ -89,13 +91,19 @@ export function ChangeWidget({ id, name, onDone }) {
     const [words, setWords] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const { conversationId, view } = store.state;
+    const { conversationId, view, me } = store.state;
     const where = conversationId === null ? "a new session" : view.conversation?.title;
 
     const send = async (event) => {
         event.preventDefault();
 
-        if (!words.trim() || busy) {
+        if (
+            !words.trim() ||
+            busy ||
+            !canAskForWidget() ||
+            store.state.me?.id !== me?.id ||
+            store.state.conversationId !== conversationId
+        ) {
             return;
         }
 
@@ -105,6 +113,16 @@ export function ChangeWidget({ id, name, onDone }) {
         try {
             if (store.state.conversationId === null) {
                 const created = await actions.createSession(store.state.server?.defaultCwd);
+
+                if (
+                    store.state.me?.id !== me.id ||
+                    store.state.conversationId !== null ||
+                    !canAskForWidget()
+                ) {
+                    setBusy(false);
+
+                    return;
+                }
 
                 navigate(created.id);
             }

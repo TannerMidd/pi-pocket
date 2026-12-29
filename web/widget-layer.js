@@ -5,6 +5,7 @@ import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import { featureOn } from "./features.js";
+import { canAskForWidget } from "./media.js";
 import { renderView } from "./views.js";
 import { api, canSteer, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
@@ -933,8 +934,12 @@ addEventListener("pocket:signedOut", () => {
 
 // ─── The bar and its menu ────────────────────────────────────────────────────────
 
+// A compact replacement need not draw any tabs. More is always mounted and can take focus.
+const barControl = (bar) =>
+    bar?.querySelector('[data-tab][aria-current="true"]') ??
+    bar?.querySelector("[data-widget-more]");
 const barOf = (id) =>
-    document.querySelector(`.widget-box[data-id="${id}"] .widget-tab[aria-current]`);
+    barControl(document.querySelector(`.widget-box[data-id="${id}"] .widget-bar`));
 let cameFrom = null;
 
 function focusBar(id) {
@@ -945,9 +950,11 @@ function focusBar(id) {
 export function nextWidget(from = null) {
     const all = [
         ...document.querySelectorAll(
-            ".widget-box:not([data-place=pill]) .widget-tab[aria-current], .widget-pill",
+            ".widget-box:not([data-place=pill]) .widget-bar, .widget-pill",
         ),
-    ];
+    ]
+        .map((each) => (each.matches(".widget-pill") ? each : barControl(each)))
+        .filter(Boolean);
     const active = document.activeElement;
     const box = from ?? active?.closest?.(".widget-box, .widget-pill")?.dataset.id ?? null;
     const at = all.findIndex((each) => (each.closest(".widget-box") ?? each).dataset.id === box);
@@ -1131,18 +1138,8 @@ function Menu({ id, place, close, reload, change }) {
                 }),
             );
 
-            if (can.write && canSteer() && featureOn("things")) {
-                actions.change = run(() => {
-                    const { turns } = store.state.view;
-
-                    if (
-                        canSteer() &&
-                        featureOn("things") &&
-                        (!turns?.on || turns.driver === me.id)
-                    ) {
-                        change();
-                    }
-                });
+            if (can.write && canAskForWidget()) {
+                actions.change = run(() => canAskForWidget() && change());
             }
         }
 
@@ -1551,10 +1548,12 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
     // The replaceable controls sit next to Page. They can neither move the frame in the DOM nor
     // answer a confirmation in it. Even a page's dynamic title and countdown are just mounts.
     const more = () => html`<button
+        data-widget-more
         aria-label="More"
         title="More"
         aria-haspopup="menu"
         aria-expanded=${menu}
+        onKeyDown=${(event) => event.key === "Escape" && keys(event)}
         onClick=${() => setMenu(!menu)}
     >
         <${Icon} name="more" size=${15} />

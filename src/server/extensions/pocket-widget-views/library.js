@@ -161,12 +161,7 @@ export function createLibrary(pocket) {
                                 <p class="muted">
                                     ${needle ? "No matching widgets." : "No widgets yet. Ask Pi for one."}
                                 </p>
-                                ${
-                                    actions.ask &&
-                                    html`<button class="button" onClick=${actions.ask}>
-                                        ${needle ? `Ask Pi to make “${query.trim()}”` : "Ask Pi"}
-                                    </button>`
-                                }
+                                ${parts.Ask && html`<${parts.Ask} />`}
                             </div>`
                 }
             </div>

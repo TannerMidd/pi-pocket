@@ -4024,10 +4024,12 @@ export interface MediaViews {
             favorite(id: string): void;
             share(id: string): void;
             remove(id: string): void;
-            ask?(): void;
         };
         parts: Partial<
-            Record<"Error" | "Enable" | `preview:${string}` | `short:${string}`, FunctionComponent>
+            Record<
+                "Error" | "Enable" | "Ask" | `preview:${string}` | `short:${string}`,
+                FunctionComponent
+            >
         >;
     };
     "core:widget-card": {

@@ -18,6 +18,22 @@ export const widgetsAvailable = () =>
     (store.state.widgetIndex?.person === store.state.me?.id &&
         (store.state.widgetIndex?.items.length ?? 0) > 0);
 
+/** A prompt can go only to this session's driver, or to a new session this person can start. */
+export function canAskForWidget() {
+    const { me, conversationId, view, missing } = store.state;
+
+    return (
+        !!me &&
+        me.role !== "viewer" &&
+        featureOn("things") &&
+        (conversationId === null
+            ? !me.sessions
+            : !missing &&
+              view.conversation?.id === conversationId &&
+              (!view.turns?.on || view.turns.driver === me.id))
+    );
+}
+
 const destinations = {
     artifacts: () => shownArtifacts(store.state) !== null && artifactsAvailable(),
     "all-artifacts": allArtifactsAvailable,
