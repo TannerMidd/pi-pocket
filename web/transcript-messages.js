@@ -29,7 +29,9 @@ import {
     splitAttachments,
     Thumb,
 } from "./ui.js";
-import { clock, settledFor, unrolling } from "./transcript-shared.js";
+import { clock, openTranscriptEntry, settledFor, unrolling } from "./transcript-shared.js";
+import { personalPrompt, promptText, SKILL } from "./transcript-views.js";
+import { renderView } from "./views.js";
 
 /** A message the app sent for a person, and what sent it: PiP, a PR watch, a webhook (`submit` in src/server/commands.ts). */
 const VIA = /^\[via ([^\]\n]{1,300})\] /;
@@ -66,9 +68,6 @@ function FencedText({ text }) {
 
     return parts;
 }
-
-/** A skill run with `/skill:name`, as Pi gets it (see `expandSkillCommand` in src/server/prompts.ts): its name, file, and the request. */
-const SKILL = /^<skill name="([^"]+)" location="([^"]+)">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/;
 
 /** An @mention of a file or folder in a message, as the message box writes it. */
 const MENTION = /(^|[\s([{])@(?:"([^"\n]+)"|([^\s"]+))/g;
@@ -571,72 +570,92 @@ function UserMessage({ entry, view, users }) {
     const from =
         authorId === undefined ? "other" : authorId === store.state.me?.id ? "me" : "person";
 
+    const header = () => html`<span class="prompt-head" data-part="prompt-head">
+        <span
+            class="prompt-avatar"
+            data-part="author-mark"
+            style=${`--who:${mark}`}
+            aria-hidden="true"
+        >
+            ${picture ? html`<img src=${picture} alt="" />` : name ? initials(name) : "›"}
+        </span>
+        ${name && html`<b class="prompt-author" data-part="prompt-author">${name}</b>`}
+        ${
+            entry.presentation &&
+            html`<span class="presented-tag" data-part="presented-tag">
+                ${entry.presentation.label}
+            </span>`
+        }
+        ${entry.at && html`<span class="prompt-time">${clock(entry.at)}</span>`}
+        ${via && html`<span class="prompt-time">· via ${via[1]}</span>`}
+    </span>`;
+    const content = () => html`<div class="prompt-body" data-part="prompt-text">
+        ${
+            skill &&
+            html`<button
+                class="chip skill-chip"
+                title=${skill[2]}
+                onClick=${() => openFile(skill[2])}
+            >
+                ⚡ ${skill[1]}
+            </button>`
+        }
+        ${
+            (skill ? skill[3] : body) &&
+            html`<div class="user-text">
+                ${
+                    via
+                        ? html`<${FencedText} text=${body} />`
+                        : html`<${QuotedText} text=${skill ? skill[3] : body} />`
+                }
+            </div>`
+        }
+        <${MessageExtras} entry=${entry} attachments=${attachments} />
+    </div>`;
+    const builtIn = () => html`<div
+        class=${`prompt tappable ${singleLine ? "single-line" : ""}`}
+        data-part="prompt"
+        data-from=${from}
+        title="Edit, send again, or copy"
+        tabindex="0"
+        onClick=${(event) => openMessage(event, entry.id)}
+        onKeyDown=${(event) => {
+            if (
+                (event.key === "Enter" || event.key === " ") &&
+                event.target === event.currentTarget
+            ) {
+                event.preventDefault();
+                openMessage(event, entry.id);
+            }
+        }}
+    >
+        ${header()}
+        ${content()}
+    </div>`;
+    const conversationId = view.conversation.id;
+    const prompt = personalPrompt(entry, view.authors)
+        ? renderView("message", builtIn, () => ({
+              model: {
+                  conversationId,
+                  id: String(entry.id),
+                  text: promptText(body, skill),
+                  at: entry.at ?? null,
+                  author: name ?? null,
+                  mine: from === "me",
+                  attached: Boolean(attachments || entry.images || entry.files?.length),
+              },
+              actions: { open: () => openTranscriptEntry(conversationId, entry.id) },
+              parts: { Header: header, Body: content },
+          }))
+        : builtIn();
+
     return html`<div
         class=${`user-row ${arrival}`}
         data-part="prompt-row"
         data-entry-kind=${entry.presentation?.entryKind}
         id=${`entry-${entry.id}`}
     >
-        <div
-            class=${`prompt tappable ${singleLine ? "single-line" : ""}`}
-            data-part="prompt"
-            data-from=${from}
-            title="Edit, send again, or copy"
-            tabindex="0"
-            onClick=${(event) => openMessage(event, entry.id)}
-            onKeyDown=${(event) => {
-                if (
-                    (event.key === "Enter" || event.key === " ") &&
-                    event.target === event.currentTarget
-                ) {
-                    event.preventDefault();
-                    openMessage(event, entry.id);
-                }
-            }}
-        >
-            <span class="prompt-head" data-part="prompt-head">
-                <span
-                    class="prompt-avatar"
-                    data-part="author-mark"
-                    style=${`--who:${mark}`}
-                    aria-hidden="true"
-                >
-                    ${picture ? html`<img src=${picture} alt="" />` : name ? initials(name) : "›"}
-                </span>
-                ${name && html`<b class="prompt-author" data-part="prompt-author">${name}</b>`}
-                ${
-                    entry.presentation &&
-                    html`<span class="presented-tag" data-part="presented-tag">
-                        ${entry.presentation.label}
-                    </span>`
-                }
-                ${entry.at && html`<span class="prompt-time">${clock(entry.at)}</span>`}
-                ${via && html`<span class="prompt-time">· via ${via[1]}</span>`}
-            </span>
-            <div class="prompt-body" data-part="prompt-text">
-                ${
-                    skill &&
-                    html`<button
-                        class="chip skill-chip"
-                        title=${skill[2]}
-                        onClick=${() => openFile(skill[2])}
-                    >
-                        ⚡ ${skill[1]}
-                    </button>`
-                }
-                ${
-                    (skill ? skill[3] : body) &&
-                    html`<div class="user-text">
-                        ${
-                            via
-                                ? html`<${FencedText} text=${body} />`
-                                : html`<${QuotedText} text=${skill ? skill[3] : body} />`
-                        }
-                    </div>`
-                }
-                <${MessageExtras} entry=${entry} attachments=${attachments} />
-            </div>
-        </div>
+        ${prompt}
     </div>`;
 }
 

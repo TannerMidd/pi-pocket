@@ -20,7 +20,9 @@ import {
     usePresence,
     writtenText,
 } from "./ui.js";
-import { clock, settledFor } from "./transcript-shared.js";
+import { clock, openTranscriptEntry, settledFor } from "./transcript-shared.js";
+import { runText } from "./transcript-views.js";
+import { renderView } from "./views.js";
 import { UserEntry } from "./transcript-messages.js";
 import { openWidget } from "./widget-target.js";
 
@@ -494,13 +496,8 @@ export function Reply({ item, conversationId, latest = false, busy = false }) {
         count.current = children.length;
     }, [blocks.length, item.end]);
 
-    return html`<div
-        ref=${root}
-        class="reply"
-        data-part="reply"
-        id=${item.anchor ? `entry-${entry.id}` : undefined}
-    >
-        ${blocks.map(({ block, growing }, index) => {
+    const text = () =>
+        blocks.map(({ block, growing }, index) => {
             // The block still growing changes on every update: caching each version would only push out finished ones.
             return html`<${Markdown}
                 key=${index}
@@ -508,8 +505,41 @@ export function Reply({ item, conversationId, latest = false, busy = false }) {
                 class=${growing ? "streaming" : ""}
                 cache=${!growing}
             />`;
-        })}
-        ${item.end && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
+        });
+    // A failed or stopped run keeps its status and recovery actions even in a prose-only view.
+    const recovery = entry.stopReason === "error" || entry.stopReason === "aborted";
+    const end = () =>
+        item.end && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`;
+    const tools = () => !recovery && end();
+    const prose =
+        blocks.length > 0 &&
+        renderView(
+            "turn",
+            () => [text(), tools()],
+            () => ({
+                model: {
+                    conversationId,
+                    key: item.key,
+                    id: entry.id == null ? null : String(entry.id),
+                    text: runText(blocks),
+                    at: entry.at ?? null,
+                    streaming: entry.id == null,
+                    latest,
+                    end: item.end,
+                },
+                actions: { open: () => openTranscriptEntry(conversationId, entry.id) },
+                parts: { Text: text, Actions: tools },
+            }),
+        );
+
+    return html`<div
+        ref=${root}
+        class="reply"
+        data-part="reply"
+        id=${item.anchor ? `entry-${entry.id}` : undefined}
+    >
+        ${prose}
+        ${(recovery || blocks.length === 0) && end()}
     </div>`;
 }
 
