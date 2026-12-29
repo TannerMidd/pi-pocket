@@ -5,7 +5,6 @@
         "config.ts",
         "fence.ts",
         "host.alertOwner",
-        "host.canSteer",
         "host.stopGate",
         "model-facts.ts",
         "requests.ts",
@@ -36,7 +35,6 @@
         "no-follow.ts",
         "paths.ts"
     ],
-    "ask.ts": ["host.canSteer"],
     "background.ts": [
         "background.ts",
         "fence.ts",
@@ -81,9 +79,9 @@
     ],
     "freehand.ts": ["fence.ts"],
     "gallery.ts": ["errors.ts", "host.gallery"],
-    "goals.ts": ["docs.ts", "goals.ts", "host.canSteer", "host.goals"],
+    "goals.ts": ["docs.ts", "goals.ts", "host.goals"],
     "gondolin.ts": ["host.endsWith", "host.replace", "tool-schema.ts"],
-    "guard.ts": ["host.approvals", "host.canSteer", "host.guard"],
+    "guard.ts": ["host.approvals", "host.guard"],
     "hush.ts": ["extensions/local-models/local-model.ts", "onnx-runtime.ts"],
     "memory.ts": ["classifier-activity.ts", "classify.ts", "host.memory", "memory.ts"],
     "pip.ts": [
@@ -126,7 +124,6 @@
         "fence.ts",
         "host.alertOwner",
         "host.approvals",
-        "host.canSteer",
         "host.classifyRunOutcome",
         "host.redactHidden",
         "host.stopToolCall",
@@ -139,7 +136,6 @@
     ],
     "surfaces.ts": [
         "docs.ts",
-        "host.canSteer",
         "surfaces/a2ui.ts",
         "surfaces/components.ts",
         "surfaces/patch.ts",

@@ -327,6 +327,13 @@ export interface Host {
      */
     roleOf(personId: string): Role | undefined;
     /**
+     * Whether a person may steer Pi in a session now, by core's own rules. Read only: it gives no access. Check it
+     * again before work that waited.
+     * @since unreleased
+     * @experimental
+     */
+    canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /**
      * Listens to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and runs that start and end. Returns how to stop: pass it to `web.onDispose`. PiP's conversations send none.
      * @since 0.22.0
      * @experimental
@@ -2043,11 +2050,13 @@ export interface Web {
      */
     onService(module: string, listener: () => void): () => void;
     /**
-     * Declares the module's settings, while it loads. Core keeps the owner's values, and shows the settings in the Extensions sheet.
+     * Declares the module's settings, while it loads. Core keeps the owner's values, and shows the settings in the
+     * Extensions sheet. Its browser module reads them in the tabs of the people it is for, or of fewer with `access`
+     * (unreleased). Only the owner changes them.
      * @since 0.22.0
      * @experimental
      */
-    settings(fields: readonly SettingField[]): void;
+    settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
     /**
      * Declares non-secret preferences for the browser module, separate for each person. Declare once while loading.
      * @since 0.38.0
