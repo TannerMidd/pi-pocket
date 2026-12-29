@@ -12,6 +12,13 @@
         "durable"
     ],
     "type": "module",
+    "exports": {
+        ".": {
+            "types": "./types/pocket.d.ts"
+        },
+        "./api/*": "./src/server/api/*.ts",
+        "./package.json": "./package.json"
+    },
     "license": "MIT",
     "author": "Tanner Middleton",
     "repository": {
