@@ -1,0 +1,340 @@
+/** Appearance → Layout: who draws each part of the app and in what order, for one person in one browser, and back. */
+import { cleanUp, newSession, openApp, root, say, scriptedModel, until } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, beforeEach, test } from "node:test";
+import { Browsers } from "../src/server/browser.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import type { BrowserPage } from "../src/server/browser/page.ts";
+import { createHandler } from "../src/server/http.ts";
+
+const real = {
+    skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
+};
+/** Where `POCKET_SHOTS` says, each screen's picture, to look at. */
+const shots = process.env.POCKET_SHOTS;
+const SCREENS = {
+    phone: { width: 360, height: 740, scale: 2, mobile: true },
+    fold: { width: 768, height: 860, scale: 2, mobile: true },
+    wide: { width: 1440, height: 900, scale: 1, mobile: false },
+};
+
+let app: Awaited<ReturnType<typeof openApp>>;
+let server: Server;
+let browsers: Browsers;
+let page: BrowserPage;
+let base = "";
+let guest = "";
+
+const read = async <T>(script: string) =>
+    JSON.parse(
+        await page.evaluate(`return JSON.stringify((await (async () => { ${script} })()) ?? null)`),
+    ) as T;
+const see = (expression: string) =>
+    until(
+        async () => {
+            try {
+                return await read<boolean>(`return Boolean(${expression})`);
+            } catch {
+                return false;
+            }
+        },
+        expression,
+        10_000,
+    );
+
+/**
+ * Two extensions' views, as the extensions' host lists them: one draws two parts, and one of them has a second view of
+ * a part. Only what Appearance reads.
+ */
+const VIEWS = `
+    const pocket = (module, title) => ({ module, title });
+    const views = [
+        ["sessions", "atlas", "Atlas", "days", "Sessions by day"],
+        ["home", "atlas", "Atlas", "map", "Map"],
+        ["home", "tide", "Tide", "home", "Tide"],
+    ].map(([slot, module, title, id, name]) => ({
+        id: "ext:" + module + ":" + id,
+        key: module + id,
+        pocket: pocket(module, title),
+        spec: { slot, id, title: name, component: () => null },
+    }));
+    window.views = views;
+    const { setViewSource } = await import("/views.js");
+    setViewSource({
+        list: (slot) => window.views.filter(({ spec }) => spec.slot === slot),
+        find: () => undefined,
+        failed: () => {},
+    });
+    const { store } = await import("/store.js");
+    store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
+`;
+
+const signIn = async (token: string) => {
+    await page.navigate(`${base}/manifest.webmanifest`);
+    await page.evaluate(
+        `await fetch("/login", { method: "POST", body: new URLSearchParams({ token: ${JSON.stringify(token)} }) })`,
+    );
+    await page.navigate(`${base}/`);
+    await see(
+        'document.querySelector(".session-row") && (await import("/store.js")).store.state.me',
+    );
+    await page.evaluate(VIEWS);
+};
+
+const open = async (sheet: object) => {
+    await page.evaluate(`
+        const { closeSheet, openSheet } = await import("/store.js");
+        closeSheet();
+
+        while (document.querySelector(".sheet-host")) {
+            await new Promise((done) => requestAnimationFrame(done));
+        }
+
+        openSheet(${JSON.stringify({ type: "appearance", ...sheet })});
+    `);
+    await see('document.querySelector(".sheet-host:not(.leaving) .layout-areas")');
+};
+
+const click = (selector: string, words = "") =>
+    page.evaluate(`
+        const found = [...document.querySelectorAll(${JSON.stringify(selector)})].find((each) =>
+            each.innerText.includes(${JSON.stringify(words)}),
+        );
+
+        if (!found) {
+            throw new Error("nothing to click: " + ${JSON.stringify(`${selector} ${words}`)});
+        }
+
+        found.focus();
+        found.click();
+    `);
+
+const choices = () => read<object>('return (await import("/view-choices.js")).viewChoices()');
+const checked = (group: string) =>
+    read<string | null>(
+        `return [...document.querySelectorAll('[aria-label="${group}"] label')].find((each) => each.querySelector("input").checked)?.innerText.split("\\n")[0]`,
+    );
+const rows = (slot: string) =>
+    read<string[]>(
+        `return [...document.querySelectorAll('[data-slot="${slot}"] .setting-text span:first-child')].map((each) => each.innerText)`,
+    );
+
+const shot = async (name: string) => {
+    if (shots !== undefined) {
+        const { data } = (await page.screenshot({})) as unknown as { data: string };
+
+        mkdirSync(shots, { recursive: true });
+        writeFileSync(join(shots, `${name}.png`), Buffer.from(data, "base64"));
+    }
+};
+
+before(async () => {
+    if (real.skip) {
+        return;
+    }
+
+    app = await openApp(scriptedModel());
+    await say(app, await newSession(app), "Hello");
+    guest = app.config.addUser("Guest", "guest").token;
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    browsers = new Browsers({
+        dataDir: join(root, "appearance-layout-ui"),
+        load: async () => undefined,
+        save: () => {},
+    });
+    page = await browsers.open(1);
+    await page.setViewport(SCREENS.wide);
+    await signIn(app.config.ownerToken);
+});
+
+beforeEach(async () => {
+    if (!real.skip) {
+        await page.evaluate(`
+            const { setViewChoices } = await import("/view-choices.js");
+            const slots = await import("/slots.js");
+            setViewChoices({});
+            Object.keys(slots.SLOTS).forEach(slots.resetSlot);
+        `);
+    }
+});
+
+after(async () => {
+    await browsers?.closeAll({ final: true });
+    server?.closeAllConnections();
+    server?.close();
+    await app?.close();
+    cleanUp();
+});
+
+test(
+    "one tap takes a whole layout, Undo the mix before it, and Built-in the app's",
+    real,
+    async () => {
+        await open({ tab: "layout", area: "home" });
+        assert.equal(
+            await checked("Whole layout"),
+            "Built-in",
+            "an extension changes nothing by itself",
+        );
+        await click('[data-area="home"] .layout-choice', "Tide");
+        assert.deepEqual(await choices(), { home: "ext:tide:home" });
+        assert.equal(await checked("Whole layout"), null, "a mix is none of them");
+
+        await click('[aria-label="Whole layout"] .layout-choice', "Atlas");
+        assert.deepEqual(await choices(), { sessions: "ext:atlas:days", home: "ext:atlas:map" });
+        await see(
+            `document.querySelector('[data-area="sessions"] .layout-state').innerText === "Sessions by day"`,
+        );
+        await click(".layout-label button", "Undo");
+        assert.deepEqual(await choices(), { home: "ext:tide:home" });
+
+        await click('[aria-label="Whole layout"] .layout-choice', "Built-in");
+        assert.deepEqual(await choices(), {});
+    },
+);
+
+test("a choice waits for a view that is away, and says so", real, async () => {
+    await page.evaluate(
+        `(await import("/view-choices.js")).setViewChoice("home", "ext:gone:main")`,
+    );
+    await open({ area: "home" });
+    assert.equal(await checked("Home: drawn by"), "gone");
+    assert.equal(
+        await read(`return document.querySelector('[data-area="home"] .layout-state').innerText`),
+        "Not available",
+    );
+    await click('[data-area="home"] .layout-actions button', "Reset");
+    assert.deepEqual(await choices(), {});
+});
+
+test("items move among the ones that show, with the keyboard kept on them", real, async () => {
+    await open({ area: "places" });
+    const first = await rows("places");
+
+    await click(`[aria-label="Move ${first[1]} earlier"]`);
+    await see(
+        `document.querySelector('[data-slot="places"] .setting-text span').innerText === ${JSON.stringify(first[1])}`,
+    );
+    await see(`document.activeElement.ariaLabel === "Move ${first[1]} later"`);
+
+    await click(`[data-slot="places"] [aria-label="Show ${first[1]}"]`);
+    await see(`!document.querySelector('[aria-label="Move ${first[1]} later"]')`);
+    assert.equal((await rows("places")).at(-1), first[1], "hidden ones come last, to put back");
+
+    await click(".layout-label button", "Reset all");
+    assert.deepEqual(await rows("places"), first);
+    await click(".layout-label button", "Undo");
+    await see(`!document.querySelector('[aria-label="Move ${first[1]} later"]')`);
+});
+
+test("the rail's pins are one state, and what is required stays", real, async () => {
+    const list = await read<{ id: string; hidden: boolean }[]>(`
+        const { defineItem, arranged, move, setShown, slotItems } = await import("/slots.js");
+        const { toggleRailPin } = await import("/theme.js");
+        const item = (id, order, rest) => defineItem("rail", { id, label: id, order, render: () => id, ...rest });
+
+        if (!arranged("rail").some(({ item }) => item.required)) {
+            item("core:sessions", 100, { required: true });
+            item("core:tools", 400);
+            item("core:widgets", 0, { pin: true });
+            item("core:running", 0, { pin: true });
+            item("core:account", 1000, { fixed: true });
+        }
+
+        toggleRailPin("core:running");
+        setShown("rail", "core:sessions", false);
+        move("rail", "core:running", -1);
+        setShown("rail", "core:tools", false);
+
+        return arranged("rail").map(({ item, hidden }) => ({ id: item.id, hidden }));
+    `);
+    const at = (id: string) => list.findIndex((each) => each.id === id);
+
+    assert.equal(list[at("core:sessions")]!.hidden, false);
+    assert.equal(list[at("core:tools")]!.hidden, true);
+    assert.equal(list[at("core:running")]!.hidden, false);
+    assert.ok(at("core:running") < at("core:widgets"));
+    assert.equal(list.at(-1)!.id, "core:account");
+    assert.deepEqual(
+        await read(`
+            const { resetSlot } = await import("/slots.js");
+            resetSlot("rail");
+            return (await import("/theme.js")).railPins();
+        `),
+        ["core:widgets"],
+    );
+});
+
+test("each person in a browser has their own layout", real, async () => {
+    await page.evaluate(`
+        (await import("/view-choices.js")).setViewChoice("home", "ext:atlas:map");
+        (await import("/slots.js")).setShown("places", "core:chat", false);
+        (await import("/theme.js")).toggleRailPin("core:running");
+    `);
+    const mine = () =>
+        read(`
+            const { prefs, railPins } = await import("/theme.js");
+            const { viewChoice } = await import("/view-choices.js");
+            return [viewChoice("home"), prefs().layout.places?.hidden?.["core:chat"] ?? false, railPins()];
+        `);
+
+    await signIn(guest);
+    assert.deepEqual(await mine(), [null, false, ["core:widgets"]]);
+    await open({ tab: "layout" });
+    assert.equal(
+        await read('return document.querySelector(".layout-areas").innerText.includes("Turns")'),
+        await read('return Boolean(document.querySelector("[data-area=turn] .layout-state"))'),
+    );
+    await signIn(app.config.ownerToken);
+    assert.deepEqual(await mine(), ["ext:atlas:map", true, ["core:widgets", "core:running"]]);
+});
+
+test("Layout fits a phone, a Fold, and a wide screen", real, async () => {
+    for (const [name, viewport] of Object.entries(SCREENS)) {
+        await page.setViewport(viewport);
+        await open({ area: "home" });
+        await click('[data-area="topbar"] .layout-area-head');
+        await see('document.querySelector("[data-slot=topbar]")');
+        await page.evaluate("await new Promise((done) => setTimeout(done, 400))");
+        const { wide, small, tabs } = await read<{
+            wide: string[];
+            small: string[];
+            tabs: boolean;
+        }>(`
+            const sheet = document.querySelector(".sheet");
+            const shown = [...sheet.querySelectorAll(".appearance-layout *")].filter((each) => each.checkVisibility());
+            const edge = sheet.querySelector(".sheet-body").getBoundingClientRect().right;
+            const label = (each) => each.ariaLabel ?? each.innerText;
+
+            return {
+                wide: shown.filter((each) => each.getBoundingClientRect().right > edge + 1).map(label),
+                small: matchMedia("(pointer: coarse)").matches
+                    ? shown.filter((each) => each.matches(".layout-area-head, .layout-choice, .slot-moves button") && each.getBoundingClientRect().height < 39.5).map(label)
+                    : [],
+                tabs: sheet.querySelector(".appearance-tabs").checkVisibility(),
+            };
+        `);
+
+        await shot(`layout-${name}`);
+        assert.deepEqual(wide, [], name);
+        assert.deepEqual(small, [], name);
+        assert.equal(tabs, name !== "wide");
+    }
+
+    // Each tab shows its own part alone.
+    await page.setViewport(SCREENS.phone);
+    await open({});
+    await page.evaluate("await new Promise((done) => setTimeout(done, 400))");
+    await shot("theme-phone");
+    await click(".appearance-tabs button", "Conversation");
+    await see(
+        'document.querySelector(".appearance-conversation").checkVisibility() && !document.querySelector(".appearance-themes").checkVisibility() && !document.querySelector(".appearance-layout").checkVisibility()',
+    );
+});

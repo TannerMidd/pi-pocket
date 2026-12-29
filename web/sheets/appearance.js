@@ -34,11 +34,11 @@ import {
     MIN_TEXT,
     STEP_TEXT,
 } from "../theme.js";
-import { layoutItems, move, resetSlot, setShown, SLOTS } from "../slots.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { pipAvailable } from "../pip.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
+import { LayoutParts, SettingRow } from "./layout.js";
 import { memoryAvailable } from "./memory.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
@@ -550,92 +550,51 @@ function chooseDensity(density, event) {
     });
 }
 
-function SettingRow({ title, detail, children }) {
-    return html`<div class="setting-row">
-        <div class="setting-text">
-            <span>${title}</span>
-            ${detail && html`<span>${detail}</span>`}
-        </div>
-        ${children}
-    </div>`;
-}
+/** The sheet's parts: tabs where there is no room for two columns, all in view where there is. */
+const TABS = [
+    ["theme", "Theme"],
+    ["layout", "Layout"],
+    ["conversation", "Conversation"],
+];
 
-/**
- * One slot's items, as Layout lists them: each with a switch to show or hide it and arrows to move it, the app's own and
- * extensions' alike. Fixed ones (the menu, Lancet Guard) always show, in their place. Saved in this browser.
- */
-function SlotLayout({ slot }) {
-    const list = layoutItems(slot);
-    const movable = list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
-    const changed = Object.keys(prefs().layout?.[slot] ?? {}).length > 0;
-
-    return html`<div class="label slot-label">
-            <span>${SLOTS[slot].label}</span>
-            ${
-                changed &&
-                html`<button class="button ghost small" onClick=${() => resetSlot(slot)}>
-                    Reset
-                </button>`
-            }
-        </div>
-        <div class="sheet-list slot-layout" data-slot=${slot}>
-            ${list.map(({ item, hidden, hiddenBy }) => {
-                const at = movable.indexOf(item.id);
-                const detail = [
-                    item.module && `From ${item.module}`,
-                    item.note,
-                    hiddenBy && `Hidden by ${hiddenBy}`,
-                    item.fixed && "Always shown",
-                ]
-                    .filter(Boolean)
-                    .join(" · ");
-
-                return html`<${SettingRow} key=${item.id} title=${item.label} detail=${detail}>
-                    ${
-                        !item.fixed &&
-                        html`<div class="slot-moves">
-                            <button
-                                class="icon-button"
-                                aria-label=${`Move ${item.label} earlier`}
-                                disabled=${at <= 0}
-                                onClick=${() => move(slot, item.id, -1)}
-                            >
-                                <${Icon} name="chevron" size=${16} class="slot-earlier" />
-                            </button>
-                            <button
-                                class="icon-button"
-                                aria-label=${`Move ${item.label} later`}
-                                disabled=${at === movable.length - 1}
-                                onClick=${() => move(slot, item.id, 1)}
-                            >
-                                <${Icon} name="chevron" size=${16} />
-                            </button>
-                        </div>
-                        <${Switch}
-                            on=${!hidden}
-                            label=${`Show ${item.label}`}
-                            onChange=${() => setShown(slot, item.id, hidden)}
-                        />`
-                    }
-                <//>`;
-            })}
-        </div>`;
-}
-
+/** `openSheet({ type: "appearance", tab, area })`: at one of the tabs, and in Layout at a part of the app (`layout.js`). */
 export function AppearanceSheet() {
     const p = prefs();
     const desktop = store.state.desktopTheme;
+    const { sheet } = store.state;
+    const { tab: asked, area } = sheet?.type === "appearance" ? sheet : {};
+    const wanted = asked ?? (area ? "layout" : "theme");
+    const [tab, setTab] = useState(wanted);
 
     useEffect(() => () => preview(null), []);
+    // A link to another place in the sheet, while it is open.
+    useEffect(() => setTab(wanted), [wanted, area]);
 
     return html`<${Sheet}
         title="Appearance"
         onClose=${closeSheet}
         wide=${true}
-        className="appearance-sheet"
+        className=${`appearance-sheet show-${tab}`}
     >
+        <div class="segmented appearance-tabs" role="group" aria-label="Show">
+            ${TABS.map(
+                ([value, label]) => html`<button
+                    class=${tab === value ? "on" : ""}
+                    aria-pressed=${tab === value}
+                    onClick=${(event) => {
+                        event.currentTarget.closest(".sheet-body").scrollTop = 0;
+                        setTab(value);
+                    }}
+                >
+                    ${label}
+                </button>`,
+            )}
+        </div>
         <${AppearanceThemes} desktop=${desktop} />
-        <${AppearanceSettings} p=${p} desktop=${desktop} />
+        <div class="appearance-settings">
+            <${AppearanceLayout} p=${p} desktop=${desktop} area=${area} />
+            <${AppearanceConversation} p=${p} />
+        </div>
     <//>`;
 }
 
@@ -694,9 +653,10 @@ function AppearanceThemes({ desktop }) {
     </div>`;
 }
 
-function AppearanceSettings({ p, desktop }) {
-    return html`<div class="appearance-settings">
-        <div class="label">Layout and motion</div>
+function AppearanceLayout({ p, desktop, area }) {
+    return html`<div class="appearance-layout">
+        <${LayoutParts} key=${area} area=${area} />
+        <div class="label">Window</div>
         <div class="sheet-list">
             <${SettingRow} title="Tiled windows" detail="Wide screens: pane gaps and active border">
                 <${Switch}
@@ -830,30 +790,6 @@ function AppearanceSettings({ p, desktop }) {
                     )}
                 </div>
             <//>
-            <${SettingRow}
-                title="Text size"
-                detail=${`Conversation text (${MIN_TEXT}–${MAX_TEXT} px)`}
-            >
-                <${TextSize} size=${textSizeOf(p.text)} />
-            <//>
-            <${SettingRow} title="Width" detail="Wide screens only">
-                <div class="segmented">
-                    ${[
-                        ["comfortable", "Comfortable"],
-                        ["wide", "Wide"],
-                        ["full", "Full"],
-                    ].map(
-                        ([value, label]) =>
-                            html`<button
-                                class=${(p.width ?? "comfortable") === value ? "on" : ""}
-                                aria-pressed=${(p.width ?? "comfortable") === value}
-                                onClick=${() => setPrefs({ width: value })}
-                            >
-                                ${label}
-                            </button>`,
-                    )}
-                </div>
-            <//>
             <${SettingRow} title="Density">
                 <div class="segmented">
                     ${[
@@ -883,8 +819,37 @@ function AppearanceSettings({ p, desktop }) {
                 />
             <//>
         </div>
+    </div>`;
+}
+
+function AppearanceConversation({ p }) {
+    return html`<div class="appearance-conversation">
         <div class="label">Conversation</div>
         <div class="sheet-list">
+            <${SettingRow}
+                title="Text size"
+                detail=${`Conversation text (${MIN_TEXT}–${MAX_TEXT} px)`}
+            >
+                <${TextSize} size=${textSizeOf(p.text)} />
+            <//>
+            <${SettingRow} title="Width" detail="Wide screens only">
+                <div class="segmented">
+                    ${[
+                        ["comfortable", "Comfortable"],
+                        ["wide", "Wide"],
+                        ["full", "Full"],
+                    ].map(
+                        ([value, label]) =>
+                            html`<button
+                                class=${(p.width ?? "comfortable") === value ? "on" : ""}
+                                aria-pressed=${(p.width ?? "comfortable") === value}
+                                onClick=${() => setPrefs({ width: value })}
+                            >
+                                ${label}
+                            </button>`,
+                    )}
+                </div>
+            <//>
             <${SettingRow}
                 title="Show thinking"
                 detail=${
@@ -995,9 +960,6 @@ function AppearanceSettings({ p, desktop }) {
                     onChange=${() => setPrefs({ waitForUpdates: !p.waitForUpdates })}
                 />
             <//>
-        </div>
-        <div class="label">Status line</div>
-        <div class="sheet-list">
             <${SettingRow} title="Reply speed" detail="Show tokens/sec and time to first token">
                 <${Switch}
                     on=${p.speed}
@@ -1006,7 +968,6 @@ function AppearanceSettings({ p, desktop }) {
                 />
             <//>
         </div>
-        ${Object.keys(SLOTS).map((slot) => html`<${SlotLayout} key=${slot} slot=${slot} />`)}
         ${
             !touch &&
             html`<button
