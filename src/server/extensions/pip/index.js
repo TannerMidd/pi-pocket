@@ -85,7 +85,7 @@ export default function setup(pocket) {
         icon: "mic",
         available: assistant,
         getHint: () =>
-            matchMedia("(pointer: coarse)").matches
+            !shortcut() || matchMedia("(pointer: coarse)").matches
                 ? "Tap or hold to talk to PiP"
                 : `Hold ${shortcut().replaceAll(" ", "+")}`,
         run: open,

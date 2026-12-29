@@ -14,7 +14,9 @@ import { askTurn, followTurn, newRequestId, TERMINAL } from "./assistant-turn.js
 import { clearSavedPipDraft, markPipSeen, pipAvailable, savePipDraft } from "./pip.js";
 import { plainText, speechAvailable, speechProvider, speechText, unlockSpeech } from "./speech.js";
 import { closeSheet, notify, store } from "./store.js";
+import { safeMode } from "./safe-mode.js";
 import { prefs } from "./theme.js";
+import { viewData } from "./views.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import { dictationErrorText, moduleDictationAvailable, startModuleDictation } from "./voice.js";
 
@@ -325,6 +327,9 @@ function openOverlayBase() {
 export const isAssistantOpen = () => state.phase !== "closed";
 
 export const assistantEnabled = () => pipAvailable() && prefs().assistantMode !== false;
+
+/** Only the host listens for keys. A provider can decline the gesture without rebinding the person's shortcut. */
+export const holdsKey = () => safeMode() || viewData("core:assistant-home")?.hold === true;
 
 const NO_HUSH =
     "Local dictation needed. Assistant mode listens with Hush, set up in Pocket Models.";
@@ -1064,7 +1069,7 @@ export function isAssistantShortcut(event, apple = onApple(), shortcut = assista
  * Handle the shortcut's keydown everywhere (including text fields, sheets, launcher, and macOS Option+Space). Also
  * treats any later key event without the shortcut's modifiers as release if a keyboard keyup was lost.
  */
-export function handleAssistantKeyDown(event, available = assistantEnabled) {
+export function handleAssistantKeyDown(event) {
     const shortcut = assistantShortcut();
     const apple = onApple();
 
@@ -1114,7 +1119,7 @@ export function handleAssistantKeyDown(event, available = assistantEnabled) {
         return false;
     }
 
-    if (!available()) {
+    if (!assistantEnabled() || !holdsKey()) {
         console.debug("Assistant shortcut ignored: no active shortcut.");
 
         return false;

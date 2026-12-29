@@ -2,6 +2,7 @@
 // unlock audio. Each edit belongs to this person in this browser and does not change anyone else's settings.
 import { useState } from "preact/hooks";
 import { recordKey, shortcutChords, shortcutKeys, shortcutText } from "./assistant-shortcut.js";
+import { holdsKey } from "./assistant-state.js";
 import { pipAvailable } from "./pip.js";
 import { speechAvailable, speechProvider, unlockSpeech } from "./speech.js";
 import { openSheet, store } from "./store.js";
@@ -180,7 +181,7 @@ export function appPreferences() {
     return {
         model: {
             enabled: prefs().assistantMode !== false,
-            shortcut: shortcutText(),
+            shortcut: holdsKey() ? shortcutText() : "",
             keyboard: keyboardLikely(),
             dictation: moduleDictationAvailable(),
             speech: speechAvailable() ? speechProvider().label : null,
@@ -198,7 +199,7 @@ export function appPreferences() {
 }
 
 export function heldShortcut(Chords) {
-    return here() && prefs().assistantMode !== false
+    return here() && holdsKey() && prefs().assistantMode !== false
         ? { parts: { Chords: () => html`<${Chords} keys=${shortcutChords()} />` } }
         : {};
 }

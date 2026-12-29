@@ -13,6 +13,7 @@ import {
     openAssistant,
 } from "./assistant-mode.js";
 import { assistantShortcut } from "./assistant-shortcut.js";
+import { holdsKey } from "./assistant-state.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { browserService } from "./browser-service.js";
 import { provideCore, runPoint } from "./points.js";
@@ -1074,17 +1075,13 @@ function step(by) {
 /** The panels are not beside a board, nor an extension's page. */
 const besideSession = () => !store.state.board && !store.state.page;
 
-// Only the host reads the keys or starts a hold. A provider supplies the entry, not a keyboard listener.
-const heldShortcut = () =>
-    assistantEnabled() && (safeMode() || viewData("core:assistant-home")?.hold === true);
-
 // How each action of the app's runs from its key. `available` says whether this person has it here at all, `when` whether
 // it can run now, and `overPage` that its key stays the app's while the built-in browser's page has the keyboard. A `run`
 // that gives false leaves the key to the browser.
 bindActions({
     choices: () => prefs().keys,
     extensions: extensionLauncherItems,
-    assistant: () => (heldShortcut() ? assistantShortcut() : null),
+    assistant: () => (assistantEnabled() && holdsKey() ? assistantShortcut() : null),
     actions: {
         "core:previous-session": { overPage: true, run: () => step(-1) },
         "core:next-session": { overPage: true, run: () => step(1) },
@@ -1143,7 +1140,7 @@ addEventListener(
             return;
         }
 
-        if (handleAssistantKeyDown(event, heldShortcut)) {
+        if (handleAssistantKeyDown(event)) {
             event.stopPropagation();
         }
     },

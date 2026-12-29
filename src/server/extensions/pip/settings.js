@@ -21,7 +21,7 @@ export function addSettings(pocket) {
         const { enabled, keyboard, shortcut, dictation, speech } = model;
         const help = !enabled
             ? "Off: the Assistant button and the shortcut do nothing."
-            : keyboard
+            : keyboard && shortcut
               ? `Hold ${shortcut} anywhere to talk to PiP.`
               : "Hold the Assistant button to talk to PiP.";
 
@@ -43,7 +43,7 @@ export function addSettings(pocket) {
                         ${dictation ? "Manage…" : "Set up…"}
                     </button>
                 <//>
-                <${parts.Shortcut} />
+                ${shortcut && html`<${parts.Shortcut} />`}
                 <${Row}
                     title="Spoken replies"
                     detail=${
