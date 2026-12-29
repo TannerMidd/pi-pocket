@@ -315,6 +315,18 @@ export interface Host {
      */
     readonly pendingApprovals: PendingApprovals;
     /**
+     * Ask for a decision about a running call or restrict nested requests. No power to decide.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly approvals: import("pi-pocket/api/approvals").ToolApprovals;
+    /**
+     * Replace hidden values in text for this conversation. Does not identify arbitrary secrets.
+     * @since 0.38.0
+     * @experimental
+     */
+    redactHidden(text: string, conversationId: ConversationId): string;
+    /**
      * The conversation's current working folder or workspace URI.
      * @since 0.28.0
      * @experimental
