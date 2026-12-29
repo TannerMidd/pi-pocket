@@ -1121,6 +1121,15 @@ export class Commands {
         );
     }
 
+    /** Only the installed, shipped Plan hook runs in Freehand. Elsewhere a replacement may hold Pi to the plan. */
+    get planAvailable(): boolean {
+        const app = this.#app;
+
+        return app.freehand
+            ? app.loader.extensionNames().includes(PLAN_EXTENSION)
+            : app.webs.provider("cap:plan") !== undefined;
+    }
+
     /** Turn plan mode on or off: while it is on, Pi reads and proposes a plan, and anything that changes something is blocked. */
     async setPlan(id: ConversationId, user: User, on: unknown): Promise<void> {
         const app = this.#app;
@@ -1134,7 +1143,7 @@ export class Commands {
 
         this.#requireSession(id);
 
-        if (on && !app.loader.extensionNames().includes(PLAN_EXTENSION)) {
+        if (on && !this.planAvailable) {
             throw new HttpError(409, "Plan mode is turned off in Extensions.");
         }
 

@@ -10,6 +10,15 @@ import type {
     EntryRecord,
     Storage,
 } from "@earendil-works/pi-durable";
+import type { TranscriptRecallProvider } from "../../types/pocket.d.ts";
+import {
+    RECALL_DEFAULT_READ_CHARS,
+    RECALL_DEFAULT_SEARCH_LIMIT,
+    RECALL_MAX_QUERY_CHARS,
+    RECALL_MAX_READ_CHARS,
+    RECALL_MAX_SEARCH_LIMIT,
+    RECALL_MAX_WINDOW,
+} from "./api/transcript-recall.ts";
 import type { PocketApp } from "./app.ts";
 import {
     type CompactionEpochMarker,
@@ -29,9 +38,10 @@ import {
 import { FROM_PREFIX } from "./entry-format.ts";
 import { defang } from "./fence.ts";
 
+/** The shipped module. Any module that provides `cap:transcript-recall` can take its place. */
 export const TRANSCRIPT_RECALL_FILE = "transcript-recall.ts";
 export const TRANSCRIPT_RECALL_MODULE = "transcript-recall";
-export const TRANSCRIPT_RECALL_EXTENSION = "pocket-transcript-recall";
+const PROVIDER = "cap:transcript-recall";
 
 const RECALL_SCAN_PAGE_SIZE = 64;
 
@@ -41,22 +51,16 @@ const RECALL_MAX_SCAN_CHARS = 4_000_000;
 export const RECALL_INDEX_STEP_ENTRIES = 2_000;
 const RECALL_INDEX_STEP_CHARS = 4_000_000;
 
-export const RECALL_MAX_QUERY_CHARS = 200;
 const RECALL_MAX_KEYWORDS = 8;
 
-export const RECALL_DEFAULT_SEARCH_LIMIT = 8;
-export const RECALL_MAX_SEARCH_LIMIT = 12;
 const RECALL_MAX_SNIPPET_CHARS = 200;
 /** Text kept before a match when a hit says where `transcript_read` should start. */
 const RECALL_READ_LEAD_CHARS = 200;
 const RECALL_MAX_SEARCH_RESPONSE_CHARS = 4_000;
 
-export const RECALL_DEFAULT_READ_CHARS = 4_000;
 /** Target characters a read page shows at least when the entry goes on past it. */
 const RECALL_MIN_PAGE_CHARS = 80;
 
-export const RECALL_MAX_READ_CHARS = 8_000;
-export const RECALL_MAX_WINDOW = 5;
 export const RECALL_MAX_CALLS_PER_TURN = 6;
 const RECALL_MAX_CHARS_PER_TURN = 28_000;
 
@@ -955,10 +959,10 @@ export class TranscriptRecall {
     }
 
     enabled(): boolean {
-        return (
-            this.#app.config.extensionChoice(TRANSCRIPT_RECALL_FILE) !== false &&
-            this.#app.loader?.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION) === true
-        );
+        const module = this.#app.webs.provider(PROVIDER);
+
+        // The owner's switch counts at once, before the module that it turns off is gone.
+        return module !== undefined && this.#app.config.extensionChoice(`${module}.ts`) !== false;
     }
 
     onDisabled(): void {
@@ -975,31 +979,32 @@ export class TranscriptRecall {
         );
     }
 
-    #setting(name: string): string | number | boolean | undefined {
-        const byModule = this.#app.config.extensionSettings(TRANSCRIPT_RECALL_MODULE);
+    /** The owner's choice, as the module that provides recall reads it from its settings. A broken answer is no. */
+    #choice(name: keyof TranscriptRecallProvider): boolean {
+        const provider = this.#app.webs.serviceOf(PROVIDER) as
+            Partial<TranscriptRecallProvider> | undefined;
 
-        if (Object.hasOwn(byModule, name)) {
-            return byModule[name];
+        try {
+            return provider?.[name]?.() === true;
+        } catch {
+            return false;
         }
-
-        const byFile = this.#app.config.extensionSettings(TRANSCRIPT_RECALL_FILE);
-
-        return Object.hasOwn(byFile, name) ? byFile[name] : undefined;
     }
 
     compactionCitationsEnabled(): boolean {
-        return (
-            !this.#app.freehand && this.enabled() && this.#setting("compactionCitations") !== false
-        );
+        return !this.#app.freehand && this.enabled() && this.#choice("citations");
     }
 
     crossProviderEnabled(): boolean {
-        return this.enabled() && this.#setting("crossProviderRecall") !== false;
+        return this.enabled() && this.#choice("crossProvider");
     }
 
     /** Whether cross-provider historical excerpts are allowed by owner setting, independent of Recall's toggle. */
     crossProviderSettingEnabled(): boolean {
-        return this.#setting("crossProviderRecall") !== false;
+        return this.enabled()
+            ? this.#choice("crossProvider")
+            : this.#app.config.extensionSettings(TRANSCRIPT_RECALL_MODULE).crossProviderRecall !==
+                  false;
     }
 
     #storage(): Storage {

@@ -4,7 +4,8 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { DESIGN_GUIDE } from "../design/guide.ts";
+import type { Host, Web } from "pi-pocket";
+import { DESIGN_GUIDE } from "pi-pocket/api/creation-guides";
 import {
     createToolSearchExtension,
     TOOL_SEARCH_TOOL_NAME,
@@ -19,7 +20,6 @@ import {
     wrapSection,
     wrapTool,
 } from "@earendil-works/pi-durable";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
 
 const SEARCH_LIMIT = 2;
 
@@ -28,7 +28,7 @@ const DESIGN_NOTE = `Before you make or change a design, read ${DESIGN_GUIDE}. C
 
 /**
  * The tools that wait. `section`: the prompt section that waits with them. `note`: what that section would say, for
- * the codemode route, where it never shows; `guide`: the module that provides it (`web.provide({ guide })`) instead.
+ * the codemode route, where it never shows; `guide`: the capability whose provider has it (`web.provide({ guide }, { capability })`) instead.
  */
 const DEFERRED: Record<string, { use: string; section?: string; note?: string; guide?: string }> = {
     browser: {
@@ -164,11 +164,11 @@ function waitingOf(
     ];
 }
 
-export default function createToolSearch(_host: PocketHost, web?: ExtensionWeb) {
+export default function createToolSearch(_host: Host, web: Web) {
     const base = createToolSearchExtension();
     const search = base.tools![0]!;
     const only = () =>
-        (web?.use("codemode") as { only?: () => boolean } | undefined)?.only?.() === true;
+        (web.use("cap:codemode") as { only?: () => boolean } | undefined)?.only?.() === true;
 
     // For a model without native mid-conversation tool additions, a new tool would rewrite the prompt cache: Pi calls
     // it through codemode instead, so the tool list never changes. In codemode's Only mode, every tool goes that way.
@@ -190,7 +190,8 @@ export default function createToolSearch(_host: PocketHost, web?: ExtensionWeb) 
 
         const noteOf = async (name: string) => {
             const { note, guide } = DEFERRED[name] ?? {};
-            const from = guide === undefined ? undefined : (web?.use(guide) as Guide | undefined);
+            const from =
+                guide === undefined ? undefined : (web.use(`cap:${guide}`) as Guide | undefined);
 
             return (await from?.guide?.(agent.model, agent.cwd, api.conversationId)) ?? note ?? "";
         };

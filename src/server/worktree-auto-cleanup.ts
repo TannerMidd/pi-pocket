@@ -742,8 +742,7 @@ export class WorktreeAutoCleanup {
 
     #extensionOff(): boolean {
         return (
-            this.#extensionDisabled ||
-            this.#app.config.extensionChoice("session-cleanup.ts") === false
+            this.#extensionDisabled || this.#app.webs.provider("cap:session-cleanup") === undefined
         );
     }
 

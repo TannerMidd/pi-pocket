@@ -1,8 +1,8 @@
 /** Reopen pre-compaction turns in this session with per-point summary citations and read-only search/read tools; recalled excerpts are re-sent to the session's current model. */
 import { StringEnum } from "@earendil-works/pi-ai";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { defineExtension, defineTool, LiveDoc, section } from "@earendil-works/pi-durable";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
+import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
+import type { Host, TranscriptRecallProvider, Web } from "pi-pocket";
 import {
     RECALL_DEFAULT_READ_CHARS,
     RECALL_DEFAULT_SEARCH_LIMIT,
@@ -10,8 +10,7 @@ import {
     RECALL_MAX_READ_CHARS,
     RECALL_MAX_SEARCH_LIMIT,
     RECALL_MAX_WINDOW,
-    TRANSCRIPT_RECALL_EXTENSION,
-} from "../transcript-recall.ts";
+} from "pi-pocket/api/transcript-recall";
 
 const GUIDE = `Pre-compaction turns in this session can be reopened on demand with \`transcript_read\` and \`transcript_search\`.
 - When a compacted summary point carries a \`[src: e#<id>]\` reference and you need the exact wording, decision, or output behind it, call \`transcript_read({ entryId: <id> })\` directly.
@@ -29,20 +28,8 @@ const SEARCH_DESCRIPTION =
 const READ_DESCRIPTION =
     "Read a specific entry (and optional surrounding visible turns) from this session's stored transcript (read-only), such as an entry referenced by [src: e#<id>] in a compacted summary or found via transcript_search. Supports offset and maxChars pagination for long entries.";
 
-function recallFrom(host: PocketHost): NonNullable<PocketHost["transcriptRecall"]> {
-    const recall = host.transcriptRecall;
-
-    if (recall === undefined) {
-        throw new Error(
-            "Total Recall is not ready until the server restarts (Menu → Restart server).",
-        );
-    }
-
-    return recall;
-}
-
-export default function createTranscriptRecall(host: PocketHost, web?: ExtensionWeb) {
-    web?.settings([
+export default function createTranscriptRecall(host: Host, web: Web) {
+    web.settings([
         {
             name: "compactionCitations",
             label: "Per-point summary citations",
@@ -60,6 +47,15 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
             default: true,
         },
     ]);
+
+    // Core indexes and cites earlier turns only while a module provides this, with the owner's choices from its settings.
+    web.provide(
+        {
+            citations: () => web.setting("compactionCitations") !== false,
+            crossProvider: () => web.setting("crossProviderRecall") !== false,
+        } satisfies TranscriptRecallProvider,
+        { capability: "transcript-recall" },
+    );
 
     const searchTool = defineTool({
         name: "transcript_search",
@@ -109,11 +105,8 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
         ),
         replay: "safe",
         execute: async (args, api, context) => {
-            const recall = recallFrom(host);
-            const live = await api.snapshot(LiveDoc, api.conversationId, context);
-            const turnKey = String(live?.run?.taskId ?? api.taskId);
-            const result = await recall.search(
-                api.conversationId,
+            const result = await host.transcriptRecall.search(
+                api,
                 {
                     query: args.query,
                     ...(args.mode === undefined ? {} : { mode: args.mode }),
@@ -127,10 +120,7 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
                         : { snapshotEntryId: args.snapshotEntryId }),
                     ...(args.limit === undefined ? {} : { limit: args.limit }),
                 },
-                {
-                    turnKey,
-                    ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
-                },
+                context,
             );
 
             return {
@@ -175,11 +165,8 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
         ),
         replay: "safe",
         execute: async (args, api, context) => {
-            const recall = recallFrom(host);
-            const live = await api.snapshot(LiveDoc, api.conversationId, context);
-            const turnKey = String(live?.run?.taskId ?? api.taskId);
-            const result = await recall.read(
-                api.conversationId,
+            const result = await host.transcriptRecall.read(
+                api,
                 {
                     entryId: args.entryId,
                     ...(args.before === undefined ? {} : { before: args.before }),
@@ -187,10 +174,7 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
                     ...(args.offset === undefined ? {} : { offset: args.offset }),
                     ...(args.maxChars === undefined ? {} : { maxChars: args.maxChars }),
                 },
-                {
-                    turnKey,
-                    ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
-                },
+                context,
             );
 
             return {
@@ -201,7 +185,7 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
     });
 
     return defineExtension({
-        name: TRANSCRIPT_RECALL_EXTENSION,
+        name: "pocket-transcript-recall",
         tools: [
             Object.assign(searchTool, { annotations: { readOnlyHint: true } }),
             Object.assign(readTool, { annotations: { readOnlyHint: true } }),

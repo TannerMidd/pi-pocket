@@ -14,11 +14,9 @@ import {
     type ToolExecutionApi,
     ToolTask,
 } from "@earendil-works/pi-durable";
-import { PlanDoc } from "../docs.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { planDrafts } from "../plan-drafts.ts";
-import { BUILT_IN_TOOLS } from "../reload.ts";
-import type { AgentTeams } from "./agent-teams.ts";
+import type { Host, Web } from "pi-pocket";
+import { PlanDoc } from "pi-pocket/api/plan";
+import { planDrafts } from "./plan/drafts.ts";
 
 const STRICT_PLANNING =
     "Plan mode is on. Read files and review existing work with team list and team read. Do not start or message workers until a person approves the plan or turns Plan mode off. Strict delegation still applies after approval. End with a short numbered plan.";
@@ -333,7 +331,13 @@ export function blockedInPlanMode(
     return `Plan mode is on: ${what}, so it is blocked. Keep exploring with read-only commands, then propose your plan; a person approves it before anything changes.`;
 }
 
-export default function createPlan(host: PocketHost, web?: ExtensionWeb) {
+/** What Agent Teams offers of its own that this module asks (`web.provide` there). */
+type Teams = { strictDelegation?(conversationId: number): boolean };
+
+export default function createPlan(host: Host, web: Web) {
+    // The app turns the mode on only while a module provides this: the hook below is what holds Pi to it.
+    web.provide({}, { capability: "plan" });
+
     const guard = defineExtension({
         name: "pocket-plan",
         sections: [
@@ -342,12 +346,12 @@ export default function createPlan(host: PocketHost, web?: ExtensionWeb) {
                     return undefined;
                 }
 
-                const teams = web?.use("agent-teams") as AgentTeams | undefined;
-                const guide = teams?.strictDelegation(Number(conversationId))
+                const teams = web.use("cap:agent-teams") as Teams | undefined;
+                const guide = teams?.strictDelegation?.(Number(conversationId))
                     ? STRICT_PLANNING
                     : PLANNING;
 
-                return host.canDraftPlan?.(conversationId)
+                return host.canDraftPlan(conversationId)
                     ? guide + " Use write_plan to save or revise the session draft."
                     : guide;
             }),
@@ -371,7 +375,7 @@ export default function createPlan(host: PocketHost, web?: ExtensionWeb) {
                     const reason = blockedInPlanMode(
                         call.name,
                         call.arguments as Record<string, unknown>,
-                        !BUILT_IN_TOOLS.has(call.name) && tool?.annotations?.readOnlyHint === true,
+                        !host.isBuiltInTool(call.name) && tool?.annotations?.readOnlyHint === true,
                     );
 
                     return reason === undefined ? undefined : { block: reason };
@@ -380,5 +384,5 @@ export default function createPlan(host: PocketHost, web?: ExtensionWeb) {
         ],
     });
 
-    return host.canDraftPlan === undefined ? [guard] : [guard, planDrafts(host)];
+    return [guard, planDrafts(host)];
 }

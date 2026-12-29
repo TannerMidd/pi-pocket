@@ -1095,7 +1095,11 @@ export class ExtensionWebs {
                 if (previous !== next) {
                     this.#serviceChanged(name);
 
-                    if ((!previous || !next) && CLIENT_FEATURES.includes(name.slice(4))) {
+                    // Plan needs a fresh hello too, but only the command knows whether its hook can run.
+                    if (
+                        (!previous || !next) &&
+                        (name === "cap:plan" || CLIENT_FEATURES.includes(name.slice(4)))
+                    ) {
                         this.#options.changed?.("all");
                     }
                 }

@@ -186,13 +186,14 @@ test("strict leads skip memory suggestions without disabling lessons elsewhere",
 
     createMemory(
         {
-            memory: {},
+            memory: { maxText: 500, update: async () => undefined },
             annotateTurns: (_: string, annotate: TurnAnnotator) => {
                 note = annotate;
             },
             classify: async () => ({ remember: { type: "choice", choice: "yes", confidence: 1 } }),
         } as never,
         {
+            provide: () => {},
             settings: () => {},
             setting: (name: string) => (name === "suggestLessons" ? true : "test/model"),
             onDispose: () => {},

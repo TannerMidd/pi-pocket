@@ -21,7 +21,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { TURN_NOTE_ENTRY } from "../src/server/entry-format.ts";
-import { restoreSystemPrefix } from "../src/server/prompt-replay.ts";
+import { restoreSystemPrefix } from "../src/server/extensions/prompt/replay.ts";
 
 after(cleanUp);
 

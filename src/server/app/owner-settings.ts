@@ -23,7 +23,6 @@ import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
 import { THEME_ID } from "../themes/format.ts";
-import { TRANSCRIPT_RECALL_FILE } from "../transcript-recall.ts";
 
 /** The extension module that runs Lancet Guard on tool calls. */
 export const GUARD_FILE = "guard.ts";
@@ -33,7 +32,6 @@ const BROWSER_FILE = "browser.ts";
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
 const SUBAGENTS_FILE = "subagents.ts";
-const SESSION_CLEANUP_FILE = "session-cleanup.ts";
 /** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
 const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
 /** The most models the owner may allow subagents. */
@@ -122,11 +120,16 @@ export async function setExtensionEnabled(
     app.config.setExtensionEnabled(file, enabled);
     app.customizations.switched(file);
 
-    if (file === TRANSCRIPT_RECALL_FILE && !enabled) {
+    /** Whether this module is the one that provides a feature now. */
+    const provides = (capability: string) =>
+        app.webs.provider(`cap:${capability}`) === file.replace(/\.ts$/, "");
+    const cleanedUp = !enabled && provides("session-cleanup");
+
+    if (!enabled && provides("transcript-recall")) {
         app.transcriptRecall.onDisabled();
     }
 
-    if (file === SESSION_CLEANUP_FILE && !enabled) {
+    if (cleanedUp) {
         app.sessionCleanup.autoWorktreeCleanup.onExtensionDisabled();
     }
 
@@ -157,7 +160,12 @@ export async function setExtensionEnabled(
         await app.pip.stopAll();
     }
 
-    if (file === SESSION_CLEANUP_FILE && enabled) {
+    // This module, or the one that waited behind it.
+    if (
+        enabled
+            ? provides("session-cleanup")
+            : cleanedUp && app.webs.provider("cap:session-cleanup") !== undefined
+    ) {
         app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
     }
 
