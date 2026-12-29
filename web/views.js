@@ -4,6 +4,7 @@
 // extension-ui.js owns registrations and their lifetimes. It supplies the lookup so that core views need not import it.
 import { createContext, h } from "preact";
 import { useContext, useLayoutEffect, useMemo, useReducer, useState } from "preact/hooks";
+import { CORE_POINTS } from "./points.js";
 import { viewChoice } from "./view-choices.js";
 
 export const VIEW_SLOTS = Object.freeze({
@@ -25,6 +26,11 @@ export const VIEW_SLOTS = Object.freeze({
     subagents: "Subagents board",
     peeks: "Peek tiles",
 });
+
+// The menus have their own row beside the shell views. They remain a point, with the same contribution checks.
+const menus = CORE_POINTS["core:navigation-menu"];
+
+export const LAYOUT_VIEWS = Object.freeze({ ...VIEW_SLOTS, [menus.id]: menus.title });
 
 let source;
 const failed = new WeakSet();

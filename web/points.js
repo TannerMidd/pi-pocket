@@ -25,11 +25,7 @@ export const CORE_POINTS = Object.freeze({
     "core:widgets": selectable("core:widgets", "Widget library"),
     "core:widget-card": selectable("core:widget-card", "Widget cards"),
     "core:widget-panel": selectable("core:widget-panel", "Widget controls"),
-    "core:navigation-menu": Object.freeze({
-        id: "core:navigation-menu",
-        mode: "slot",
-        title: "Navigation menus",
-    }),
+    "core:navigation-menu": selectable("core:navigation-menu", "Navigation menus"),
     "core:session-index": Object.freeze({
         id: "core:session-index",
         mode: "slot",

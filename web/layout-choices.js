@@ -4,12 +4,12 @@ import { layoutItems, move, setShown, SLOTS } from "./slots.js";
 import { store } from "./store.js";
 import { prefs, setPrefs } from "./theme.js";
 import { refreshViewChoices, setViewChoices, viewChoice, viewChoices } from "./view-choices.js";
-import { VIEW_SLOTS, viewOptions } from "./views.js";
+import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "./views.js";
 
 /** Layout lists the shell. A request for one module also takes its first usable view of each child slot and tool key. */
 export function moduleLayouts(requested) {
     const modules = new Map();
-    const slots = requested ? { ...VIEW_SLOTS, ...childViewSlots(requested) } : VIEW_SLOTS;
+    const slots = requested ? { ...VIEW_SLOTS, ...childViewSlots(requested) } : LAYOUT_VIEWS;
 
     for (const [slot, label] of Object.entries(slots)) {
         for (const option of viewOptions(slot)) {
@@ -36,7 +36,7 @@ export function moduleLayouts(requested) {
 }
 
 /** This person's layout as it stands: who draws each part, what the parts hold, and the rail's pins. */
-function arrangement(slots = Object.keys(VIEW_SLOTS)) {
+function arrangement(slots = Object.keys(LAYOUT_VIEWS)) {
     const { layout, railPins } = prefs();
     const views = Object.fromEntries(slots.map((id) => [id, viewChoice(id)]));
 
@@ -77,7 +77,7 @@ export function changeLayout(run, slots) {
 export function setLayoutViews(views) {
     const choices = viewChoices();
 
-    for (const slot of Object.keys(VIEW_SLOTS)) {
+    for (const slot of Object.keys(LAYOUT_VIEWS)) {
         if (views[slot]) {
             choices[slot] = views[slot];
         } else {

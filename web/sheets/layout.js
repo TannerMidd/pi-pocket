@@ -13,7 +13,7 @@ import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../s
 import { attempt } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
 import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
-import { VIEW_SLOTS, viewOptions } from "../views.js";
+import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "../views.js";
 import { ExtensionPreferences } from "./extension-inspector.js";
 
 export function SettingRow({ title, detail, children }) {
@@ -31,7 +31,7 @@ const ITEMS = { navigation: "rail", topbar: "topbar", turn: "reply", composer: "
 
 /** The parts of the app as Layout lists them: each view slot, then the slots of items that no view draws. */
 const AREAS = [
-    ...Object.entries(VIEW_SLOTS).map(([id, label]) => ({
+    ...Object.entries(LAYOUT_VIEWS).map(([id, label]) => ({
         id,
         label,
         view: true,
@@ -42,6 +42,8 @@ const AREAS = [
         .map(([slot, { label }]) => ({ id: slot, label, view: false, slot })),
 ];
 
+// Change with Pi starts a draft for a shell view. A point appears only with a choice to show or reset.
+const canAsk = (id) => Object.hasOwn(VIEW_SLOTS, id) && canCustomize();
 const slots = Object.keys(SLOTS);
 const listed = (area) => (area.slot === undefined ? [] : layoutItems(area.slot));
 /** The part that `area` names, by its own id or its slot's: none when Appearance opens at no part. */
@@ -161,7 +163,7 @@ function Views({ slot, options }) {
     const chosen = viewChoice(slot);
     const gone = chosen !== null && !options.some(({ id }) => id === chosen);
 
-    return html`<div role="radiogroup" aria-label=${`${VIEW_SLOTS[slot]}: drawn by`}>
+    return html`<div role="radiogroup" aria-label=${`${LAYOUT_VIEWS[slot]}: drawn by`}>
         <${Choice}
             name=${`view-${slot}`}
             label="Built-in"
@@ -258,7 +260,7 @@ function Area({ area, options, items, open, onToggle }) {
                 }
                 ${items.length > 0 && html`<${Items} slot=${slot} />`}
                 <div class="layout-actions">
-                    ${area.view && canCustomize() && html`<${ChangeWithPi} part=${id} />`}
+                    ${canAsk(id) && html`<${ChangeWithPi} part=${id} />`}
                     ${
                         state !== "" &&
                         html`<button class="button ghost small" onClick=${reset}>Reset</button>`
@@ -282,7 +284,7 @@ export function LayoutParts({ area }) {
         ({ area: { id, view }, options, items }) =>
             options.length > 0 ||
             items.length > 0 ||
-            (view && (canCustomize() || viewChoice(id) !== null)),
+            (view && (canAsk(id) || viewChoice(id) !== null)),
     );
     const changed = areas.some((each) => stateOf(each.area, each.options) !== "");
 

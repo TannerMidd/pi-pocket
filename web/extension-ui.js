@@ -86,7 +86,7 @@ import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import { setViewChoice, viewChoice } from "./view-choices.js";
-import { renderView, setViewSource, VIEW_SLOTS, viewId } from "./views.js";
+import { LAYOUT_VIEWS, renderView, setViewSource, VIEW_SLOTS, viewId } from "./views.js";
 import {
     dragWidth,
     formatAgo,
@@ -2914,7 +2914,7 @@ export function moduleEntryPoints(moduleName) {
     // at the top, where whole layouts are.
     const slots = [
         ...new Set(Array.from(record.adds.contribution.values(), ({ point }) => point)),
-    ].filter((point) => Object.hasOwn(VIEW_SLOTS, point));
+    ].filter((point) => Object.hasOwn(LAYOUT_VIEWS, point));
 
     if (slots.length > 0) {
         const slot = slots.length === 1 ? slots[0] : undefined;
@@ -2922,7 +2922,7 @@ export function moduleEntryPoints(moduleName) {
         points.push({
             kind: "view",
             action: "Choose in Layout",
-            where: `Appearance → Layout${slot ? ` → ${VIEW_SLOTS[slot]}` : ""}`,
+            where: `Appearance → Layout${slot ? ` → ${LAYOUT_VIEWS[slot]}` : ""}`,
             open: () => openViewChoices(slot),
         });
     }
@@ -4132,14 +4132,14 @@ setViewSource({
                 record?.adds.point.get(spec.id) === spec;
 
             if (current) {
-                const own = Object.hasOwn(VIEW_SLOTS, point);
+                const own = Object.hasOwn(LAYOUT_VIEWS, point);
 
                 report(record, "view", error, point);
                 noticeFrom(
                     record,
                     "error",
                     own
-                        ? `${spec.title} failed: ${reason(error)}. Using the built-in ${VIEW_SLOTS[point]}. Tap to choose a view.`
+                        ? `${spec.title} failed: ${reason(error)}. Using the built-in ${LAYOUT_VIEWS[point]}. Tap to choose a view.`
                         : `${spec.title} failed: ${reason(error)}`,
                     own ? () => openViewChoices(point) : undefined,
                 );
