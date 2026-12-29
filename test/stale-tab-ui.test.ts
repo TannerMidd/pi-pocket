@@ -172,13 +172,16 @@ test(
 );
 
 test("a reload waits for files and sends in a closed PiP panel", real, async () => {
+    // Loaded once, so no import is pending while the panel comes or goes: Chrome can drop that promise's answer.
+    await page.evaluate(`window.pip = await import("/pip.js"); undefined`);
+
     const open = async () => {
-        await page.evaluate(`(await import("/pip.js")).openPip()`);
+        await page.evaluate("void window.pip.openPip()");
         assert.ok(await page.waitFor({ selector: ".pip-composer:has(.pip-file-picker:enabled)" }));
     };
 
     const close = async () => {
-        await page.evaluate(`(await import("/pip.js")).closePip()`);
+        await page.evaluate("void window.pip.closePip()");
         await until(
             async () => (await page.evaluate(`!document.querySelector(".pip-panel")`)) === "true",
             "closed PiP",
@@ -203,19 +206,57 @@ test("a reload waits for files and sends in a closed PiP panel", real, async () 
         await page.evaluate(`document.querySelector(".pip-attachment-name").textContent`),
         "notes.txt",
     );
-    // A text-only send leaves no file to protect the draft while the request is pending.
     await page.evaluate(`
-        document.querySelector(".pip-attachment-remove").click();
+        window.sent = [];
         const real = window.fetch;
-        window.fetch = (url, options) => String(url).endsWith("/submit")
-            ? new Promise(resolve => { window.finishSend = () => resolve(Response.json({})); })
-            : real(url, options);
-        const box = document.querySelector(".pip-composer textarea");
-        box.value = "Still sending";
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-        box.form.requestSubmit();
+        window.fetch = (url, options) => {
+            if (!String(url).endsWith("/submit")) {
+                return real(url, options);
+            }
+
+            window.sent.push({ url: String(url), body: JSON.parse(options.body) });
+
+            return new Promise(resolve => { window.finishSend = () => resolve(Response.json({})); });
+        };
     `);
-    assert.equal(await page.evaluate("typeof window.finishSend"), "function");
+    await until(
+        async () =>
+            (await page.evaluate(
+                `document.querySelector(".pip-panel").getAnimations().every((each) => each.playState === "finished")`,
+            )) === "true",
+        "the panel at rest",
+    );
+    await page.type({ selector: ".pip-composer textarea" }, "Still sending");
+    // A text-only send leaves no file to protect the draft while the request is pending. The focus stays in the box,
+    // which protects it until then.
+    await page.evaluate(`document.querySelector(".pip-attachment-remove").click()`);
+    assert.deepEqual(
+        JSON.parse(
+            await page.evaluate(`
+                const box = document.querySelector(".pip-composer textarea");
+
+                return JSON.stringify({
+                    focused: document.activeElement === box,
+                    text: box.value,
+                    files: document.querySelectorAll(".pip-attachment").length,
+                });
+            `),
+        ),
+        { focused: true, text: "Still sending", files: 0 },
+    );
+    await page.press("Enter");
+    const { pip, sent } = JSON.parse(
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+
+            return JSON.stringify({ pip: store.state.pip.id, sent: window.sent });
+        `),
+    );
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, `/api/c/${pip}/submit`);
+    assert.equal(sent[0].body.text, "Still sending");
+    assert.equal(sent[0].body.attachments, undefined);
     await close();
     await delay(1500);
     assert.equal(loads, 1, "the send is still pending");

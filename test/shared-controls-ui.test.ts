@@ -11,6 +11,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -456,7 +457,30 @@ test("safe mode has 1 plain control for each", real, async () => {
         'return (await import("/extension-ui.js")).extensionRailItems().map((each) => each.id)',
     );
 
-    assert.deepEqual(tools, ["core:widgets", "core:all-artifacts", "core:peeks"]);
+    assert.deepEqual(tools, ["core:widgets", "core:all-artifacts", "core:pip", "core:peeks"]);
+
+    // No module draws Activity and Tools here, so Tools has only the way to Extensions. The places are the app's own.
+    const activity = await names(page, ACTIVITY);
+
+    assert.equal(activity.filter((each) => each === "Running now").length, 1);
+
+    const places = await names(page, PLACES);
+
+    for (const name of ["Artifacts", "Widgets", "PiP", "Peeks"]) {
+        assert.equal(places.filter((each) => each === name).length, 1, name);
+    }
+
+    await clickNavigation(page, { selector: '.nav-menu .place[data-place="pip"]' });
+    await see(page, 'document.querySelector(".pip-panel:not(.leaving) .pip-plain-head")');
+    await see(
+        page,
+        'document.querySelector(".pip-panel").getAnimations().every((each) => each.playState === "finished")',
+    );
+    assert.equal(
+        (await page.click({ selector: '.pip-plain-head [aria-label="Close PiP"]' })).covered,
+        undefined,
+    );
+    await see(page, '!document.querySelector(".pip-panel")');
 
     const ids = await launcher(page);
 

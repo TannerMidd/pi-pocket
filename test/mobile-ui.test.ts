@@ -1233,10 +1233,21 @@ test("Assistant opens with the focused setup action in view on a short phone", r
 
     try {
         await page.setViewport({ ...VIEWPORTS.mobile, width: 568, height: 320 });
-        await tap('[data-assistant-trigger="rail"]');
+        const trigger = { selector: '[data-assistant-trigger="rail"]' };
+
+        assert.ok(await page.waitFor(trigger));
+        assert.equal((await page.click(trigger)).covered, undefined);
         assert.ok(await page.waitFor({ selector: ".assistant-overlay.is-open" }));
+        // The app's own part, wherever the view that draws the screen puts it.
+        const setup = { selector: ".assistant-overlay .button.primary" };
+        const actions = await inPage<string[]>(`
+            return JSON.stringify([...document.querySelectorAll("${setup.selector}")]
+                .map((each) => each.textContent.trim()));
+        `);
+
+        assert.deepEqual(actions, ["Set up dictation"]);
         const visible = await inPage<boolean>(`
-            const action = document.querySelector(".assistant-notice button");
+            const action = document.querySelector("${setup.selector}");
             const rect = action.getBoundingClientRect();
             const x = rect.left + rect.width / 2;
 
@@ -1246,6 +1257,8 @@ test("Assistant opens with the focused setup action in view on a short phone", r
         `);
 
         assert.ok(visible, "the setup action has focus and is visible from top to bottom");
+        assert.equal((await page.click(setup)).covered, undefined);
+        await reach({ sheet: "models" }, "the setup in Pocket Models");
     } finally {
         await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
         await fresh();
