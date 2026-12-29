@@ -29,20 +29,20 @@ One extension can do several of these. Before you write a new one, look in the d
 
 ## 2. Write it
 
-Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.js` and its CSS for the browser. A new drop-in is off there: a save runs none of its code. Read the module that draws the screen now ([how to find it](../../src/server/guides/transform.md#3-find-out-what-is-true-here)), or start from an example that runs: [atlas.ts](../examples/atlas.ts) with [its folder](../examples/atlas/index.js) for views, a button, and personal preferences, or [server-status.ts](../examples/server-status.ts) for a page with live data.
+Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.js` and its CSS for the browser. A new drop-in is off there: a save runs none of its code. Read the module that draws the screen now ([how to find it](../../src/server/guides/transform.md#3-find-out-what-is-true-here)), or start from an example that runs: [atlas.ts](../examples/atlas.ts) with [its folder](../examples/atlas/index.js) for views, a button, and personal preferences, [server-status.ts](../examples/server-status.ts) for a page with live data, or [workbench.ts](../examples/workbench.ts) with [its folder](../examples/workbench/index.js) for a whole window with a tool for Pi. An unchanged copy works.
 
 - Use only `host`, `web`, and `pocket`. Never import the app's own files, read its page's DOM, or select its class names: the next release changes them.
 - Use the app's tokens (`var(--text)`, `var(--accent)`, …) for every color, so each theme works ([theme-surface.md](reference/theme-surface.md)).
 - Leave the browser module's `access` at `"owner"`, its default. With a wider one, its code also loads for other people: only when the owner asks for that.
 - Lay it out for 390 px first, then wide. A touch control is at least 44 px.
 - A choice that each person makes: `web.preferences` and `pocket.preferences`. A choice for everyone, or a key: `web.settings` ([services-settings.md](services-settings.md)). Do not write a settings screen: the app draws both.
-- For the app's types, use `import type { Host, Web } from "./_pocket.d.ts";`. Put server helpers in `<name>/` and import them by relative `.ts` paths. The app checks the code and web files in that folder, the `<name>.*` files beside it and shared helpers whose names start with `_`. Do not use links or import files elsewhere. [Which helpers reload](modules.md#loading-it-again).
+- For the app's types, use `import type { Host, Web } from "pi-pocket";`. [Its server helpers](reference/types.md#server-imports) go by name too. Put your own server helpers in `<name>/` and import them by relative `.ts` paths. The app checks the code and web files in that folder, the `<name>.*` files beside it and shared helpers whose names start with `_`. Do not use links or import files elsewhere. [Which helpers reload](modules.md#loading-it-again).
 
 ## 3. Show it in the app
 
 1. Run `node --check` on each browser script. The app reports whether the `.ts` module loads.
 2. Say in 1 or 2 sentences what will change. For a server part, say also what it reads, runs, and calls.
-3. Call the tool `apply_customization` with `{ kind: "extension", file: "<name>.ts", summary }`. `summary` is 1 line, 120 characters at most. For a drop-in that is off, the app asks the owner in the conversation. **Turn on** turns on this drop-in, and chooses its first contribution to each `slot`, in the app's own places and in other modules' points, in the browser where the owner tapped. What it adds to a `list` shows at once. An agent cannot give this answer, and must not look for another way to turn a drop-in on.
+3. Call the tool `apply_customization` with `{ kind: "extension", file: "<name>.ts", summary }`. `summary` is 1 line, 120 characters at most. For a drop-in that is off, the app asks the owner in the conversation. **Turn on** turns on this drop-in, and chooses its first contribution to each `slot`, in the app's own places and in other modules' points, and its [card for each tool](points.md#tool-cards) that it names, in the browser where the owner tapped. What it adds to a `list` shows at once. An agent cannot give this answer, and must not look for another way to turn a drop-in on.
 4. Do not edit these files or the shared helpers while the question waits. The tap is for the files as they were, so you must ask again.
 5. When the owner says no, nothing changed. Do not ask again.
 
