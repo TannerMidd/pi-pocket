@@ -293,7 +293,7 @@ export function useDictation(box, onText, { top = false, place = null, conversat
                 }
             },
             start() {
-                const element = box.current;
+                let element = box.current;
 
                 // A read-only box's words are not to change (a send on its way holds them).
                 if (!element || element.readOnly || !voiceAvailable()) {
@@ -386,6 +386,9 @@ export function useDictation(box, onText, { top = false, place = null, conversat
 
                 recognition.onresult = (event) => {
                     const results = event.results;
+
+                    // Another view laid the box out anew while it listened: the same draft, in a new field.
+                    element = box.current ?? element;
 
                     if (
                         element.value !== written ||

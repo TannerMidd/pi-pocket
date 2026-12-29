@@ -3337,6 +3337,54 @@ export interface TranscriptRow {
 }
 
 /**
+ * A row of PiP's conversation in its panel. `text` is Markdown in an `answer` and a `report`, and plain text elsewhere.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PipRow = { readonly key: string; readonly text: string } & (
+    | {
+          /** The person's own words. Mount `parts[files]` for what went with them. */
+          readonly kind: "message";
+          readonly quote: string | null;
+          readonly files: `files:${string}` | null;
+      }
+    | {
+          /** From a session that PiP follows, a webhook, or a watch. */
+          readonly kind: "report";
+          readonly label: string;
+          /** What came from outside, always plain text: it is anyone's. */
+          readonly data: string | null;
+          readonly outcome: Readonly<{ id: string; label: string; note: string }> | null;
+      }
+    | {
+          readonly kind: "answer";
+          /** It is still being written. */
+          readonly growing: boolean;
+          readonly stopped: boolean;
+          readonly error: string | null;
+      }
+    /** PiP's calls, in a few words. */
+    | { readonly kind: "work"; readonly live: boolean }
+    /** A divider, a note, or a message that came on schedule. */
+    | { readonly kind: "event"; readonly scheduled: boolean }
+    /** The person's message that PiP did not take yet: `actions.withdraw(key)` takes it back. */
+    | { readonly kind: "waiting"; readonly note: string }
+);
+
+/**
+ * How loud the person and the spoken reply are, as numbers from 0 to 1. It never has the sound, and it reads 0 once the
+ * voice screen is gone.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface VoiceLevels {
+    /** `speech` is null when what speaks does not say how loud it is. */
+    read(): Readonly<{ voice: number; speech: number | null }>;
+    /** Runs `listener` when a level changes. Call what it returns to stop. */
+    subscribe(listener: () => void): () => void;
+}
+
+/**
  * Public snapshots, actions and composable built-in parts for each view. Actions run for the current mount only.
  * @since 0.38.0
  * @experimental
@@ -3741,7 +3789,156 @@ export type ViewMap = {
         { focus(): void; insert(text: string): void; chooseModel(): void },
         "Editor" | "Footer" | "Delivery" | "Items" | "More" | "Model" | "Attach" | "Plan" | "Places"
     >;
+    /**
+     * The inside of PiP's panel. The app keeps the window, its size, focus, and Back. Mount `Box` (the message box, drawn
+     * by the point `core:pip-box`) and `Question` (the app asks before a fresh start): both are required.
+     */
+    pip: ViewData<
+        {
+            conversationId: number | null;
+            ready: boolean;
+            busy: boolean;
+            compacting: boolean;
+            state: "loading" | "waiting" | "compacting" | "working" | "idle";
+            /** The state in words; empty when idle. */
+            status: string;
+            model: string;
+            hasModel: boolean;
+            thinking: string | null;
+            context: Readonly<{
+                percent: number;
+                estimated: boolean;
+                level: "" | "warn" | "err";
+                title: string;
+            }> | null;
+            user: string;
+            /** It is a sheet from the bottom edge, as on a phone. */
+            narrow: boolean;
+            /** `Question` is open. */
+            asking: boolean;
+            /** Nothing was said since the last fresh start. */
+            empty: boolean;
+            rows: readonly PipRow[];
+            suggestions: readonly Readonly<{ id: string; text: string; available: boolean }>[];
+            /** What its actions would do now. */
+            can: Readonly<{
+                chooseModel: boolean;
+                compact: boolean;
+                fresh: boolean;
+                expand: boolean;
+            }>;
+        },
+        {
+            close(): void;
+            /** Open the whole conversation in the session's place. */
+            expand(): void;
+            chooseModel(): void;
+            compact(): void;
+            /** Ask, in `Question`, whether to start fresh. */
+            fresh(): void;
+            /** Send a suggestion, or put one that ends in "…" in the box. */
+            suggest(id: string): void;
+            withdraw(key: string): void;
+        },
+        "Box" | "Question" | `files:${string}`
+    >;
+    /**
+     * Assistant mode's screen, inside the app's full-screen dialog. Every part is required, in every phase: each one draws
+     * only when it has something to do. The app keeps the microphone, its gestures, the shortcut, and sending.
+     */
+    assistant: ViewData<
+        {
+            phase:
+                | "no-hush"
+                | "ready"
+                | "listening"
+                | "transcribing"
+                | "thinking"
+                | "speaking"
+                | "done"
+                | "error";
+            /** The phase, with `answering` once words come, and `exit` as the screen goes. */
+            state: string;
+            leaving: boolean;
+            /** There is something to read. */
+            reading: boolean;
+            /** How it listens: started by a tap, or for as long as it is held. */
+            listening: "tap" | "hold" | null;
+            /** Another number for each question. */
+            turn: number;
+            /** The person's words: settled ones, and those that can still change. */
+            question: Readonly<{ settled: string; interim: string }>;
+            /** Markdown. */
+            answer: string;
+            streaming: boolean;
+            /** What PiP does now, and what it did. */
+            activity: string;
+            did: string;
+            stopped: boolean;
+            /** What to say when there is no local dictation. */
+            notice: string | null;
+            error: string | null;
+            /** The tool whose call waits for approval. `Approval` leads to it. */
+            approval: string | null;
+            conversationId: number | null;
+            /** The person's shortcut, key by key. */
+            keys: readonly string[];
+            levels: VoiceLevels;
+            can: Readonly<{ replay: boolean; openPip: boolean }>;
+        },
+        {
+            close(): void;
+            openPip(): void;
+            /** Speak the last answer again. */
+            replay(): void;
+        },
+        "Close" | "Setup" | "Retry" | "Approval" | "Mic" | "Stop"
+    >;
 };
+
+/**
+ * How PiP's message box is laid out: `pocket.contribute<PipBox>("core:pip-box", …)`. `Strips` (what waits and what goes
+ * with the message), `Editor`, and `Send` are required, and `Model` too where there is one. The app keeps the draft, its
+ * files, dictation, and sending.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PipBox = ViewData<
+    {
+        /** In the panel, or in the session's place. */
+        place: "panel" | "board";
+        ready: boolean;
+        busy: boolean;
+        filled: boolean;
+        sending: boolean;
+        listening: boolean;
+    },
+    { focus(): void; insert(text: string): void },
+    "Strips" | "Attach" | "Editor" | "Mic" | "Send" | "Model"
+>;
+
+/**
+ * PiP's mark in the corner: `pocket.contribute<PipMark>("core:pip-mark", …)`. A hold on it talks to PiP.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PipMark = ViewData<
+    { state: "busy" | "news"; leaving: boolean; label: string; hint: string },
+    { open(): void },
+    never
+>;
+
+/**
+ * A strip over PiP's message box: `pocket.contribute<PipStrip>("core:pip-strip", …)`. Draw nothing with nothing to say.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PipStrip {
+    /** PiP's conversation. */
+    readonly id: number;
+    /** Closes the panel, before a sheet opens. It does nothing where PiP is in the session's place. */
+    before(): void;
+}
 
 /**
  * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.
@@ -4649,6 +4846,13 @@ export interface MarkdownProps {
      * @experimental
      */
     cache?: boolean;
+    /**
+     * The session that the text's file and image paths are of; the session in view when left out. The server checks who
+     * can read them.
+     * @since 0.38.0
+     * @experimental
+     */
+    conversationId?: number | null;
 }
 
 /**

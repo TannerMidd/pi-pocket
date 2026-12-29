@@ -18,6 +18,10 @@ export const DEFAULTS = Object.freeze({
     turn: "ext:pocket-transcript:answer",
     activity: "ext:pocket-transcript:activity",
     composer: "ext:pocket-composer:box",
+    pip: "ext:pip:panel",
+    "core:pip-box": "ext:pip:box",
+    "core:pip-mark": "ext:pip:mark",
+    assistant: "ext:pip:voice",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */

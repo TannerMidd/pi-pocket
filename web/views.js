@@ -17,6 +17,8 @@ export const VIEW_SLOTS = Object.freeze({
     turn: "Turns",
     activity: "Activity groups",
     composer: "Message box",
+    pip: "PiP",
+    assistant: "Assistant mode",
 });
 
 let source;
@@ -52,7 +54,11 @@ export function viewOptions(slot) {
  * Places that go with another one: whoever the person chose there draws this one too, when it has a view for it.
  * Without one, the place's default stays.
  */
-const GOES_WITH = Object.freeze({ "core:session-index": "sessions" });
+const GOES_WITH = Object.freeze({
+    "core:session-index": "sessions",
+    "core:pip-box": "pip",
+    "core:pip-mark": "pip",
+});
 
 function active(slot) {
     const id = viewChoice(slot);

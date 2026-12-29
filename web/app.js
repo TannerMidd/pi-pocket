@@ -40,15 +40,8 @@ import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
 import { PEEK_WIDE, PeekHost, PeekStrip, peekTiles, peeksWanted, togglePeeks } from "./peeks.js";
-import {
-    closePip,
-    openPip,
-    PipBoardBox,
-    PipHost,
-    pipAvailable,
-    pipBoard,
-    togglePip,
-} from "./pip.js";
+import { closePip, openPip, pipAvailable, pipBoard, togglePip } from "./pip.js";
+import { PipBoardBox, PipHost } from "./pip-view.js";
 import { LinkedSessions } from "./linked-sessions.js";
 import {
     Drawer,

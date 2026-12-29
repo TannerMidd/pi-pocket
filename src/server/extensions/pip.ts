@@ -271,8 +271,10 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const instructions = ownerInstructions(host);
 
-    // With the web part come the module's settings: whether one classifier call ranks a query's session matches.
+    // With the web part come what PiP looks like, and the module's settings: whether one classifier call ranks a query's
+    // session matches.
     if (web !== undefined) {
+        web.client("pip", { access: "owner" });
         web.settings([
             {
                 name: "rankSessions",

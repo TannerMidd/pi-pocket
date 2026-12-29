@@ -10,7 +10,8 @@ import {
 } from "./features.js";
 import { openWalkthrough } from "./onboarding.js";
 import { PeeksRailButton } from "./peeks.js";
-import { pipAvailable, PipRailButton } from "./pip.js";
+import { pipAvailable } from "./pip.js";
+import { PipRailButton } from "./pip-view.js";
 import { prefetchRunning } from "./running-fetch.js";
 import { subagentTotals, toggleBoard, workCounts } from "./sessions.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";

@@ -65,6 +65,8 @@ const SLOTS: Record<ViewSlot, true> = {
     turn: true,
     activity: true,
     composer: true,
+    pip: true,
+    assistant: true,
 };
 const MEMBERS = [
     "definePoint",
