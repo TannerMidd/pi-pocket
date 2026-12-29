@@ -149,7 +149,7 @@ Each step has a text `key`, `kind` (`tool` or `thinking`), `state` (`running`, `
 For example, show only the failures next to the summary. A tap opens the real step:
 
 ```javascript
-pocket.view({
+pocket.view?.({
     slot: "activity",
     id: "checks",
     title: "Failed steps first",
