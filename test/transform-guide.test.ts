@@ -48,7 +48,10 @@ test("the playbook names every slot, and only members that the public API has", 
 
     // Each member that the text or an example uses, such as pocket.view.
     const members = new Set(
-        names(guide.replaceAll("pocket.d.ts", ""), /\b(?:pocket|web)\.([a-zA-Z]+)\b/g),
+        names(
+            guide.replaceAll(/pocket\.(?:d\.ts|sqlite)/g, ""),
+            /\b(?:pocket|web)\.([a-zA-Z]+)\b/g,
+        ),
     );
 
     for (const name of members) {
