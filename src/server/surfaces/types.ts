@@ -5,18 +5,15 @@
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 
-export type JsonObject = { [key: string]: JsonValue };
+import type { Acted, Component, JsonObject, SurfaceStatus, Who } from "../api/cards.ts";
 
-/** Who may act on a control: the owner always; `requester` also the person Pi worked for; `steer` also guests; `anyone` also viewers. */
-export type Who = "owner" | "requester" | "steer" | "anyone";
+export { LIMITS } from "../api/cards.ts";
+export type { Acted, Component, JsonObject, SurfaceStatus, Who };
 
 export const WHO: readonly Who[] = ["owner", "requester", "steer", "anyone"];
 
 /** An expression (`web/surfaces-expr.js`) or a literal. */
 export type Expr = JsonValue;
-
-/** A stored component: its type and props; its id is its key in `Surface.components`. */
-export type Component = { type: string } & { [prop: string]: JsonValue };
 
 /** What one number of the relay's text form does (`relay`, slice 2). */
 export type Target =
@@ -27,8 +24,6 @@ export type Target =
 
 /** The numbering displayed by one relay message. */
 export type RelayView = { pv: number; map: Record<string, Target> };
-
-export type SurfaceStatus = "open" | "done" | "closed" | "expired" | "cancelled";
 
 export type Surface = {
     /** The surface format version (the vocabulary of components). */
@@ -115,32 +110,3 @@ export type ActResult = {
     /** `woke`: a waiting call took it; `message`: it went to the session; `none`: only values were set. */
     delivered: "woke" | "message" | "none";
 };
-
-/** What an action delivers to the parked tool, and what the session reads. */
-export type Acted = {
-    name: string;
-    by: string;
-    at: number;
-    values: JsonValue;
-};
-
-/** The limits of a surface. */
-export const LIMITS = {
-    surfaces: 40,
-    open: 12,
-    bytes: 48 * 1024,
-    components: 200,
-    depth: 8,
-    actions: 20,
-    items: 500,
-    string: 2000,
-    text: 4000,
-    title: 80,
-    label: 40,
-    fieldLabel: 120,
-    ops: 50,
-    url: 2000,
-    image: 64 * 1024,
-    context: 16 * 1024,
-    rowsKeys: 40,
-} as const;

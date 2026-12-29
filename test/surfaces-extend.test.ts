@@ -22,7 +22,8 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { SurfacesDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
-import { fromA2ui, toA2uiAction } from "../src/server/surfaces/a2ui.ts";
+import { fromA2ui, toA2uiAction } from "../src/server/extensions/surfaces/a2ui.ts";
+import { FUNCTIONS } from "../web/surfaces-expr.js";
 import { checkComponentSpec } from "../src/server/surfaces/components.ts";
 import { toText } from "../src/server/surfaces/text.ts";
 import type { Surface } from "../src/server/surfaces/types.ts";
@@ -283,14 +284,14 @@ test("A2UI messages become a card, change it, and close it; what the adapter can
         },
         { updateDataModel: { surfaceId: "form", path: "/name", value: "Ada" } },
     ];
-    const read = fromA2ui(messages);
+    const read = await fromA2ui(FUNCTIONS, messages);
 
     assert.deepEqual(read.refused, []);
     assert.equal(read.plan!.components["go-label"], undefined, "a button's label Text is consumed");
     assert.equal(read.plan!.components.go!.label, "Send");
     assert.deepEqual(read.plan!.components.name!.bind, "/name");
 
-    const refused = fromA2ui([
+    const refused = await fromA2ui(FUNCTIONS, [
         {
             createSurface: {
                 surfaceId: "x",
@@ -317,8 +318,9 @@ test("A2UI messages become a card, change it, and close it; what the adapter can
     ]);
 
     // An update that repeats only some components is read with the ones kept: only the label Text, or only the Button.
-    const kept = (surface: string) => (surface === "form" ? read.plan!.raws : undefined);
-    const text = fromA2ui(
+    const kept = async (surface: string) => (surface === "form" ? read.plan!.raws : undefined);
+    const text = await fromA2ui(
+        FUNCTIONS,
         [
             {
                 updateComponents: {
@@ -329,7 +331,8 @@ test("A2UI messages become a card, change it, and close it; what the adapter can
         ],
         kept,
     );
-    const button = fromA2ui(
+    const button = await fromA2ui(
+        FUNCTIONS,
         [
             {
                 updateComponents: {

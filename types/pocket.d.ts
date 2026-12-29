@@ -14,6 +14,7 @@
  * fails when this file and Pi Pocket's code do not agree.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { CardsApi } from "pi-pocket/api/cards";
 import type {
     Api,
     ClassifierAnswer,
@@ -396,6 +397,12 @@ export interface Host {
      * @experimental
      */
     readonly inbox?: InboxApi;
+    /**
+     * Validated conversation cards bound to the current tool call.
+     * @since unreleased
+     * @experimental
+     */
+    readonly cards: CardsApi;
     /**
      * Sessions that a session starts and sends messages to, as Agent Teams does.
      * @since 0.14.0

@@ -9,9 +9,14 @@
  * `{ id, component: "Text", ...props }`; `type` is read for `component` too.
  */
 import type { JsonValue } from "@earendil-works/chord/json";
-import { FUNCTIONS } from "../../../web/surfaces-expr.js";
-import { type Acted, type Component, type JsonObject, LIMITS } from "./types.ts";
-import { cleanString, isObject } from "./validate.ts";
+import {
+    type Acted,
+    type Component,
+    type JsonObject,
+    cleanString,
+    isObject,
+    LIMITS,
+} from "pi-pocket/api/cards";
 
 /** A change to the data model, in order. */
 export type DataStep =
@@ -60,7 +65,13 @@ const KNOWN = new Set([
 ]);
 
 /** A value as ours: `{ path }` is `@path`, `{ call, args }` is `@call`; everything else is a literal. Refusals go in `why`. */
-function value(input: unknown, where: string, why: string[], depth = 0): JsonValue {
+function value(
+    input: unknown,
+    where: string,
+    why: string[],
+    functions: readonly string[],
+    depth = 0,
+): JsonValue {
     if (depth > 6) {
         why.push(`${where}: nests too deep`);
 
@@ -68,7 +79,7 @@ function value(input: unknown, where: string, why: string[], depth = 0): JsonVal
     }
 
     if (Array.isArray(input)) {
-        return input.map((each) => value(each, where, why, depth + 1));
+        return input.map((each) => value(each, where, why, functions, depth + 1));
     }
 
     if (!isObject(input)) {
@@ -88,9 +99,9 @@ function value(input: unknown, where: string, why: string[], depth = 0): JsonVal
             return null;
         }
 
-        if (!FUNCTIONS.includes(call.call)) {
+        if (!functions.includes(call.call)) {
             why.push(
-                `${where}: the function ${JSON.stringify(call.call)} is not one of ${FUNCTIONS.join(", ")}`,
+                `${where}: the function ${JSON.stringify(call.call)} is not one of ${functions.join(", ")}`,
             );
 
             return null;
@@ -103,7 +114,7 @@ function value(input: unknown, where: string, why: string[], depth = 0): JsonVal
             args: Object.fromEntries(
                 Object.entries(args).map(([name, each]) => [
                     name,
-                    value(each, where, why, depth + 1),
+                    value(each, where, why, functions, depth + 1),
                 ]),
             ),
         };
@@ -125,6 +136,7 @@ function convert(
     all: Record<string, Record<string, unknown>>,
     why: string[],
     consumed: Set<string>,
+    functions: readonly string[],
 ): (Component & { id: string }) | undefined {
     const id = String(raw.id);
     const kind = String(raw.component ?? raw.type);
@@ -174,7 +186,7 @@ function convert(
         }
 
         case "Text": {
-            out.text = value(raw.text, where, why);
+            out.text = value(raw.text, where, why, functions);
             out.style = ["h1", "h2", "h3", "h4", "h5"].includes(
                 String(raw.variant ?? raw.usageHint),
             )
@@ -268,7 +280,7 @@ function convert(
                               context: Object.fromEntries(
                                   Object.entries(context).map(([name, each]) => [
                                       name,
-                                      value(each, where, why),
+                                      value(each, where, why, functions),
                                   ]),
                               ),
                           }),
@@ -365,10 +377,11 @@ function convert(
  * The plan for the messages of one surface, or the reasons it was refused. `earlier` gives the A2UI components kept
  * for a surface (by A2UI's id): an update that repeats only some of them is read with the rest.
  */
-export function fromA2ui(
+export async function fromA2ui(
+    functions: readonly string[],
     messages: unknown,
-    earlier?: (surface: string) => Record<string, Record<string, unknown>> | undefined,
-): A2uiResult {
+    earlier?: (surface: string) => Promise<Record<string, Record<string, unknown>> | undefined>,
+): Promise<A2uiResult> {
     const why: string[] = [];
 
     if (!Array.isArray(messages) || messages.length === 0 || messages.length > 50) {
@@ -488,15 +501,16 @@ export function fromA2ui(
     }
 
     const consumed = new Set<string>();
+    const previous = plan.surface === "" ? undefined : await earlier?.(plan.surface);
     const raws = {
-        ...(plan.create || plan.surface === "" ? {} : earlier?.(plan.surface)),
+        ...(plan.create ? {} : previous),
         ...sent,
     };
 
     plan.raws = raws;
 
     for (const raw of Object.values(raws)) {
-        const made = convert(raw, raws, why, consumed);
+        const made = convert(raw, raws, why, consumed, functions);
 
         if (made !== undefined) {
             plan.components[made.id] = made;
