@@ -5,8 +5,8 @@
 import { join } from "node:path";
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { AgentDoc, defineExtension, defineTool, section } from "@earendil-works/pi-durable";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { literal } from "../tool-schema.ts";
+import type { Host, Web } from "pi-pocket";
+import { literal } from "pi-pocket/api/tool-schema";
 import { DEFAULT_IMAGE, GondolinDriver } from "./gondolin/driver.ts";
 import {
     DEFAULT_ALLOWED_HOSTS,
@@ -61,11 +61,7 @@ export interface GondolinOptions {
     driver?: SandboxDriver;
 }
 
-export default function createGondolin(
-    host: PocketHost,
-    web?: ExtensionWeb,
-    options?: GondolinOptions,
-) {
+export default function createGondolin(host: Host, web?: Web, options?: GondolinOptions) {
     if (typeof host.registerWorkspaceProvider !== "function") {
         return defineExtension({ name: EXTENSION_NAME });
     }

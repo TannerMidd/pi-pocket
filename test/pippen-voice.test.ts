@@ -20,7 +20,7 @@ import { after, before, test } from "node:test";
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createHandler } from "../src/server/http.ts";
-import { fetchKeepingHttps, swapIn } from "../src/server/extensions/local-models/local-model.ts";
+import { fetchKeepingHttps, swapIn } from "../src/server/api/local-models.ts";
 import {
     DEFAULT_MODELS_URL,
     MODEL_FILES,

@@ -1,3 +1,4 @@
+import { policy } from "../src/server/extensions/pocket-relay/policy.ts";
 import assert from "node:assert/strict";
 import { readdirSync, statSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,15 +14,15 @@ import matrix from "../src/server/extensions/pocket-relay/connectors/matrix.ts";
 import rss from "../src/server/extensions/pocket-relay/connectors/rss.ts";
 import slack from "../src/server/extensions/pocket-relay/connectors/slack.ts";
 import telegram from "../src/server/extensions/pocket-relay/connectors/telegram.ts";
-import { publishFetchedFile } from "../src/server/extensions/pocket-relay/files.ts";
-import { Relay, type ConnectorConfig } from "../src/server/extensions/pocket-relay/runtime.ts";
+import { publishFetchedFile } from "../src/server/relay/files.ts";
+import { Relay, type ConnectorConfig } from "../src/server/relay/runtime.ts";
 import {
     authenticatedAccount,
     isOwnerAccount,
     type RelayConnector,
     type RelayContext,
     type RelayEvent,
-} from "../src/server/extensions/pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
 import { Inbox } from "../src/server/inbox.ts";
 import {
     relayActor,
@@ -64,6 +65,7 @@ async function fixture(
     const deliveries: string[] = [];
     const polls: RelayContext[] = [];
     const relay = new Relay({
+        policy,
         folder,
         inbox: () => ({
             deliver: async (_target, request) => {
@@ -372,6 +374,7 @@ test("Restart does not accept unbound state or state from a different route revi
             }),
         );
         const next = new Relay({
+            policy,
             folder,
             inbox: () => undefined,
             log: () => {},

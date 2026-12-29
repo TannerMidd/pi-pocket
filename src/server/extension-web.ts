@@ -72,6 +72,7 @@ const CLIENT_FEATURES = [
     "background",
 ];
 const CAPABILITY = /^[a-z][a-z0-9-]{0,63}$/;
+
 type Dispose = Parameters<ExtensionWeb["onDispose"]>[0];
 type DisposeReason = Parameters<Dispose>[0];
 
@@ -1089,8 +1090,14 @@ export class ExtensionWebs {
 
         return () => {
             for (const [name, previous] of before) {
-                if (previous !== this.#provider(name)) {
+                const next = this.#provider(name);
+
+                if (previous !== next) {
                     this.#serviceChanged(name);
+
+                    if ((!previous || !next) && CLIENT_FEATURES.includes(name.slice(4))) {
+                        this.#options.changed?.("all");
+                    }
                 }
             }
         };

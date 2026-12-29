@@ -11,8 +11,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { findBrowser } from "../src/server/browser/discovery.ts";
-import { PROBE_LIMITS, sanitizeTarget } from "../src/server/design/probe.ts";
-import { buildSpecimenDocument, SPECIMEN_CSP } from "../src/server/design/specimen.ts";
+import { PROBE_LIMITS, sanitizeTarget } from "../src/server/extensions/design/probe.ts";
+import { buildSpecimenDocument, SPECIMEN_CSP } from "../src/server/extensions/design/specimen.ts";
 import { writeDesignSystem } from "../src/server/design/tokens.ts";
 import {
     ArtifactBodyDoc,

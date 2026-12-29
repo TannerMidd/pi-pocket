@@ -1,3 +1,4 @@
+import { policy } from "../src/server/extensions/pocket-relay/policy.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { Relay, type ConnectorConfig } from "../src/server/extensions/pocket-relay/runtime.ts";
+import { Relay, type ConnectorConfig } from "../src/server/relay/runtime.ts";
 
 const config: ConnectorConfig = {
     id: "c-fixture",
@@ -44,6 +45,7 @@ async function folder(t: TestContext): Promise<string> {
 
 function open(where: string, log: (line: string) => void = () => {}): Relay {
     return new Relay({
+        policy,
         folder: where,
         inbox: () => undefined,
         hide: () => () => {},

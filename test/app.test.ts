@@ -15,6 +15,7 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { withAbortSignal } from "@earendil-works/chord/context";
 import {
@@ -42,7 +43,6 @@ import type { Attachment } from "../src/server/commands.ts";
 import { HeldDoc, InterruptsDoc, TurnsDoc } from "../src/server/docs.ts";
 import type { Interrupt } from "../src/server/resend.ts";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { issueUpload } from "../src/server/upload-references.ts";
 
 /** The provider session id each request carried, with the message it answered. */
@@ -159,7 +159,7 @@ test("the artifact tool publishes versions, edits the latest, and serves the bod
 /** Real document commits, with a fixed tool-call identity so the test can replay the same call. */
 async function artifactCall() {
     const id = await newSession();
-    const tool = createArtifacts({} as PocketHost).tools![0]!;
+    const tool = createArtifacts(creationHost()).tools![0]!;
     const api = {
         conversationId: id,
         taskId: 987_654,

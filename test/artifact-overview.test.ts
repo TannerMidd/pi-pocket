@@ -1,18 +1,18 @@
 // The artifacts overview: every artifact in every session a person can see, with its current version.
 import { type App, cleanUp, context, openApp, owner, scriptedModel, work } from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 
 let app: App;
 let server: Server;
 let base: string;
 let calls = 0;
-const tools = createArtifacts({} as PocketHost).tools!;
+const tools = createArtifacts(creationHost()).tools!;
 
 async function publish(session: ConversationId, args: Record<string, unknown>) {
     // A version's time is the real one: wait, so that each has a time of its own and "newest first" has one answer.

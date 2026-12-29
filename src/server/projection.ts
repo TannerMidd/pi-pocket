@@ -327,8 +327,15 @@ function sharedBlocks(blocks: ClientBlock[], streaming: boolean): ClientBlock[] 
 
         if (
             name === "codemode" ||
-            (name === "team" &&
-                (streaming || args.command !== undefined || args.action === "runApproved")) ||
+            // A provider may use any tool name. Match the same intent shape the approval path checks.
+            // While a call streams, the purpose, command or destination may arrive before the action.
+            (streaming &&
+                (name === "team" ||
+                    args.message !== undefined ||
+                    args.to !== undefined ||
+                    args.command !== undefined)) ||
+            args.action === "runApproved" ||
+            (args.command !== undefined && (name === "team" || args.action === "send")) ||
             (name === "antigravity" &&
                 (streaming || args.action === "start" || args.action === "steer"))
         ) {

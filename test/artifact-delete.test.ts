@@ -1,4 +1,5 @@
 import { type App, cleanUp, context, openApp, owner, say, scriptedModel, work } from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
@@ -16,7 +17,6 @@ import {
 } from "../src/server/docs.ts";
 import * as artifacts from "../src/server/artifacts.ts";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { root } from "./helpers.ts";
 
 const dataDir = join(root, "data");
@@ -49,7 +49,7 @@ after(async () => {
 });
 
 async function publish(id: ConversationId, content: string, more: object = {}): Promise<number> {
-    const tool = createArtifacts({} as PocketHost).tools![0]!;
+    const tool = createArtifacts(creationHost()).tools![0]!;
     const result = await tool.execute(
         { id: "demo", title: "Demo", content, ...more } as never,
         {

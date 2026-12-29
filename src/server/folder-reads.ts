@@ -94,7 +94,7 @@ const skills = () => import("./skills.ts");
 const design = () => import("./design/tokens.ts");
 const policy = () => import("./file-policy.ts");
 const files = () => import("./files.ts");
-const relay = () => import("./extensions/pocket-relay/files.ts");
+const relay = () => import("./relay/files.ts");
 const antigravity = () => import("./extensions/antigravity/places.ts");
 
 export const reads = {
@@ -354,9 +354,8 @@ export const reads = {
     writeExport: async (...args: Parameters<typeof import("./design/files.ts").writeExport>) =>
         (await import("./design/files.ts")).writeExport(...args),
     relayFolder: async (root: string, name: string) => (await relay()).fetchFolder(root, name),
-    relayFiles: async (
-        ...args: Parameters<typeof import("./extensions/pocket-relay/files.ts").readFilesIn>
-    ) => (await relay()).readFilesIn(...args),
+    relayFiles: async (...args: Parameters<typeof import("./relay/files.ts").readFilesIn>) =>
+        (await relay()).readFilesIn(...args),
     folderInside: async (cwd: string, folder: string | undefined) =>
         (await antigravity()).folderInside(cwd, folder),
     diffPlace: async (root: string, asked: string) => (await antigravity()).diffPlace(root, asked),

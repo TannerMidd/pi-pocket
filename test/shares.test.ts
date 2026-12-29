@@ -9,13 +9,13 @@ import {
     scriptedModel,
     work,
 } from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { ArtifactSharesDoc, ArtifactsDoc } from "../src/server/docs.ts";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 
 let app: App;
 let server: Server;
@@ -46,7 +46,7 @@ after(async () => {
 async function publish(content: string, title = "Demo"): Promise<ConversationId> {
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
     const { id } = await app.commands.createSession(owner(app), { cwd: work });
-    const tool = createArtifacts({} as PocketHost).tools![0]!;
+    const tool = createArtifacts(creationHost()).tools![0]!;
     const api = {
         conversationId: id,
         taskId: 1000 + (calls += 1),
@@ -90,7 +90,7 @@ test("a published artifact opens with no sign-in, and follows its newest version
 
     // A newer version: the page that follows shows it.
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
-    const tool = createArtifacts({} as PocketHost).tools![0]!;
+    const tool = createArtifacts(creationHost()).tools![0]!;
 
     await tool.execute(
         { id: "demo", title: "Demo", content: "<h1>two</h1>" } as never,
@@ -341,7 +341,7 @@ test("a share whose artifact is gone, or which names a version that never was, s
 
 test("a published bundle serves its files at the share's address, follows the newest version, and closes with it", async () => {
     const id = await publish("<p>first</p>");
-    const tool = createArtifacts({} as PocketHost).tools![0]!;
+    const tool = createArtifacts(creationHost()).tools![0]!;
     let call = 0;
     const write = (content: string, css: string) =>
         tool.execute(

@@ -1,9 +1,9 @@
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { designSystemTool } from "../src/server/design/system.ts";
 
 const dirs: string[] = [];
 
@@ -22,7 +22,8 @@ function project(files: Record<string, string> = {}): string {
     return dir;
 }
 
-const tool = designSystemTool();
+import { designSystemTool } from "../src/server/extensions/design/system.ts";
+const tool = designSystemTool(creationHost());
 const run = (dir: string, args: Record<string, unknown>) =>
     tool.execute(args as never, { agent: async () => ({ cwd: dir }) } as never, undefined as never);
 const say = async (call: ReturnType<typeof run>) =>

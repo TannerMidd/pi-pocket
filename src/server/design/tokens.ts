@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { defang } from "../fence.ts";
+import { problemLine, defaultModeName } from "../api/design-tokens.ts";
+export { problemLine, defaultModeName };
 import type { DesignSystem, SystemChange, SystemProblem } from "./system-types.ts";
 import { SLUG } from "./components.ts";
 import { type Folder, DESIGN_DIR, emptyFolder, readFolder, writeFiles } from "./tokens-io.ts";
@@ -11,7 +12,6 @@ import {
     NAME,
     RESERVED,
     TOKEN_TYPES,
-    extensionOf,
     isObject,
     type Obj,
     type RawSystem,
@@ -30,15 +30,6 @@ export class DesignSystemError extends Error {
         this.name = "DesignSystemError";
         this.problems = problems;
     }
-}
-
-export function problemLine(problem: SystemProblem): string {
-    const where = [problem.file, problem.token].filter((part) => part !== undefined).join(" › ");
-
-    // The message can quote project text: no closing tag survives in it.
-    return defang(
-        `${problem.level}: ${where === "" ? "" : `${where}: `}${problem.message}${problem.fix === undefined ? "" : ` Fix: ${problem.fix}`}`,
-    );
 }
 
 /** The system is frozen and shared: a caller that needs to change it must copy it. */
@@ -72,12 +63,6 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 function defaultModeOf(folder: Folder): string {
     return defaultModeName(folder.raw.tokens);
-}
-
-export function defaultModeName(tokens: unknown): string {
-    const mode = isObject(tokens) ? extensionOf(tokens).mode : undefined;
-
-    return typeof mode === "string" && MODE_NAME.test(mode) ? mode : "light";
 }
 
 function tokenPath(name: unknown): string[] {

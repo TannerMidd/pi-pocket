@@ -4,18 +4,14 @@
  * (`thg_...`), immutable versions, one shared revisioned JSON state, per-person presence, and can send a value into a
  * conversation as that person's attributed transcript entry.
  */
-import { join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { APP_ROOT } from "../config.ts";
-import type { PocketHost } from "../host.ts";
+import type { Host } from "pi-pocket";
+import { WIDGET_GUIDE } from "pi-pocket/api/creation-guides";
 
 const DESCRIPTION = `Make reusable, versioned HTML widgets. make creates a widget; write or edit publishes a version; open shows one; read gets HTML; state reads shared JSON; change_state applies Chord Delta ops; errors gets reports on the newest version; list finds accessible widgets. Limits: 500 widgets, 500 versions each, 1-100 unique edits or 1-4096 ops per call.`;
-
-/** How to make one that looks and works like a part of the app: read once, by a session that makes a widget. */
-export const WIDGET_GUIDE = join(APP_ROOT, "src", "server", "guides", "widget.md");
 
 const GUIDE = `Use widget for a tool people can reopen across conversations, artifact for a page in one. Before you make one or change its look, read ${WIDGET_GUIDE}: a start page, the kit, and window.pi.
 - One HTML document with inline JS and <meta name="pocket-kit" content="1"> in its head: the kit gives the app's live theme, controls, and moving parts. Make 1 thing large and beautiful. Write little CSS, no colours, title, or help text. It must work at 340 px, wide and low, and tiny.
@@ -126,7 +122,7 @@ function render(action: string, details: unknown): string {
     }
 }
 
-export default function createThings(host: PocketHost) {
+export default function createThings(host: Host) {
     const widget = defineTool({
         name: "widget",
         description: DESCRIPTION,
@@ -134,22 +130,77 @@ export default function createThings(host: PocketHost) {
         replay: "safe",
         async execute(args, api, context) {
             const action = String(args.action);
-            const details = await host.things.tool(
-                api.conversationId,
-                await api.memo(
-                    "pocket.widget.requester",
-                    host.requesterOf(api.conversationId) ?? "",
-                    context,
-                ),
-                action,
-                args as unknown as Record<string, unknown>,
-                {
-                    taskId: api.taskId,
-                    callId: api.callId,
-                    conversationId: api.conversationId,
-                    commit: (change) => api.commit(change, context),
-                },
-            );
+            const widgets = await host.widgets(api, context);
+            const thing = args.thing ?? "";
+
+            const run = async () => {
+                switch (action) {
+                    case "make": {
+                        const made = await widgets.create({
+                            name: args.name ?? "",
+                            description: args.description,
+                            html: args.html ?? "",
+                            scope: args.scope,
+                            conversationId: args.conversationId,
+                        });
+
+                        return { thing: made.id, version: made.version, name: made.name };
+                    }
+
+                    case "write":
+
+                    case "edit": {
+                        const version = await widgets.publish(
+                            thing,
+                            action === "write"
+                                ? { html: args.html ?? "" }
+                                : { edits: args.edits ?? [] },
+                        );
+                        const { name } = await widgets.describe(thing);
+
+                        return { thing, version, name };
+                    }
+
+                    case "open": {
+                        const { name, newestVersion } = await widgets.describe(thing);
+
+                        return { thing, version: newestVersion, name };
+                    }
+
+                    case "read": {
+                        const { name, newestVersion } = await widgets.describe(thing);
+                        const { html, version } = await widgets.read(thing, args.version);
+
+                        return { thing, name, version, newestVersion, html };
+                    }
+
+                    case "state":
+                        return widgets.state(thing);
+                    case "change_state":
+                        return {
+                            revision: await widgets.changeState(
+                                thing,
+                                args.ops ?? [],
+                                args.expectedRevision,
+                            ),
+                        };
+
+                    case "errors": {
+                        const { newestVersion, errors } = await widgets.describe(thing);
+
+                        return { version: newestVersion, errors };
+                    }
+
+                    case "list":
+                        return { items: await widgets.list(args.q) };
+                    default:
+                        throw new Error(
+                            "action must be make, write, edit, open, read, state, change_state, errors, or list",
+                        );
+                }
+            };
+
+            const details = await run();
 
             return { output: text(render(action, details)), details: details as JsonValue };
         },

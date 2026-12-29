@@ -332,7 +332,10 @@ export default (_host, web) => { web.route("GET", "v", () => ({ v: snapshot }));
 });
 
 test("renamed service providers switch atomically without acquiring identities or grants", async () => {
-    const { webs, loader, dropIn, off } = setUp();
+    let refreshed = 0;
+    const { webs, loader, dropIn, off } = setUp(undefined, () => {
+        refreshed += 1;
+    });
     const subscriber = webs.stage("listener.ts", dropIn, "Listener");
     const events: unknown[] = [];
     const reasons: string[] = [];
@@ -340,6 +343,7 @@ test("renamed service providers switch atomically without acquiring identities o
 
     subscriber.web.onService("cap:goals", () => events.push(read()));
     webs.commit(subscriber.part);
+
     const service = (name: string, capability: string, fail = false) => {
         mkdirSync(join(dropIn, name), { recursive: true });
         writeFileSync(
@@ -359,6 +363,7 @@ export default (_host, web) => {
 
     try {
         const rejected = webs.stage("rejected.ts", dropIn, "Rejected");
+
         assert.equal(webs.identity(rejected.web), "rejected");
         assert.throws(() => webs.identity({ ...rejected.web }));
         assert.throws(() => new ExtensionWebs().identity(rejected.web));
@@ -381,6 +386,7 @@ export default (_host, web) => {
         assert.deepEqual(loader.extensionNames(), []);
         assert.deepEqual(webs.clientExtensions(["pocket-goals"]), ["pocket-goals"]);
         assert.deepEqual(webs.clientExtensions([]), ["pocket-goals"]);
+
         for (const protectedRole of ["plan", "guard", "freehand", "core", "schedules"]) {
             const staged = webs.stage(protectedRole + "-copy.ts", dropIn, "Copy");
 
@@ -390,6 +396,7 @@ export default (_host, web) => {
         }
 
         const second = webs.stage("alternate.ts", dropIn, "Alternate");
+
         second.web.onDispose((why) => reasons.push(why));
         second.web.provide({ version: 3 }, { capability: "goals" });
         webs.commit(second.part);
@@ -408,6 +415,11 @@ export default (_host, web) => {
         assert.equal(webs.provider("cap:goals"), "alternate");
         webs.remove("alternate.ts");
         assert.deepEqual(events, [selected, { version: 2 }, { version: 3 }, undefined]);
+        assert.equal(
+            refreshed,
+            2,
+            "clients refresh when the legacy marker appears or goes, not on every edit",
+        );
         assert.deepEqual(webs.clientExtensions([]), []);
         assert.throws(() => webs.identity(second.web));
         subscriber.web.onDispose((why) => reasons.push(why));

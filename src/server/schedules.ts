@@ -28,6 +28,9 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { DEFAULT_SCHEDULE_LIMITS } from "./api/messages.ts";
+import { messageTask, providerOff } from "./app/message-recovery.ts";
+import { settingValue } from "./extension-settings.ts";
 import { addActivity } from "./collab.ts";
 import { ChatDoc, type ChatMessage, type Schedule, ScheduleDoc, SessionsDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -56,12 +59,7 @@ export type ScheduleLimits = {
     aheadDays: number;
 };
 
-export const DEFAULT_SCHEDULE_LIMITS: Readonly<ScheduleLimits> = {
-    perSession: 50,
-    chars: 4000,
-    repeatMinutes: 10,
-    aheadDays: 366,
-};
+export { DEFAULT_SCHEDULE_LIMITS } from "./api/messages.ts";
 
 /**
  * `last`: given by an edit or a pause that handed the schedule to this task, the request id of the message it sent last
@@ -184,8 +182,28 @@ export class Schedules {
     readonly #app: PocketApp;
     /** How long a schedule of PiP's waits before it looks again whether PiP is back. */
     holdMs = 60_000;
-    /** The limits in force; the schedules extension changes them when the owner does. */
-    readonly limits: ScheduleLimits = { ...DEFAULT_SCHEDULE_LIMITS };
+    /** The owner's current policy. No tool or other provider can replace the limits. */
+    readonly #limits: ScheduleLimits = { ...DEFAULT_SCHEDULE_LIMITS };
+    #settings = "";
+    get limits(): ScheduleLimits {
+        const values = this.#app.config.extensionSettings("schedules");
+        const fields = this.#app.webs.settingsOf("schedules");
+        const revision = JSON.stringify([values, fields]);
+
+        if (revision !== this.#settings) {
+            this.#settings = revision;
+
+            for (const key of Object.keys(DEFAULT_SCHEDULE_LIMITS) as (keyof ScheduleLimits)[]) {
+                const field = fields?.find((each) => each.name === key);
+                const value = field === undefined ? values[key] : settingValue(field, values);
+
+                this.#limits[key] =
+                    typeof value === "number" && value > 0 ? value : DEFAULT_SCHEDULE_LIMITS[key];
+            }
+        }
+
+        return this.#limits;
+    }
     /** The durable task behind each schedule; the schedules extension installs it. */
     readonly task: Task<ScheduleInput, ScheduleState, null, object>;
 
@@ -359,8 +377,8 @@ export class Schedules {
                 return { status: "running", checkpoint: { phase: "wait" } };
             }
 
-            // Asked again here: PiP can be turned off while this sending waited for a Stop or a compaction.
-            if (this.#waitsForPip(conversationId)) {
+            // The provider or PiP can be turned off while this sending waits for a Stop or a compaction.
+            if (providerOff(runtime) || this.#waitsForPip(conversationId)) {
                 item.next = runtime.now() + this.holdMs;
 
                 return { status: "running", checkpoint: { phase: "wait" } };
@@ -732,7 +750,7 @@ export class Schedules {
 
     /** Whether schedules run now: their extension is on. */
     get running(): boolean {
-        return this.#app.loader.extensionNames().includes(SCHEDULES_EXTENSION);
+        return messageTask(this.#app, this.task) !== undefined;
     }
 
     /** Set up a message to Pi. Throws an HttpError a person can act on when the time or the message will not do. */
@@ -741,10 +759,11 @@ export class Schedules {
         request: ScheduleRequest,
         // A tool call's own: stopped, it saves no schedule.
         callContext: Context = context,
+        provider = messageTask(this.#app, this.task),
     ): Promise<Schedule> {
         const app = this.#app;
 
-        if (!this.running) {
+        if (provider === undefined) {
             throw new HttpError(409, "Schedules are turned off in Extensions.");
         }
 
@@ -826,8 +845,12 @@ export class Schedules {
                 id = randomUUID().slice(0, 6);
             }
 
+            if (messageTask(app, this.task, provider.definition.name) !== provider) {
+                throw new HttpError(409, "The schedule provider changed. Try again.");
+            }
+
             const taskId = await tx.createTask(
-                this.task,
+                provider,
                 { scheduleId: id },
                 { ownership: { kind: "conversation" }, background: true, conversationId },
             );
@@ -960,11 +983,18 @@ export class Schedules {
         conversationId: ConversationId,
         item: Schedule,
     ): Promise<Schedule["taskId"]> {
-        const old = (await tx.task(item.taskId))?.input as ScheduleInput | undefined;
-        const request = lastSending(item, old);
+        const old = await tx.task(item.taskId);
+        const provider =
+            old === undefined ? undefined : messageTask(this.#app, this.task, old.kind);
+
+        if (provider === undefined) {
+            throw new HttpError(409, "Turn this schedule's provider back on to change it.");
+        }
+
+        const request = lastSending(item, old!.input as ScheduleInput);
 
         return tx.createTask(
-            this.task,
+            provider,
             {
                 scheduleId: item.id,
                 ...(request === undefined ? {} : { last: { runs: item.runs, request } }),
@@ -1054,6 +1084,8 @@ export class Schedules {
     async cancel(
         conversationId: ConversationId,
         scheduleId: string,
+        provider?: string,
+        callContext: Context = context,
     ): Promise<Schedule | undefined> {
         // Removed and read in one commit, so an edit that hands it to a new task in between cannot leave that task
         // behind: the task stopped is the one it had when it was removed. The task, finding it gone, sends nothing more.
@@ -1065,10 +1097,14 @@ export class Schedules {
                 return undefined;
             }
 
+            if (provider !== undefined && (await tx.task(item.taskId))?.kind !== provider) {
+                throw new HttpError(409, "Use this schedule's own provider to cancel it.");
+            }
+
             delete doc.items[scheduleId];
 
             return JSON.parse(JSON.stringify(item)) as Schedule;
-        }, context);
+        }, callContext);
 
         if (schedule !== undefined) {
             await this.#app.harness.abortTask(schedule.taskId, context).catch(() => undefined);

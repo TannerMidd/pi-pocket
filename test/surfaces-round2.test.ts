@@ -15,8 +15,9 @@ import {
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, mock, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { type ConversationId, ToolTask, type Tx } from "@earendil-works/pi-durable";
 import { SurfacesDoc } from "../src/server/docs.ts";
+import { cardsApi } from "../src/server/app/cards-api.ts";
 import createSurfaces from "../src/server/extensions/surfaces.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { actAs } from "../src/server/surfaces/act.ts";
@@ -45,16 +46,41 @@ type Output = { output: { text: string }[]; isError?: boolean } | { sleep: unkno
 
 /** The `ui` tool run by hand, as Pi Durable runs it: a call id and a task id, and a read that may be stale. */
 function tool(id: ConversationId) {
-    const ui = createSurfaces({ requesterOf: () => owner(app).id, canSteer: () => true } as never)
-        .tools![0]! as unknown as {
-        execute(args: unknown, api: unknown, context: unknown): Promise<Output>;
-    };
-
     return async (
         args: Record<string, unknown>,
         call: { task: string; call: string; stale?: SurfacesState; checkpoint?: unknown },
-    ): Promise<Output> =>
-        ui.execute(
+    ): Promise<Output> => {
+        const cards = cardsApi({
+            requesterOf: () => owner(app).id,
+            canSteer: (id, by) => app.steeringUser(id, by) !== undefined,
+            assertCanShowCard() {},
+            now: Date.now,
+            harness: {
+                commit: (change, ctx) =>
+                    app.harness.commit((tx) => {
+                        const fixture = { doc: tx.doc.bind(tx), signal: tx.signal.bind(tx) } as Tx;
+
+                        Object.defineProperty(fixture, "task", {
+                            value: async () => ({
+                                conversationId: id,
+                                kind: ToolTask.definition.name,
+                                state: {
+                                    status: "running",
+                                    checkpoint: { phase: "execute", checkpoint: call.checkpoint },
+                                },
+                                input: { kind: "model", callId: call.call },
+                            }),
+                        });
+
+                        return change(fixture);
+                    }, ctx),
+            },
+        });
+        const ui = createSurfaces({ cards } as never).tools![0]! as unknown as {
+            execute(args: unknown, api: unknown, context: unknown): Promise<Output>;
+        };
+
+        return ui.execute(
             args,
             {
                 conversationId: id,
@@ -69,6 +95,7 @@ function tool(id: ConversationId) {
             },
             context,
         );
+    };
 }
 
 const base = {

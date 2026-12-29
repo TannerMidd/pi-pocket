@@ -689,6 +689,7 @@ test("adapters check the live request, actual source, current user and exact mod
         release = resolve;
     });
     const waiting = call("Gale", `/api/x/workspace/bind/${source}`);
+
     await until(() => seen.workspaceRequest !== previous, "bound request");
     const request = seen.workspaceRequest as ConversationWebRequest;
     const web = seen.workspaceWeb!;

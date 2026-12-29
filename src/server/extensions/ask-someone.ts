@@ -8,10 +8,10 @@ import { defineDoc, defineExtension, defineTool } from "@earendil-works/pi-durab
 // Types only: at run time this module uses nothing of Pi Pocket's but the host and web, as a drop-in would.
 import type {
     ConversationWebRequest,
-    ExtensionWeb,
-    PocketHost,
+    Web as ExtensionWeb,
+    Host as PocketHost,
     PublicPageRequest,
-} from "../host.ts";
+} from "pi-pocket";
 
 /** A question for someone outside the chat, and what became of it. */
 type Question = {

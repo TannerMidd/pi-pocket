@@ -25,7 +25,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { SurfacesDoc } from "../src/server/docs.ts";
 import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
-import { dataFromSteps } from "../src/server/surfaces/a2ui.ts";
+import { dataFromSteps } from "../src/server/extensions/surfaces/a2ui.ts";
 import { applyOps } from "../src/server/surfaces/patch.ts";
 import { SurfaceActed } from "../src/server/surfaces/signal.ts";
 import { toText } from "../src/server/surfaces/text.ts";

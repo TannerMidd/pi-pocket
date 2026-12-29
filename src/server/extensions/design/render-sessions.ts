@@ -19,23 +19,18 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { randomBytes } from "node:crypto";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { artifactStateSaveBudget, recordArtifactStateSave } from "../../artifact-state.ts";
-import { renderedMode } from "../../design/lint.ts";
-import {
-    type DesignTarget,
-    type DesignTextBlock,
-    probeHitTest,
-    probeSnapshot,
-} from "../../design/probe.ts";
+import type { RouteArtifacts, DesignBundle } from "pi-pocket/api/artifacts";
+import type { RouteDesign } from "pi-pocket/api/design";
+import { renderedMode } from "./lint.ts";
+import { type DesignTarget, type DesignTextBlock, probeHitTest, probeSnapshot } from "./probe.ts";
 import {
     type DesignAuxiliaryPageHandle,
     type DesignBrowserHandle,
     type DesignPage,
     type DesignViewport,
-    openDesignBrowser,
     type TweakValues,
     tweakValues,
-} from "../../design/render.ts";
+} from "pi-pocket/api/design-render";
 import {
     applyTextEditInPage,
     deliverBridgeReply,
@@ -46,9 +41,9 @@ import {
     revertTextEditInPage,
     SESSION_BRIDGE_BINDING,
     syncSessionOverlay,
-} from "../../design/session-dom.ts";
-import { ArtifactsDoc, ArtifactStateDoc } from "../../docs.ts";
-import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../../host.ts";
+} from "./session-dom.ts";
+
+import type { ConversationWebRequest, Web, Host } from "pi-pocket";
 import {
     artifactRevision,
     computeRenderKey,
@@ -70,6 +65,13 @@ import {
 export type SessionCapabilities = "present" | "edit";
 export type SessionCloseReason = "stopped" | "idle" | "expired" | "crashed" | "disposed";
 
+type OpenBrowser = (
+    bundle: DesignBundle,
+    project: RouteDesign,
+    signal: AbortSignal,
+    options: { onClose: () => void },
+) => Promise<DesignBrowserHandle>;
+
 export interface RenderSessionOptions {
     maxSessions?: number;
     maxPerUserConversation?: number;
@@ -86,11 +88,11 @@ export interface RenderSessionOptions {
     followUpGestureWindowMs?: number;
     bridgeDrainMaxRounds?: number;
     bridgeDrainTimeoutMs?: number;
-    openBrowser?: typeof openDesignBrowser;
+    openBrowser?: OpenBrowser;
 }
 
 type ResolvedSessionOptions = Required<Omit<RenderSessionOptions, "openBrowser">> & {
-    openBrowser: typeof openDesignBrowser;
+    openBrowser: OpenBrowser;
 };
 
 export interface SessionFramePayload {
@@ -194,9 +196,7 @@ interface SseSubscriber {
 }
 
 interface ActiveRequestPersistence {
-    snapshot: ConversationWebRequest["snapshot"];
-    commit: ConversationWebRequest["commit"];
-    context: ConversationWebRequest["context"];
+    store: RouteArtifacts;
     allowStateWrite: boolean;
 }
 
@@ -212,7 +212,7 @@ const NON_NEG_INT = /^\d+$/;
 const REQUEST_ID = /^[\w.:-]{1,64}$/;
 const STATE_SCHEMA = /^[A-Za-z0-9._:-]{1,64}$/;
 const STATE_BYTES = 16 * 1024;
-const MAX_STATE_VALUES = 300;
+
 const MAX_FOLLOW_UP_TEXT = 2000;
 const MAX_FOLLOW_UP_SELECTION = 2000;
 const MAX_EDIT_TEXT = 2000;
@@ -240,7 +240,7 @@ const DEFAULT_OPTIONS: ResolvedSessionOptions = {
     followUpGestureWindowMs: 5_000,
     bridgeDrainMaxRounds: 64,
     bridgeDrainTimeoutMs: 2_000,
-    openBrowser: openDesignBrowser,
+    openBrowser: (bundle, project, signal, options) => project.open(bundle, signal, options),
 };
 
 const EDIT_ONLY_COMMANDS = new Set(["inspect", "pick", "edit-text", "tweak-set"]);
@@ -877,6 +877,7 @@ export class RenderSession {
     #coalesceTimer: NodeJS.Timeout | null = null;
     #coalescedFrameEvent: SessionEvent | null = null;
     readonly #canDrive: () => Promise<boolean>;
+    readonly #store: Host["artifacts"];
     #accessTimer: NodeJS.Timeout | null = null;
     #idleTimer: NodeJS.Timeout | null = null;
     #lifetimeTimer: NodeJS.Timeout | null = null;
@@ -893,7 +894,8 @@ export class RenderSession {
         options: ResolvedSessionOptions;
         target: ResolvedArtifactTarget;
         handle: DesignBrowserHandle;
-        canDrive: PocketHost["canDriveDesign"];
+        canDrive: () => Promise<boolean>;
+        store: Host["artifacts"];
         controller: AbortController;
         onClosed: (
             session: RenderSession,
@@ -917,7 +919,8 @@ export class RenderSession {
         this.#options = params.options;
         this.#target = params.target;
         this.#handle = params.handle;
-        this.#canDrive = params.canDrive.bind(null, this.conversationId, this.createdBy);
+        this.#canDrive = params.canDrive;
+        this.#store = params.store;
         this.#controller = params.controller;
         this.#onClosed = params.onClosed;
 
@@ -1075,9 +1078,7 @@ export class RenderSession {
         fn: () => Promise<T>,
     ): Promise<T> {
         this.#activeRequest = {
-            snapshot: request.snapshot,
-            commit: request.commit,
-            context: request.context,
+            store: this.#store.route(request),
             allowStateWrite,
         };
 
@@ -1186,15 +1187,7 @@ export class RenderSession {
 
     async initialize(request: ConversationWebRequest): Promise<Record<string, unknown>> {
         // Preload this person's saved artifact state so initial page bridge reads have immediate access.
-        const stateDoc = await request.snapshot(
-            ArtifactStateDoc,
-            this.conversationId,
-            request.context,
-        );
-        const existing =
-            stateDoc !== undefined && Object.hasOwn(stateDoc.items, this.#target.id)
-                ? stateDoc.items[this.#target.id]![this.createdBy]
-                : undefined;
+        const existing = await this.#store.route(request).state(this.#target.id);
 
         if (existing !== undefined) {
             this.#cachedArtifactState = {
@@ -1928,15 +1921,17 @@ export class RenderSession {
         };
     }
 
-    #stageSave(raw: unknown, schema: string | undefined, previous?: StagedSave): StagedSave {
+    #stageSave(
+        store: RouteArtifacts,
+        raw: unknown,
+        schema: string | undefined,
+        previous?: StagedSave,
+    ): StagedSave {
         const { value } = serializeArtifactState(this.#web, raw);
         const now = Date.now();
         const saveCount = (previous?.saveCount ?? 0) + 1;
 
-        if (
-            artifactStateSaveBudget(this.conversationId, this.createdBy, this.#target.id, now) <
-            saveCount
-        ) {
+        if (store.budget(this.#target.id) < saveCount) {
             throw this.#web.error(429, "The page saves too often: wait a moment.");
         }
 
@@ -1946,7 +1941,12 @@ export class RenderSession {
     async #commitStaged(request: ConversationWebRequest, staged: StagedSave): Promise<void> {
         request.signal.throwIfAborted();
         this.#controller.signal.throwIfAborted();
-        await this.#writeArtifactState(request, staged.value, staged.schema, staged.saveCount);
+        await this.#writeArtifactState(
+            { store: this.#store.route(request) },
+            staged.value,
+            staged.schema,
+            staged.saveCount,
+        );
     }
 
     async #preflightGotoDestination(
@@ -1967,10 +1967,8 @@ export class RenderSession {
 
         try {
             const auxReplyEvent = await installSessionBridge(aux.page);
-            const persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context"> = {
-                snapshot: request.snapshot,
-                commit: request.commit,
-                context: request.context,
+            const persistence: Pick<ActiveRequestPersistence, "store"> = {
+                store: this.#store.route(request),
             };
             let staged: StagedSave | undefined;
             let frozen = false;
@@ -2082,7 +2080,12 @@ export class RenderSession {
                         stagingSaveInFlight = true;
 
                         try {
-                            staged = this.#stageSave(parsed.state, schema, staged);
+                            staged = this.#stageSave(
+                                persistence.store,
+                                parsed.state,
+                                schema,
+                                staged,
+                            );
                             stagedEvents.push({
                                 op: "set",
                                 schema: schema ?? null,
@@ -2941,7 +2944,7 @@ export class RenderSession {
             const requestId = parseOptionalRequestId(this.#web, body.requestId);
             const schema = parseOptionalSchema(this.#web, body.schema);
             const saved = await this.#readArtifactState(
-                { snapshot: request.snapshot, commit: request.commit, context: request.context },
+                { store: this.#store.route(request) },
                 schema,
             );
 
@@ -2968,7 +2971,7 @@ export class RenderSession {
             const requestId = parseOptionalRequestId(this.#web, body.requestId);
             const schema = parseOptionalSchema(this.#web, body.schema);
             const written = await this.#writeArtifactState(
-                { snapshot: request.snapshot, commit: request.commit, context: request.context },
+                { store: this.#store.route(request) },
                 body.state,
                 schema,
             );
@@ -3014,7 +3017,7 @@ export class RenderSession {
     }
 
     async #readArtifactState(
-        persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context">,
+        persistence: Pick<ActiveRequestPersistence, "store">,
         schema: string | undefined,
         updateCache = true,
     ): Promise<{ state: JsonValue | null; at: number | null }> {
@@ -3025,25 +3028,7 @@ export class RenderSession {
                 : { state: null, at: null };
         }
 
-        const index = await persistence.snapshot(
-            ArtifactsDoc,
-            this.conversationId,
-            persistence.context,
-        );
-
-        if (index === undefined || !Object.hasOwn(index.items, this.#target.id)) {
-            throw this.#web.error(404, "No such artifact.");
-        }
-
-        const doc = await persistence.snapshot(
-            ArtifactStateDoc,
-            this.conversationId,
-            persistence.context,
-        );
-        const mine =
-            doc !== undefined && Object.hasOwn(doc.items, this.#target.id)
-                ? doc.items[this.#target.id]![this.createdBy]
-                : undefined;
+        const mine = await persistence.store.state(this.#target.id);
 
         if (mine === undefined) {
             if (updateCache) {
@@ -3069,75 +3054,27 @@ export class RenderSession {
     }
 
     async #writeArtifactState(
-        persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context">,
+        persistence: Pick<ActiveRequestPersistence, "store">,
         rawState: unknown,
         schema: string | undefined,
         saveCount = 1,
     ): Promise<{ at: number | null }> {
         const { value } = serializeArtifactState(this.#web, rawState);
-        const now = Date.now();
-
-        for (let save = 0; save < saveCount; save += 1) {
-            if (
-                !recordArtifactStateSave(this.conversationId, this.createdBy, this.#target.id, now)
-            ) {
-                throw this.#web.error(429, "The page saves too often: wait a moment.");
-            }
-        }
-
-        const result = await persistence.commit(async (tx) => {
-            if (this.#closed) {
-                throw this.#web.error(410, "Render session has closed.");
-            }
-
-            const artifacts = await tx.doc(ArtifactsDoc, this.conversationId);
-
-            if (!Object.hasOwn(artifacts.items, this.#target.id)) {
-                throw this.#web.error(404, "No such artifact.");
-            }
-
-            const doc = await tx.doc(ArtifactStateDoc, this.conversationId);
-
-            if (this.#closed) {
-                throw this.#web.error(410, "Render session has closed.");
-            }
-
-            if ("allowStateWrite" in persistence && !persistence.allowStateWrite) {
-                throw this.#web.error(409, "State saves require an active interaction");
-            }
-
-            const hasEntry = Object.hasOwn(doc.items, this.#target.id);
-
-            if (value === null) {
-                if (hasEntry) {
-                    delete doc.items[this.#target.id]![this.createdBy];
+        const result = await persistence.store.save(
+            this.#target.id,
+            value,
+            schema,
+            saveCount,
+            () => {
+                if (this.#closed) {
+                    throw this.#web.error(410, "Render session has closed.");
                 }
 
-                return { at: null as number | null };
-            }
-
-            const count = Object.values(doc.items).reduce(
-                (sum, people) => sum + Object.keys(people).length,
-                0,
-            );
-            const fresh = !hasEntry || doc.items[this.#target.id]![this.createdBy] === undefined;
-
-            if (fresh && count >= MAX_STATE_VALUES) {
-                throw this.#web.error(409, "This session keeps no more saved pages.");
-            }
-
-            if (!hasEntry) {
-                doc.items[this.#target.id] = {};
-            }
-
-            doc.items[this.#target.id]![this.createdBy] = {
-                value,
-                ...(schema === undefined ? {} : { schema }),
-                at: now,
-            };
-
-            return { at: now as number | null };
-        });
+                if ("allowStateWrite" in persistence && !persistence.allowStateWrite) {
+                    throw this.#web.error(409, "State saves require an active interaction");
+                }
+            },
+        );
 
         this.#cachedArtifactState =
             result.at === null
@@ -3370,6 +3307,7 @@ export class RenderSession {
             try {
                 if (this.#booting) {
                     this.#pendingPageSave = this.#stageSave(
+                        this.#activeRequest.store,
                         data.state,
                         schema,
                         this.#pendingPageSave,
@@ -3472,7 +3410,7 @@ export class RenderSession {
 
 export class RenderSessionManager {
     readonly #web: RenderErrors;
-    readonly #host: PocketHost;
+    readonly #host: Host;
     readonly #options: ResolvedSessionOptions;
     readonly #sessions = new Map<string, RenderSession>();
     readonly #starting = new Map<string, PendingStart>();
@@ -3481,7 +3419,7 @@ export class RenderSessionManager {
     #disposed = false;
     #disposePromise: Promise<void> | null = null;
 
-    constructor(web: RenderErrors, host: PocketHost, options: RenderSessionOptions = {}) {
+    constructor(web: RenderErrors, host: Host, options: RenderSessionOptions = {}) {
         this.#web = web;
         this.#host = host;
         this.#options = { ...DEFAULT_OPTIONS, ...options };
@@ -3663,9 +3601,7 @@ export class RenderSessionManager {
             );
         }
 
-        if (typeof this.#host.canDriveDesign !== "function") {
-            throw this.#web.error(503, "Restart the server to enable interactive Design sessions.");
-        }
+        const project = this.#host.design.route(request);
 
         const sessionId = randomBytes(24).toString("hex");
         const controller = new AbortController();
@@ -3687,18 +3623,13 @@ export class RenderSessionManager {
         let handle: DesignBrowserHandle | undefined;
 
         try {
-            handle = await this.#options.openBrowser(
-                resolved.bundle,
-                this.#host,
-                controller.signal,
-                {
-                    onClose: () => {
-                        if (session !== undefined && !session.closed) {
-                            void session.close("crashed").catch(() => {});
-                        }
-                    },
+            handle = await this.#options.openBrowser(resolved.bundle, project, controller.signal, {
+                onClose: () => {
+                    if (session !== undefined && !session.closed) {
+                        void session.close("crashed").catch(() => {});
+                    }
                 },
-            );
+            });
 
             if (this.#disposed || controller.signal.aborted || request.signal.aborted) {
                 throw new Error("Render session start cancelled.");
@@ -3713,7 +3644,8 @@ export class RenderSessionManager {
                 options: this.#options,
                 target: resolved,
                 handle,
-                canDrive: this.#host.canDriveDesign,
+                canDrive: project.canDrive,
+                store: this.#host.artifacts,
                 controller,
                 onClosed: (closedSession, reason, closePromise) => {
                     this.#sessions.delete(closedSession.sessionId);
@@ -3853,8 +3785,8 @@ export class RenderSessionManager {
 }
 
 export function renderSessionRoutes(
-    web: ExtensionWeb,
-    host: PocketHost,
+    web: Web,
+    host: Host,
     options?: RenderSessionOptions,
 ): RenderSessionManager {
     const manager = new RenderSessionManager(web, host, options);

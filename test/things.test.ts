@@ -27,6 +27,7 @@ import {
     ThingSharesDoc,
     ThingStateDoc,
 } from "../src/server/docs.ts";
+import { widgetsFor } from "../src/server/app/widgets-api.ts";
 import createThings from "../src/server/extensions/things.ts";
 import type { PocketHost } from "../src/server/host.ts";
 import { projectEntry } from "../src/server/projection.ts";
@@ -1364,7 +1365,30 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         commit: <T>(change: (tx: Tx) => Promise<T>) => app.harness.commit(change, context),
     });
 
-    const made = (await app.things.tool(
+    // Drive the actual tool with the chosen requester's attribution and a deterministic call identity.
+    const invoke = async (
+        conversationId: ConversationId,
+        by: string,
+        action: string,
+        args: object,
+        call: ReturnType<typeof task>,
+    ) => {
+        const attributed = {
+            attribution: { requesterOf: () => by },
+            things: app.things,
+            steeringUser: app.steeringUser.bind(app),
+        } as unknown as typeof app;
+        const host = { widgets: widgetsFor(attributed) } as PocketHost;
+        const result = await createThings(host).tools![0]!.execute(
+            { ...args, action } as never,
+            { ...call, conversationId, memo: () => by } as never,
+            context,
+        );
+
+        return result.details as unknown;
+    };
+
+    const made = (await invoke(
         conv,
         owner(app).id,
         "make",
@@ -1377,7 +1401,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     assert.equal(made.name, "Agent widget");
 
     // Same task/call replay makes nothing new.
-    const again = (await app.things.tool(
+    const again = (await invoke(
         conv,
         owner(app).id,
         "make",
@@ -1386,7 +1410,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     )) as { thing: string };
 
     assert.equal(again.thing, made.thing);
-    const listed = (await app.things.tool(
+    const listed = (await invoke(
         conv,
         owner(app).id,
         "list",
@@ -1401,7 +1425,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         [made.thing],
     );
 
-    const written = (await app.things.tool(
+    const written = (await invoke(
         conv,
         owner(app).id,
         "write",
@@ -1412,7 +1436,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     assert.equal(written.version, 2);
     assert.equal(
         (
-            (await app.things.tool(
+            (await invoke(
                 conv,
                 owner(app).id,
                 "write",
@@ -1423,7 +1447,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         2,
     );
 
-    const edited = (await app.things.tool(
+    const edited = (await invoke(
         conv,
         owner(app).id,
         "edit",
@@ -1432,7 +1456,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     )) as { version: number };
 
     assert.equal(edited.version, 3);
-    const read = (await app.things.tool(
+    const read = (await invoke(
         conv,
         owner(app).id,
         "read",
@@ -1443,7 +1467,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     assert.equal(read.html, "<p>a</p>");
     assert.equal(read.newestVersion, 3);
 
-    const state = (await app.things.tool(
+    const state = (await invoke(
         conv,
         owner(app).id,
         "state",
@@ -1452,7 +1476,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     )) as { value: unknown; revision: number };
 
     assert.deepEqual(state, { value: {}, revision: 0 });
-    const changed = (await app.things.tool(
+    const changed = (await invoke(
         conv,
         owner(app).id,
         "change_state",
@@ -1479,7 +1503,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     const interrupted = task("append");
 
     await assert.rejects(
-        app.things.tool(conv, owner(app).id, "change_state", args, {
+        invoke(conv, owner(app).id, "change_state", args, {
             ...interrupted,
             async commit(change) {
                 await interrupted.commit(change);
@@ -1490,16 +1514,15 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         /interrupted after commit/,
     );
     await app.things.changeState(owner(app), made.thing, { ops: [["s", ["later"], 1]] });
-    assert.deepEqual(
-        await app.things.tool(conv, owner(app).id, "change_state", args, interrupted),
-        { revision: 3 },
-    );
+    assert.deepEqual(await invoke(conv, owner(app).id, "change_state", args, interrupted), {
+        revision: 3,
+    });
     assert.deepEqual(await app.things.getState(owner(app), made.thing), {
         revision: 4,
         value: { fromAgent: true, text: "ab", list: [1, 2], later: 1 },
     });
     assert.deepEqual(
-        await app.things.tool(
+        await invoke(
             conv,
             owner(app).id,
             "make",
@@ -1509,7 +1532,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         made,
     );
     assert.deepEqual(
-        await app.things.tool(
+        await invoke(
             conv,
             owner(app).id,
             "write",
@@ -1522,7 +1545,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         version: 3,
         errors: [{ kind: "console", text: "oops" }],
     });
-    const errors = (await app.things.tool(
+    const errors = (await invoke(
         conv,
         owner(app).id,
         "errors",
@@ -1533,8 +1556,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     assert.equal(errors.errors[0]!.text, "oops");
 
     const host = {
-        things: app.things,
-        requesterOf: (id: ConversationId) => app.attribution.requesterOf(id),
+        widgets: widgetsFor(app),
     } as unknown as PocketHost;
     const tool = createThings(host).tools![0]!;
 
@@ -1571,15 +1593,15 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     const toolThing = (result.details as { thing: string }).thing;
 
     await assert.rejects(
-        app.things.tool(conv, owner(app).id, "read", { thing: "thg_bad" }, task("read")),
+        invoke(conv, owner(app).id, "read", { thing: "thg_bad" }, task("read")),
         /widget id/,
     );
     await assert.rejects(
-        app.things.tool(conv, guest.user.id, "read", { thing: toolThing }, task("read")),
+        invoke(conv, guest.user.id, "read", { thing: toolThing }, task("read")),
         /No such thing/,
     );
     await assert.rejects(
-        app.things.tool(conv, "missing-person", "list", {}, task("read")),
+        invoke(conv, "missing-person", "list", {}, task("read")),
         /No person who can steer/,
     );
 

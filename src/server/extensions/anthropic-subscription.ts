@@ -6,10 +6,10 @@
  * empty. This adds the header that Claude Code sends, so the requests look like Claude Code's. Anthropic may change how
  * it classifies requests, or act on an account it finds doing this. While this is off, requests go out as Pi builds them.
  */
-import { isClaudeCodeRequest, shapeRequest } from "../anthropic-shape.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
+import type { Host, Web } from "pi-pocket";
+import { isClaudeCodeRequest, shapeRequest } from "./anthropic-subscription/shape.ts";
 
-export default function createAnthropicSubscription(host: PocketHost, web: ExtensionWeb): void {
+export default function createAnthropicSubscription(host: Host, web: Web): void {
     const stop = host.shapeModelRequests((payload, model) =>
         model.provider === "anthropic" && isClaudeCodeRequest(payload)
             ? shapeRequest(payload)

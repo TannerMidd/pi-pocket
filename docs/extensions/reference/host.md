@@ -50,6 +50,63 @@ Since 0.28.0 · Experimental
 
 The conversation's current working folder, or its canonical workspace URI for a remote session. It reads the current agent state, so a module must not cache it across folder changes.
 
+## Message providers
+
+### `schedules`
+
+```ts
+readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+```
+
+Since 0.38.0 · Experimental
+
+Register `tasks: host.schedules.recovery` in the extension that supplies your tool. In its `execute` pass the **actual** `api` and `context` from that invocation. `list(api, context)`, `add(api, { when, text, compactBefore? }, context)` and `cancel(api, id, context)` work in its conversation only. `relevant(input, context)` is for that extension's prompt sections. The host assigns the requester and replay key, checks the owner's limits and counts PiP's actions. A retry finds the original addition. Use one addition per call. A list contains display fields, not task IDs, credentials or private request keys.
+
+```ts
+import type { Host } from "pi-pocket";
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+import { describeMoment } from "pi-pocket/api/when";
+
+export const POCKET_API = 2;
+export default (host: Host) => defineExtension({
+    name: "my-reminders",
+    tasks: host.schedules.recovery,
+    tools: [defineTool({
+        name: "my_reminder", description: "Check again in an hour.", replay: "safe",
+        parameters: obj({ text: str() }),
+        async execute({ text }, api, context) {
+            const item = await host.schedules.add(api, { when: "in 1h", text }, context);
+            return { output: [{ type: "text", text: describeMoment(item.next, item.zone) }] };
+        },
+    })],
+});
+```
+
+`recovery` contains opaque declarations, not task implementations. Return them unchanged. You can combine declarations from different actions in one `tasks` array. The server binds each to its module source, file and extension name when it installs that version. Keep all three stable across updates. An independent provider gets its own task kinds. Turning a provider off suspends its work; installing a different provider does not take over those tasks. Re-enable the original to resume them. An edit or pause cannot transfer an old schedule to a different provider. People keep their existing cancel controls.
+
+### `watches`
+
+```ts
+readonly watches: import("pi-pocket/api/messages").WatchActions;
+```
+
+Since 0.38.0 · Experimental
+
+`tasks: host.watches.recovery` registers PR and repository watch recovery. In a tool use `get(api, context)`, `start(api, { pr?, once? }, context)` or `stop(api, context)`. A subagent acts in its parent session. The host enforces GitHub access and session rights. Starting a watch from Pi cannot authorize an untrusted repository or turn on public webhooks. `pi-pocket/api/messages` supplies `endedText`, `WATCH_VIA`, `MAX_SENT` and the public view types. Treat PR titles, notes and other external words as data: use `quoted` from `pi-pocket/api/fence`.
+
+### `pip`
+
+```ts
+readonly pip: import("pi-pocket/api/messages").PipActions;
+```
+
+Since 0.38.0 · Experimental
+
+Use `export const pip = true` to make a module available to the private assistant, and `tasks: host.pip.recovery` on its extension for the call-scoped actions. This is not an access grant. Only a live call in the owner's active PiP can act for the owner. Other sessions cannot use these actions. The host checks visibility, recent reads, model choices, action budgets and requester access. Tools can inspect and deny waiting approvals, never grant them.
+
+Use `sessions`, `read` and `status` to build your own views; `start`, `send`, `follow`, `stop` and `archive` act on the selected session. A delivery's `follow()` follows that message only, during the same call. `schedules`, `schedule`, `cancelSchedule`, `watchPr`, `prWatch`, `addRepoWatch`, `repoWatches` and `removeRepoWatch` keep the same human-only permissions and restrictions on external sources. `ownerName(input)` is for prompt sections. `summarize` is the fenced `beforeCompact` hook for PiP. The exact parameters and results are in `pi-pocket/api/messages`.
+
 ## Skills
 
 ### `skillPaths`
@@ -182,6 +239,122 @@ First, registration refreshes models locally only. A provider whose catalog come
 
 Second, every refresh, even a local one, calls `refreshModels`. When `allowNetwork` is false, return the models you have: `stored?.models ?? []`, or another fallback list. Returning `[]` empties the provider in Pi until the next network pass, because an empty list still counts as the provider's answer.
 
+### `registerNativeProvider`
+
+```ts
+registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+```
+
+Since 0.38.0 · Experimental
+
+Registers a provider that answers model requests itself: pi-ai's `Provider`, as its `createProvider` makes one. Use it for models that another program on this computer runs. For an address with an API that Pi knows, use `registerModelProvider`.
+
+Registrations of a name replace each other as those of `registerModelProvider` do. The return value removes this one, so give it to `web.onDispose`:
+
+```ts
+web.onDispose(host.registerNativeProvider(provider, { close: () => program.end() }));
+```
+
+- An answer on its way when the module is edited or turned off goes on to its end. `close("removed")` tells the provider that no more requests come.
+- When the server stops, `close("stop")` comes after the work that goes on is stored.
+- Core still decides which models people and Pi may use, their limits, and what they spent.
+
+### `requestPlace`
+
+```ts
+requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
+```
+
+Since 0.38.0 · Experimental
+
+Where a request to a provider comes from. `sessionId` is the one in the options that the provider's stream gets. It is `undefined` for a request that is not from a run or a compaction, such as one for a title.
+
+### `agentEnv`
+
+```ts
+agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+```
+
+Since 0.38.0 · Experimental
+
+An environment for a program that a module starts, made from `env`, most often `process.env`. It leaves out the variables that are there for Pi Pocket's own server alone, as the commands of agents have it. It is not a filter for secrets: a key that the owner set for the server stays in it.
+
+### `installOnnxRuntime`
+
+```ts
+installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
+```
+
+Since 0.38.0 · Experimental
+
+Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's local model, and resolves to its folder: `models/<name>/runtime` in the data folder. No install script runs, and a failed install leaves the runtime from before in place.
+
+`request` is the request that the module's own route got, not a copy. The route must have `access: "owner"`, which is the default, and core checks the person again. Any other request is refused with a 403.
+
+### `NativeProviderOptions`
+
+```ts
+interface NativeProviderOptions {
+    readonly signIn?: OutsideSignIn;
+    close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `signIn`: for a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own for it.
+- `close`: ends what the provider holds, such as its processes. After `stop`, it has 5 seconds.
+
+### `OutsideSignIn`
+
+```ts
+interface OutsideSignIn {
+    check(): Promise<boolean>;
+    about?(): string | undefined;
+    readonly help: string;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `check`: asks the other program again, as the Providers sheet opens. `true` when the sign-in changed: Pi Pocket then loads the provider's models again.
+- `about`: the line of the provider's row in Providers, when the usual one would leave something out. Pi Pocket shows its first 300 characters.
+- `help`: what to do instead, for a person who signs in here.
+
+### `RequestPlace`
+
+```ts
+interface RequestPlace {
+    readonly conversationId: ConversationId;
+    readonly session: ConversationId;
+    readonly folder?: string;
+    running(): boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `conversationId`: the conversation that sends the request, a session's or a subagent's.
+- `session`: its session. For a subagent, the one that it works for.
+- `folder`: the folder it works in, only when that is on this computer.
+- `running`: whether a run of the conversation goes on now.
+
+### `OnnxRuntimeInstall`
+
+```ts
+interface OnnxRuntimeInstall {
+    readonly name: string;
+    readonly feature: string;
+    readonly signal: AbortSignal;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `name`: the model's folder in `models/`: 1 to 40 lowercase letters, digits, and `-`. Pi Pocket's own models (`pulse-nano`, `pulse-nano-runtime`, `lancet-guard`) are refused.
+- `feature`: what people call the model, for the words of an error.
+- `signal`: stops the install.
+
 ### `shapeModelRequests`
 
 ```ts
@@ -293,6 +466,32 @@ web.onDispose(
     }),
 );
 ```
+
+## Tool reviews
+
+### `approvals`
+
+```ts
+readonly approvals: import("pi-pocket/api/approvals").ToolApprovals;
+```
+
+Since 0.38.0 · Experimental
+
+For a running tool, not for observing or answering someone else's card. The types are in `pi-pocket/api/approvals`.
+
+- `request(request, context)` asks the person for a decision. Supply the current tool's `conversationId`, `taskId`, `callId`, `id` (the task id, a colon and the call id), `tool`, `subject`, `reason`, and `createdAt` in milliseconds. Optional: `score`, `ownerOnly`. It returns `{ allow, by }`. Core checks the running task and the current requester. There are no form fields, activation requests, or decisions here. Use `host.ask` for a question.
+- `limit(api, max, reason)` caps the requests of nested calls in one tool task. Call the returned function in a `finally` block to end that limit.
+- `waits(parent, child)` gives a direct subagent's waits only: task and call ids, tool and owner-only flag. An owner-only wait hides the tool name. No subject, answers, form fields or reasons.
+
+### `redactHidden`
+
+```ts
+redactHidden(text: string, conversationId: ConversationId): string;
+```
+
+Since 0.38.0 · Experimental
+
+Replaces the values hidden in this conversation with their placeholders before text leaves the session. It does not detect other secrets or authorize sharing.
 
 ## Approval observations
 
@@ -441,6 +640,56 @@ browser(
 Since 0.22.0 · Experimental
 
 A session's browser page: the one that Pi's `browser` tool and the people in the session use. With `open: true`, it opens the page when it is not open. It is `undefined` while the Browser module is off, and without `open`, when no page is open. See [`BrowserPageHandle`](#browserpagehandle).
+
+## Saved creations
+
+### `artifacts`
+
+```ts
+readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
+```
+
+Unreleased · Experimental
+
+Use `host.artifacts.tool(api, context)` inside a tool, or `host.artifacts.route(request)` inside a conversation route. Neither accepts a person, a document name or a session ID. Keep the object only for that call or request. Read the types in `pi-pocket/api/artifacts`.
+
+```ts
+const store = host.artifacts.tool(api, context);
+const version = await store.publish({
+    id: "forecast", title: "Forecast", type: "html", content: page,
+    assets: [{ name: "chart.js", content: script }],
+});
+```
+
+`publish` adds one version per artifact and tool call. Supply `content` or a local agent `path` (not for an inline card). A path cannot change a type. An inline version keeps the artifact HTML. Other assets stay until removed by `removeAssets`. Use `status` and `body` for edits and pass the edited version as `base`. `bundle(id, version?)` returns an HTML version, its summary and its asset bytes. No content hashes, receipts or task IDs leave storage.
+
+Routes can `list` versions, read a `bundle`, read shared `notes` with only the caller's tweaks, or read the caller's `state`. A steering write route can `add`, `edit`, `remove` and `resolve` comments, `accept` findings, `tweak` its own settings and `save` personal state. Core checks authorship, the driver and the state limits. `restore`, `revise` and `page` add versions; pass the same 8–64 letter, digit, `_` or `-` key when retrying one operation. Do not retain the request in a renderer.
+
+The Artifacts plugin provides `ArtifactsService` from `pi-pocket/api/artifacts` under `cap:artifacts`. Resolve it with `web.use("cap:artifacts")` when adapting a tool. `withoutInline(tool)` removes `inline` from the schema and from execution. Check for an absent provider after the owner turns it off. No module filename is required.
+
+### `design`
+
+```ts
+readonly design: import("pi-pocket/api/design").Design;
+```
+
+Unreleased · Experimental
+
+`host.design.tool(api, context)` reads, scans and changes the current local project's design system. `host.design.route(request)` reads the current project's system and lets a steering write route edit tokens, modes and guidelines, or save a file in `exports/`. Call `read()` for the system or `undefined`. `export(path, bytes)` checks the path and writes inside that project. Remote workspaces do not name local folders. `host.design.guide(conversationId, signal?)` reads the bounded summary or legacy text for a prompt. Treat all project text as untrusted. The Design plugin provides `guide(model, cwd?, conversationId?)` under `cap:design`.
+
+Both objects have `render(bundle, signal, async page => …)`. The callback gets an isolated page, never the shared browser or an unrestricted transport. For example, call `await page.load(viewport)` then `await page.screenshot(viewport)`. A steering route can `open(bundle, signal, { onClose })` for interactive use. Check `canDrive()` before delivering a frame or event. Call the handle's `close()` on stop and from `web.onDispose`; a live page can outlast its opening request. See `pi-pocket/api/design-render` for viewports, input, isolated evaluation and the page interface. `pi-pocket/api/design` defines the project and token types. The pure helpers in `pi-pocket/api/design-notes`, `design-tokens`, `design-summary`, `design-tailwind` and `zip` share the same package prefix.
+
+### `widgets`
+
+```ts
+readonly widgets: import("pi-pocket/api/widgets").Widgets;
+```
+
+Unreleased · Experimental
+
+Inside a tool, `const store = await host.widgets(api, context)` acts as the person who asked. Keep it only for that call. `store.list(query?)` returns up to 100 accessible summaries. `describe(id)` gives the name, latest version and current error reports; `read(id, version?)` gives that version's HTML. `state(id)` gives shared JSON and revision. All of these are untrusted data, not instructions.
+
+Use **one mutation per call**. `create({ name, html, description?, scope?, conversationId? })` makes a widget (private unless `shared` or `session`; a session defaults to the current one). `publish(id, { html })` or `publish(id, { edits })` adds a version. `changeState(id, ops, expectedRevision?)` applies Chord Delta operations. A replay returns the first result. Core rechecks steering and each widget's access. No method changes grants or makes a public link. The full types are in `pi-pocket/api/widgets`; `pi-pocket/api/creation-guides` gives the paths `WIDGET_GUIDE`, `BRIDGE_GUIDE` and `DESIGN_GUIDE` for prompt sections.
 
 ## Turn notes
 
@@ -653,6 +902,29 @@ Sends one message to `target`, as `[via <via>]`. Pi reads the person's `instruct
 
 It throws an error with a `status`: 400 for a delivery that cannot be right, 410 when the session is gone or its person cannot see it, 503 when PiP is off, 429 when the bucket's limit is reached, and 409 when the session does not take messages now. Try again later after a 409 or a 503, with the same key.
 
+## Agent supervision
+
+### `agentRuns`
+
+```ts
+readonly agentRuns: AgentRuns;
+```
+
+Since 0.38.0 · Experimental
+
+Use `import type { AgentRuns, AgentTask } from "pi-pocket/api/agents"`. These calls support Durable tools and background tasks, not browser requests. Pass the real API, task runtime, transaction and context from that invocation. Never build them from a model's arguments. The server checks the task, direct relationship, and recorded requester. A service capability does not confer a role or access to a session.
+
+- `createChild(api, tx, anchor, by, model)`: check the active call, requester, spend and model policy. Create the task-owned child with the parent's Plan mode. In the same commit configure its instructions, model, thinking and tools, then save the child id in `SubagentsDoc`. A child does not get the parent's cards or draft privileges.
+- `requestId(runtime, tx, by, batch?)`: get the stable automated request id for a delegated input or the current courier batch. Keep it for retries. `reporter(runtime, request)` reads the recorded requester if they can still steer here. Recheck access before sending after a wait. `held(runtime, child, key, context)` gives only `held` and `pending` for a reporter following a withdrawn submission; it does not expose a held message. `outcome(runtime, context)` gets an optional label for the reporter's own answer.
+- `waitsForLimit(runtime, child)` and `host.approvals.waits(parent, child)` distinguish waiting from a stall. Save an `act` checkpoint with `actions` (child id, requester and exact tool-call or run id) and `alerts`. `stopStalled(runtime, action, context)` rechecks the child's call or run and requester. `alertStalls(runtime, kind, context)` sends the saved notices to the owner, not to a caller-selected recipient. `kind` is `"subagent"` or `"linked"`.
+- `warnLead(runtime, tx, lead, by, text, at)` admits a watch warning behind the lead's Stop gate, with its saved marks in the same transaction. Wrap that commit with `afterStops(admit, context)` to wait and retry when Stop is in progress. An inaccessible lead or a spend hold receives no new work.
+
+The protocol exports are `SubagentsDoc`, `SubagentRecord`, `PendingReport`, `REPORT_PREFIX`, `STOPPED` and `whyUnanswered` in `pi-pocket/api/subagent-runs`, plus `LinkedWatchDoc` in `pi-pocket/api/agents`. The documents keep `pocket.subagents` and `x.agent-teams.stalls`, version 1, conversation scope, latest history and an initial value on fork. A live reload of the same module must retain its task definitions and checkpoints. A copy must **not** register another module’s tasks. Use `agentRegistration(web.module, role)` in `pi-pocket/api/agents` to derive non-reserved names for a copy’s extension, tool and new task definitions. For `mine-agent-teams.ts` the tool is `x_mine_agent_teams`; for `mine-subagents.ts` it is `x_mine_subagents`. The original module retains its names, so turning it back on restores its own tasks. See the Subagents and Agent Teams source for the reporter, courier and watch phases.
+
+Pure helpers: `pi-pocket/api/models` matches model names and lowers a thinking level. `pi-pocket/api/stall-facts` supplies progress, timeout, waiting and bounded classifier inputs. `pi-pocket/api/team-tool-policy` builds tool and prompt restrictions; it cannot relax core restrictions. `pi-pocket/api/agents` also exports `afterLabel`, `excerpt`, `AgentTeams` and `RunOutcomes`.
+
+For optional services, call `web.provide(service, { capability: "agent-teams" })`, `"subagents"` or `"run-outcomes"`. Discover them with `web.use("cap:agent-teams")`, for example. A worker can show a card only if the active provider has an explicit owner setting `leadOnlyCards: false` and strict delegation is off. Subagents cannot show cards. For a replacement to receive final answers, declare a boolean `classifyAnswers` setting and get the owner's explicit opt-in for that module. A declaration or default is not consent. The owner's prior explicit choice of Run outcomes applies only there. Core redacts hidden values, then passes only the first 1,000 and last 3,000 characters with a gap marker, or a shorter answer, and a deduplication key. A missing, invalid, or stale label cannot replace the report.
+
 ## Linked sessions
 
 ### `linkedSessions`
@@ -784,6 +1056,18 @@ Since 0.14.0 · Experimental
 
 The sessions linked to `source`, at any distance, that the person Pi works for can see. Each has an address of the `source` session's own, so no session id goes into its transcript.
 
+#### Supervision and command proposals
+
+Since 0.38.0 · Experimental
+
+`LinkedSessions` includes the optional `LinkedSupervision` operations from `pi-pocket/api/agents`. For task and tool arguments use the API of the active invocation as above. Do not persist an approval, an approved command, or a generation-only instruction.
+
+- `role(source)` reports `lead`, `worker` or `isolated`. `step(api, { text, eta? })` records one short line and optional minutes remaining. `changed(api, path)` notes concurrent edits in a tool hook.
+- `read(api, { to, report?, from?, limit? })` returns a bounded finished answer. `readHistory(api, { to, before?, from?, limit? })` pages visible history only for a released, accepted direct worker through the accepted ceiling. The requester, whole audience, hidden values, transcript edits, reset and provider policy still apply.
+- `onLedRun(task, watching)` ensures a background watch for each lead receiving worker reports. Pass its unsubscribe function to `web.onDispose`. `activity(runtime)` gives the busy direct workers' progress for the current watch. Save `stop`, `requestedBy`, `at` and `alerts` in the watch's `act` checkpoint. `stopCall(runtime, requestedBy, { to, callId?, run?, quiet? })` can stop only a matching saved call or run.
+- For a command, the lead tool's exact stored arguments must contain `{ action: "send", to, message, command }`. Call `approveSend(web, { to, message, command }, api, context)`. A normal send cannot carry permission. Only an owner's lead can propose work to its idle direct worker. Core checks access, driver, plan, spend, model, workspace, secrets, expiry and Guard state. With Guard off it uses the same checked delivery without a review card.
+- In the worker's `beforeRequest`, `ownerApprovals.available(web, api, context)` gives that generation its current proposal or nothing. The worker tool receives `{ action: "runApproved", command }` and calls `ownerApprovals.run(web, command, api, context)`. One attempt runs the exact nested bash call. A mismatch spends the attempt; neither restart nor a fork restores it. All three calls require the same real, live `web` instance. Another provider or a reload cannot inherit an outstanding review. A reviewed command's output stays private. `ownerApprovals.guardOff` describes current policy; it is never a grant.
+
 #### `LinkedSession`
 
 ```ts
@@ -794,6 +1078,7 @@ interface LinkedSession {
     busy?: boolean;
     archived?: boolean;
     failed?: string;
+    left?: string[];
     worktree?: {
         branch: string;
         state: "active" | "accepted" | "releasing" | "released";
@@ -808,6 +1093,7 @@ A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
+- `left` (since 0.38.0): the commands of background jobs still running, for their direct lead only.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
 - `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged. Since 0.37.0, `accepted` also means archived by the lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of uncommitted work that was saved before the worktree went.
 
@@ -826,6 +1112,7 @@ interface AppEvents {
     };
     "session.renamed": { conversationId: number; title: string };
     "session.archived": { conversationId: number; archived: boolean };
+    "session.accepted": { conversationId: number };
     "session.removed": { conversationId: number };
     "message.sent": {
         conversationId: number;
@@ -856,6 +1143,7 @@ What each event's listener gets.
 
 - `session.created`: a session in the list was made, by a person, a fork (`forkedFrom`), a linked start (`linkedFrom`), or a resend. `createdBy` is a person's id. Subagents are not sessions in the list, and send none.
 - `session.renamed`, `session.archived`: its new title, or whether it is archived now.
+- `session.accepted` (since 0.38.0): a lead accepted the finished work of a session that it started. More work can still come there, but seldom does: a good time to end what your module holds for it.
 - `session.removed` (since 0.30.0): the owner removed an archived session from the app (Session cleanup). Its id is not shown again: drop what your module keeps for it.
 - `message.sent`: a person's message to Pi, a steer or a queued one too. `by` is their id. `text` is the words as stored, with values that extensions hide already hidden and attachments left out. `via` names what sent it for them, such as PiP or a schedule.
 - `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts. Since 0.33.0, `stop` says why an `aborted` session run was stopped, when Pi Pocket knows: a person's Stop, its lead, a spend limit, an Interrupt, lost access, or the stall watch (`deadline`). `who` is the person, and `note` the lead's reason, the limit, or how long it made no progress.
@@ -868,7 +1156,7 @@ type AppEventName = keyof AppEvents;
 
 Since 0.22.0 · Experimental
 
-The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
+The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.accepted"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
 
 ## Types for asking, hiding, and the browser
 
@@ -1098,7 +1386,6 @@ The page, with what Pi's `browser` tool does, but no script to run in it.
 
 The host has more members, for Pi Pocket's built-in modules only. They are not in the types file, and they can change in any release without notice. Do not use them in a drop-in. [API stability](../policies/api-stability.md) tells you what this means.
 
-- `approvals`: the mutable approval service, for the guard and app only. For public, read-only snapshots and events, use [`pendingApprovals`](#pendingapprovals).
 - `guard`: Lancet Guard.
 - `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
 - `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
@@ -1112,11 +1399,4 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `gallery`: the extension gallery, for its own routes.
 - `sessionCleanup` (since 0.30.0): archived sessions' plans, worktrees cleaned up, and sessions removed from the app, for the Session cleanup module.
 - `toolNames`: the names of the tools that the modules that are on give now (built-in and drop-in), for codemode's Only mode.
-- `stopToolCall`, `waitsForLimit`, `alertOwner` (since 0.29.0): for the stall watches of Subagents and Agent Teams. They stop one running call, say whether a run waits for a provider's limit, and tell the owner (a notice and a push).
-- `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run. Since 0.33.0, `stopCall` with no `callId` stops the led session's run itself, for one that waits on its model past the stop time, while its task is still the `run` that `activity` gave.
-- `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.
-- `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
-- `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
-- `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
-- `linkedSessions.readHistory`: for lead-only `team read` with `history: true`. It pages bounded visible text history (human, linked/automated input, and assistant text only, newest first) of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling without waking it, enforcing direct-parent, requester, whole-audience, reset, omit/replace, both-session hidden-value, and recipient-provider controls and failing closed when controls are unavailable or capped.
 - `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.

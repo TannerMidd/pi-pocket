@@ -2,11 +2,11 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { APP_ROOT } from "./api/app-root.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
-export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+export { APP_ROOT };
 
 /**
  * The node_modules folder with the package `name`, as Node looks for it from `from`: Pi Pocket's own, or one above
@@ -117,11 +117,7 @@ export const DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS = 2;
 /** 0 is at once. The app offers 0, 2, 24, and 168; the others are choices of 0.36.0 that a config may still have. */
 export const WORKTREE_CLEANUP_DELAY_CHOICES = [0, 1, 2, 4, 12, 24, 168] as const;
 
-/** When a finished worker's worktree goes, after a verb: "goes at once", "goes after 1 day". */
-export const afterLabel = (hours: number) =>
-    hours === 0
-        ? "at once"
-        : `after ${hours === 168 ? "1 week" : hours === 24 ? "1 day" : hours === 1 ? "1 hour" : `${String(hours)} hours`}`;
+export { afterLabel } from "./api/agents.ts";
 
 export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
     return (

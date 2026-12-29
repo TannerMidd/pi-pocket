@@ -1,21 +1,17 @@
+import { policy } from "../src/server/extensions/pocket-relay/policy.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { InboxApi, InboxDelivery } from "../src/server/host.ts";
-import {
-    type ConnectorConfig,
-    Relay,
-    secretsOf,
-    tooShort,
-} from "../src/server/extensions/pocket-relay/runtime.ts";
+import { type ConnectorConfig, Relay, secretsOf, tooShort } from "../src/server/relay/runtime.ts";
 import {
     type RelayConnector,
     type RelayContext,
     type RelayEvent,
     RelayError,
-} from "../src/server/extensions/pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
 import { mockServer } from "./relay-ws-mock.ts";
 
 const folders: string[] = [];
@@ -95,6 +91,7 @@ const event = (id: string, author = "someone", more: Partial<RelayEvent> = {}): 
 
 function open(where: string, inbox: InboxApi, hidden: string[] = []) {
     return new Relay({
+        policy,
         folder: where,
         inbox: () => inbox,
         log: () => {},

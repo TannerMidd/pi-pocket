@@ -11,9 +11,9 @@ import { Chromium } from "../src/server/browser/cdp.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { ArtifactSharesDoc, type ArtifactType } from "../src/server/docs.ts";
 import createArtifacts from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 import * as h from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 
 let app: h.App;
 let server: Server;
@@ -21,7 +21,7 @@ let base = "";
 let calls = 0;
 let shareRequests = 0;
 
-const tool = createArtifacts({} as PocketHost).tools![0]!;
+const tool = createArtifacts(creationHost()).tools![0]!;
 
 before(async () => {
     app = await h.openApp(h.scriptedModel());

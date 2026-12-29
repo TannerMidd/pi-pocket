@@ -27,11 +27,7 @@ import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
 import { TIERS } from "../src/server/extensions/hush.ts";
-import {
-    fetchKeepingHttps,
-    readModelManifest,
-    swapIn,
-} from "../src/server/extensions/local-models/local-model.ts";
+import { fetchKeepingHttps, readModelManifest, swapIn } from "../src/server/api/local-models.ts";
 import { FAKE_TDT_VOCAB, fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");

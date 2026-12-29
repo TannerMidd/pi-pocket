@@ -4,18 +4,28 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VIEWPORT_SIZES } from "../../../web/viewport-sizes.js";
+import {
+    parseSlideSize,
+    type DesignViewport,
+    type DesignAction,
+    type TweakValues,
+} from "../api/design-render.ts";
+export {
+    VIEWPORTS,
+    SLIDE_SIZE,
+    parseSlideSize,
+    viewportOf,
+    tweakValues,
+    designActions,
+    type TweakValues,
+    type DesignViewport,
+    type DesignAction,
+} from "../api/design-render.ts";
 import { Chromium, type Json } from "../browser/cdp.ts";
 import { findBrowser, profileFolder } from "../browser/discovery.ts";
 import type { PocketHost } from "../host.ts";
 import type { DesignBundle } from "./bundle.ts";
 
-export const VIEWPORTS = VIEWPORT_SIZES;
-
-export type ViewportName = keyof typeof VIEWPORTS;
-export type TweakValues = Record<string, string | number | boolean>;
-export type DesignAction = { type: "hover" | "click" | "focus"; selector: string };
-export type DesignViewport = { width: number; height: number };
 const LIMIT_MS = 90_000;
 const QUEUE_MS = 300_000;
 const QUEUE_LENGTH = 16;
@@ -112,120 +122,6 @@ export class Slots {
 
 const renders = new Slots(2, QUEUE_LENGTH);
 
-/** The default slide size of a deck, as the canvas lays slides out. */
-export const SLIDE_SIZE: DesignViewport = { width: 1920, height: 1080 };
-
-/** A `pocket-slide-size` value (`WxH`, each 320 to 3840), or the default for anything else. */
-export function parseSlideSize(value: string): DesignViewport {
-    const match = /^\s*(\d{3,4})\s*[x×]\s*(\d{3,4})\s*$/i.exec(value);
-
-    if (match === null) {
-        return SLIDE_SIZE;
-    }
-
-    const width = Number(match[1]);
-    const height = Number(match[2]);
-
-    if (width < 320 || height < 320 || width > 3840 || height > 3840) {
-        return SLIDE_SIZE;
-    }
-
-    return { width, height };
-}
-
-export function tweakValues(value: unknown): TweakValues {
-    if (value === undefined || value === null) {
-        return {};
-    }
-
-    if (typeof value !== "object" || Array.isArray(value)) {
-        throw new Error("Tweaks must be an object of names and values.");
-    }
-
-    const entries = Object.entries(value);
-
-    if (entries.length > 40) {
-        throw new Error("Tweaks can set up to 40 values.");
-    }
-
-    const out: TweakValues = {};
-
-    for (const [name, item] of entries) {
-        if (name.length === 0 || name.length > 80) {
-            throw new Error("A tweak name is 1 to 80 characters.");
-        }
-
-        if (
-            !(typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item))) &&
-            !(typeof item === "string" && item.length <= 200)
-        ) {
-            throw new Error(
-                `Tweak ${name} needs a string (up to 200 characters), number, or boolean.`,
-            );
-        }
-
-        out[name] = item;
-    }
-
-    return out;
-}
-
-export function designActions(value: unknown): DesignAction[] {
-    if (value === undefined || value === null) {
-        return [];
-    }
-
-    if (!Array.isArray(value) || value.length > 10) {
-        throw new Error("Actions must be a list of up to 10 steps.");
-    }
-
-    return value.map((item, index) => {
-        const { type, selector } = (item ?? {}) as { type?: unknown; selector?: unknown };
-
-        if (
-            (type !== "hover" && type !== "click" && type !== "focus") ||
-            typeof selector !== "string" ||
-            selector.length === 0 ||
-            selector.length > 300
-        ) {
-            throw new Error(
-                `Action ${index + 1} needs a type (hover, click, or focus) and a selector of up to 300 characters.`,
-            );
-        }
-
-        return { type, selector };
-    });
-}
-
-export function viewportOf(value: string | DesignViewport = "desktop"): DesignViewport {
-    if (typeof value === "string") {
-        if (Object.hasOwn(VIEWPORTS, value)) {
-            return VIEWPORTS[value as ViewportName];
-        }
-
-        const match = /^(\d{3,4})x(\d{3,4})$/.exec(value);
-
-        if (match === null) {
-            throw new Error("Viewport must be mobile, tablet, desktop, or WIDTHxHEIGHT.");
-        }
-
-        value = { width: Number(match[1]), height: Number(match[2]) };
-    }
-
-    if (
-        !Number.isInteger(value.width) ||
-        !Number.isInteger(value.height) ||
-        value.width < 320 ||
-        value.width > 2560 ||
-        value.height < 240 ||
-        value.height > 2560
-    ) {
-        throw new Error("Viewport must be 320–2560 pixels wide and 240–2560 pixels tall.");
-    }
-
-    return { ...value };
-}
-
 /** Only this bundle is available. A random bearer path expires when the render ends. */
 export async function serveBundle(bundle: DesignBundle) {
     const token = randomBytes(32).toString("hex");
@@ -300,7 +196,7 @@ export class DesignPage {
     readonly #browser: Chromium;
     readonly #session: string;
     readonly #url: string;
-    readonly #host: PocketHost;
+    readonly #host: Pick<PocketHost, "fetchPublic">;
     readonly #signal: AbortSignal;
     #requests = 0;
     #pending = 0;
@@ -316,7 +212,7 @@ export class DesignPage {
         browser: Chromium,
         session: string,
         url: string,
-        host: PocketHost,
+        host: Pick<PocketHost, "fetchPublic">,
         signal: AbortSignal,
     ) {
         this.#browser = browser;
@@ -956,7 +852,7 @@ export interface DesignBrowserHandle {
  */
 export async function openDesignBrowser(
     bundle: DesignBundle,
-    host: PocketHost,
+    host: Pick<PocketHost, "fetchPublic">,
     signal: AbortSignal,
     options: { onClose?: () => void } = {},
 ): Promise<DesignBrowserHandle> {
@@ -1375,7 +1271,7 @@ export async function openDesignBrowser(
 
 export async function withRender<T>(
     bundle: DesignBundle,
-    host: PocketHost,
+    host: Pick<PocketHost, "fetchPublic">,
     signal: AbortSignal | undefined,
     run: (page: DesignPage) => Promise<T>,
 ): Promise<T> {

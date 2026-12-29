@@ -4,7 +4,7 @@
  * it: the owner opens the pull request. A theme folder of the owner's is shared the same way (`shareThemeDraft`).
  */
 import { lstat, readdir, readFile } from "node:fs/promises";
-import { builtinModules } from "node:module";
+import { builtinModules, createRequire } from "node:module";
 import { join, posix } from "node:path";
 import { describe } from "../errors.ts";
 import { POCKET_API } from "../extension-web.ts";
@@ -60,6 +60,21 @@ function specifiers(source: string): Map<string, boolean> {
     }
 
     return specs;
+}
+
+/** A public server helper that the installed package actually exports. No path or private entry points. */
+function publicHelper(spec: string): boolean {
+    if (!/^pi-pocket\/api\/[a-z][a-z0-9-]*$/.test(spec)) {
+        return false;
+    }
+
+    try {
+        createRequire(import.meta.url).resolve(spec);
+
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** A package's name from a specifier: `@scope/name` or `name`, without the path in it. */
@@ -128,6 +143,7 @@ export function importProblems(
                 ? BROWSER_PACKAGES.has(spec)
                 : spec.startsWith("node:") ||
                   builtinModules.includes(spec) ||
+                  publicHelper(spec) ||
                   packages.has(packageOf(spec));
 
             if (!known) {

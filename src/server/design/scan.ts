@@ -584,28 +584,3 @@ function nextCall(scan: TokenScan, empty: boolean, path?: string): string {
         ...when(missing.length > 0, `No color was found for: ${missing.join(", ")}.`),
     ].join("\n");
 }
-
-export function checkTokensBlock(content: string): boolean {
-    // The closing fence starts a line, so three backticks inside a JSON string do not end the block.
-    const match = /^[^\S\n]*```json[^\S\n]*\n([\s\S]*?)^[^\S\n]*```/m.exec(content);
-
-    if (match === null) {
-        return false;
-    }
-
-    let parsed: unknown;
-
-    try {
-        parsed = JSON.parse(match[1]!);
-    } catch (error) {
-        throw new Error(
-            `The design tokens block is not valid JSON (${(error as Error).message}). Fix it, then write again.`,
-        );
-    }
-
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        throw new Error("The design tokens block must be a JSON object. Fix it, then write again.");
-    }
-
-    return true;
-}

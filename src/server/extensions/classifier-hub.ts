@@ -1,8 +1,8 @@
 /** Classifier Hub shows the owner recent classifier verdicts, counts, and deadlines without keeping inputs. */
-import { trackClassifier } from "../classifier-activity.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
+import type { Host, Web } from "pi-pocket";
+import { trackClassifier } from "pi-pocket/api/classifier-activity";
 
-export default function createClassifierHub(host: PocketHost, web?: ExtensionWeb): void {
+export default function createClassifierHub(host: Host, web?: Web): void {
     if (web === undefined || typeof host.classify !== "function") {
         return;
     }

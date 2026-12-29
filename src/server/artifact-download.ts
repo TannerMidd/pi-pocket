@@ -2,7 +2,7 @@
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { ArtifactType } from "./docs.ts";
-import { zip } from "./zip.ts";
+import { zip } from "./api/zip.ts";
 
 const EXT: Record<ArtifactType, string> = { html: "html", markdown: "md", svg: "svg" };
 const MIME: Record<ArtifactType, string> = {

@@ -4,6 +4,7 @@
 // The relay's own interception drops, labels, and holds without holding the queues; and end to end, through
 // `host.classify` and the app's model runtime, a question arrives with its label, a less sure spam arrives named, and
 // a failed classifier delivers as before. No network: the classifier is scripted.
+import { policy } from "../src/server/extensions/pocket-relay/policy.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -17,7 +18,7 @@ import { createHandler } from "../src/server/http.ts";
 import type { ExtensionWeb, PocketHost } from "../src/server/host.ts";
 import { type ClassifyRequest } from "../src/server/classify.ts";
 import createRelayTriage from "../src/server/extensions/relay-triage.ts";
-import { type ConnectorConfig, Relay } from "../src/server/extensions/pocket-relay/runtime.ts";
+import { type ConnectorConfig, Relay } from "../src/server/relay/runtime.ts";
 import type {
     RelayConnector,
     RelayContext,
@@ -25,7 +26,7 @@ import type {
     RelayOutbound,
     RelayOutboundEvent,
     RelayTriage,
-} from "../src/server/extensions/pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
 import {
     cleanUp,
     type App,
@@ -107,7 +108,10 @@ function fakeHost(fail: () => boolean) {
  * A web that captures what a module registers with it: the hooks its service took, the settings it read, and its
  * status route. `values` is what `web.setting` answers, so a test can turn a setting off.
  */
-function fakeWeb(values: Record<string, unknown> = { classifyModel: "faux/jev" }) {
+function fakeWeb(
+    values: Record<string, unknown> = { classifyModel: "faux/jev" },
+    relay = "pocket-relay",
+) {
     const triage: RelayTriage[] = [];
     const outbound: RelayOutbound[] = [];
     const routes: Record<string, (request: unknown) => unknown> = {};
@@ -117,7 +121,7 @@ function fakeWeb(values: Record<string, unknown> = { classifyModel: "faux/jev" }
     const web = {
         settings: () => {},
         setting: (name: string) => values[name],
-        use: (name: string) => (name === "pocket-relay" ? service : undefined),
+        use: (name: string) => (name === relay ? service : undefined),
         onService: (_name: string, listener: () => void) => {
             watchers.push(listener);
 
@@ -331,6 +335,7 @@ test("the relay holds a reply its outbound hook blocks, and a broken hook never 
     const where = join(root, "relay-triage-outbound");
     const sent: string[] = [];
     const relay = new Relay({
+        policy,
         folder: where,
         inbox: () => ({ deliver: async () => ({ sent: true }) }),
         log: () => {},
@@ -421,6 +426,7 @@ test("the relay drops what a hook drops, labels the rest, and passes trusted sen
         },
     };
     const relay = new Relay({
+        policy,
         folder: where,
         inbox: () => inbox,
         log: () => {},
@@ -479,6 +485,7 @@ test("the relay drops what a hook drops, labels the rest, and passes trusted sen
 test("a null, malformed, or multi-line triage answer never breaks a delivery or forges a payload line", async () => {
     const delivered: string[] = [];
     const relay = new Relay({
+        policy,
         folder: join(root, "relay-triage-verdicts"),
         inbox: () => ({
             deliver: async (_target: unknown, delivery: { payload: string }) => {
@@ -532,6 +539,7 @@ test("a delivery that retries keeps its triage verdict: the classifier is asked 
     let refuse = true;
     let hooked = 0;
     const relay = new Relay({
+        policy,
         folder: join(root, "relay-triage-retry"),
         inbox: () => ({
             deliver: async () => {
@@ -569,6 +577,7 @@ test("a reply to a message from an owner is never screened; a reply to anyone el
     const screened: string[] = [];
     const sent: string[] = [];
     const relay = new Relay({
+        policy,
         folder: join(root, "relay-triage-owner"),
         inbox: () => ({ deliver: async () => ({ sent: true }) }),
         log: () => {},
@@ -735,6 +744,19 @@ test("a classifier that keeps failing raises one notice, and an answer clears it
     }
 
     assert.equal(notices.length, 2, "an answer in between lets the next run raise its own");
+});
+
+test("any module that offers the relay is screened, by its capability and not by its name", async () => {
+    const { host } = fakeHost(() => false);
+    const { web, offer, triage, outbound } = fakeWeb({ classifyModel: "faux/jev" }, "cap:relay");
+
+    createRelayTriage(host, web);
+    offer();
+    assert.equal(await triage()(seen("BUY now")), "drop");
+    assert.equal(
+        await outbound()({ connector: "Chat", kind: "mock", text: "sk-123", files: [] }),
+        "block",
+    );
 });
 
 // End to end: the app's model runtime answers the classify call, through `host.classify`.

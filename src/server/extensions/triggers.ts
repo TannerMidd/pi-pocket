@@ -6,10 +6,9 @@
  */
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import type { PrWatch } from "../docs.ts";
-import type { PocketHost } from "../host.ts";
-import { endedText, MAX_SENT, TRIGGERS_EXTENSION, WATCH_VIA } from "../watches.ts";
-import { literal } from "../tool-schema.ts";
+import type { Host } from "pi-pocket";
+import { endedText, MAX_SENT, type PrWatchView, WATCH_VIA } from "pi-pocket/api/messages";
+import { literal } from "pi-pocket/api/tool-schema";
 
 const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
@@ -17,7 +16,7 @@ const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
  * A watch in a line, as Pi reads it: a note with no failed look says why it waits. The title is anyone's: `quoted`
  * (`host.text.quoted`) marks it as data.
  */
-export function describeWatch(watch: PrWatch, quoted: PocketHost["text"]["quoted"]): string {
+export function describeWatch(watch: PrWatchView, quoted: Host["text"]["quoted"]): string {
     const head = `PR #${watch.number} ${quoted(watch.title)} (${watch.url})`;
 
     if (watch.status !== "watching") {
@@ -39,7 +38,7 @@ export function describeWatch(watch: PrWatch, quoted: PocketHost["text"]["quoted
     return `${head}: watching${checks}, ${watch.sent} of ${watch.max} messages sent${unchecked}${note === undefined ? "" : watch.errors > 0 ? `; last look failed: ${note}` : `; waiting: ${note}`}.`;
 }
 
-export default function createTriggers(host: PocketHost) {
+export default function createTriggers(host: Host) {
     const { quoted } = host.text;
     const watchPr = defineTool({
         name: "watch_pr",
@@ -69,7 +68,7 @@ export default function createTriggers(host: PocketHost) {
         replay: "safe",
         execute: async (args, api, context) => {
             if (args.action === "status") {
-                const watch = await host.watches.get(api.conversationId);
+                const watch = await host.watches.get(api, context);
 
                 return reply(
                     watch === undefined
@@ -79,7 +78,7 @@ export default function createTriggers(host: PocketHost) {
             }
 
             if (args.action === "stop") {
-                const watch = await host.watches.stop(api.conversationId);
+                const watch = await host.watches.stop(api, context);
 
                 return reply(
                     watch === undefined
@@ -91,12 +90,9 @@ export default function createTriggers(host: PocketHost) {
             // A stopped call starts no watch.
             context.abortSignal?.throwIfAborted();
             const watch = await host.watches.start(
-                api.conversationId,
-                host.requesterOf(api.conversationId),
+                api,
                 {
                     ...(args.pr === undefined ? {} : { pr: args.pr }),
-                    byPi: true,
-                    key: `${String(api.taskId)}:${api.callId}`,
                     ...(args.once === true ? { once: true } : {}),
                 },
                 context,
@@ -108,12 +104,9 @@ export default function createTriggers(host: PocketHost) {
         },
     });
 
-    // A server started before repository watches has none to run: they come with its restart.
-    const repoWatches = (host as Partial<PocketHost>).repoWatches;
-
     return defineExtension({
-        name: TRIGGERS_EXTENSION,
-        tasks: [host.watches.task, ...(repoWatches === undefined ? [] : [repoWatches.task])],
+        name: "pocket-triggers",
+        tasks: host.watches.recovery,
         tools: [watchPr],
     });
 }

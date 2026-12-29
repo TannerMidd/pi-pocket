@@ -12,7 +12,7 @@ import {
     downloadModelBundle,
     downloadVerifiedFile,
     type ModelManifest,
-} from "../src/server/extensions/local-models/local-model.ts";
+} from "../src/server/api/local-models.ts";
 
 /** Generous stall window for tests that never expect the watchdog to fire. */
 const NO_STALL_MS = 5_000;

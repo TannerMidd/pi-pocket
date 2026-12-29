@@ -9,7 +9,7 @@ import {
     type RelayFile,
     type RelayOutFile,
     type RelayValues,
-} from "../types.ts";
+} from "pi-pocket/api/relay";
 
 const API = "https://discord.com/api/v10";
 // GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES, MESSAGE_CONTENT.

@@ -14,6 +14,9 @@
  * fails when this file and Pi Pocket's code do not agree.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { AgentRuns, LinkedSupervision } from "pi-pocket/api/agents";
+import type { CardsApi } from "pi-pocket/api/cards";
+import type { RelayApi } from "pi-pocket/api/relay";
 import type {
     Api,
     ClassifierAnswer,
@@ -21,6 +24,7 @@ import type {
     ImageContent,
     Model,
     ModelThinkingLevel,
+    Provider,
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
@@ -288,6 +292,37 @@ export interface Host {
      */
     registerModelProvider(provider: string, config: ProviderConfig): () => void;
     /**
+     * Registers a provider that answers model requests itself: pi-ai's `Provider`, as its `createProvider` makes one.
+     * Use it for models that another program on this computer runs. Use `registerModelProvider` for an address with an
+     * API that Pi knows. Registrations of a name replace each other in the same way. The return value removes this one:
+     * pass it to `web.onDispose`.
+     * @since 0.38.0
+     * @experimental
+     */
+    registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+    /**
+     * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
+     * run or compaction sends it now. `undefined` for any other request, such as one for a title.
+     * @since 0.38.0
+     * @experimental
+     */
+    requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
+    /**
+     * An environment for a program that a module starts, made from `env` (most often `process.env`): without the
+     * variables that are there for Pi Pocket's own server alone, as the commands of agents have it.
+     * @since 0.38.0
+     * @experimental
+     */
+    agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+    /**
+     * Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's local model, and resolves to its
+     * folder: `models/<name>/runtime` in the data folder. No install script runs. `request` is the owner's request to a
+     * route of the module: core checks it again, and nobody else can install.
+     * @since 0.38.0
+     * @experimental
+     */
+    installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
+    /**
      * Registers an execution provider for a workspace URI scheme.
      * @since 0.28.0
      * @experimental
@@ -315,11 +350,27 @@ export interface Host {
      */
     readonly pendingApprovals: PendingApprovals;
     /**
+     * Ask for a decision about a running call or restrict nested requests. No power to decide.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly approvals: import("pi-pocket/api/approvals").ToolApprovals;
+    /**
+     * Replace hidden values in text for this conversation. Does not identify arbitrary secrets.
+     * @since 0.38.0
+     * @experimental
+     */
+    redactHidden(text: string, conversationId: ConversationId): string;
+    /**
      * The conversation's current working folder or workspace URI.
      * @since 0.28.0
      * @experimental
      */
     cwdOf(conversationId: ConversationId): string;
+    /** Checked tool calls, sections and provider-local recovery. @experimental */
+    readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+    readonly watches: import("pi-pocket/api/messages").WatchActions;
+    readonly pip: import("pi-pocket/api/messages").PipActions;
     /**
      * The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefined` for an id that is not a person here.
      * @since 0.27.0
@@ -397,11 +448,29 @@ export interface Host {
      */
     readonly inbox?: InboxApi;
     /**
+     * Validated conversation cards bound to the current tool call.
+     * @since unreleased
+     * @experimental
+     */
+    readonly cards: CardsApi;
+    /**
+     * A module-scoped relay. Core retains private connector configuration, route proofs and delivery permissions.
+     * @since unreleased
+     * @experimental
+     */
+    readonly relay: RelayApi;
+    /**
      * Sessions that a session starts and sends messages to, as Agent Teams does.
      * @since 0.14.0
      * @experimental
      */
     readonly linkedSessions: LinkedSessions;
+    /**
+     * Delegate and supervise a session's own children from a live Durable invocation.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly agentRuns: AgentRuns;
     /**
      * Starts an ordinary top-level session, the same kind New session makes, for the person Pi works for in the source.
      * @since 0.28.0
@@ -415,6 +484,24 @@ export interface Host {
      * @experimental
      */
     readonly compaction: Compaction;
+    /**
+     * Widget versions, reports and shared state, as the requester of a tool call.
+     * @since unreleased
+     * @experimental
+     */
+    readonly widgets: import("pi-pocket/api/widgets").Widgets;
+    /**
+     * Versioned pages and assets for this tool or conversation request, including personal state and design notes.
+     * @since unreleased
+     * @experimental
+     */
+    readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
+    /**
+     * Local design system operations and isolated renderers. No browser transport or arbitrary folder access.
+     * @since unreleased
+     * @experimental
+     */
+    readonly design: import("pi-pocket/api/design").Design;
     /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
@@ -435,6 +522,115 @@ export interface Host {
      * @since 0.14.0
      */
     readonly thinkingLevels: readonly ModelThinkingLevel[];
+}
+
+/**
+ * What a provider of `host.registerNativeProvider` tells about itself.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface NativeProviderOptions {
+    /**
+     * For a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly signIn?: OutsideSignIn;
+    /**
+     * Ends what the provider holds, such as its processes. `removed`: the module was turned off or replaced, and no
+     * request comes after those on their way. `stop`: the server ends, and the work that goes on is stored. End all of
+     * it then, in 5 seconds at most.
+     * @since 0.38.0
+     * @experimental
+     */
+    close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+
+/**
+ * A provider's sign-in in another program on this computer.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface OutsideSignIn {
+    /**
+     * Asks that program again, as the Providers sheet opens. True when the sign-in changed, so that Pi Pocket loads the
+     * provider's models again and forgets what it knew of the account's limits.
+     * @since 0.38.0
+     * @experimental
+     */
+    check(): Promise<boolean>;
+    /**
+     * The line of the provider's row in Providers, when the usual one would leave something out, such as what to do.
+     * Pi Pocket shows its first 300 characters.
+     * @since 0.38.0
+     * @experimental
+     */
+    about?(): string | undefined;
+    /**
+     * What to do instead, for a person who signs in here.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly help: string;
+}
+
+/**
+ * Where a request to a provider comes from: what `host.requestPlace` gives.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface RequestPlace {
+    /**
+     * The conversation that sends it: a session's, or a subagent's.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly conversationId: ConversationId;
+    /**
+     * Its session: itself, or the one that its subagent works for.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly session: ConversationId;
+    /**
+     * The folder it works in, only when that is on this computer.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly folder?: string;
+    /**
+     * Whether a run of the conversation goes on now.
+     * @since 0.38.0
+     * @experimental
+     */
+    running(): boolean;
+}
+
+/**
+ * What `host.installOnnxRuntime` installs for a module's local model.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface OnnxRuntimeInstall {
+    /**
+     * The model's folder in `models/` of the data folder: 1 to 40 lowercase letters, digits, and `-`. Pi Pocket's own
+     * models are refused.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly name: string;
+    /**
+     * What people call the model, for the words of an error.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly feature: string;
+    /**
+     * Stops the install.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly signal: AbortSignal;
 }
 
 /**
@@ -552,6 +748,12 @@ export interface AppEvents {
      * @experimental
      */
     "session.archived": { conversationId: number; archived: boolean };
+    /**
+     * A lead accepted the finished work of a session that it started. More work can still come there, but seldom does.
+     * @since 0.38.0
+     * @experimental
+     */
+    "session.accepted": { conversationId: number };
     /**
      * The owner removed an archived session from the app. Its id is not shown again.
      * @since 0.30.0
@@ -1210,7 +1412,7 @@ export interface InboxApi {
  * @since 0.14.0
  * @experimental
  */
-export interface LinkedSessions {
+export interface LinkedSessions extends LinkedSupervision {
     /**
      * Starts a session linked to `source`, in `cwd` or the source's folder, and sends it `message` as its first
      * message. `model` is `provider/modelId`; `thinking` is any level (since 0.25.0; before, no higher than the source's). `cwd` is since 0.19.0:
@@ -1269,7 +1471,11 @@ export interface LinkedSessions {
         source: ConversationId,
         request: { to: string; reason?: string; keepJobs?: boolean },
         key: string,
-    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
+    ): Promise<{
+        busy: boolean;
+        withdrawn?: number;
+        jobs?: { id: string; command: string; running?: true }[];
+    }>;
     /**
      * Archives the linked session at the address `to`, or brings it back when `archived` is false. `archived` says
      * whether it is archived now. `repeating` is how many of its repeating schedules keep running. Since 0.33.0 only
@@ -1436,6 +1642,8 @@ export interface LinkedSession {
      * @experimental
      */
     jobs?: number;
+    /** Commands of jobs still running, for the direct lead only. @experimental @since 0.38.0 */
+    left?: string[];
     /**
      * While it works: when its run started.
      * @since 0.33.0

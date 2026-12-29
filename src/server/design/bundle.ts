@@ -2,17 +2,27 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, DocumentReader } from "@earendil-works/pi-durable";
 import { ArtifactAssetDoc, ArtifactBodyDoc, ArtifactsDoc, type ArtifactMeta } from "../docs.ts";
-import type { PocketHost } from "../host.ts";
+import type { DesignBundle, ArtifactSummary } from "../api/artifacts.ts";
+export type { DesignBundle } from "../api/artifacts.ts";
 
-export type DesignBundle = {
-    meta: ArtifactMeta;
-    version: number;
-    content: string;
-    assets: { name: string; type: string; bytes: Buffer }[];
-};
+export function summary(meta: ArtifactMeta, restores?: Record<string, number>): ArtifactSummary {
+    return {
+        title: meta.title,
+        type: meta.type,
+        ...(meta.group === undefined ? {} : { group: meta.group }),
+        ...(meta.kind === undefined ? {} : { kind: meta.kind }),
+        versions: meta.versions.map(({ version, size, createdAt }) => ({
+            version,
+            size,
+            createdAt,
+            ...(restores?.[String(version)] === undefined
+                ? {}
+                : { restoredFrom: restores[String(version)] }),
+        })),
+    };
+}
 
 export async function readBundle(
-    _host: PocketHost,
     snapshot: DocumentReader["snapshot"],
     conversation: ConversationId,
     id: string,
@@ -61,5 +71,5 @@ export async function readBundle(
         }),
     );
 
-    return { meta, version: record.version, content: body.content, assets };
+    return { meta: summary(meta), version: record.version, content: body.content, assets };
 }

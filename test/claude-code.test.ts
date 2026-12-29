@@ -1,4 +1,4 @@
-/** Claude models through the person's own Claude Code (`src/server/claude-code/`), with a stand-in for that program. */
+/** Claude models through the person's own Claude Code (`src/server/extensions/claude-code/`), with a stand-in for that program. */
 import {
     type App,
     cleanUp,
@@ -29,7 +29,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { type Api, type Message, type Model, normalizeContext } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { CLAUDE_CODE, ClaudeCode } from "../src/server/claude-code/provider.ts";
+import { CLAUDE_CODE, ClaudeCode } from "../src/server/extensions/claude-code/provider.ts";
 
 const fake = join(import.meta.dirname, "fake-claude.ts");
 const dir = join(root, "fake-claude");
@@ -171,7 +171,10 @@ test("the Providers sheet says what is missing, and has the plan's models once C
     assert.match((await row()).about!, /^Not signed in/);
     await app.models.refresh({ allowNetwork: true, providers: [CLAUDE_CODE] });
     assert.equal(app.models.getModels(CLAUDE_CODE).length, 0);
-    assert.match(app.claudeCode.problem!, /^Not signed in/);
+    assert.match(
+        app.providers.list(true).find((each) => each.id === CLAUDE_CODE)!.about!,
+        /^Not signed in/,
+    );
     set("status.json", signedIn);
     assert.equal((await row()).models, 2);
     assert.equal(existsSync(prompts), false, "the old one never got a prompt");
@@ -415,9 +418,14 @@ let works = false;
 const alone = (name: string) =>
     new ClaudeCode({
         dir: join(root, name),
-        placeOf: async (id) => ({ conversation: Number(id), cwd: work }),
+        env: () => ({ ...process.env }),
+        placeOf: async (id) => ({
+            conversation: Number(id),
+            session: Number(id),
+            cwd: work,
+            running: () => works,
+        }),
         resting: () => 4,
-        working: () => works,
     });
 
 /** The stand-in waits for a call of a tool that it has, and goes on by itself after any other. */
@@ -581,8 +589,8 @@ test("no process stays when the server ends or is killed", async () => {
         [
             "--input-type=module",
             "-e",
-            `const { ClaudeCode } = await import(${JSON.stringify(new URL("../src/server/claude-code/provider.ts", import.meta.url).href)});
-             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, placeOf: async () => ({ conversation: 1, cwd: undefined }), resting: () => 4, working: () => false });
+            `const { ClaudeCode } = await import(${JSON.stringify(new URL("../src/server/extensions/claude-code/provider.ts", import.meta.url).href)});
+             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, env: () => ({ ...process.env }), placeOf: async () => ({ conversation: 1, session: 1, cwd: undefined, running: () => false }), resting: () => 4 });
              await claude.provider.streamSimple(${JSON.stringify(model())}, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { sessionId: "1" }).result();
              setInterval(() => {}, 1000);`,
         ],
