@@ -91,7 +91,6 @@ type Internal =
     | "memory"
     | "customizations"
     | "surfaces"
-    | "canSteer"
     | "canDriveDesign"
     | "canDraftPlan"
     | "toolNames"

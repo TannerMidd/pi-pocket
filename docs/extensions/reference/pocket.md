@@ -226,6 +226,122 @@ Since 0.14.0 · Stable
 
 The app's on and off switch. See [`SwitchProps`](#switchprops).
 
+### `HtmlPreview`
+
+```ts
+readonly HtmlPreview: FunctionComponent<{ source: string; title?: string }>;
+```
+
+Unreleased · Experimental
+
+HTML drawn as a page, with its scripts off.
+
+### `Marked`
+
+```ts
+readonly Marked: FunctionComponent<{ text: string; hits?: readonly number[] }>;
+```
+
+Unreleased · Experimental
+
+Text with the letters at `hits` (indexes) marked.
+
+### `PlaceTile`
+
+```ts
+readonly PlaceTile: FunctionComponent<PlaceTileProps>;
+```
+
+Unreleased · Experimental
+
+A tile of the app's places: an icon with a count or a dot, and a label.
+
+### `Slide`
+
+```ts
+readonly Slide: FunctionComponent<{
+    box: { at: number; size: number; instant: boolean } | null;
+    axis?: "x" | "y";
+}>;
+```
+
+Unreleased · Experimental
+
+The bar that a `useSlide` box draws.
+
+### `useBack`
+
+```ts
+useBack(open: boolean, close: () => void): void;
+```
+
+Unreleased · Experimental
+
+A hook: while `open` is true, back calls `close`, which must make `open` false.
+
+### `usePresence`
+
+```ts
+usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
+```
+
+Unreleased · Experimental
+
+A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
+
+### `useSlide`
+
+```ts
+useSlide(
+    ref: { readonly current: Element | null },
+    selector: string,
+    axis?: "x" | "y",
+    key?: unknown,
+): { at: number; size: number; instant: boolean } | null;
+```
+
+Unreleased · Experimental
+
+A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
+
+### `dragWidth`
+
+```ts
+dragWidth(
+    event: PointerEvent,
+    options: {
+        element: HTMLElement;
+        property: string;
+        widthAt(event: PointerEvent): number;
+        done(width: number): void;
+    },
+): void;
+```
+
+Unreleased · Experimental
+
+Drags an element's width from a `pointerdown`. `done` gets the width when the pointer lets go.
+
+### `panelsBeside`
+
+```ts
+panelsBeside(): boolean;
+```
+
+Unreleased · Experimental
+
+Whether panels stand beside the conversation now. In a narrower window they cover it.
+
+### `highlight`
+
+```ts
+highlight(lines: readonly string[], lang: string): VNode[];
+```
+
+Unreleased · Experimental
+
+Lines of code in the app's colors, one node for each line.
+
 ## Times
 
 The app's words for times, so that a module says them as the rest of the app does.
@@ -698,12 +814,12 @@ Adds a source to the list that `@` opens in the message box, below widgets and f
 ### `insertText`
 
 ```ts
-insertText(text: string, options?: { inline?: boolean }): void;
+insertText(text: string, options?: { inline?: boolean; mention?: boolean }): void;
 ```
 
 Since 0.19.0 · Experimental
 
-Puts text into the message box of the session that the tab shows, after what is there: on a new paragraph, or with `inline: true`, after a space. The person sends it, or not: it never sends. A sheet that shows closes, so the box shows. With no session open, it does nothing. Text past 100,000 characters throws.
+Puts text into the message box of the session that the tab shows, after what is there: on a new paragraph, or with `inline: true`, after a space. With `mention: true` (unreleased), it is a file mention, as the Files panel puts one. The person sends it, or not: it never sends. A sheet that shows closes, so the box shows. With no session open, it does nothing. Text past 100,000 characters throws.
 
 ### `pip`
 
@@ -724,6 +840,73 @@ arrange(slot: SlotName, arrangement: Arrangement): { remove(): void };
 Since 0.19.0 · Experimental
 
 Hides or reorders the items of a slot, the app's own too, in the tabs that load the module. A second call for the same slot replaces the first. `remove` takes it back. When two modules arrange one slot, the one later in the server's order of modules wins. What a person chooses in Appearance → Layout wins over all modules: there, an item that a module hid says so, and the person can show it again. Fixed items always show, in their own places. See [Slots](#slots), [`SlotName`](#slotname), and [`Arrangement`](#arrangement).
+
+### `definePoint`
+
+```ts
+definePoint<P extends object = object, D = unknown>(
+    id: string,
+    spec: PointSpec<P, D>,
+): Added<PointSpec<P, D>> & { readonly id: string };
+```
+
+Unreleased · Experimental
+
+Defines a place that other modules contribute to. Its full name is `<module>.<id>`. See [Points and services](../points.md).
+
+### `contribute`
+
+```ts
+contribute<P extends object = object, D = unknown, I = unknown>(
+    point: string,
+    spec: ContributionSpec<P, D, I>,
+): Added<ContributionSpec<P, D, I>>;
+```
+
+Unreleased · Experimental
+
+Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a point that is not there yet. See [Points and services](../points.md).
+
+### `usePoint`
+
+```ts
+usePoint<T = unknown>(point: string): T | null;
+```
+
+Unreleased · Experimental
+
+A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and null when no module defines it. Give the shape you expect as the type. See [Points and services](../points.md).
+
+### `provide`
+
+```ts
+provide(service: object): void;
+```
+
+Unreleased · Experimental
+
+Offers other modules a service, one for each module. It counts from when the module is set up. See [Points and services](../points.md).
+
+### `use`
+
+```ts
+use(service: "core:sessions"): SessionsService;
+use<T extends object = object>(service: string): T | undefined;
+```
+
+Unreleased · Experimental
+
+What a module offers now, or the app (`core:sessions`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
+
+### `onService`
+
+```ts
+onService(service: string, run: () => void): () => void;
+```
+
+Unreleased · Experimental
+
+Calls `run` when a service comes, changes, or goes. Returns how to stop. See [Points and services](../points.md).
 
 ### `view`
 
@@ -1191,6 +1374,212 @@ What a view's component gets: the `model`, `actions`, and `parts` of its slot, a
 
 - `BuiltIn`: the whole built-in part. Render it, or `parts`, not both.
 - `slot`, `pocket`: the slot's name, and the `pocket` of this version.
+
+### `PointMode`
+
+```ts
+type PointMode = "slot" | "list" | "keyed";
+```
+
+Unreleased · Experimental
+
+How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
+
+### `PointSpec`
+
+```ts
+interface PointSpec<P extends object = object, D = unknown> {
+    mode: PointMode;
+    title: string;
+    default?: ComponentType<PointProps<P>> | string;
+    validate?(candidate: PointCandidate<D>): string | boolean | void;
+}
+```
+
+Unreleased · Experimental
+
+A place that other modules can contribute to.
+
+- `title`: what the point is, for people.
+- `default`: for a `slot`: what draws when the person chose nothing. A component, or a contribution (`ext:<module>:<id>`).
+- `validate`: refuses a contribution: return why, or throw. Return nothing, or true, to take it. Not a promise.
+
+### `PointCandidate`
+
+```ts
+interface PointCandidate<D = unknown> {
+    readonly id: string;
+    readonly module: string;
+    readonly title: string;
+    readonly keys: readonly string[];
+    readonly data: D;
+    readonly draws: boolean;
+    readonly runs: boolean;
+}
+```
+
+Unreleased · Experimental
+
+What `validate` gets of a contribution: its plain data, and whether it draws and runs.
+
+- `id`: `ext:<module>:<id>`.
+- `draws`: it has a component.
+- `runs`: it has a `run`.
+
+### `ContributionSpec`
+
+```ts
+interface ContributionSpec<P extends object = object, D = unknown, I = unknown> {
+    id: string;
+    title: string;
+    key?: string | string[];
+    before?: string;
+    after?: string;
+    component?: ComponentType<PointProps<P>>;
+    run?(input: I): unknown;
+    data?: D;
+}
+```
+
+Unreleased · Experimental
+
+What a module contributes to a point.
+
+- `key`: for a `keyed` point: the key it is for, or up to 32 of them.
+- `before`: Its place in a `list`: before this contribution (`ext:<module>:<id>`).
+- `after`: Its place in a `list`: after this contribution.
+- `data`: plain data for the point's owner, who gets a copy.
+
+### `PointProps`
+
+```ts
+type PointProps<P extends object = object> = P & {
+    readonly pocket: Pocket;
+    readonly slot: string;
+    readonly BuiltIn: FunctionComponent;
+};
+```
+
+Unreleased · Experimental
+
+The props of a contribution's component: what the point's owner gives it, and these.
+
+- `pocket`: the `pocket` of the module that contributed it.
+- `slot`: the point's full name.
+- `BuiltIn`: what would draw without this one.
+
+### `PointEntry`
+
+```ts
+interface PointEntry<P extends object = object, D = unknown, I = unknown> {
+    readonly id: string;
+    readonly module: string;
+    readonly title: string;
+    readonly data: D;
+    readonly Component?: FunctionComponent<P & { fallback?: ComponentChildren }>;
+    readonly run?: (input: I) => void;
+}
+```
+
+Unreleased · Experimental
+
+A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
+
+- `id`: `ext:<module>:<id>`.
+- `Component`: draws `fallback` when it fails.
+
+### `KeyedPoint`
+
+```ts
+interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
+    get(key: string): FunctionComponent<P & { fallback?: ComponentChildren }> | null;
+    all(key: string): readonly PointEntry<P, D, I>[];
+    choose?(key: string, id: string | null): void;
+}
+```
+
+Unreleased · Experimental
+
+What `usePoint` gives for a `keyed` point.
+
+- `get`: what the person chose for `key`, else what the point's own module contributes, else null.
+- `all`: all contributions for `key`.
+- `choose`: saves this person's choice, or forgets it with null. Only the point's own module has it.
+
+### `ShownSession`
+
+```ts
+interface ShownSession {
+    readonly id: number | null;
+    readonly ready: boolean;
+    readonly cwd: string | null;
+    readonly folder: string | null;
+    readonly remote: boolean;
+    readonly branch: string | null;
+    readonly busy: boolean;
+    readonly latest: string | null;
+    readonly canSteer: boolean;
+    readonly drives: boolean;
+    readonly owner: boolean;
+    readonly missing: boolean;
+    readonly released: boolean;
+}
+```
+
+Unreleased · Experimental
+
+What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
+
+- `id`: as in its address, or null at home.
+- `ready`: the app has the session's facts. The rest says nothing before that.
+- `folder`: `cwd`, short: `~` stands for the home folder.
+- `remote`: the folder is on another machine, whose files the server cannot read.
+- `branch`: the branch, or null.
+- `latest`: the id of the newest entry, or null.
+- `drives`: `canSteer`, and it is this person's turn when the session takes turns.
+- `missing`: the session is gone, or not this person's to see.
+- `released`: Its worktree was cleaned up.
+
+### `SessionsService`
+
+```ts
+interface SessionsService {
+    get(): ShownSession;
+    subscribe(run: () => void): () => void;
+    short(path: string): string;
+}
+```
+
+Unreleased · Experimental
+
+The app's service `core:sessions`.
+
+- `subscribe`: calls `run` when a fact changes. Returns how to stop.
+- `short`: a path as the app shows it.
+
+### `PlaceTileProps`
+
+```ts
+interface PlaceTileProps {
+    place: {
+        id: string;
+        label: string;
+        icon?: string;
+        iconPath?: string;
+        on?: boolean;
+        run(): void;
+        dot?: boolean;
+        dotLabel?: string;
+        count?: number;
+        counted?: string;
+        badge?: string;
+    };
+}
+```
+
+Unreleased · Experimental
+
+A tile of the app's places.
 
 ### `ViewMap`
 
@@ -1892,12 +2281,16 @@ The props of `Loader` and `Spinner`. `label` says what loads, in words.
 ```ts
 interface MarkdownProps {
     text: string;
+    breaks?: boolean;
+    base?: string | null;
 }
 ```
 
 Since 0.14.0 · Stable
 
-`text` is the Markdown to show.
+- `text`: the Markdown to show.
+- `breaks` (unreleased, experimental): `false` for a Markdown file, where a single line break is a space.
+- `base` (unreleased, experimental): the folder that the text's relative file links start from.
 
 ### `FenceProps`
 

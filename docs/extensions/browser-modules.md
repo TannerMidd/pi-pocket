@@ -262,6 +262,7 @@ The page allows nothing from another site. The app's content security policy all
 
 ## See also
 
+- [Points and services](points.md): modules that extend one another.
 - [File viewers](file-viewers.md): `pocket.fileViewer`.
 - [Sources for `@`](mentions.md): `pocket.mention`.
 - [How tool calls show](tool-calls.md): `pocket.toolCall`.

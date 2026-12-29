@@ -1,0 +1,39 @@
+// What Pi Pocket ships in its own places: a decision of the product, which no module makes for itself. A row counts only
+// for a module that comes with Pi Pocket (`shipped` in the server's list), so a drop-in cannot take one by its name. Add
+// a row in the commit that ships its module. No imports, so Node tests it.
+
+/** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
+export const DEFAULTS = Object.freeze({});
+
+/** The point that takes what an older member of `pocket` adds, from every module. */
+export const ADAPTERS = Object.freeze({ fileViewer: "pocket-files.viewer" });
+
+/** What a saved choice of a keyed point is called, before its key, where one was saved before the point was. */
+export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
+
+/** Items whose name people saved (orders, pins, keys) before a module had them: `<module>:<id>`, and that name. */
+const ITEMS = Object.freeze({
+    "browser:browser": "core:browser",
+    "pocket-files:changes": "core:changes",
+    "pocket-files:files": "core:files",
+});
+
+/** An item's name in its slot, in saved orders, pins, and keys. `shipped` is the server's word, never the module's. */
+export function itemName({ module, shipped }, id) {
+    const row = `${module}:${id}`;
+
+    return shipped === true && Object.hasOwn(ITEMS, row) ? ITEMS[row] : `ext:${row}`;
+}
+
+/** Where those items stand in a slot before the person moves them. */
+const ORDERS = Object.freeze({
+    topbar: Object.freeze({ "core:changes": 200, "core:files": 400, "core:browser": 500 }),
+    places: Object.freeze({ "core:files": 10, "core:changes": 20, "core:browser": 30 }),
+});
+
+/** An item's order in `slot`, by its `itemName`: undefined for one that Pi Pocket gives no place there. */
+export function itemOrder(item, slot) {
+    const orders = Object.hasOwn(ORDERS, slot) ? ORDERS[slot] : {};
+
+    return Object.hasOwn(orders, item) ? orders[item] : undefined;
+}

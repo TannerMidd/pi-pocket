@@ -831,7 +831,11 @@ export interface PocketHost {
      * @experimental In 0.27: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     roleOf(personId: string): Role | undefined;
-    /** Internal: check the current steering access of the person recorded on deferred work. */
+    /**
+     * Whether a person may steer Pi in a session now, such as the one recorded on deferred work. It gives no access.
+     *
+     * @experimental Unreleased: it can change in a minor release (docs/extensions/policies/api-stability.md).
+     */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
     /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */
     canDriveDesign(conversationId: ConversationId, personId: string): Promise<boolean>;

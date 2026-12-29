@@ -49,6 +49,14 @@ Some members of the host are **internal**: only Pi Pocket's built-in modules use
 
 ## Older and newer Pi Pocket
 
+### Unreleased
+
+These features are experimental. The extension API version stays at 2. Check each function where you use it, such as `pocket.contribute?.(…)`.
+
+- [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
+- On the server: [`host.canSteer`](host.md#cansteer), and `access` in [`web.settings`](web.md#settings).
+- Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
+
 ### Customization since 0.38.0
 
 These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.

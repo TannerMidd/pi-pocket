@@ -19,7 +19,25 @@ import { parseActionKey, parseKeys, setBoxKeys } from "./box-keys.js";
 import { describersChanged, setCallDescriber, setCallView } from "./calls.js";
 import { jumpToEntry } from "./chat.js";
 import { modulePresentationMode, setPresentationMode } from "./entry-presentation.js";
+import { highlightLines } from "./highlight.js";
 import { markdownChanged, setFences, setMath } from "./markdown-ext.js";
+import {
+    checkContribution,
+    checkPoint,
+    checkService,
+    contributionId,
+    createPoints,
+    dataOf,
+    isPointName,
+    offer,
+    onService,
+    pointName,
+    serviceOf,
+    setPointRunner,
+    withdraw,
+} from "./points.js";
+import "./session-service.js";
+import { ADAPTERS, CHOICES, DEFAULTS, itemName } from "./shipped-points.js";
 import { setSurfaceComponents, surfaceComponentsChanged } from "./surface-registry.js";
 import { leaveSafeMode, onSafeModeEnd, safeMode } from "./safe-mode.js";
 import {
@@ -37,12 +55,15 @@ import {
     toSessions,
 } from "./store.js";
 import { askPipFrom } from "./pip.js";
+import { HtmlPreview } from "./rich.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
-import { setViewSource, VIEW_SLOTS } from "./views.js";
+import { setViewChoice, viewChoice } from "./view-choices.js";
+import { renderView, setViewSource, VIEW_SLOTS } from "./views.js";
 import {
+    dragWidth,
     formatAgo,
     formatDuration,
     html,
@@ -50,11 +71,15 @@ import {
     iconPath,
     Loader,
     Markdown,
+    Marked,
     PlaceTile,
     railState,
     Sheet,
+    Slide,
     Spinner,
     Switch,
+    usePresence,
+    useSlide,
     writtenText,
 } from "./ui.js";
 
@@ -68,7 +93,8 @@ const OLDEST_POCKET_API = 1;
 
 /** What a browser module can add, each kept by its id. */
 const KINDS = [
-    "view",
+    "point",
+    "contribution",
     "rail",
     "menu",
     "launcher",
@@ -125,6 +151,61 @@ let order = [];
 
 const liveRecord = (record) =>
     record !== undefined && !record.gone && !record.dead && modules.get(record.module) === record;
+
+/** A module that runs here: what it adds to points counts once it is set up whole. */
+const readyRecord = (module) => {
+    const record = modules.get(module);
+
+    return liveRecord(record) && record.status === "ready" ? record : undefined;
+};
+
+/** What a module gives a point: what it contributed, and what an older member of `pocket` adds there (`ADAPTERS`). */
+function contributions(record, name) {
+    const own = [...record.adds.contribution.values()].filter((spec) => spec.point === name);
+
+    return name === ADAPTERS.fileViewer
+        ? [...own, ...Array.from(record.adds.fileViewer.values(), viewerContribution)]
+        : own;
+}
+
+/** Each `pocket.fileViewer` as a contribution, one object for each version of it. */
+const viewerContributions = new WeakMap();
+
+function viewerContribution(spec) {
+    if (!viewerContributions.has(spec)) {
+        viewerContributions.set(spec, {
+            id: spec.id,
+            title: spec.title,
+            point: ADAPTERS.fileViewer,
+            key: spec.extensions.map((each) => each.toLowerCase()),
+            data: { reads: spec.reads },
+            component: spec.component,
+        });
+    }
+
+    return viewerContributions.get(spec);
+}
+
+/** Whether this version of a contribution is still what its module gives. */
+const contributed = (record, spec) =>
+    readyRecord(record.module) === record && contributions(record, spec.point).includes(spec);
+
+const points = createPoints({
+    record: readyRecord,
+    records: () => order.map(readyRecord).filter(Boolean),
+    added: contributions,
+    // Points are read while the app draws: say it after.
+    rejected: (record, spec, error) =>
+        queueMicrotask(() => {
+            console.error(`${record.title}: ${spec.point} refused ${spec.id}`, error);
+            report(record, "registration", error, "contribute");
+            noticeFrom(
+                record,
+                "error",
+                `${record.title}: ${spec.title} does not fit ${spec.point}: ${reason(error)}`,
+            );
+        }),
+});
 
 function markdownSpecOf(kind, matches = () => true) {
     for (const module of order) {
@@ -448,6 +529,40 @@ export function onExtensionsGone(listener) {
     return () => goneListeners.delete(listener);
 }
 
+/** New versions on their way, by module: the address of each. */
+const coming = new Map();
+
+/** The version that runs stays until the new one is here: the module can draw the screen that a person looks at. */
+function replace(entry) {
+    const { module, url } = entry;
+
+    if (coming.get(module) === url) {
+        return;
+    }
+
+    coming.set(module, url);
+
+    const swap = () => {
+        // Another version came since, or the module went.
+        if (coming.get(module) !== url) {
+            return;
+        }
+
+        coming.delete(module);
+
+        const record = modules.get(module);
+
+        if (record) {
+            unload(record);
+        }
+
+        void load(entry);
+    };
+
+    // One that does not import says so as it loads.
+    import(url).then(swap, swap);
+}
+
 /** Load what the server lists, and unload what it no longer does or lists at a new address (a new version). */
 function sync(list, known = true) {
     const nextOrder = list.map((each) => each.module);
@@ -465,6 +580,12 @@ function sync(list, known = true) {
 
     const wanted = new Map(safeMode() ? [] : list.map((each) => [each.module, each]));
 
+    for (const [module, url] of coming) {
+        if (wanted.get(module)?.url !== url) {
+            coming.delete(module);
+        }
+    }
+
     for (const record of [...modules.values()]) {
         const entry = wanted.get(record.module);
         const tools = Array.isArray(entry?.tools) ? entry.tools : null;
@@ -472,7 +593,9 @@ function sync(list, known = true) {
         const retooled = tools !== null && String(tools) !== String(record.tools);
 
         // One that failed (describing a tool its server module did not have yet, say) gets another go.
-        if (entry?.url !== record.url || (retooled && record.dead)) {
+        if (entry && entry.url !== record.url && record.status === "ready") {
+            replace(entry);
+        } else if (entry?.url !== record.url || (retooled && record.dead)) {
             unload(record);
         } else if (retooled) {
             record.tools = tools;
@@ -629,8 +752,12 @@ async function load(entry) {
         calls: new Map(),
         // The tools its module installs, whose calls it may describe; none known from a server before that list.
         tools: Array.isArray(entry.tools) ? entry.tools : null,
+        // It comes with Pi Pocket, so the product's own choices can name it (`shipped-points.js`).
+        shipped: entry.shipped === true,
         disposers: [],
         listeners: new Set(),
+        // What it offers other modules (`pocket.provide`), from when it is ready.
+        service: undefined,
         // The owner's own drop-in: the server hears how it does here (`report`).
         reports: entry.reports === true,
         reported: new Set(),
@@ -703,6 +830,10 @@ async function load(entry) {
 
         record.status = "ready";
         report(record, "loaded");
+
+        if (record.service !== undefined) {
+            offer(record, record.service);
+        }
     } catch (error) {
         if (!record.gone && !record.dead) {
             fail(record, error, "failed to load", step);
@@ -778,6 +909,8 @@ function teardown(record) {
     for (const dispose of record.disposers.splice(0).reverse()) {
         cleanUp(record, dispose);
     }
+
+    withdraw(record);
 }
 
 // Events from the server: to the listeners of the module that sent them.
@@ -814,7 +947,7 @@ function specOf(kind, spec, module) {
 
 /** What each kind needs besides its `id`, and the one thing it does when used, if it is used. */
 function check(kind, spec, module) {
-    const name = `pocket.${kind}`;
+    const name = `pocket.${{ point: "definePoint", contribution: "contribute" }[kind] ?? kind}`;
 
     if (!isId(spec.id)) {
         throw new Error(`${name}: an id is up to 64 letters, digits, and . _ : -`);
@@ -879,18 +1012,28 @@ function check(kind, spec, module) {
         }
     };
 
-    if (kind === "view") {
-        if (typeof spec.slot !== "string" || !Object.hasOwn(VIEW_SLOTS, spec.slot)) {
+    if (kind === "point") {
+        checkPoint(spec);
+
+        return;
+    }
+
+    if (kind === "contribution") {
+        if (Object.hasOwn(VIEW_SLOTS, spec.point)) {
+            text("title");
+
+            if (typeof spec.component !== "function") {
+                throw new Error(
+                    `${name} ${spec.id}: give it a Preact component, not a rendered node`,
+                );
+            }
+        } else if (!isPointName(spec.point)) {
             throw new Error(
-                `${name} ${spec.id}: choose a slot: ${Object.keys(VIEW_SLOTS).join(", ")}`,
+                `${name} ${spec.id}: choose a point: <module>.<id>, or one of the app's: ${Object.keys(VIEW_SLOTS).join(", ")}`,
             );
         }
 
-        text("title");
-
-        if (typeof spec.component !== "function") {
-            throw new Error(`${name} ${spec.id}: give it a Preact component, not a rendered node`);
-        }
+        checkContribution(spec);
 
         return;
     }
@@ -1172,7 +1315,8 @@ function pocketFor(record) {
     const change = () => live() && chargeOpen(record);
 
     /** Add something, or replace what has its id; what comes back changes or removes it. */
-    const add = (kind, spec) => registering(record, kind, () => addNow(kind, spec));
+    const add = (kind, spec, member = kind) =>
+        registering(record, member, () => addNow(kind, spec));
 
     const addNow = (kind, spec) => {
         tick(record);
@@ -1190,9 +1334,9 @@ function pocketFor(record) {
         if (live()) {
             const before = record.adds[kind].get(current.id);
 
-            if (kind === "view" && before && before.slot !== current.slot) {
+            if (kind === "contribution" && before && before.point !== current.point) {
                 throw new Error(
-                    `pocket.view ${current.id}: already used for ${before.slot}; give ${current.slot} another id`,
+                    `pocket.contribute ${current.id}: already used for ${before.point}; give ${current.point} another id`,
                 );
             }
 
@@ -1238,9 +1382,9 @@ function pocketFor(record) {
 
                 const next = { ...current, ...patch, id: current.id };
 
-                if (kind === "view" && next.slot !== current.slot) {
+                if (kind === "contribution" && next.point !== current.point) {
                     throw new Error(
-                        `pocket.view ${current.id}: update title or component; register another id for another slot`,
+                        `pocket.contribute ${current.id}: contribute another id to another point`,
                     );
                 }
 
@@ -1342,6 +1486,21 @@ function pocketFor(record) {
         Loader,
         Markdown,
         Switch,
+        // What a panel of the app's own kind needs.
+        HtmlPreview,
+        Marked,
+        PlaceTile,
+        Slide,
+        useBack,
+        usePresence,
+        useSlide,
+        dragWidth,
+        panelsBeside,
+        /** Each line of code as a node, in the app's colors: nodes, so that no module's HTML goes into the page. */
+        highlight: (lines, lang) =>
+            highlightLines(lines, lang).map((line, index) =>
+                h("span", { key: index, dangerouslySetInnerHTML: { __html: line } }),
+            ),
         // Times in the app's words, so a module says them as the rest of the app does.
         formatAgo,
         formatDuration,
@@ -1608,7 +1767,70 @@ function pocketFor(record) {
                 noticeFrom(record, LEVELS.has(level) ? level : "info", String(message));
             }
         },
-        view: (spec) => add("view", spec),
+        // ─── Points and services, which any module can offer another (`points.js`) ───
+        definePoint(id, spec) {
+            const handle = add("point", { ...spec, id }, "definePoint");
+
+            return Object.freeze({ id: pointName(record.module, id), ...handle });
+        },
+        contribute: (point, spec) => add("contribution", { ...spec, point }, "contribute"),
+        /** A hook, so not counted as a call: a list's rows can each use it. */
+        usePoint: (name) => usePoint(record, name),
+        provide(service) {
+            registering(record, "provide", () => {
+                tick(record);
+
+                try {
+                    checkService(service);
+                } catch (error) {
+                    throw new Error(`pocket.provide: ${error.message}`);
+                }
+
+                if (record.service !== undefined) {
+                    throw new Error("pocket.provide: a module provides one service");
+                }
+
+                if (live()) {
+                    record.service = service;
+
+                    if (record.status === "ready") {
+                        offer(record, service);
+                        redraw();
+                    }
+                }
+            });
+        },
+        /** What a module that runs here offers. Not counted as a call either: components read it as they draw. */
+        use(module) {
+            if (typeof module !== "string") {
+                throw new Error("pocket.use: name a module");
+            }
+
+            return serviceOf(module);
+        },
+        onService(module, run) {
+            tick(record);
+
+            if (typeof module !== "string" || typeof run !== "function") {
+                throw new Error("pocket.onService: name a module, and give a function");
+            }
+
+            return live() ? onService(record, module, run) : () => {};
+        },
+        // A view is a contribution to one of the app's own places.
+        view(spec) {
+            const { slot, ...rest } = typeof spec === "object" && spec !== null ? spec : {};
+            const handle = add("contribution", { ...rest, point: slot }, "view");
+
+            return Object.freeze({
+                ...handle,
+                update(patch) {
+                    const { slot: next = slot, ...changes } = patch ?? {};
+
+                    handle.update(patch ? { ...changes, point: next } : patch);
+                },
+            });
+        },
         rail: (spec) => add("rail", spec),
         menu: (spec) => add("menu", spec),
         launcher: (spec) => add("launcher", spec),
@@ -1642,7 +1864,10 @@ function pocketFor(record) {
             }
 
             if (live() && store.state.conversationId !== null) {
-                insertIntoComposer(text, [], { inline: options?.inline === true });
+                insertIntoComposer(text, [], {
+                    inline: options?.inline === true,
+                    fileMention: options?.mention === true,
+                });
             }
         },
         pip: Object.freeze({
@@ -2558,7 +2783,9 @@ export function moduleEntryPoints(moduleName) {
 
     // However many views it has, a person chooses them in one place: at their part of the app, or for more than one part
     // at the top, where whole layouts are.
-    const slots = [...new Set(Array.from(record.adds.view.values(), ({ slot }) => slot))];
+    const slots = [
+        ...new Set(Array.from(record.adds.contribution.values(), ({ point }) => point)),
+    ].filter((point) => Object.hasOwn(VIEW_SLOTS, point));
 
     if (slots.length > 0) {
         const slot = slots.length === 1 ? slots[0] : undefined;
@@ -3125,7 +3352,7 @@ function arrangementOf(slot, arrangement) {
 }
 
 /** An extension's item's name in its slot. */
-const itemId = (record, spec) => `ext:${record.module}:${spec.id}`;
+const itemId = (record, spec) => itemName(record, spec.id);
 
 /** A number for each version of a spec: an update makes a new one, so what draws only on a change draws it again. */
 const revisions = new WeakMap();
@@ -3397,21 +3624,12 @@ fromExtensions(
  * Something an extension draws, which may fail: it says so in its place, and the rest of the app goes on. Whatever was
  * thrown (an empty string, nothing at all) counts.
  */
-class Guard extends Component {
+class Boundary extends Component {
     state = { failed: false, message: "", reset: this.props.reset };
-
-    constructor(props) {
-        super(props);
-        guards++;
-    }
 
     // A Guard with `reset` tries again when it changes; one with a `fallback` shows it under the failure.
     static getDerivedStateFromProps({ reset }, state) {
         return reset === state.reset ? null : { failed: false, message: "", reset };
-    }
-
-    componentWillUnmount() {
-        guards--;
     }
 
     componentDidCatch(error) {
@@ -3429,6 +3647,21 @@ class Guard extends Component {
             ? html`<div class="error-box">${name} failed: ${message}</div>
                   ${fallback}`
             : children;
+    }
+}
+
+/**
+ * A Boundary under which even a thrown `null` is caught (below), at a cost for each component in it. A place's default
+ * draws in a plain one: with the app's own screens as defaults, a Guard would cover the whole app.
+ */
+class Guard extends Boundary {
+    constructor(props) {
+        super(props);
+        guards++;
+    }
+
+    componentWillUnmount() {
+        guards--;
     }
 }
 
@@ -3460,7 +3693,20 @@ function InPlace({ record, component, props, asks, original }) {
  * notice, or when it was replaced or taken away since (`current`). It gets `props`, and the functions `asks`. It draws
  * again after a failure when `reset` changes.
  */
-function inPlaceOf(original, { record, spec, current, problem, name, reset, props, asks }) {
+function inPlaceOf(
+    original,
+    {
+        record,
+        spec,
+        current,
+        problem,
+        name,
+        reset,
+        props,
+        asks,
+        using = " Using the built-in view.",
+    },
+) {
     if (!current()) {
         return original();
     }
@@ -3473,7 +3719,7 @@ function inPlaceOf(original, { record, spec, current, problem, name, reset, prop
                 noticeFrom(
                     record,
                     "error",
-                    `${record.title}: ${name} failed: ${reason(error)}. Using the built-in view.`,
+                    `${record.title}: ${name} failed: ${reason(error)}.${using}`,
                 );
             }
         });
@@ -3497,46 +3743,254 @@ function inPlaceOf(original, { record, spec, current, problem, name, reset, prop
 
 const openViewChoices = (slot) => openSheet({ type: "appearance", tab: "layout", area: slot });
 const viewOf = (record, spec) => ({
-    id: itemId(record, spec),
+    id: contributionId(record.module, spec.id),
     key: `view:${revisionOf(spec)}`,
     pocket: record.pocket,
+    point: spec.point,
+    component: spec.component,
     spec,
 });
 
+/** Whether a contribution can draw in its point: one of the app's, or a module's that takes it. */
+const stands = (record, spec) =>
+    Object.hasOwn(VIEW_SLOTS, spec.point) || points.takes(spec.point, record, spec);
+
+/** A contribution by the id that choices and defaults have. */
+function findView(id) {
+    const colon = id.indexOf(":", 4);
+    const record = readyRecord(id.slice(4, colon));
+    const spec = record?.adds.contribution.get(id.slice(colon + 1));
+
+    if (spec && stands(record, spec)) {
+        return viewOf(record, spec);
+    }
+}
+
+/**
+ * What draws in a place when the person chose nothing: the component its definition has, the contribution that names,
+ * or in one of the app's places what Pi Pocket ships there.
+ */
+function defaultOf(name) {
+    const { record, spec } = points.definition(name) ?? {};
+    let id = spec?.default;
+
+    if (typeof id === "function") {
+        return {
+            id: name,
+            key: `point:${revisionOf(spec)}`,
+            pocket: record.pocket,
+            point: name,
+            component: id,
+            spec,
+        };
+    }
+
+    // The app's own place: only a module that comes with Pi Pocket.
+    if (record === undefined && Object.hasOwn(DEFAULTS, name)) {
+        id = DEFAULTS[name];
+
+        if (!modules.get(id.split(":")[1])?.shipped) {
+            return undefined;
+        }
+    }
+
+    const view = id && findView(id);
+
+    return view && view.point === name ? view : undefined;
+}
+
 setViewSource({
     Guard,
+    Boundary,
     list: (slot) =>
-        added("view")
-            .filter(({ record, spec }) => record.status === "ready" && spec.slot === slot)
+        added("contribution")
+            .filter(
+                ({ record, spec }) =>
+                    record.status === "ready" && spec.point === slot && stands(record, spec),
+            )
             .map(({ record, spec }) => viewOf(record, spec)),
     // A transcript asks once per visible row. Look up the one provider, not a list of all modules.
-    find(id) {
-        const colon = id.indexOf(":", 4);
-        const record = modules.get(id.slice(4, colon));
-        const spec = record?.adds.view.get(id.slice(colon + 1));
-
-        if (spec && record.status === "ready" && itemId(record, spec) === id) {
-            return viewOf(record, spec);
-        }
-    },
-    failed({ spec, pocket }, error) {
+    find: findView,
+    standard: defaultOf,
+    failed({ spec, pocket, point }, error) {
         // One failure restores all instances of this view, not the module's other drawings.
         redraw();
         queueMicrotask(() => {
             const record = modules.get(pocket.module);
+            // A point's own default is part of its definition.
+            const current =
+                record?.adds.contribution.get(spec.id) === spec ||
+                record?.adds.point.get(spec.id) === spec;
 
-            if (record?.adds.view.get(spec.id) === spec) {
-                report(record, "view", error, spec.slot);
+            if (current) {
+                const own = Object.hasOwn(VIEW_SLOTS, point);
+
+                report(record, "view", error, point);
                 noticeFrom(
                     record,
                     "error",
-                    `${spec.title} failed: ${reason(error)}. Using the built-in ${VIEW_SLOTS[spec.slot]}. Tap to choose a view.`,
-                    () => openViewChoices(spec.slot),
+                    own
+                        ? `${spec.title} failed: ${reason(error)}. Using the built-in ${VIEW_SLOTS[point]}. Tap to choose a view.`
+                        : `${spec.title} failed: ${reason(error)}`,
+                    own ? () => openViewChoices(point) : undefined,
                 );
             }
         });
     },
 });
+
+// The app asks one of its own points to run: the person's choice, else what Pi Pocket ships.
+setPointRunner((name, input) => {
+    const choice = viewChoice(name);
+    const chosen = choice && findView(choice);
+    const view = chosen?.point === name ? chosen : defaultOf(name);
+
+    if (!view) {
+        return false;
+    }
+
+    activate(modules.get(view.pocket.module), { id: view.spec.id, run: view.spec.run }, input);
+
+    return true;
+});
+
+/** Each slot's component, one for the page's life, so that a new version of a module mounts none of its neighbors again. */
+const slotComponents = new Map();
+
+function slotComponent(name) {
+    if (!slotComponents.has(name)) {
+        slotComponents.set(name, ({ fallback = null, ...props }) =>
+            renderView(
+                name,
+                () => fallback,
+                () => ({ props }),
+            ),
+        );
+    }
+
+    return slotComponents.get(name);
+}
+
+/** What other modules get of a contribution to a list or a keyed point, made once for each version of it. */
+const pointEntries = new WeakMap();
+
+function pointEntry({ record, spec }) {
+    if (!pointEntries.has(spec)) {
+        const current = () => contributed(record, spec);
+        const { component, run } = spec;
+
+        pointEntries.set(
+            spec,
+            Object.freeze({
+                id: contributionId(record.module, spec.id),
+                module: record.module,
+                title: spec.title,
+                data: dataOf(spec),
+                ...(run && {
+                    run: (input) => {
+                        if (current()) {
+                            activate(record, { id: spec.id, run }, input);
+                        }
+                    },
+                }),
+                ...(component && {
+                    Component: ({ fallback = null, ...props }) =>
+                        inPlaceOf(() => fallback, {
+                            record,
+                            spec,
+                            current,
+                            problem: "view",
+                            name: spec.title,
+                            using: "",
+                            props: { ...props, slot: spec.point },
+                            asks: {},
+                        }),
+                }),
+            }),
+        );
+    }
+
+    return pointEntries.get(spec);
+}
+
+/** What a keyed point holds: the person's choice for a key, else its own module's. Only that module saves a choice. */
+function keyedPoint(name, owner, asker) {
+    const choiceOf = (key) => `${CHOICES[name] ?? `${name}/`}${key}`;
+    const all = (key) => points.entries(name, String(key));
+
+    return Object.freeze({
+        get(key) {
+            const found = all(key);
+            const id = viewChoice(choiceOf(key));
+            const entry =
+                found.find(({ record, spec }) => contributionId(record.module, spec.id) === id) ??
+                found.find(({ record }) => record === owner);
+
+            return entry ? pointEntry(entry).Component : null;
+        },
+        all: (key) => Object.freeze(all(key).map(pointEntry)),
+        ...(asker === owner && {
+            choose(key, id) {
+                tick(asker);
+
+                if (!liveRecord(asker)) {
+                    return;
+                }
+
+                if (
+                    id !== null &&
+                    !all(key).some(
+                        ({ record, spec }) => contributionId(record.module, spec.id) === id,
+                    )
+                ) {
+                    throw new Error(`choose: ${String(id)} is not one of ${name} for ${key}`);
+                }
+
+                setViewChoice(choiceOf(key), id);
+            },
+        }),
+    });
+}
+
+/** `pocket.usePoint`: what a point holds now, drawing its component again when that changes. Null when it is not there. */
+function usePoint(record, name) {
+    const [, again] = useReducer((n) => n + 1, 0);
+    const shown = store.state.extensionsRev;
+
+    useLayoutEffect(() => {
+        let seen = shown;
+
+        const look = ({ extensionsRev }) => {
+            if (extensionsRev !== seen) {
+                seen = extensionsRev;
+                again();
+            }
+        };
+
+        // It can have changed between the draw and now.
+        look(store.state);
+
+        return store.subscribe(look);
+    }, []);
+
+    if (!isPointName(name)) {
+        throw new Error("pocket.usePoint: name a point: <module>.<id>");
+    }
+
+    const point = points.definition(name);
+
+    if (!point || point.spec.runs) {
+        return null;
+    }
+
+    if (point.spec.mode === "slot") {
+        return slotComponent(name);
+    }
+
+    return point.spec.mode === "list"
+        ? Object.freeze(points.entries(name).map(pointEntry))
+        : keyedPoint(name, point.record, record);
+}
 
 // Preact reads `.then` of whatever a component throws while it draws, to tell a pause from a failure, so a thrown `null`
 // or `undefined` breaks Preact itself, past every boundary (and, from a component that drew again alone, out of its

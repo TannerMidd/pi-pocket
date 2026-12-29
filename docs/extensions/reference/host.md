@@ -242,6 +242,16 @@ Since 0.27.0 · Experimental
 
 The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefined` for an id that is not a person here. It reads the role that core uses, so a module does not keep its own copy. Use it with `requesterOf` to know if Pi works for the owner. It can change in a minor release. Check that it is there first: `host.roleOf?.(id)`.
 
+### `canSteer`
+
+```ts
+canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+```
+
+Unreleased · Experimental
+
+Whether a person may steer Pi in a session now: the owner or a guest, in a session that the person can see. It is `false` for a viewer, and for an id that is not a person here. It only reads, and gives no access. Check it again before work that waited, because access can end. Check that it is there first: `host.canSteer?.(id, personId)`.
+
 ### `heldBack`
 
 ```ts

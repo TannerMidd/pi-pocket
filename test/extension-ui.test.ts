@@ -47,6 +47,22 @@ const seen = globalThis as unknown as { meterWeb?: ExtensionWeb };
 const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     settings: true,
     onSettings: true,
+    definePoint: true,
+    contribute: true,
+    usePoint: true,
+    provide: true,
+    use: true,
+    onService: true,
+    HtmlPreview: true,
+    Marked: true,
+    PlaceTile: true,
+    Slide: true,
+    useBack: true,
+    usePresence: true,
+    useSlide: true,
+    dragWidth: true,
+    panelsBeside: true,
+    highlight: true,
     preferences: true,
     onPreferences: true,
     view: true,
@@ -510,9 +526,9 @@ test(
         const errors = result.invalid as string[];
 
         assert.equal(errors.length, 4);
-        assert.match(errors[0]!, /choose a slot: workspace, sessions/);
+        assert.match(errors[0]!, /choose a point: .*workspace, sessions/);
         assert.match(errors[1]!, /already used for home/);
-        assert.match(errors[2]!, /update title or component/);
+        assert.match(errors[2]!, /contribute another id to another point/);
         assert.match(errors[3]!, /Preact component/);
         assert.deepEqual(result.default, [false, "original", 0, "The meter"]);
         assert.deepEqual(result.wrapped, [

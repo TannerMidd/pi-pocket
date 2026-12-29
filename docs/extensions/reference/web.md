@@ -182,12 +182,14 @@ Calls `listener` when a module's service comes, changes (the module loads again)
 ### `settings`
 
 ```ts
-settings(fields: readonly SettingField[]): void;
+settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
 ```
 
 Since 0.22.0 · Experimental
 
 Declares the module's settings, while it loads. Core keeps the owner's values in `config.json`, shows them in Menu → Extensions under the module, and checks each value against its field before it keeps it. A mistake in `fields` throws, so the module does not load and the Extensions sheet says why. See [`SettingField`](#settingfield) and [Extensions that work together](../services-settings.md#settings).
+
+`options.access` (unreleased) limits who reads the settings in the browser, and who hears that they changed: `"owner"`, `"steer"`, or `"view"`. The narrower of this and the `access` of [`client`](#client) holds. Without it, the people of `client` read them. Only the owner changes them.
 
 ### `preferences`
 
