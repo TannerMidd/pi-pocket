@@ -230,9 +230,6 @@ export function sheetChange(sheet, state) {
  * place (one panel at a time). `App` draws it by this, and `openFile` opens files in it by this.
  */
 export function filesShown(state = store.state) {
-    // `browserAvailable()` (browser.js), which imports this module.
-    const browsing =
-        state.browserOpen && state.server?.extensions?.includes("pocket-browser") === true;
     const released = Boolean(worktreeReleasedOf(state.conversationId, state));
 
     return (
@@ -241,7 +238,7 @@ export function filesShown(state = store.state) {
         !state.missing &&
         state.me?.role !== "viewer" &&
         !released &&
-        !browsing
+        !state.browserOpen
     );
 }
 

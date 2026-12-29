@@ -2,7 +2,6 @@
 // what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { boxKey, keyBox } from "./box-keys.js";
-import { browserAvailable } from "./browser.js";
 import { chatUnread, TypingLine } from "./chat.js";
 import {
     loadTemplates,
@@ -32,7 +31,6 @@ import { widgetsAvailable } from "./features.js";
 import { mentionSources } from "./extension-ui.js";
 import { chosenIndex, searchMentions } from "./mention-search.js";
 import { loadWidgets, widgetList, widgetMention } from "./widget-open.js";
-import { filesAvailable } from "./files-panel.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
 import {
@@ -54,7 +52,7 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { ComposerLayout } from "./composer-more.js";
-import { defineItem } from "./slots.js";
+import { defineItem, layoutItems } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
@@ -3096,17 +3094,9 @@ function StopButton() {
  * top bar's buttons are a stretch with one hand. A dot when the chat has news or a page is open.
  */
 function PlacesButton() {
-    const { browser } = store.state;
-    const names = [
-        ...(filesAvailable() ? ["Files", "Changes"] : []),
-        ...(browserAvailable() ? ["Browser"] : []),
-    ];
-    const news =
-        (collab() && chatUnread() > 0) ||
-        (browserAvailable() &&
-            browser?.open &&
-            browser.url !== "" &&
-            browser.url !== "about:blank");
+    const places = layoutItems("places").filter(({ item, hidden }) => !hidden && item.module);
+    const names = places.slice(0, 3).map(({ item }) => item.label);
+    const news = (collab() && chatUnread() > 0) || places.some(({ item }) => item.news?.());
 
     return html`<button
         class="icon-button places-button badge-host"
