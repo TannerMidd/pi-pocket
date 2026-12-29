@@ -21935,6 +21935,12 @@ button.ft-row:active {
     gap: 0.35rem;
 }
 
+.file-tools select {
+    width: auto;
+    max-width: min(11rem, 100%);
+    text-overflow: ellipsis;
+}
+
 .file-tools .file-path {
     flex: 1 1 min(14rem, 100%);
     min-width: 0;

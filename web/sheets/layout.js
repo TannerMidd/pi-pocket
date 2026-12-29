@@ -52,19 +52,34 @@ function changeAll(change) {
     change();
 }
 
+/** A whole layout changes only its own parts, not the viewers chosen for file types. */
+function setLayoutViews(views) {
+    const choices = viewChoices();
+
+    for (const slot of Object.keys(VIEW_SLOTS)) {
+        if (views[slot]) {
+            choices[slot] = views[slot];
+        } else {
+            delete choices[slot];
+        }
+    }
+
+    setViewChoices(choices);
+}
+
 function undo() {
     const { views, layout, railPins } = before;
 
     before = null;
     setPrefs({ layout, railPins });
-    setViewChoices(views);
+    setLayoutViews(views);
 }
 
 /** Every part and item as the app has them. */
 const resetAll = () =>
     changeAll(() => {
         slots.filter(slotChanged).forEach(resetSlot);
-        setViewChoices({});
+        setLayoutViews({});
     });
 
 // ─── Whole layouts ───────────────────────────────────────────────────────────
@@ -124,7 +139,7 @@ function WholeLayouts() {
                 label=${title}
                 detail=${parts.join(", ")}
                 on=${uses(views)}
-                onChoose=${() => changeAll(() => setViewChoices(views))}
+                onChoose=${() => changeAll(() => setLayoutViews(views))}
             />`,
         )}
     </div>`;

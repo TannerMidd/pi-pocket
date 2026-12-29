@@ -1,7 +1,10 @@
 // The file viewer: a file's text, an image, or a folder's entries. `FileView` draws it in the Files tile and in the
 // file sheet alike.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { changingAccount } from "../api-client.js";
 import { browserAvailable, openInBrowser } from "../browser.js";
+import { fileExtension, fileViewers } from "../extension-ui.js";
+import { fileBytes } from "../file-bytes.js";
 import { mentionText } from "../files.js";
 import { browseFolder } from "../files-panel.js";
 import { highlightLines, langOf } from "../highlight.js";
@@ -24,6 +27,7 @@ import {
     revealFile,
     Sheet,
 } from "../ui.js";
+import { setViewChoice, viewChoice } from "../view-choices.js";
 
 /** How many lines of a file show at first: a long file draws the rest on request. */
 const FILE_LINES = 3000;
@@ -32,6 +36,40 @@ const COLOR_BYTES = 256 * 1024;
 
 const isMarkdown = (path) => /\.(md|markdown|mdx)$/i.test(path);
 const isPage = (path) => /\.(html?|xhtml)$/i.test(path);
+
+/** One open file and viewer. A saved callback must not read a file in the next session or as the next person. */
+function Viewer({ file, line, viewer, original }) {
+    const { conversationId, me } = store.state;
+    const stop = useMemo(() => new AbortController(), [file, conversationId, me.id]);
+
+    useLayoutEffect(() => () => stop.abort(), [stop]);
+
+    const bytes = async () => {
+        const check = () => {
+            if (
+                changingAccount ||
+                !canSteer() ||
+                conversationId !== store.state.conversationId ||
+                me.id !== store.state.me?.id
+            ) {
+                throw new Error("This file is no longer available.");
+            }
+        };
+
+        check();
+        const data = await fileBytes(
+            downloadUrl(file.path, conversationId),
+            file.size,
+            stop.signal,
+        );
+
+        check();
+
+        return data;
+    };
+
+    return viewer.draw({ file, line, bytes }, original);
+}
 
 /** A file's lines, colored for its language when it is not too big to. */
 function useLines(file, path) {
@@ -72,11 +110,21 @@ export function FileView({
     const page = isPage(path);
     const [preview, setPreview] = useState(markdown && line === undefined);
     const [running, setRunning] = useState(false);
+    const [followLine, setFollowLine] = useState(line !== undefined);
     const [all, setAll] = useState(line !== undefined && line > FILE_LINES);
     const body = useRef(null);
     // The first line Show all adds takes the focus its button had.
     const grown = useRef(false);
     const shownPath = useRef(path);
+    const { conversationId, me } = store.state;
+    const viewers = file && me && conversationId !== null && canSteer() ? fileViewers(file) : [];
+    const slot = viewers.length ? `file:${fileExtension(file.path)}` : null;
+    const choice = slot && viewChoice(slot);
+    const binary = file?.kind === "binary";
+    const viewer =
+        file?.kind === "text" && followLine
+            ? null
+            : (viewers.find(({ id }) => id === choice) ?? (binary ? viewers[0] : null));
     const { lines, colored } = useLines(file, file?.path ?? path);
     // The same element while the file and the marked line stay the same: Preact then skips its rows on every update of
     // the app, instead of comparing thousands of them.
@@ -115,16 +163,20 @@ export function FileView({
         };
     }, [path, refresh]);
     useEffect(() => {
+        setFollowLine(line !== undefined);
         setPreview(markdown && line === undefined);
         setRunning(false);
-    }, [path, line]);
+    }, [path, line, line === undefined ? null : refresh]);
     useEffect(() => {
-        if (file?.kind === "text" && line !== undefined && !preview) {
+        // Another tab can also replace a running HTML preview. Never restart its scripts on return.
+        if (viewer) {
+            setRunning(false);
+        } else if (file?.kind === "text" && line !== undefined && !preview) {
             body.current
                 ?.querySelector(`[data-line="${line}"]`)
                 ?.scrollIntoView({ block: "center" });
         }
-    }, [file, preview, line]);
+    }, [file, preview, line, viewer?.id]);
     useEffect(() => {
         if (!all || !grown.current) {
             return;
@@ -141,7 +193,6 @@ export function FileView({
     }, [all]);
     const shown = file?.display ?? path;
     const name = shown.replace(/\/$/, "").split("/").pop() || shown;
-    const { conversationId } = store.state;
     // No file: a list of those it may be, or none.
     const absent = file?.kind === "matches" || file?.kind === "missing";
 
@@ -165,40 +216,56 @@ export function FileView({
     ]
         .filter(Boolean)
         .join(" · ");
+
+    // A line link goes to Source without changing the saved choice. The person can still switch from there.
+    const choose = (event) => {
+        const value = event.currentTarget.value;
+        const selected = viewers.find(({ id }) => id === value);
+
+        setFollowLine(false);
+        setRunning(false);
+
+        if (!selected) {
+            setPreview(value === "preview");
+        }
+
+        setViewChoice(slot, selected?.id ?? null);
+    };
+
+    const source = file?.kind === "image" ? "Image" : "Source";
+    const previewable = file?.kind === "text" && (markdown || page);
+    const picker =
+        viewers.length > (binary ? 1 : 0) &&
+        html`<select
+            class="button small"
+            aria-label="File viewer"
+            value=${viewer?.id ?? (preview ? "preview" : "source")}
+            onChange=${choose}
+        >
+            ${!binary && html`<option value="source">${source}</option>`}
+            ${previewable && html`<option value="preview">Preview</option>`}
+            ${viewers.map(({ id, title, module }) => {
+                const duplicate =
+                    title === source ||
+                    title === "Preview" ||
+                    viewers.some((other) => other.id !== id && other.title === title);
+                const label = duplicate ? `${title} (${module})` : title;
+
+                return html`<option key=${id} value=${id}>${label}</option>`;
+            })}
+        </select>`;
     const controls = html`<${FileActions}
         file=${absent ? null : file}
         onMention=${mention}
-        previewable=${markdown || page}
+        picker=${picker}
+        previewable=${previewable}
         preview=${preview}
         onPreview=${setPreview}
-        running=${page && preview ? running : null}
+        running=${!viewer && page && preview ? running : null}
         onRun=${setRunning}
     />`;
 
-    return html`${header?.(shown, details, controls)}
-    <div class="file-viewer">
-        ${
-            !header &&
-            !absent &&
-            html`<header class="file-tools">
-                <span class="muted small mono file-path" title=${file?.path ?? path}>
-                    ${shown}${details ? ` · ${details}` : ""}
-                </span>
-                ${controls}
-            </header>`
-        }
-        ${error && html`<p class="muted">${error}</p>`}
-        ${!file && !error && html`<${Loader} label="Opening" />`}
-        ${
-            absent &&
-            html`<${Absent}
-                path=${path}
-                line=${line}
-                found=${file}
-                onOpen=${onOpen}
-                onBrowse=${onBrowse}
-            />`
-        }
+    const original = () => html`
         ${
             file?.kind === "image" &&
             html`<img class="file-image" src=${fileUrl(file.path)} alt=${name} />`
@@ -241,7 +308,7 @@ export function FileView({
             preview &&
             page &&
             html`${
-                running
+                !viewer && running
                     ? html`<${RunFrame}
                           source=${file.text}
                           title=${name}
@@ -284,6 +351,43 @@ export function FileView({
             html`<p class="muted small">
                 Only the first ${formatBytes(file.text.length)} are shown.
             </p>`
+        }
+    `;
+
+    return html`${header?.(shown, details, controls)}
+    <div class="file-viewer">
+        ${
+            !header &&
+            !absent &&
+            html`<header class="file-tools">
+                <span class="muted small mono file-path" title=${file?.path ?? path}>
+                    ${shown}${details ? ` · ${details}` : ""}
+                </span>
+                ${controls}
+            </header>`
+        }
+        ${error && html`<p class="muted">${error}</p>`}
+        ${!file && !error && html`<${Loader} label="Opening" />`}
+        ${
+            absent &&
+            html`<${Absent}
+                path=${path}
+                line=${line}
+                found=${file}
+                onOpen=${onOpen}
+                onBrowse=${onBrowse}
+            />`
+        }
+        ${
+            viewer
+                ? html`<${Viewer}
+                      key=${`${viewer.id}/${file.path}`}
+                      file=${file}
+                      line=${line}
+                      viewer=${viewer}
+                      original=${original}
+                  />`
+                : original()
         }
     </div>`;
 }
@@ -354,7 +458,7 @@ function FileLines({ lines, colored, all, line }) {
  * The viewer's buttons: Preview or Source for Markdown and pages, Run for a previewed page (`running` is null where it
  * does not apply), Download for regular files, Copy, and @ Mention.
  */
-function FileActions({ file, onMention, previewable, preview, onPreview, running, onRun }) {
+function FileActions({ file, onMention, picker, previewable, preview, onPreview, running, onRun }) {
     return html`${
         file?.kind === "text" &&
         running !== null &&
@@ -367,11 +471,11 @@ function FileActions({ file, onMention, previewable, preview, onPreview, running
         </button>`
     }
     ${
-        file?.kind === "text" &&
-        previewable &&
-        html`<button class="button small" onClick=${() => onPreview(!preview)}>
-            ${preview ? "Source" : "Preview"}
-        </button>`
+        picker ||
+        (previewable &&
+            html`<button class="button small" onClick=${() => onPreview(!preview)}>
+                ${preview ? "Source" : "Preview"}
+            </button>`)
     }
     ${
         file?.kind === "text" &&
@@ -430,6 +534,7 @@ export function FileSheet({ path, line, refresh }) {
 
     return html`<${Sheet} title=${name} onClose=${closeSheet} wide=${true} size="wide">
         <${FileView}
+            key=${`${store.state.conversationId}:${line ?? ""}`}
             path=${path}
             line=${line}
             refresh=${refresh}
