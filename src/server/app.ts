@@ -2517,6 +2517,7 @@ export class PocketApp {
         level: "info" | "warning" | "error",
         message: string,
         conversationId?: ConversationId,
+        exceptUser?: string,
     ): void {
         this.#log(`[${level}] ${message}`);
 
@@ -2530,7 +2531,7 @@ export class PocketApp {
                           client.pip?.conversationId === conversationId) &&
                       this.canSee(client.user, conversationId);
 
-            if (reaches) {
+            if (reaches && client.user.id !== exceptUser) {
                 client.send("notice", { level, message });
             }
         }
@@ -5401,8 +5402,13 @@ export class PocketApp {
         return extensions(this, user);
     }
 
-    setExtensionEnabled(user: User, file: string, enabled: boolean): Promise<void> {
-        return setExtensionEnabled(this, this.#owner, user, file, enabled);
+    setExtensionEnabled(
+        user: User,
+        file: string,
+        enabled: boolean,
+        source?: "customization",
+    ): Promise<void> {
+        return setExtensionEnabled(this, this.#owner, user, file, enabled, source);
     }
 
     reloadExtension(file: string): Promise<void> {
