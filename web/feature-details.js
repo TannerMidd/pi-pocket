@@ -236,6 +236,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-workspace.ts",
+        {
+            does: "Arranges the session list, conversation, and panels as windows on a large screen and pages on a phone.",
+            helps: "Useful for keeping the conversation in view while you work in a panel.",
+            note: "Without it, a simple layout still gives you the list, the conversation and the menus.",
+        },
+    ],
+    [
         "pocket-topbar.ts",
         {
             does: "Shows the session's title, status, folder and buttons above the conversation. Buttons that do not fit move to the menu.",

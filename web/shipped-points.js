@@ -9,6 +9,7 @@ export const DEFAULTS = Object.freeze({
     "core:open-file": "ext:pocket-files:open",
     "core:suggest-mentions": "ext:pocket-files:mentions",
     home: "ext:pocket-home:page",
+    workspace: "ext:pocket-workspace:windows",
     topbar: "ext:pocket-topbar:bar",
 });
 

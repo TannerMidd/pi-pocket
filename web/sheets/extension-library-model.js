@@ -35,6 +35,10 @@ const GROUPS = {
     "Creation & display": {
         "pocket-home": ["home", "See your latest sessions and start a new one."],
         "pocket-navigation": ["grid", "Switch sessions and reach Activity, Tools and Account."],
+        "pocket-workspace": [
+            "tiles",
+            "Arrange the session list, conversation, and panels to fit the screen.",
+        ],
         "pocket-topbar": ["more", "Show the session title, status and buttons that fit."],
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
         things: ["widget", "Make small tools you can reopen anywhere."],

@@ -58,6 +58,7 @@ These features are experimental. The extension API version stays at 2. Check eac
 - For home: the part `List`, and the service [`core:home`](pocket.md#homeservice).
 - [`pocket.style`](pocket.md#style) gives a promise of whether the stylesheet applies.
 - [Navigation](../views.md#navigation-the-rail-and-a-phones-bottom-bar) has ordered entries and session shortcuts. [`useScrollMore`](pocket.md#usescrollmore) tracks vertical scrolling.
+- [Workspace](../views.md#workspace-the-whole-window) has checked pieces for arranging a window, including the selected session list, conversation and message box.
 - Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
 
 ### Customization since 0.38.0

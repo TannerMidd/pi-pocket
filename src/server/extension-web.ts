@@ -75,6 +75,7 @@ const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "pocket-home",
     "pocket-navigation",
     "pocket-topbar",
+    "pocket-workspace",
 ]);
 const SEGMENT = /^(?::[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9._~-]+)$/;
 /** A browser module's file or folder: a name that is one part of an address as it is. */
