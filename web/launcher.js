@@ -20,6 +20,7 @@ import {
     widgetsAvailable,
     workersAvailable,
 } from "./features.js";
+import { canCustomize, startCustomizing } from "./customize.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
@@ -605,6 +606,12 @@ function actionItems() {
             keywords: "walkthrough onboarding welcome turn on off extensions",
             icon: "sparkle",
             run: openWalkthrough,
+        },
+        canCustomize() && {
+            label: "Customize Pi Pocket with Pi",
+            keywords: "change make build view layout extension plugin modify app",
+            icon: "sparkle",
+            run: () => attempt(() => startCustomizing()),
         },
         galleryAvailable() && {
             label: "Find extensions",

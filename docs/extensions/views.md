@@ -1,0 +1,154 @@
+# Views
+
+A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views came in 0.38.0, and are experimental ([API versions](reference/api-versions.md)).
+
+A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**.
+
+To change the look alone, make a [theme](themes.md). To hide or move single buttons, use Appearance → Layout, or [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
+
+## Add a view
+
+```javascript
+export default function setup(pocket) {
+    const { html } = pocket;
+
+    pocket.view?.({
+        id: "right",
+        slot: "workspace",
+        title: "List on the right",
+        component: ({ model, parts, BuiltIn }) =>
+            model.wide
+                ? [
+                      html`<${parts.Navigation} key="navigation" />`,
+                      html`<${parts.Main} key="main" />`,
+                      html`<${parts.Panel} key="panel" />`,
+                      html`<${parts.Sessions} key="sessions" />`,
+                  ]
+                : html`<${BuiltIn} />`,
+    });
+}
+```
+
+The component is an ordinary component, so hooks work in it. It gets:
+
+- **`model`**: what the part shows, as plain data. It is frozen, and comes new with each change. Draw from it. Do not keep it.
+- **`actions`**: what a person can do there. Each does what the app's own control does, with the same checks, and returns nothing. An action that ends in `?` below is absent when the person cannot do it.
+- **`parts`**: the built-in part's own pieces, as components with no props. They keep all their behavior.
+- **`BuiltIn`**: the whole built-in part, as a component with no props.
+- **`pocket`** and **`slot`**.
+
+`pocket.view` returns `{ update, remove }`. `update` takes `title` and `component`.
+
+## Rules
+
+- **Render `BuiltIn`, or parts, not both.** Render each at most once. Two copies of a part would share one state.
+- **Render the required parts.** `workspace` needs `Main`. `composer` needs `Editor`, with `Footer` or `Delivery`. Without them, the built-in part shows.
+- **Give back what you do not redraw.** A list that draws rows its own way can still use `parts.Search`, and `parts.List` while a person searches.
+- **Keep the parts in place with a `key`** when the arrangement can change. A part that is removed and added again loses its scroll position.
+- **Leave the states in.** The built-in part knows how to load, to be empty, and to fail. Draw `BuiltIn` for the states that you do not design.
+- **Do not depend on another view.** The person can choose each one alone.
+- **Load the look with `pocket.style`**, with class names of your own prefix, and the app's tokens for colors.
+
+What a view cannot take away stays outside it: approvals, Stop, errors and recovery, Needs you, and Account, which leads to Appearance and Extensions. When a view throws, is off, or still loads, the built-in part shows. The person's choice stays for when the view is back.
+
+## The parts of the app
+
+Ids are numbers, unless the table says otherwise. The exact types are in [`ViewMap`](reference/pocket.md#viewmap).
+
+### `workspace`: the whole window
+
+|           |                                                                                                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `route` (`home`, `session`, `index`, `board`, `page`), `conversationId`, `wide`, `sidebar` (`open`, `folded`, `none`), `panel` (`files`, `browser`, `extension`, `people`, `peeks`, or null) |
+| `actions` | `open(id)`, `home()`, `toggleSidebar()`                                                                                                                                                      |
+| `parts`   | `Main` (required), `Navigation`, `Sessions`, `Sidebar`, `Panel`                                                                                                                              |
+
+The output goes into a flex row, or a column on a phone. `Sidebar` is `Navigation` and `Sessions` in one window: use it, or the two. On a phone, `Sessions` and `Sidebar` draw nothing. A wrapper of your own needs `display: flex; flex: 1; min-width: 0; min-height: 0`.
+
+### `navigation`: the rail, and a phone's bottom bar
+
+|           |                                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `location` (`rail`, `bar`), `folded`, `active`, `needsYou`, `working`, `waiting`, `items` (`{ id, label, badge, active }`, with text ids) |
+| `actions` | `open(itemId)`, `home()`                                                                                                                  |
+| `parts`   | `Items`, or the single ones: `Sessions`, `Activity`, `Tools`, `Assistant`, `Pins`, `Tiles`                                                |
+
+### `sessions`: the session list
+
+|           |                                                                                                                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `sessions` (all that the person can see, archived too, newest first: [`ViewSession`](reference/pocket.md#viewsession)), `activeId`, `loaded`, `location` (`sidebar`, `drawer`, `home`), `query` |
+| `actions` | `open(id)`, `openMenu(id)`, `search(text)`, `newSession?()`                                                                                                                                     |
+| `parts`   | `Header`, `Search`, `Tabs`, `List`                                                                                                                                                              |
+
+### `home`: no session open
+
+|           |                                                           |
+| --------- | --------------------------------------------------------- |
+| `model`   | `sessions`, `loaded`, `wide`, `user`                      |
+| `actions` | `open(id)`, `openMenu(id)`, `newSession?()`, `launcher()` |
+| `parts`   | `Welcome`, `Sessions`, `Shortcuts`                        |
+
+### `topbar`: over a session
+
+|           |                                                                              |
+| --------- | ---------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `title`, `folder`, `branch`, `state`, `subagentOf`, `wide` |
+| `actions` | `menu()`, `find()`, `model()`, `parent()`                                    |
+| `parts`   | `Title`, `Items`                                                             |
+
+### `conversation`: the transcript
+
+|           |                                                                                                                                   |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `title`, `busy`, `hasEarlier`, `rows` (`{ key, id, role, text, at }`: what people and Pi wrote, not tool calls) |
+| `actions` | `open(rowId)`, `bottom()`                                                                                                         |
+| `parts`   | `Empty`, `Transcript`                                                                                                             |
+
+`key` stays the same while an answer streams. `id` is text, and null until the answer is stored. `Transcript` draws the chosen `message` and `turn` views.
+
+### `message`: what a person wrote
+
+|           |                                                                           |
+| --------- | ------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `id` (text), `text`, `at`, `author`, `mine`, `attached` |
+| `actions` | `open()`                                                                  |
+| `parts`   | `Header`, `Body`                                                          |
+
+Render `Body` when `attached` is true: the files show only there.
+
+### `turn`: what Pi wrote
+
+|           |                                                                           |
+| --------- | ------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `key`, `id`, `text`, `at`, `streaming`, `latest`, `end` |
+| `actions` | `open()`                                                                  |
+| `parts`   | `Text`, `Actions`                                                         |
+
+It draws for each answer in the transcript, and again as one streams. Keep it light.
+
+### `composer`: the message box
+
+|           |                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `busy`, `filled`, `sending`, `narrow`, `model`, `thinking`                                                          |
+| `actions` | `focus()`, `insert(text)`, `chooseModel()`                                                                                            |
+| `parts`   | `Editor` (required) with `Footer`; or with `Delivery` (required then) and any of `Items`, `More`, `Model`, `Attach`, `Plan`, `Places` |
+
+`Items` has the single controls in it: use `Items`, or `Model`, `Attach`, `Plan`, and `Places`. A view cannot read the draft or send it.
+
+```javascript
+component: ({ actions, parts }) => html`<${parts.Editor} />
+    <button class="button small" onClick=${() => actions.insert("Review this: ")}>Review</button>
+    <${parts.Model} />
+    <${parts.Delivery} />`,
+```
+
+## A complete example
+
+[atlas.ts](../examples/atlas.ts) puts projects first in 3 views: the [workspace, the session list, and home](../examples/atlas/index.js). They share one person's preferences, and work alone too. What they show comes from [projects.js](../examples/atlas/projects.js), which draws nothing, so a test can call it.
+
+## See also
+
+- [Changing the app with Pi](customize.md): how to make one, try it, and hand it over.
+- [The reference](reference/pocket.md#view).

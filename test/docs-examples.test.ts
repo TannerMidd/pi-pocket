@@ -14,7 +14,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,9 @@ before(async () => {
         copyFileSync(join(EXAMPLES, file), join(dropIns, file));
     }
 
+    // A browser module that is a folder.
+    cpSync(join(EXAMPLES, "atlas"), join(dropIns, "atlas"), { recursive: true });
+
     app = await openApp(scriptedModel(route), data);
 });
 
@@ -123,6 +126,7 @@ test("the example extensions load as drop-ins, off until the owner turns them on
         listed.map((module) => [module.file, module.enabled]),
         [
             ["approval-monitor.ts", false],
+            ["atlas.ts", false],
             ["clock.ts", false],
             ["my-words.ts", false],
             ["no-force-push.ts", false],
@@ -135,6 +139,7 @@ test("the example extensions load as drop-ins, off until the owner turns them on
 
     for (const file of [
         "approval-monitor.ts",
+        "atlas.ts",
         "clock.ts",
         "my-words.ts",
         "no-force-push.ts",

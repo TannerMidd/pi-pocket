@@ -689,6 +689,53 @@ Since 0.19.0 · Experimental
 
 Hides or reorders the items of a slot, the app's own too, in the tabs that load the module. A second call for the same slot replaces the first. `remove` takes it back. When two modules arrange one slot, the one later in the server's order of modules wins. What a person chooses in Appearance → Layout wins over all modules: there, an item that a module hid says so, and the person can show it again. Fixed items always show, in their own places. See [Slots](#slots), [`SlotName`](#slotname), and [`Arrangement`](#arrangement).
 
+### `view`
+
+```ts
+view<S extends ViewSlot>(
+    spec: ViewSpec<S>,
+): Added<Pick<ViewSpec<S>, "title" | "component">>;
+```
+
+Since 0.38.0 · Experimental
+
+Offers the module's own version of a part of the app, such as the session list or the whole window. It shows only for a person who chooses it in Appearance → Layout. When it throws, is off, or still loads, the built-in part shows. The `id` must be the only one of the module's views, in all slots. [Views](../views.md) has the rules, and what each slot gives. See [`ViewSpec`](#viewspec) and [`ViewMap`](#viewmap).
+
+### `preferences`
+
+```ts
+preferences(change?: Record<string, SettingValue | null>): Promise<{
+    fields: SettingField[];
+    values: Record<string, SettingValue | null>;
+    set: string[];
+}>;
+```
+
+Since 0.38.0 · Experimental
+
+The preferences that the module declared with [`web.preferences`](web.md#preferences), as this person has them. They are the person's own, on all their devices. Without `change`, it reads them. With `change`, it saves those fields first, and the answer has the new values. `null` puts a field back to its default.
+
+- `values`: each field's value: the person's, or the default.
+- `set`: the names of the fields that the person changed.
+
+It rejects when a value does not fit its field. The app also draws the fields in the Extensions sheet, so a module needs no settings screen. For the owner's settings, see [`settings`](#settings).
+
+```js
+const { values } = await pocket.preferences();
+
+await pocket.preferences({ compact: !values.compact });
+```
+
+### `onPreferences`
+
+```ts
+onPreferences(run: () => void): () => void;
+```
+
+Since 0.38.0 · Experimental
+
+Calls `run` when this person's preferences of the module change, in this tab or another one. Read them again with [`preferences`](#preferences). It returns how to stop, and stops when this version goes.
+
 ### `toolCall`
 
 ```ts
@@ -1059,6 +1106,80 @@ type ReplyActionSpec = (
 Since 0.19.0 · Experimental
 
 An action under Pi's answers: its `label`, an icon before it when you give one, and `run` or `sheet`. `run` gets the answer. The sheet gets it as the prop `reply`. When `run` throws or rejects, a notice says so.
+
+### `ViewSlot`
+
+```ts
+type ViewSlot = keyof ViewMap;
+```
+
+Since 0.38.0 · Experimental
+
+A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, or `"composer"`.
+
+### `ViewSpec`
+
+```ts
+interface ViewSpec<S extends ViewSlot = ViewSlot> {
+    id: string;
+    slot: S;
+    title: string;
+    component: ComponentType<ViewProps<S>>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `id`: the view's id in the module. The module's views share one set of ids, also in different slots.
+- `slot`: the part of the app. It does not change later.
+- `title`: its name in Appearance → Layout.
+- `component`: what draws the part. It gets [`ViewProps`](#viewprops).
+
+### `ViewProps`
+
+```ts
+type ViewProps<S extends ViewSlot = ViewSlot> = ViewMap[S] & {
+    pocket: Pocket;
+    slot: S;
+    BuiltIn: FunctionComponent;
+};
+```
+
+Since 0.38.0 · Experimental
+
+What a view's component gets: the `model`, `actions`, and `parts` of its slot, and:
+
+- `BuiltIn`: the whole built-in part. Render it, or `parts`, not both.
+- `slot`, `pocket`: the slot's name, and the `pocket` of this version.
+
+### `ViewMap`
+
+Since 0.38.0 · Experimental
+
+The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data. An action returns nothing. A part is a component with no props.
+
+### `ViewSession`
+
+```ts
+interface ViewSession extends SessionInfo {
+    readonly state: "waiting" | "limited" | "working" | "failed" | "done" | "idle";
+    readonly running: boolean;
+    readonly needsYou: "ask" | "failed" | "agents" | null;
+    readonly unread: boolean;
+    readonly pinned: boolean;
+    readonly parentId: number | null;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A session as the `sessions` and `home` views get it: [`SessionInfo`](#sessioninfo), and:
+
+- `state`: what its mark says. `done` is finished and not read yet.
+- `running`: Pi, a subagent, a linked session, or a background command works in it.
+- `needsYou`: why it needs the person: `"ask"` (an approval or a question), `"failed"`, or `"agents"` (its linked sessions). Null when it does not.
+- `unread`, `pinned`: as in the list.
+- `parentId`: the session that started this linked session, or null.
 
 ### `SessionInfo`
 

@@ -18,6 +18,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | To                                                              | Read                                                                                                            |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Make a first extension, step by step                            | [Your first extension](extensions/first-extension.md)                                                           |
+| Change the app with Pi: write it, try it, hand it over          | [Changing the app with Pi](extensions/customize.md)                                                             |
 | Know what the file must be, and how it loads and fails          | [Modules, loading, and errors](extensions/modules.md)                                                           |
 | Give PiP, the owner's assistant, your module's tools too        | [Extensions for PiP](extensions/modules.md#extensions-for-pip)                                                  |
 | Give Pi a tool                                                  | [Tools](extensions/tools.md)                                                                                    |
@@ -37,6 +38,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | Ask for a password or a key, hide it, or drive the browser page | [People's values and the browser](extensions/people-values.md)                                                  |
 | React to sessions and runs, use other modules, add settings     | [Events, services, and settings](extensions/services-settings.md)                                               |
 | Add rail buttons, pages, sheets, panels, status items, menus    | [Browser modules](extensions/browser-modules.md)                                                                |
+| Replace or rearrange a part of the app, or the whole window     | [Views](extensions/views.md)                                                                                    |
 | Run something from the message box, without Pi                  | [Slash commands](extensions/commands.md)                                                                        |
 | Show your tool's calls in words                                 | [How tool calls show](extensions/tool-calls.md)                                                                 |
 | Send live updates to the browser                                | [Events](extensions/events.md)                                                                                  |
@@ -109,6 +111,7 @@ These examples work. `npm test` runs them (`test/docs-examples.test.ts`):
 - [examples/no-force-push.ts](examples/no-force-push.ts): a hook that stops some bash calls, and a prompt section that tells Pi so.
 - [examples/read-page.ts](examples/read-page.ts): a tool that reads a public web page with `host.fetchPublic`, and fences its text with `host.text`.
 - [examples/server-status.ts](examples/server-status.ts) with [examples/server-status.js](examples/server-status.js): a page on the rail, with a route that reads the machine's load and memory, and events that keep it live.
+- [examples/atlas.ts](examples/atlas.ts) with [its folder](examples/atlas/index.js): 3 views that put projects first (home, the session list, the workspace), and personal preferences.
 - [examples/quiet-note.ts](examples/quiet-note.ts) with [examples/quiet-note.js](examples/quiet-note.js): an input the transcript can fold. The model still reads the whole message.
 
 ## Execution environments for workspaces

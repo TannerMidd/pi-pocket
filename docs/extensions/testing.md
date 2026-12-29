@@ -1,6 +1,6 @@
 # Testing
 
-Test a module before you turn it on for everyone, and before you share it. Do not test on the data of the Pi Pocket that people use. This page gives three ways to test, from the strictest to the lightest.
+Test a module before you turn it on for everyone, and before you share it. Do not test on the data of the Pi Pocket that people use. This page gives 3 ways: a test, a throwaway copy, and your own server.
 
 ## Write a test
 
@@ -75,7 +75,11 @@ Pi Pocket's own tests show more:
 - `test/extension-web.test.ts` calls routes over HTTP as different people.
 - `test/extension-ui.test.ts` loads the app in a real Chromium, and uses a module's rail button and page.
 
-## Check it on a copy
+## Try it on a throwaway copy
+
+`node <pi-pocket>/bin/try-extension.js <module.ts>` runs one module in a Pi Pocket of its own, with sample sessions and a scripted model, and loads it again as you save. With `--check`, it loads the module, says what it adds or why it fails, and ends with 0 or 1. It works in an npm install too, which has no `test/` folder ([Changing the app with Pi](customize.md#3-try-it-on-a-throwaway-copy)).
+
+## Check it on a copy of the repository
 
 A copy of Pi Pocket runs your code on a temporary data folder, with a scripted model that answers "echo: …". Use it to check routes, browser modules, and commands. The scripted model does not call your tools: use a test for them.
 
