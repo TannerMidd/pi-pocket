@@ -76,6 +76,17 @@ A module offers one service, from when it is set up. Ask with `use` each time: d
 
 The app offers `core:sessions`, the facts of the session that the tab shows. `get()` gives a frozen object, and `subscribe(run)` hears of a change. It has only what the person can already see. See [`ShownSession`](reference/pocket.md#shownsession).
 
+## The Browser screen
+
+`pocket.use("browser")?.open(url)` shows the Browser panel in this session and opens an address. Omit `url` to watch the existing page. The service goes away when the Browser module stops. Its `browser.start` slot draws the start page, with a boolean `steer` prop: whether this person can drive it now.
+
+A different screen can use the same transport, `pocket.use("core:browser")`. Pass the current `pocket.conversationId()` as `id`. A stale session cannot send a new request. The server checks access to each request as it does for the native app: people who can see the session can watch, only the driver can control the page, and only the owner can open local files or list local servers.
+
+- `get(id)` reads a frozen snapshot or `null` until the session's first update. Read it as the component draws. It includes `available`, `open`, `url`, `title`, `loading`, `viewport` (width and height), `preset`, `canGoBack`, `canGoForward`, `errors`, `logs`, and `problem`. `sizes` gives the dimensions of the `desktop`, `mobile` and `tablet` presets.
+- `frame(id, after, signal?)` waits for a frame newer than sequence number `after` (start at `0`). It resolves to `{blob, seq, width, height}` or `{closed}` when there is no frame. Abort the request when the screen goes away.
+- `console(id)` and `servers(id)` return promises for console entries and local servers.
+- `control(id, action, body?)` sends a panel control and returns a promise for the response. Use `open` with an optional `{viewport}`, `navigate` with `{url}`, `viewport` with `{viewport}`, `input` with `{events}`, or `back`, `forward`, `reload`, `stop`, `clear`. It cannot run the agent's browser tool.
+
 ## When one fails
 
 What you get from `usePoint` is guarded. When a contribution throws, the app says so in a notice, and only that one is left out:
