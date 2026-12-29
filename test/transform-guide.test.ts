@@ -130,4 +130,27 @@ test("a session and PiP are told of the playbook, in few words, and never get it
         assert.equal(prompt.split(TRANSFORM_GUIDE).length, 2, "its path, once");
         assert.ok(!prompt.includes("Pick the lightest layer"), "and not its text");
     }
+
+    // The change goes to the app that the person has open, not to a copy that they must try.
+    const [line] = prompts[0]!.split("\n").filter((each) => each.includes(TRANSFORM_GUIDE));
+
+    assert.match(line!, /in this conversation, live in the app/);
+    assert.match(line!, /no copy to test, no settings to find/);
+});
+
+test("the playbook and the guide show a change in the open app, and leave the trial optional", () => {
+    const steps = readFileSync(join(ROOT, "docs/extensions/customize.md"), "utf8");
+
+    for (const text of [guide, steps]) {
+        assert.match(text, /`apply_customization`/);
+        assert.match(text, /\.before\//);
+        // The old way: the person turns the drop-in on and chooses its views in 2 other places.
+        assert.doesNotMatch(text, /Enable extension|Choose in Layout|hand it over/i);
+    }
+
+    const [before, after] = guide.split("**An optional check for yourself.**");
+
+    assert.ok(after!.includes("try-extension.js"));
+    assert.ok(!before!.includes("try-extension.js"), "no step needs the trial");
+    assert.doesNotMatch(steps, /try-extension\.js/);
 });

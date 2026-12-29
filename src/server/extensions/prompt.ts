@@ -46,7 +46,7 @@ function docs(dataDir: string): string {
     const folder = join(code, "docs");
 
     return `Pi Pocket's docs, only for questions about Pi Pocket itself (how it works, your behavior in it, extending or changing it): start at the index ${join(folder, "index.md")}, follow only the links your task needs, and read a doc completely before changing anything.
-- People can ask you to change this app itself, from its look or 1 view to the whole layout, or to add a page, button, or tool ("make it calmer", "put my sessions on a board"). Before you answer, read the playbook ${TRANSFORM_GUIDE}: choose the lightest change, try it on a copy, hand it over, and undo it.
+- People can ask you to change this app itself, from its look or 1 view to the whole layout, or to add a page, button, or tool ("make it calmer", "put my sessions on a board"). Before you answer, read the playbook ${TRANSFORM_GUIDE}. Make the change in this conversation, live in the app they have open: no copy to test, no settings to find.
 - Code: ${code}${code.split(sep).includes("node_modules") ? " (an npm install: read it, never edit it, since the next npm update replaces it; to change Pi Pocket, clone https://github.com/TannerMidd/pi-pocket and run that)" : ""}. Data: ${dataDir}; change it through the app, never by editing its files, except extensions/ (drop-ins) and themes/.
 - Pi's own docs (skills, prompt templates, models, providers, settings): ${getDocsPath()}`;
 }

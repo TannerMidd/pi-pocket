@@ -159,6 +159,6 @@ Pi Pocket reads Pi's sign-ins, models, settings, skills, prompt templates, and A
 
 ## When this is not enough
 
-To change the app itself (its layout, its session list, its home), ask Pi for what you want: [Changing the app with Pi](extensions/customize.md).
+To change the app itself (its layout, its session list, its home), ask Pi for what you want, and see it change in front of you: [Changing the app with Pi](extensions/customize.md).
 
 To give Pi a new tool, add a rule to its prompt that depends on the session's state, or check its tool calls, write an extension: [extensions.md](extensions.md). An extension can also add a page, a rail button, or a route to the app ([Adding to the app](extensions/app.md)).

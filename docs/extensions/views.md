@@ -2,7 +2,7 @@
 
 A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views are experimental since 0.38.0 ([API versions](reference/api-versions.md)).
 
-A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
+A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. When Pi makes a view that the owner asked for, the owner's tap in the conversation chooses it, in that browser ([Changing the app with Pi](customize.md)). A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
 
 Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person who was invited to one session loads no extensions, and sees the built-in parts.
 
@@ -197,5 +197,5 @@ component: ({ actions, parts }) => html`<${parts.Editor} />
 
 ## See also
 
-- [Changing the app with Pi](customize.md): how to make one, try it, and hand it over.
+- [Changing the app with Pi](customize.md): how to make one, show it in the open app, and undo it.
 - [The reference](reference/pocket.md#view).

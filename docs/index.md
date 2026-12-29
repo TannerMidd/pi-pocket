@@ -4,7 +4,7 @@ These pages are for agents and people who change how Pi works in Pi Pocket, exte
 
 ## The playbook: change the app for a person
 
-When a person asks for a different app in their own words ("make it calmer", "put my sessions on a board"), read [the playbook](../src/server/guides/transform.md) before you answer or build: how to choose the lightest change, design it, try it, hand it over, and undo it.
+When a person asks for a different app in their own words ("make it calmer", "put my sessions on a board"), read [the playbook](../src/server/guides/transform.md) before you answer or build: how to choose the lightest change, design it, show it in the app that they have open, change it with them, and undo it.
 
 ## Where things are
 
@@ -43,7 +43,7 @@ A drop-in extension stays when Pi Pocket updates, and the owner can turn it off 
     - The members of `host`, `web`, and `pocket` are in [extensions/reference/](extensions/reference/host.md).
     - The exact types are in [types/pocket.d.ts](../types/pocket.d.ts).
     - Working examples are in [examples/](examples/).
-- [extensions/customize.md](extensions/customize.md): the steps from an idea to a drop-in that is on: build it, try it on a throwaway copy, read how it loaded, and undo it.
+- [extensions/customize.md](extensions/customize.md): the steps from a wish to a change that the person sees in the open app: build it, show it, read how it loaded, and undo it.
 - [extensions/views.md](extensions/views.md): how to replace, wrap, or rearrange a part of the app or its whole window, with the model, actions, and parts of each.
 - [extensions/services-settings.md](extensions/services-settings.md#personal-preferences): choices that each person makes in an extension, and that follow them to each device.
 - [extensions/themes.md](extensions/themes.md): how to make a theme, which changes how the app looks and is laid out. Every token and part is in [extensions/reference/theme-surface.md](extensions/reference/theme-surface.md).
@@ -69,5 +69,6 @@ The same pages are on the web, with search: https://tannermidd.github.io/pi-pock
 ## Before you change anything
 
 - **Ask first.** A change to Pi Pocket reaches each person who uses it, at once. Say what you will change and why. Then wait for a yes, unless the person asked for exactly that change.
-- **Do not test on the live data.** Check a change on a copy of Pi Pocket with its own data folder, not on the server that people use: a drop-in with `bin/try-extension.js` ([extensions/customize.md](extensions/customize.md)), and Pi Pocket's own code with `test/serve.ts` ([self-editing.md](self-editing.md#check-it-on-a-copy)).
+- **A drop-in or a theme that the owner asked for goes live in their app**, in the same conversation ([extensions/customize.md](extensions/customize.md)). Do not make them test a copy.
+- **Do not try Pi Pocket's own code on the live server.** Check a change to it on a copy with its own data folder: `test/serve.ts` ([self-editing.md](self-editing.md#check-it-on-a-copy)).
 - **Do not restart while your own tool call runs**, and do not restart without asking. Tell the person to use Menu → Restart server.

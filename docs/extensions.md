@@ -18,7 +18,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | To                                                              | Read                                                                                                            |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Make a first extension, step by step                            | [Your first extension](extensions/first-extension.md)                                                           |
-| Change the app with Pi: write it, try it, hand it over          | [Changing the app with Pi](extensions/customize.md)                                                             |
+| Change the app with Pi, live, in the conversation               | [Changing the app with Pi](extensions/customize.md)                                                             |
 | Know what the file must be, and how it loads and fails          | [Modules, loading, and errors](extensions/modules.md)                                                           |
 | Give PiP, the owner's assistant, your module's tools too        | [Extensions for PiP](extensions/modules.md#extensions-for-pip)                                                  |
 | Give Pi a tool                                                  | [Tools](extensions/tools.md)                                                                                    |
@@ -58,10 +58,10 @@ This page is the map. Read all of it, then only the pages that your task needs.
 **A drop-in** is a file in the drop-in folder, `~/.pi-pocket/extensions/` (the `extensions/` folder in the data folder). Use a drop-in for all that one person or one machine wants.
 
 - It stays when Pi Pocket updates.
-- It starts off. In Tools → Extensions → **Installed**, select its name to inspect it. Only the owner can turn it on; selecting it does not run its code.
+- It starts off. Only the owner can turn it on: in Tools → Extensions → **Installed**, or with a tap in the conversation when Pi made it for them ([Changing the app with Pi](extensions/customize.md#3-show-it-in-the-app)). Selecting it in Installed does not run its code.
 - Drop-ins that other people wrote come from the gallery, and the owner can share their own there ([Publishing to the gallery](extensions/publishing.md)).
 
-A drop-in runs inside the server, with the owner's rights. It can read `config.json`, with the owner's token, and each session. Lancet Guard never sees what its code does. Its browser module, if it has one, runs in the app's own page, with the rights of the person whose tab loads it. Before you ask the owner to turn on a drop-in, show the owner the whole module, its browser files too, and say what it does.
+A drop-in runs inside the server, with the owner's rights. It can read `config.json`, with the owner's token, and each session. Lancet Guard never sees what its code does. Its browser module, if it has one, runs in the app's own page, with the rights of the person whose tab loads it. Before you ask the owner to turn on a drop-in, say what it does, and what its server part reads, runs, and calls. Give the paths of its files when the owner wants to read them.
 
 **A built-in** is a file in `src/server/extensions/`. It is a part of Pi Pocket for each person who uses this copy. Use a built-in only for a change to Pi Pocket itself, and read [self-editing.md](self-editing.md) first ([Making it built in](extensions/built-in.md)).
 
