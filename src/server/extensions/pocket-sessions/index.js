@@ -57,6 +57,10 @@ export default function setup(pocket) {
             <${Rows} ...${props} />`;
     }
 
-    slot("index", "Session index", Index);
     pocket.contribute("sessions", { id: "list", title: "Session list", component: List });
+    pocket.contribute("core:session-index", {
+        id: "index",
+        title: "Session index",
+        component: Index,
+    });
 }

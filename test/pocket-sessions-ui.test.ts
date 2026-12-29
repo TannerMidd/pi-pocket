@@ -154,6 +154,12 @@ test(
         assert.equal(await count(".my-list"), 1);
         assert.equal(await count(".session-tabs"), 0);
 
+        // It has no index of its own: the app's stays.
+        await page.navigate(`${base}/s/index/all`);
+        await shows(".family-explorer .family-filters");
+        await page.navigate(`${base}/`);
+        await shows('.my-list[data-at="home"]');
+
         await choose("sessions", null);
         await shows(".sessions .session-tabs");
         assert.equal(await count(".session-tabs"), 1);
@@ -225,6 +231,13 @@ test("the same files work as a drop-in under a name of their own", real, async (
     await click('.sidebar [data-tab="priority"]');
     await shows('.sidebar [data-group="quiet"]');
     await click('.sidebar [data-tab="recent"]');
+
+    // The index goes with the list that the person chose, and with no other choice.
+    await page.navigate(`${base}/s/index/all`);
+    await shows(".family-explorer .family-filters");
+    assert.equal(await count(".family-explorer .session-row[data-id]"), 2);
+    await page.navigate(`${base}/s/${first}`);
+    await shows(".sidebar .session-tabs");
     await choose("sessions", null);
     await turn("my-sessions.ts", false);
     await turn("pocket-sessions.ts", true);

@@ -114,7 +114,6 @@ The app's session list is a module, `pocket-sessions`. These are its points:
 | `pocket-sessions.search` | `slot` | the search, and modules' filters                 | `model`, `actions` |
 | `pocket-sessions.tabs`   | `slot` | the tabs                                         | `model`, `actions` |
 | `pocket-sessions.rows`   | `slot` | the groups, the rows, and the bar of a selection | `model`, `actions` |
-| `pocket-sessions.index`  | `slot` | the index of sessions                            | `model`, `actions` |
 | `pocket-sessions.row`    | `list` | something on each row, beside its title          | `session`          |
 
 `model` and `actions` are those of the [view `sessions`](views.md#sessions-the-session-list), and `session` is a [`SessionFacts`](reference/pocket.md#sessionfacts). A row is a button, so put nothing to press in `pocket-sessions.row`:
@@ -127,7 +126,7 @@ pocket.contribute("pocket-sessions.row", {
 });
 ```
 
-To take the place of the whole list, contribute to `sessions`. To leave sessions out of it, use [`pocket.sessionFilter`](reference/pocket.md#sessionfilter). While the module is off, or cannot load, the app draws a plain list.
+To take the place of the whole list, contribute to `sessions`. To draw the index of sessions too, contribute to the app's point `core:session-index` from the same module: a `slot` with the same two props, which goes with the list that the person chose. Without it, the app's own index stays. There, `model.scope` is `"all"`, `"work"`, `"attention"`, or the id of the session whose family shows. To leave sessions out of it, use [`pocket.sessionFilter`](reference/pocket.md#sessionfilter). While the module is off, or cannot load, the app draws a plain list.
 
 ## The Browser screen
 

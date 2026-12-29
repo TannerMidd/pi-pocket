@@ -22,6 +22,11 @@ export const CORE_POINTS = Object.freeze({
         mode: "slot",
         title: "Navigation menus",
     }),
+    "core:session-index": Object.freeze({
+        id: "core:session-index",
+        mode: "slot",
+        title: "Session index",
+    }),
     "core:open-file": Object.freeze({
         id: "core:open-file",
         mode: "slot",

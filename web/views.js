@@ -48,11 +48,24 @@ export function viewOptions(slot) {
         }));
 }
 
+/**
+ * Places that go with another one: whoever the person chose there draws this one too, when it has a view for it.
+ * Without one, the place's default stays.
+ */
+const GOES_WITH = Object.freeze({ "core:session-index": "sessions" });
+
 function active(slot) {
     const id = viewChoice(slot);
     const view = id && source?.find(id);
 
-    return view && view.point === slot && !failed.has(view.spec) ? view : null;
+    if (view && view.point === slot && !failed.has(view.spec)) {
+        return view;
+    }
+
+    const lead = Object.hasOwn(GOES_WITH, slot) ? active(GOES_WITH[slot]) : null;
+    const own = ({ pocket, spec }) => pocket.module === lead.pocket.module && !failed.has(spec);
+
+    return (lead && source.list(slot).find(own)) || null;
 }
 
 /** A place's default from a module, unless it failed: the source knows which one that is. */

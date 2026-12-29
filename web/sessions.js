@@ -870,7 +870,7 @@ function List({
     });
     const [query, setQuery] = useState(() => (explorer ?? place).query);
     const [tab, setTab] = useState(back?.sideTab ?? null);
-    const slot = explorer ? SESSION_PARTS.index : "sessions";
+    const slot = explorer ? "core:session-index" : "sessions";
     const canStart = canSteer() && !scoped();
     const workspace = currentWorkspace();
 
