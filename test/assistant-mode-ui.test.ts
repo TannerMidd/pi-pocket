@@ -777,15 +777,20 @@ test(
             const holdCaptured = await inPage<{
                 hasPendingCapture: boolean;
                 releasePointOutsideMic: boolean;
+                cx: number;
             }>(`
                 const mic = $(".assistant-hold");
+                const rect = mic.getBoundingClientRect();
                 const hit = document.elementFromPoint(${outsideInsideCancel.x}, ${outsideInsideCancel.y});
                 return {
                     hasPendingCapture: window.__lastPointerId !== null && mic.hasPointerCapture(window.__lastPointerId),
                     releasePointOutsideMic: !mic.contains(hit),
+                    cx: Math.round(rect.left + rect.width / 2),
                 };
             `);
 
+            // The hint beside it is shorter now: the button stays under the pointer.
+            assert.equal(holdCaptured.cx, micBox.cx);
             assert.equal(holdCaptured.hasPendingCapture, true);
             assert.equal(holdCaptured.releasePointOutsideMic, true);
 
