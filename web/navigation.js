@@ -1,10 +1,9 @@
 // The navigation view's inputs, the frame used by custom views, and a route out when no view loads.
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { startTouchHold } from "./assistant-hold.js";
-import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { Avatar } from "./avatar.js";
 import { keyHint } from "./keys.js";
-import { pipUnread } from "./pip.js";
+import { serviceOf } from "./points.js";
 import { drawPin, resolvedRailPins } from "./rail-pins.js";
 import { EssentialNav, toggleSessions } from "./sessions.js";
 import { defineItem, layoutItems } from "./slots.js";
@@ -35,7 +34,6 @@ for (const [id, label, order, more] of [
     ["new", "New session", 150, { note: "When the sidebar is folded" }],
     ["tiles", "Numbered sessions", 160, { note: "When the sidebar is folded" }],
     ["activity", "Activity", 200],
-    ["assistant", "Assistant", 300, { available: () => assistantEnabled() }],
     ["tools", "Tools", 400],
     ["account", "Account", 1000, { fixed: true }],
 ]) {
@@ -133,19 +131,7 @@ function ordered(mobile, parts) {
 }
 
 /** The original flat summaries, including the active section and counts, for existing navigation views. */
-function summaries({
-    root,
-    board,
-    sheetPin,
-    page,
-    panel,
-    entries,
-    needsYou,
-    working,
-    waiting,
-    location,
-    touchWide,
-}) {
+function summaries({ root, board, sheetPin, page, panel, entries, needsYou, working, waiting }) {
     const marked = entries.filter((entry) => entry.pin && entry.active);
     const pinned = (id) => marked.some((entry) => entry.id === id);
     const active = pinned(sheetPin)
@@ -171,11 +157,7 @@ function summaries({
     for (const { id, label, pin, badge, active: open } of entries) {
         if (pin) {
             items.push(Object.freeze({ id, label, badge, active: open }));
-        } else if (
-            Object.hasOwn(counts, id) ||
-            open !== undefined ||
-            (id === "core:assistant" && (location === "bar" || touchWide))
-        ) {
+        } else if (Object.hasOwn(counts, id) || open !== undefined) {
             items.push(
                 Object.freeze({
                     id,
@@ -270,8 +252,7 @@ function Recovery({ mobile, folded, part }) {
 }
 
 export function Navigation({ mobile, folded, needs, work, agents }) {
-    const { me, conversationId, board, page, extPanel, drawer, sheet, server, pip, pipOpen } =
-        store.state;
+    const { me, conversationId, board, page, extPanel, drawer, sheet } = store.state;
     const root = useRef(null);
     const hold = useRef(null);
     const [across, setAcross] = useState(false);
@@ -308,6 +289,7 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
     function inputs() {
         const parts = { Avatar: AvatarPart };
         const entries = ordered(mobile, parts);
+        const companion = serviceOf("core:pip")?.get();
         const model = {
             location: mobile ? "bar" : "rail",
             across: mobile || across,
@@ -329,9 +311,10 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
             drawer,
             listOver: LIST_OVER.matches,
             touchWide: TOUCH_WIDE.matches,
-            assistant: assistantEnabled(),
-            pipBusy: Boolean(server?.pip && pip?.busy),
-            pipUnread: Boolean(server?.pip && !pipOpen && pipUnread()),
+            // Older views still get these facts, not the service or its controls.
+            assistant: Boolean(parts["core:assistant"]),
+            pipBusy: Boolean(companion?.busy),
+            pipUnread: Boolean(companion?.news),
             newHint: keyHint("core:new-session"),
             sidebarHint: keyHint("core:sidebar"),
             reducedMotion: motionLevel() === "reduced",
@@ -348,12 +331,6 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
                     showSessions(mobile, folded);
                 } else if (destinations.some((name) => id === `core:${name}`)) {
                     toggleNavigation({ type: id.slice(5) });
-                } else if (
-                    id === "core:assistant" &&
-                    assistantEnabled() &&
-                    (mobile || TOUCH_WIDE.matches)
-                ) {
-                    openAssistant();
                 } else {
                     const own = layoutItems("rail").find(
                         ({ item }) => item.id === id && item.place,
@@ -376,13 +353,23 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
             hold(event) {
                 if (
                     valid() &&
-                    assistantEnabled() &&
-                    (mobile || TOUCH_WIDE.matches) &&
+                    model.assistant &&
+                    serviceOf("core:pip")?.get().assistant &&
                     event instanceof window.PointerEvent &&
                     event.type === "pointerdown" &&
                     event.currentTarget?.isConnected
                 ) {
-                    hold.current = startTouchHold(event, { onBeforeStart: closeSheet });
+                    hold.current = startTouchHold(event, {
+                        onBeforeStart: closeSheet,
+                        current: () =>
+                            valid() &&
+                            layoutItems("rail").some(
+                                ({ item, hidden }) =>
+                                    !hidden &&
+                                    item.id === "core:assistant" &&
+                                    item.place?.(whereOf(mobile)),
+                            ),
+                    });
                 }
             },
             ...(canStart()

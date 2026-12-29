@@ -147,22 +147,6 @@ export default function setup(pocket) {
                         .filter(Boolean)
                         .join(", "),
                 }),
-            assistant: () =>
-                (mobile || model.touchWide) &&
-                model.assistant &&
-                html`<button
-                    type="button"
-                    class="rail-button rail-place rail-assistant"
-                    data-part="rail-button"
-                    data-assistant-trigger="rail"
-                    title="Assistant"
-                    aria-label="Assistant: tap to open, hold to talk"
-                    onPointerDown=${actions.hold}
-                    onClick=${() => actions.open("core:assistant")}
-                >
-                    <${Icon} name="mic" size=${19} />
-                    <span class="rail-label">Assistant</span>
-                </button>`,
             tools: () =>
                 place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
                     news: model.pipBusy || model.pipUnread,
@@ -176,6 +160,13 @@ export default function setup(pocket) {
         // The original parts contract: Items includes the brand but not Account, which stays outside an override.
         if (part === "Tiles") {
             return tiles();
+        }
+
+        // A view for the older navigation contract can ask for the original part by name.
+        if (part === "Assistant") {
+            const Entry = parts["core:assistant"];
+
+            return Entry && html`<${Entry} />`;
         }
 
         if (part && part !== "Pins" && part !== "Items") {

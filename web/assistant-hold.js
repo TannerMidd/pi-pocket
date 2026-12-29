@@ -71,7 +71,12 @@ export function withRailPress(event, leave, current, run) {
 }
 
 export function holdRailPress(event) {
-    if (!pressing || event !== pressing.event || event.type !== "pointerdown" || !event.currentTarget?.isConnected) {
+    if (
+        !pressing ||
+        event !== pressing.event ||
+        event.type !== "pointerdown" ||
+        !event.currentTarget?.isConnected
+    ) {
         return;
     }
 

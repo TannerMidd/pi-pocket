@@ -6,7 +6,6 @@ import { hostMenu } from "../embedder.js";
 import { workersAvailable } from "../delegation.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
 import { openWalkthrough } from "../onboarding.js";
-import { openPip, pipAvailable, pipUnread } from "../pip.js";
 import { setArchived } from "../sessions.js";
 import { openSubagent } from "../subagents.js";
 import {
@@ -104,21 +103,6 @@ const PLACES = [
         order: 600,
         place: () =>
             branchAvailable() && { icon: "fork", run: () => openSheet({ type: "branch" }) },
-    },
-    {
-        id: "core:pip",
-        label: "PiP",
-        order: 700,
-        available: pipAvailable,
-        place: () => ({
-            icon: "pip",
-            dot: pipUnread(),
-            dotLabel: "something new",
-            run: () => {
-                openPip();
-                closeSheet();
-            },
-        }),
     },
 ];
 

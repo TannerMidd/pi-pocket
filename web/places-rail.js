@@ -1,9 +1,7 @@
 // The existing sheet host keeps the trail, focus restore, Back and keyboard navigation. Give a menu only its
 // available destinations and live controls. Never give it the session view, a sheet payload, or a sign-out action.
-import { extensionMenuItems, extensionRailItems, railOrder } from "./extension-ui.js";
+import { extensionMenuItems, extensionRailItems } from "./extension-ui.js";
 import { openWalkthrough } from "./onboarding.js";
-import { pipAvailable } from "./pip.js";
-import { PipRailButton } from "./pip-view.js";
 import { prefetchRunning } from "./running-fetch.js";
 import { subagentTotals, toggleBoard, workCounts } from "./sessions.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";
@@ -38,11 +36,6 @@ function controls(type) {
     }
 
     const rail = extensionRailItems(type).map((item) => ({ ...item, run: item.onClick }));
-
-    if (type === "tools" && pipAvailable() && !rail.some(({ id }) => id === "core:pip")) {
-        rail.push({ id: "core:pip", title: "PiP", node: html`<${PipRailButton} />` });
-        rail.sort((a, b) => railOrder(a.id) - railOrder(b.id));
-    }
 
     const here = type === "activity" && sessionShown() ? extensionMenuItems("activity") : [];
 

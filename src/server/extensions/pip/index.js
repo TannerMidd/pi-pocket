@@ -54,6 +54,35 @@ export default function setup(pocket) {
     const open = () => pip()?.assistant();
     const shortcut = () => pip()?.get().shortcut ?? "";
 
+    const entry = {
+        id: "pip",
+        title: "PiP",
+        icon: "pip",
+        available: () => pip()?.get().available === true,
+        news: () => pip().get().news,
+        run: () => pip()?.open(),
+    };
+    const press = (event) => pip()?.hold(event);
+
+    pocket.place(entry);
+    pocket.rail({
+        ...entry,
+        getTitle: () => `PiP, your assistant${pocket.keyHint("pip")}`,
+        pressed: () => pip().get().open,
+        lit: () => pip().get().busy,
+        press,
+        run: () => pip()?.toggle(),
+    });
+    pocket.rail({
+        id: "assistant",
+        group: "navigation",
+        title: "Assistant",
+        icon: "mic",
+        available: assistant,
+        shows: ({ location, touchWide }) => location === "bar" || touchWide,
+        press,
+        run: open,
+    });
     pocket.contribute("core:assistant-home", {
         id: "home",
         title: "Assistant home-screen shortcut",

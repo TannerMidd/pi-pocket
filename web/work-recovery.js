@@ -163,8 +163,7 @@ const peeks = () => serviceOf("core:peeks");
 const media = () => serviceOf("core:media");
 const jobs = () => serviceOf("core:automations");
 
-const mediaHere = (name) => () =>
-    media().available(name) && (safeMode() || savedMedia[name]());
+const mediaHere = (name) => () => media().available(name) && (safeMode() || savedMedia[name]());
 
 const agentsHere = () => (safeMode() ? subagentsAvailable() : subagentsLeft());
 
@@ -217,7 +216,12 @@ const plainAssistant = {
 };
 const PLAIN = {
     rail: [
-        { ...plainPip, pressed: () => pip().get().open, press: (event) => pip().hold(event), run: () => pip().toggle() },
+        {
+            ...plainPip,
+            pressed: () => pip().get().open,
+            press: (event) => pip().hold(event),
+            run: () => pip().toggle(),
+        },
         {
             ...plainAssistant,
             group: "navigation",
@@ -251,7 +255,10 @@ const PLAIN = {
             // A large touch screen has no pills: a folded widget is only here.
             id: "core:open-widgets",
             title: "Open widgets",
-            available: () => media().widgets().some(({ folds }) => folds),
+            available: () =>
+                media()
+                    .widgets()
+                    .some(({ folds }) => folds),
             pins: () =>
                 media()
                     .widgets()

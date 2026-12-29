@@ -21,11 +21,9 @@ import {
     pipAvailable,
     pipBoard,
     pipSessionOf,
-    pipShown,
     pipUnread,
     sendPip,
     takeFocus,
-    togglePip,
 } from "./pip.js";
 import { pipRows, waitingRows } from "./pip-rows.js";
 import { usePipResize } from "./pip-window.js";
@@ -35,7 +33,6 @@ import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import {
     api,
     attempt,
-    closeSheet,
     dropQuote,
     giveBackQuote,
     navigate,
@@ -54,7 +51,6 @@ import {
     html,
     Icon,
     modelLabel,
-    railState,
     shortModelName,
     Spinner,
     Thumb,
@@ -986,35 +982,4 @@ export function PipHost() {
             onClick=${closePip}
         ></div>
         <${PipPanel} leaving=${leaving} scrim=${scrim} />`;
-}
-
-/** PiP in the rail: the way to it that is always there, marked while it works or has something new. */
-export function PipRailButton() {
-    const hold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
-
-    if (!pipAvailable()) {
-        return null;
-    }
-
-    const { pip } = store.state;
-    const pipOpen = pipShown();
-    const unread = pipUnread();
-
-    return html`<button
-        class=${`list-item menu-row tool-row rail-button rail-pip ${pip?.busy ? "lit" : ""} ${pipOpen ? "open" : ""}`}
-        data-part="rail-button"
-        data-state=${railState(pipOpen, Boolean(pip?.busy))}
-        title=${`PiP, your assistant${keyHint("core:pip")}`}
-        aria-label=${["PiP", pip?.busy && "working", unread && "something new"].filter(Boolean).join(", ")}
-        aria-pressed=${pipOpen}
-        onPointerDown=${hold.onPointerDown}
-        onClick=${() => {
-            closeSheet();
-            togglePip();
-        }}
-    >
-        <${Icon} name="pip" size=${18} />
-        <span class="tool-label">PiP</span>
-        ${unread && html`<span class="rail-news" aria-hidden="true"></span>`}
-    </button>`;
 }
