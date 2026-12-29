@@ -245,7 +245,8 @@ provideCore(
         },
         /**
          * What waits for the owner across every project and session: `count`, and `restart` when the server must restart
-         * to list it. Null for everyone else, and until it is known. `id` names the session to ask from.
+         * to list it. Null for everyone else, and until it is known. `id` is PiP's conversation: the server answers
+         * only for the owner's own.
          */
         queue: (id = store.state.conversationId) => queue(id),
         /** Open the sheet of what waits for the owner. */

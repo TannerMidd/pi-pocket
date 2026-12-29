@@ -1914,7 +1914,7 @@ The lessons that Pi keeps: the app's service `core:memory`.
 - `available`: memory is on, and a session is open.
 - `hint`: how many lessons apply here, in words. "" until they are known.
 - `open`: opens the sheet of lessons, which the point `core:memory` draws.
-- `queue`: what waits for the owner, across every project and session. `restart`: the server must restart to list it. Null for everyone else, and until it is known. `id`: the session to ask from, else the one this tab shows.
+- `queue`: what waits for the owner, across every project and session. `restart`: the server must restart to list it. Null for everyone else, and until it is known. `id`: PiP's conversation, else what this tab shows. The server answers only for the owner's own PiP.
 - `review`: opens the sheet of what waits for the owner.
 - `remember`: saves a lesson for this project. `pending`: it waits for the owner.
 
