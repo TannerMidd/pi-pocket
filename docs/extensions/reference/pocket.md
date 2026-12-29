@@ -891,12 +891,13 @@ Offers other modules a service, one for each module. It counts from when the mod
 
 ```ts
 use(service: "core:sessions"): SessionsService;
+use(service: "core:home"): HomeService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 
 Unreleased · Experimental
 
-What a module offers now, or the app (`core:sessions`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
+What a module offers now, or the app (`core:sessions`, `core:home`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
 
 ### `onService`
 
@@ -1051,7 +1052,7 @@ Since 0.14.0 · Stable
 
 Loads a stylesheet from the browser module's folder, such as `pocket.style("look.css")`, into the app's own cascade layer (a theme's rules win over it). The stylesheet goes with this version. A path out of the folder throws. When the stylesheet does not load, a notice says so. A browser module that is one file has no folder, so it cannot load a stylesheet.
 
-The promise is unreleased and experimental. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit: show the rest of the module meanwhile, and do not `await` it in the default export, which would hold back all that the module adds. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
+The promise is unreleased and experimental. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit. An `await` in the default export holds back all that the module adds, so do that only when nothing of it should show without its styles. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
 
 ### `onDispose`
 
@@ -1558,6 +1559,102 @@ The app's service `core:sessions`.
 
 - `subscribe`: calls `run` when a fact changes. Returns how to stop.
 - `short`: a path as the app shows it.
+
+### `HomeFacts`
+
+```ts
+interface HomeFacts {
+    readonly beside: boolean;
+    readonly canStart: boolean;
+    readonly start: { readonly path: string; readonly name: string } | null;
+    readonly grouped: boolean;
+    readonly workspace: {
+        readonly name: string;
+        readonly letter: string | null;
+        readonly color: string;
+        readonly folders: number;
+    } | null;
+    readonly models: number;
+    readonly guard: "on" | "off" | "failed" | null;
+    readonly look: string;
+    readonly tiled: boolean;
+    readonly folded: boolean;
+    readonly menuOpen: boolean;
+}
+```
+
+Unreleased · Experimental
+
+What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
+
+- `beside`: the session list stands beside Home, so Home does not have to draw it.
+- `canStart`: this person can start a session.
+- `start`: the folder where a new session starts, as the app shows it. Null for who cannot start one.
+- `grouped`: the person groups sessions by workspace.
+- `workspace`: the workspace that shows, or null for all sessions. `letter` is null for one that is only a folder.
+- `models`: how many models there are.
+- `guard`: Lancet Guard, or null when this server has none.
+- `look`: the theme's name.
+- `folded`: the sidebar is folded.
+- `menuOpen`: the menu is open.
+
+### `HomeRow`
+
+```ts
+interface HomeRow {
+    readonly mark: string;
+    readonly color: string;
+    readonly status: { readonly text: string; readonly alert: boolean } | null;
+    readonly age: string;
+    readonly folder: string;
+    readonly source: string | null;
+    readonly path: string | null;
+}
+```
+
+Unreleased · Experimental
+
+How the app's own rows show a session.
+
+- `mark`: the classes of its square: `waiting`, `limited`, `working`, `failed`, `failed seen`, `fresh`, or `seen`.
+- `color`: its folder's color.
+- `age`: its age, short: "5m".
+- `source`: the folder that its worktree was made from. For the owner only, else null.
+- `path`: its whole path. For the owner only, else null.
+
+### `HomeService`
+
+```ts
+interface HomeService {
+    get(): HomeFacts;
+    subscribe(run: () => void): () => void;
+    order(): readonly number[];
+    work(
+        id: number,
+    ): { readonly state: "working" | "waiting" | null; readonly active: boolean } | null;
+    row(id: number): HomeRow | null;
+    readonly Draft: FunctionComponent<{ id: number; labelId: string }>;
+    keysFree(): boolean;
+    start(): void;
+    menu(): void;
+    appearance(): void;
+    providers(): void;
+    index(scope: "all" | "work" | "attention", from?: Element): void;
+}
+```
+
+Unreleased · Experimental
+
+The app's service `core:home`.
+
+- `subscribe`: calls `run` when a fact changes. Returns how to stop.
+- `order`: the sessions that Alt+1 to Alt+9 open, in that order, then the rest. Ids.
+- `work`: what goes on in a session. `active`: it, its subagents, or its commands. Null for one that is not listed.
+- `row`: how its row looks. Null for one that is not listed.
+- `Draft`: "Draft" beside a title, for a session with an unsent message here. It never gives the text to the module.
+- `keysFree`: no sheet or launcher is over Home, so a plain key can be Home's.
+- `start`, `menu`, `appearance`, `providers`: open what the app's own buttons open: a new session, the menu, Appearance, and the sign-in to a provider. Each one checks the person's role.
+- `index`: an index of all sessions. Back gives the focus to `from`.
 
 ### `PlaceTileProps`
 

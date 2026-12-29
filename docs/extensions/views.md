@@ -92,7 +92,9 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 | --------- | --------------------------------------------------------- |
 | `model`   | `sessions`, `loaded`, `wide`, `user`                      |
 | `actions` | `open(id)`, `openMenu(id)`, `newSession?()`, `launcher()` |
-| `parts`   | `Welcome`, `Sessions`, `Shortcuts`                        |
+| `parts`   | `Welcome`, `Sessions`, `Shortcuts`, `List`                |
+
+`List` (unreleased) is the session list without the frame that `Sessions` has. Draw one of the two: the app refuses both. What else home shows, such as where a new session starts, is in the service [`core:home`](reference/pocket.md#homeservice).
 
 ### `topbar`: over a session
 

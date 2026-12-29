@@ -76,6 +76,8 @@ A module offers one service, from when it is set up. Ask with `use` each time: d
 
 The app offers `core:sessions`, the facts of the session that the tab shows. `get()` gives a frozen object, and `subscribe(run)` hears of a change. It has only what the person can already see. See [`ShownSession`](reference/pocket.md#shownsession).
 
+It also offers `core:home`, for a home screen of your own: facts, how a session's row looks, and what the buttons open. Each action checks the person's role again. See [`HomeService`](reference/pocket.md#homeservice).
+
 ## When one fails
 
 What you get from `usePoint` is guarded. When a contribution throws, the app says so in a notice, and only that one is left out:

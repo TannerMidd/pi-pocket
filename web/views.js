@@ -30,15 +30,22 @@ export function setViewSource(next) {
     source = next;
 }
 
-/** Available choices, including a view that failed. A new registration gets another try. */
+/**
+ * Available choices, including a view that failed. A new registration gets another try. The place's default is none of
+ * them: no choice at all gives it.
+ */
 export function viewOptions(slot) {
-    return (source?.list(slot) ?? []).map(({ id, spec, pocket }) => ({
-        id,
-        title: spec.title,
-        module: pocket.module,
-        moduleTitle: pocket.title,
-        failed: failed.has(spec),
-    }));
+    const usual = source?.standard(slot)?.spec;
+
+    return (source?.list(slot) ?? [])
+        .filter(({ spec }) => spec !== usual)
+        .map(({ id, spec, pocket }) => ({
+            id,
+            title: spec.title,
+            module: pocket.module,
+            moduleTitle: pocket.title,
+            failed: failed.has(spec),
+        }));
 }
 
 function active(slot) {
