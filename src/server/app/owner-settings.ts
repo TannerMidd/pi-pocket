@@ -119,6 +119,7 @@ export async function setExtensionEnabled(
     }
 
     app.config.setExtensionEnabled(file, enabled);
+    app.customizations.switched(file);
 
     if (file === TRANSCRIPT_RECALL_FILE && !enabled) {
         app.transcriptRecall.onDisabled();

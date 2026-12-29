@@ -75,9 +75,9 @@ const MAX_EVENT_BYTES_PER_SECOND = 1024 * 1024;
 /** The largest file a browser module serves: each request reads it whole, and anyone it is for may ask often. */
 export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 /** How many served files of a browser module's folder count for its version; more are not looked at. */
-const MAX_FILES = 2000;
+export const MAX_FILES = 2000;
 /** How many folders of it are looked through for them. */
-const MAX_FOLDERS = 500;
+export const MAX_FOLDERS = 500;
 /** How many of a browser module's folders are watched for edits; deeper or more are seen at the module's next load. */
 const MAX_WATCHED = 64;
 
@@ -146,7 +146,7 @@ export function exposedError(error: unknown): { status: number; message: string 
 }
 
 /** The files a browser module's folder serves, by type. Never `.ts`: server code can hold secrets. */
-const WEB_FILE_TYPES: Readonly<Record<string, string>> = {
+export const WEB_FILE_TYPES: Readonly<Record<string, string>> = {
     ".js": "text/javascript; charset=utf-8",
     ".mjs": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",

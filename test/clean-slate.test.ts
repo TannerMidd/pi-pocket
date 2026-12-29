@@ -75,12 +75,17 @@ async function serve(t: TestContext, app: App) {
     };
 }
 
-test("a new profile starts with only the required module and updates on, and choices survive a restart", async () => {
+test("a new profile starts with only the required modules, app changes, and updates on, and choices survive a restart", async () => {
     const data = join(root, "new");
     let app = await openNew(data);
 
     try {
-        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
+        assert.deepEqual(enabled(app), [
+            "prompt.ts",
+            "claude-code.ts",
+            "customization.ts",
+            "updates.ts",
+        ]);
         assert.deepEqual(
             app.loader.list().flatMap((module) => module.error ?? []),
             [],
@@ -100,8 +105,36 @@ test("a new profile starts with only the required module and updates on, and cho
         );
         await app.close();
         app = await openNew(data);
-        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "memory.ts"]);
+        assert.deepEqual(enabled(app), [
+            "prompt.ts",
+            "claude-code.ts",
+            "memory.ts",
+            "customization.ts",
+        ]);
         assert.equal((await serverState(app)).onboarding, "pending", "until the owner finishes");
+    } finally {
+        await app.close();
+    }
+});
+
+test("a clean profile from before app changes has them too, and a choice against them stays", async () => {
+    const data = join(root, "upgraded");
+    let app = await openNew(data);
+
+    // Nothing is saved for it: the profile is as 0.37.0 made it, and the module's own default holds.
+    assert.deepEqual(saved(data).enabledExtensions, ["updates.ts"]);
+    assert.ok(enabled(app).includes("customization.ts"));
+    writeFileSync(join(data, "extensions", "mine.ts"), "export default () => [];\n");
+    await app.close();
+    app = await openNew(data);
+
+    try {
+        assert.ok(!enabled(app).includes("mine.ts"), "a drop-in stays off");
+        await app.setExtensionEnabled(owner(app), "customization.ts", false);
+        await app.close();
+        app = await openNew(data);
+        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
+        assert.deepEqual(saved(data).disabledExtensions, ["customization.ts"]);
     } finally {
         await app.close();
     }
@@ -243,7 +276,7 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
     assert.equal((await serverState(app)).onboarding, "done");
     assert.deepEqual(
         enabled(app),
-        ["prompt.ts", "claude-code.ts", "updates.ts"],
+        ["prompt.ts", "claude-code.ts", "customization.ts", "updates.ts"],
         "finishing turns nothing on",
     );
 });
@@ -263,7 +296,12 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
     assert.equal((await call("extensions/memory.ts", { enabled: true })).status, 500);
     assert.ok(errors.mock.callCount() > 0);
     assert.equal((await serverState(app)).onboarding, "pending");
-    assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
+    assert.deepEqual(enabled(app), [
+        "prompt.ts",
+        "claude-code.ts",
+        "customization.ts",
+        "updates.ts",
+    ]);
 
     rmSync(blocked, { recursive: true });
 
@@ -317,6 +355,9 @@ test("with every feature off, a message gets its answer and no request fails in 
 
     t.after(() => app.close());
     const call = await serve(t, app);
+
+    // The one feature that a new profile has on, next to updates.
+    await app.setExtensionEnabled(owner(app), "customization.ts", false);
     const id = await newSession(app);
     const { tools } = await (await app.conversation(id)).agent(context);
 

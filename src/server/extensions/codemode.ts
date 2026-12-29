@@ -56,7 +56,7 @@ const MAX_SCRIPT_APPROVALS = 20;
 const INLINE_BUDGET = 3_000 * CHARS_PER_TOKEN;
 /**
  * Declared in Only mode too: tool search loads waiting tools. The cards of `artifact`, `ask`, and `memory` read their
- * call's details, and a script's nested call keeps its details to itself. `ui` and `antigravity` can wait for a person,
+ * call's details, and a script's nested call keeps its details to itself. `ui`, `antigravity`, and `apply_customization` can wait for a person,
  * so tool search loads them for direct calls.
  */
 const DECLARED = new Set([
@@ -69,6 +69,7 @@ const DECLARED = new Set([
     "write_plan",
     "ui",
     "antigravity",
+    "apply_customization",
 ]);
 const ONLY_GUIDE = `Your other tools are not declared. Call them only from a codemode script: \`await tools.<name>({ ...args })\`. Where this prompt says to use one of them, call it from a script. Use one script to batch independent calls (Promise.allSettled), chain them, or filter large output.`;
 
