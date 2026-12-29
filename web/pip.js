@@ -450,6 +450,38 @@ export async function askPipFrom(source, text, send) {
     return { ok: true, sent: await askPip(words) };
 }
 
+/** What the person typed after a command, while that command runs (`withTyped`). */
+let typed = null;
+
+/** Run a module's command with the words that the person typed after it, which it can pass on as theirs (`sayToPip`). */
+export function withTyped(words, run) {
+    typed = words;
+
+    try {
+        return run();
+    } finally {
+        typed = null;
+    }
+}
+
+/**
+ * Send what the person just typed after a module's command (`/pip what needs me`) as their own message. Any other text
+ * is the module's, and says so: `askPipFrom`.
+ */
+export async function sayToPip(text) {
+    if (!pipAvailable()) {
+        return { ok: false, reason: PIP_UNAVAILABLE };
+    }
+
+    if (typed === null || text !== typed || text.trim() === "") {
+        return { ok: false, reason: "Only words typed after the command go as the person's own" };
+    }
+
+    typed = null;
+
+    return { ok: true, sent: await askPip(text) };
+}
+
 /** Put `text` in PiP's box without opening PiP (after what is already there), so failed sends are not lost. */
 export function savePipDraft(text) {
     const trimmed = String(text ?? "").trim();

@@ -27,7 +27,7 @@ import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
 import { openWalkthrough } from "./onboarding.js";
-import { openPip, pipAvailable } from "./pip.js";
+import { pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
 import { markRead, sessionStatus, setArchived, toggleBoard } from "./sessions.js";
@@ -484,13 +484,6 @@ function actionItems() {
                 icon: "archive",
                 run: () => setArchived([conversation.id], !conversation.archived),
             },
-        pipAvailable() && {
-            label: "Ask PiP",
-            detail: "your assistant",
-            icon: "pip",
-            action: "core:pip",
-            run: () => openPip(),
-        },
         assistantEnabled() && {
             label: "Assistant",
             detail: "voice assistant",

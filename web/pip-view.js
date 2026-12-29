@@ -110,8 +110,23 @@ const focusPip = (panel) => (NARROW.matches ? panel : boxOf(panel))?.focus({ pre
 
 // ─── The message box ─────────────────────────────────────────────────────────
 
+/**
+ * What of the message box outlives a change of the view around it: its dictation, whether it opens just now, and the
+ * selection to give back in the new field. The draft itself is `composerDraft`.
+ */
+function useField(conversation) {
+    const box = useRef(null);
+    const opening = useRef(true);
+    const held = useRef(null);
+    // PiP's box takes Alt+V while it shows, over the session's. As the board, it is the box of PiP's conversation open in
+    // the app's place, which a module can open to dictate (`pocket.openConversation`).
+    const dictation = useDictation(box, composerDraft.changeText, { top: true, conversation });
+
+    return { box, opening, held, dictation };
+}
+
 /** The text field itself. It takes the focus as PiP opens, and keeps it when another layout of the box takes over. */
-function Editor({ box, held, opening, ...props }) {
+function Editor({ field: { box, held, opening }, ...props }) {
     const fit = () => {
         const { current } = box;
 
@@ -188,18 +203,15 @@ const plainBox = (parts) => () =>
  * PiP's one message box, with its one draft (`composerDraft`): in its panel, or with `board` in the session's place,
  * where it takes what is put into that place's box (`insertIntoComposer`) and has the session box's theme parts.
  */
-function Composer({ id, busy, board = false, model, children }) {
+function Composer({ id, busy, field, board = false, model, children }) {
     const [saved, setSaved] = useState(() => {
         composerDraft.syncText();
 
         return composerDraft.state;
     });
     const { text, files, pending } = saved;
-    const ref = useRef(null);
+    const { box: ref, dictation } = field;
     const picker = useRef(null);
-    /** The box shows for the first time since PiP opened, and the selection to give back when it is laid out anew. */
-    const opening = useRef(true);
-    const held = useRef(null);
     const draft = store.state.pipDraft;
     // A passage to ask about (Ask PiP by a selection): it goes quoted before the next message.
     const quote = store.state.pipQuote;
@@ -216,10 +228,6 @@ function Composer({ id, busy, board = false, model, children }) {
 
         return unsubscribe;
     }, []);
-
-    // PiP's box takes Alt+V while it shows, over the session's. As the board, it is the box of PiP's conversation open in
-    // the app's place, which a module can open to dictate (`pocket.openConversation`).
-    const dictation = useDictation(ref, change, { top: true, conversation: board ? id : null });
 
     useEffect(() => {
         if (draft) {
@@ -431,9 +439,7 @@ function Composer({ id, busy, board = false, model, children }) {
                 <${Icon} name="clip" size=${18} />
             </button>`,
         Editor: () => html`<${Editor}
-            box=${ref}
-            held=${held}
-            opening=${opening}
+            field=${field}
             value=${text}
             placeholder=${dictation.listening ? "Listening…" : busy ? "Tell PiP more…" : "Ask PiP…"}
             aria-label="Message to PiP"
@@ -529,6 +535,7 @@ export function PipBoardBox({ children }) {
         agent?.reasoning && agent.thinkingLevel && agent.thinkingLevel !== "off"
             ? agent.thinkingLevel
             : "";
+    const field = useField(id);
     const canChangeModel = ready && me?.role !== "viewer" && !busy && !compacting;
 
     const chip = () => html`<button
@@ -572,7 +579,7 @@ export function PipBoardBox({ children }) {
                 </div>`,
             )}
         </div>
-        <${Composer} id=${id} busy=${busy} board=${true} model=${chip} />
+        <${Composer} id=${id} busy=${busy} field=${field} board=${true} model=${chip} />
         ${children}
     </footer>`;
 }
@@ -633,6 +640,7 @@ function PipPanel({ leaving, scrim }) {
     // Where the focus was before the panel: read as it first renders, before its box takes the focus.
     const [before] = useState(() => document.activeElement);
     const [asking, setAsking] = useState(false);
+    const field = useField(null);
     const drawnBy = `${viewKey("pip")} ${viewKey("core:pip-box")}`;
 
     usePipResize(ref, me?.id);
@@ -801,7 +809,7 @@ function PipPanel({ leaving, scrim }) {
                     }}
                 />
             </div>`,
-            Box: () => html`<${Composer} id=${id} busy=${busy}>
+            Box: () => html`<${Composer} id=${id} busy=${busy} field=${field}>
                 <${Collapse} open=${waiting.length > 0} ms=${140}>
                     ${() =>
                         html`<div class="pip-approval" role="status">

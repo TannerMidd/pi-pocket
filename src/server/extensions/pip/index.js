@@ -17,4 +17,26 @@ export default function setup(pocket) {
         title: "Assistant mode",
         component: createAssistant(pocket),
     });
+
+    const pip = () => pocket.use("core:pip");
+
+    // The app never runs an extension's key under a sheet, where PiP would open unseen.
+    pocket.launcher({
+        id: "pip",
+        label: "Ask PiP",
+        detail: "your assistant",
+        icon: "pip",
+        available: () => pip()?.get().available === true,
+        keys: "Alt+A",
+        keyLabel: "Toggle PiP",
+        overPage: true,
+        run: () => pip()?.open(),
+        runKey: () => pip()?.toggle(),
+        slash: {
+            name: "pip",
+            args: "[message]",
+            description: "Open PiP, your assistant over every session, or ask it something",
+            run: (words) => (words === "" ? pip()?.open() : pip()?.say(words)),
+        },
+    });
 }

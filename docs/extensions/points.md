@@ -86,6 +86,16 @@ Applying this module in the conversation chooses `files` for `read` and `write` 
 
 The component gets the resolved `slot` (for example `pocket-transcript.tool/read`), `model`, `actions`, `parts`, `pocket` and `BuiltIn`. Render `BuiltIn` or the required parts, not both. Only the transcript gives those mounts. A contribution does not grant access to tool arguments or results. [Describing your own tool](tool-calls.md) still works independently.
 
+## PiP
+
+PiP's panel and its voice screen are [views](views.md#pip-inside-pips-panel). The app has 3 more points around them, for the owner's tabs:
+
+- **`core:pip-box`** (`slot`) lays out PiP's message box, in the panel and in the session's place (`model.place` is `"panel"` or `"board"`). `Strips`, `Editor`, and `Send` are required, and so is `Model` where `parts` has it. `Attach` and `Mic` can stay out. The draft, the caret, and dictation go on when another layout takes over.
+- **`core:pip-mark`** (`slot`) is the mark in the corner while PiP works or has news. `model` has `state` (`"busy"` or `"news"`), `leaving`, `label`, and `hint`. `actions.open()` opens PiP. The app puts the mark in its place and hears a hold on it.
+- **`core:pip-strip`** (`list`) adds a strip over the message box. The component gets `id`, PiP's conversation, and `before()`, which closes the panel before a sheet opens. Draw nothing when there is nothing to say.
+
+The service `core:pip` opens and closes PiP and says how it is: [`PipService`](reference/pocket.md#pipservice). It never sends a module's own text: that is `pocket.pip.ask`.
+
 ## Add to Files
 
 Files is a module of Pi Pocket's own, `pocket-files`. It has 2 points:

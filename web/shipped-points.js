@@ -47,6 +47,7 @@ export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
 /** Items whose name people saved (orders, pins, keys) before a module had them: `<module>:<id>`, and that name. */
 const ITEMS = Object.freeze({
     "browser:browser": "core:browser",
+    "pip:pip": "core:pip",
     "pocket-files:changes": "core:changes",
     "pocket-files:files": "core:files",
 });

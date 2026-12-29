@@ -13,7 +13,6 @@ export const ACTIONS = {
     "core:next-session": { label: "Next session", keys: "Alt+ArrowDown" },
     "core:new-session": { label: "New session", keys: "Alt+N" },
     "core:sidebar": { label: "Fold or unfold the sidebar", keys: "Mod+B" },
-    "core:pip": { label: "Toggle PiP", keys: "Alt+A" },
     "core:peeks": { label: "Show or hide peek tiles", keys: "Alt+P" },
     "core:next-widget": { label: "Go to the next widget", keys: "Alt+W" },
     "core:thinking": { label: "Show thinking folded or open, or turn it off", keys: "Alt+T" },

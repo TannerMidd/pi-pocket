@@ -4384,6 +4384,36 @@ export interface SessionSelection {
 }
 
 /**
+ * The app's service `core:pip`: where PiP is, and to open and close it. It gives no conversation, no draft, and no way to
+ * send a module's own text: that is `pocket.pip.ask`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PipService {
+    /** The same frozen object until a fact changes. */
+    get(): Readonly<{
+        /** This person has a PiP now: it is the owner's, while its module runs. */
+        available: boolean;
+        open: boolean;
+        /** In the session's place, not in the corner. */
+        board: boolean;
+        busy: boolean;
+        /** It said something that the person did not see. */
+        news: boolean;
+    }>;
+    /** Calls `run` when a fact changes. Returns how to stop. */
+    subscribe(run: () => void): () => void;
+    open(): void;
+    toggle(): void;
+    close(): void;
+    /**
+     * Sends the words that the person typed after this module's own command, exactly as they are, as the person's message.
+     * Call it in the `run` of a launcher action's `slash`, before any `await`.
+     */
+    say(words: string): Promise<PipAskResult>;
+}
+
+/**
  * The app's service `core:session-list`: what a session list shows, and what it can do.
  * @since 0.38.0
  * @experimental
@@ -5269,13 +5299,14 @@ export interface Pocket {
      */
     provide(service: object): void;
     /**
-     * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it.
+     * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`, `core:pip`). Undefined when it does not run. Do not keep it.
      * @since 0.38.0
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
     use(service: "core:home"): HomeService;
     use(service: "core:session-list"): SessionListService;
+    use(service: "core:pip"): PipService;
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.

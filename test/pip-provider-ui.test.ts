@@ -231,7 +231,7 @@ test(
         );
 
         await page.press("End");
-        await page.type(undefined, " to PiP", { append: true } as never);
+        await page.type(undefined, " to PiP", { append: true });
         await page.press("Enter");
         await see(
             `document.querySelector("#my-pip ol")?.textContent.includes("answer: reply: half a thought to PiP")`,
@@ -271,20 +271,51 @@ test("a view that fails or leaves out a control gives way, and the draft stays",
     await gone(".pip-panel");
 });
 
+test("dictation into PiP's box goes on in the field of another provider", real, async () => {
+    await scriptSpeech();
+    await openPanel();
+    await has(".pip-panel .pip-head");
+    await page.click({ selector: ".pip-panel .pip-mic" });
+    await see(`globalThis.scriptedSpeech.now`);
+    await page.evaluate(`globalThis.scriptedSpeech.now.say("tell the", false)`);
+    await see(`document.querySelector(".pip-panel textarea").value === "tell the"`);
+    await choose("pip", "ext:other:mine");
+    await has("#my-pip textarea");
+    await page.evaluate(`globalThis.scriptedSpeech.now.say("tell the build session", true)`);
+    await see(`document.querySelector("#my-pip textarea").value === "tell the build session"`);
+    assert.deepEqual(
+        await read(`[globalThis.scriptedSpeech.starts, globalThis.scriptedSpeech.aborts]`),
+        [1, 0],
+    );
+    // Closing the panel ends it, as before.
+    await closePanel();
+    await gone(".pip-panel");
+    assert.equal(
+        await read(`globalThis.scriptedSpeech.aborts + globalThis.scriptedSpeech.stops`),
+        1,
+    );
+    await choose("pip", null);
+    await openPanel();
+    await has(".pip-panel .pip-head");
+    await page.type({ selector: ".pip-panel textarea" }, "");
+    await closePanel();
+    await gone(".pip-panel");
+});
+
 test("a hold on the mic goes on while another provider takes the voice screen", real, async () => {
     await scriptSpeech();
     asks.length = 0;
     await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
     await has(".assistant-overlay .assistant-line-wrap canvas");
     await has(".assistant-hold");
-    await page.evaluate(`
+    await page.evaluate(`{
         const mic = document.querySelector(".assistant-hold");
-        const { left, top } = mic.getBoundingClientRect();
+        const at = mic.getBoundingClientRect();
 
         globalThis.pressAt = { pointerId: 7, pointerType: "mouse", isPrimary: true, bubbles: true, button: 0,
-            clientX: left + 8, clientY: top + 8 };
+            clientX: at.left + 8, clientY: at.top + 8 };
         mic.dispatchEvent(new PointerEvent("pointerdown", globalThis.pressAt));
-    `);
+    }`);
     await see(`document.querySelector('.assistant-overlay[data-state="listening"]')`);
     await page.evaluate(`globalThis.scriptedSpeech.now.say("what needs", false)`);
     await choose("assistant", "ext:other:stage");

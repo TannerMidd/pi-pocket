@@ -65,7 +65,8 @@ import {
     store,
     toSessions,
 } from "./store.js";
-import { askPipFrom } from "./pip.js";
+import { askPipFrom, withTyped } from "./pip.js";
+import "./pip-service.js";
 import { HtmlPreview } from "./rich.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
@@ -2956,6 +2957,12 @@ export function extensionMenuItems(group = "app") {
         }));
 }
 
+/** A command's words are the person's own while it runs: PiP's can go to PiP as they are. */
+const typedCommand = ({ slash, ...action }) => ({
+    ...action,
+    slash: slash && { ...slash, run: (arg) => withTyped(arg, () => slash.run(arg)) },
+});
+
 /**
  * The launcher's actions that extensions added, as launcher items. `id` names one for a person's own key, and `keys` is
  * the key its module asks for (`keys.js` decides who gets it).
@@ -2964,7 +2971,7 @@ export function extensionLauncherItems() {
     return added("launcher")
         .filter(({ spec }) => dockAvailable(spec))
         .map(({ record, spec }) => ({
-            ...launcherAction(record, spec, itemId(record, spec), activate),
+            ...typedCommand(launcherAction(record, spec, itemId(record, spec), activate)),
             detail: spec.detail ?? record.title,
             iconPath: pathOf(spec),
             keywords: Array.isArray(spec.keywords) ? spec.keywords.join(" ") : "",

@@ -5,7 +5,6 @@ import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
-import { askPip, openPip, pipAvailable } from "./pip.js";
 import {
     actions,
     collab,
@@ -410,14 +409,6 @@ const COMMANDS = [
         run: (arg) => openSheet({ type: "branch", query: arg }),
     },
     {
-        name: "pip",
-        feature: ["pip", "PiP"],
-        args: "[message]",
-        description: "Open PiP, your assistant over every session, or ask it something",
-        available: pipAvailable,
-        run: (arg) => (arg === "" ? openPip() : askPip(arg)),
-    },
-    {
         name: "peek",
         description: "Show or hide peek tiles: other sessions' live work beside this one",
         available: () => store.state.server?.peeks === true,
@@ -556,7 +547,10 @@ export function parseCommand(text) {
 }
 
 // A shipped command goes with the module that provides it. Keep its disabled hint, not a second registration.
-const shippedCommands = new Map([["browser", ["browser", "Browser"]]]);
+const shippedCommands = new Map([
+    ["browser", ["browser", "Browser"]],
+    ["pip", ["pip", "PiP"]],
+]);
 
 /** The feature that the command `name` needs, when that feature is off: its name for people. */
 export function offFeature(name) {
