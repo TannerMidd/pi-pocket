@@ -49,7 +49,6 @@ import { COMMAND_ENTRY, FROM_PI_ENTRY } from "../src/server/entry-format.ts";
 import { isolatedToolBlock } from "../src/server/isolated-workspace.ts";
 import {
     RECALL_MAX_CALLS_PER_TURN,
-    TRANSCRIPT_RECALL_EXTENSION,
     TRANSCRIPT_RECALL_FILE,
     TRANSCRIPT_RECALL_MODULE,
 } from "../src/server/transcript-recall.ts";
@@ -1111,7 +1110,7 @@ test("permissions, revocation, deletion, PiP, subagent exclusion, missing reques
     const subAgent = await (await app.conversation(subId!)).agent(context);
     const subExtNames = subAgent.extensions.map((ext) => ext.name);
 
-    assert.ok(!subExtNames.includes(TRANSCRIPT_RECALL_EXTENSION));
+    assert.ok(!subExtNames.includes("pocket-transcript-recall"));
     assert.ok(!subAgent.callable.some((tool) => tool.name === "transcript_search"));
     assert.ok(!subAgent.callable.some((tool) => tool.name === "transcript_read"));
     assert.ok(!subagentToolsObserved[0]!.includes("transcript_search"));

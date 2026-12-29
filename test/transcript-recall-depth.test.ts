@@ -46,7 +46,6 @@ import { serializeSessionEntriesWithSources } from "../src/server/session-compac
 import {
     RECALL_INDEX_STEP_ENTRIES,
     RECALL_MAX_SCAN_ENTRIES,
-    TRANSCRIPT_RECALL_EXTENSION,
     TRANSCRIPT_RECALL_FILE,
 } from "../src/server/transcript-recall.ts";
 
@@ -816,7 +815,7 @@ test("a profile where the owner turned Total Recall off writes zero recall docs 
     assert.equal(app.transcriptRecall.enabled(), true);
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
     assert.equal(app.transcriptRecall.enabled(), false);
-    assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
+    assert.equal(app.loader.extensionNames().includes("pocket-transcript-recall"), false);
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
 
     const id = await newSession(app, work);
@@ -911,7 +910,7 @@ test("a profile where the owner turned Total Recall off writes zero recall docs 
     openApps.push(legacyApp);
     assert.equal(legacyApp.config.extensionChoice(TRANSCRIPT_RECALL_FILE), undefined);
     assert.equal(legacyApp.transcriptRecall.enabled(), true);
-    assert.equal(legacyApp.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), true);
+    assert.equal(legacyApp.loader.extensionNames().includes("pocket-transcript-recall"), true);
     await say(legacyApp, id, "LEGACY_ON_TURN");
 
     const legacySearch = await legacyApp.transcriptRecall.search(
@@ -931,7 +930,7 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
     assert.equal(app.transcriptRecall.enabled(), true);
-    assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), true);
+    assert.equal(app.loader.extensionNames().includes("pocket-transcript-recall"), true);
 
     const id = await newSession(app, work);
 
@@ -980,7 +979,7 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     await racingFlush;
 
     assert.equal(app.transcriptRecall.enabled(), false);
-    assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
+    assert.equal(app.loader.extensionNames().includes("pocket-transcript-recall"), false);
     await assert.rejects(
         () => app.transcriptRecall.read(id, { entryId: keepId, before: 0, after: 0 }),
         /turned off/,

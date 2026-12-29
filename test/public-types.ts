@@ -72,36 +72,26 @@ import type {
  * types (with `@since`) or here.
  */
 type Internal =
-    | "projectPrompt"
     | "folderRead"
     | "pip"
     | "pipCompaction"
-    | "gallery"
-    | "updates"
     | "watches"
     | "repoWatches"
     | "approvals"
     | "guard"
     | "schedules"
-    | "sessionCleanup"
     | "background"
     | "jobSupervision"
-    | "goals"
     | "browsers"
-    | "memory"
-    | "customizations"
     | "surfaces"
     | "canDriveDesign"
-    | "canDraftPlan"
     | "toolNames"
     | "stopToolCall"
     | "waitsForLimit"
     | "alertOwner"
     | "classifyRunOutcome"
-    | "redactHidden"
     | "stopGate"
     | "runtimeFacts"
-    | "transcriptRecall"
     | "things";
 
 type PublicHost = Pick<PocketHost, keyof Host>;

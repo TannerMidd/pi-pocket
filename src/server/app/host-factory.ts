@@ -2,19 +2,23 @@
  * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
  * builds it once, after the registry and before the extension loader.
  */
+import { join } from "node:path";
 import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
+import { TurnsDoc } from "../docs.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { mayUse } from "../extension-web.ts";
 import { defang, quoted } from "../fence.ts";
+import { folders } from "../folders.ts";
 import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
 import { createPublicFetch } from "../public-fetch.ts";
+import { BUILT_IN_TOOLS } from "../reload.ts";
 import {
     fromRelay,
     prepareRelay,
@@ -27,6 +31,13 @@ import {
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
 import { pocketVersion } from "../versions.ts";
+import { galleryApi } from "./gallery-api.ts";
+import { goalsApi } from "./goals-api.ts";
+import { requireLiveTask } from "./live-task.ts";
+import { memoryApi } from "./memory-api.ts";
+import { sessionCleanupApi } from "./session-cleanup-api.ts";
+import { transcriptRecallApi } from "./transcript-recall-api.ts";
+import { updatesApi } from "./updates-api.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -75,11 +86,15 @@ export function createPocketHost(
     registry: Registry,
     internal: HostAccess,
 ): PocketHost {
+    const agentDir = getAgentDir();
+    const trustFile = join(agentDir, "trust.json");
+    let trusted: number | undefined;
+
     return {
         guard: app.guard,
         approvals: app.approvals,
         pendingApprovals: pendingApprovalsFor(app),
-        agentDir: getAgentDir(),
+        agentDir,
         dataDir: app.dataDir,
         pocketVersion: pocketVersion(),
         runtimeFacts: () => app.runtimeFacts(),
@@ -94,6 +109,18 @@ export function createPocketHost(
         skills: (cwd) => app.skills(cwd),
         projectPrompt: (conversationId, cwd, signal) =>
             app.projectPrompt(conversationId, cwd, signal),
+        trustRevision: async () => {
+            const revision = await folders.read(agentDir, "trustChanged", trustFile);
+
+            // Changed by Pi's own CLI, too: an answer from before it may have skills that are not trusted now.
+            if (trusted !== undefined && revision !== trusted) {
+                folders.changed();
+            }
+
+            trusted = revision;
+
+            return revision;
+        },
         folderRead: (...args) => app.folderWaits.run(...args),
         resolveModel: (spec) => resolveModel(app.models, spec, app.signInNeeded),
         subagentModels: () => app.config.subagentModels,
@@ -127,6 +154,15 @@ export function createPocketHost(
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
         canDriveDesign: (id, personId) => canDriveDesign(app, id, personId),
+        canDrive: async (tx, id, personId) => {
+            const turns = await tx.doc(TurnsDoc, app.rootOf(id));
+
+            return (
+                app.steeringUser(id, personId) !== undefined &&
+                (turns.on !== true || turns.driver === personId)
+            );
+        },
+        isBuiltInTool: (name) => BUILT_IN_TOOLS.has(name),
         canDraftPlan: (id) => {
             const session = app.sessionMeta(id);
 
@@ -177,18 +213,22 @@ export function createPocketHost(
         cwdOf: (conversationId) => app.cwdOf(conversationId),
         schedules: app.schedules,
         things: app.things,
-        sessionCleanup: app.sessionCleanup,
+        sessionCleanup: sessionCleanupApi(app),
         background: app.background,
         jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),
-        goals: app.goals,
+        goals: goalsApi(app),
         browsers: app.browsers,
         pip: app.pip,
         pipCompaction: app.pipCompaction,
         watches: app.watches,
         repoWatches: app.repoWatches,
-        memory: app.memory,
-        customizations: app.customizations,
-        transcriptRecall: app.transcriptRecall,
+        memory: memoryApi(app),
+        applyCustomization: async (change, call, context) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.apply(change, call, context);
+        },
+        transcriptRecall: transcriptRecallApi(app),
         surfaces: Object.freeze({
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),
@@ -203,8 +243,8 @@ export function createPocketHost(
                 recordEcho(app, id, surface, messageId, echo),
             fromRelay: (id: ConversationId, message: RelayMessage) => fromRelay(app, id, message),
         }),
-        gallery: app.gallery,
-        updates: app.updates,
+        gallery: galleryApi(app),
+        updates: updatesApi(app),
         text: Object.freeze({ quoted, defang }),
         thinkingLevels: THINKING_LEVELS,
         toolNames: () =>

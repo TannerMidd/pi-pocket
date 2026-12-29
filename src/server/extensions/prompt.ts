@@ -16,11 +16,14 @@ import {
     section,
     type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
-import { APP_ROOT } from "../config.ts";
-import { folders } from "../folders.ts";
-import type { PocketHost } from "../host.ts";
-import { workspaceScheme } from "../paths.ts";
-import { compactSystemReplays, restoreSystemPrefix } from "../prompt-replay.ts";
+import type { Host } from "pi-pocket";
+import { APP_ROOT } from "pi-pocket/api/app-root";
+import { workspaceScheme } from "pi-pocket/api/paths";
+import { TRANSFORM_GUIDE } from "pi-pocket/api/transform-guide";
+import { compactSystemReplays, restoreSystemPrefix } from "./prompt/replay.ts";
+
+// `pip.ts` still takes it from here: gone once that module imports `pi-pocket/api/transform-guide` itself.
+export { TRANSFORM_GUIDE };
 
 const PREAMBLE = `You are Pi, a coding agent in Pi Pocket, a durable, multiplayer web app. People talk to you from a browser, often a phone, and several can share one conversation. When more than one person uses this server, each message starts with [from: Name].
 
@@ -33,9 +36,6 @@ const GUIDELINES = `- Keep replies short and easy to read on a small screen. Lea
 - To show an image file from this machine, embed it: ![short description](/absolute/or/relative/path.png). Files the user attaches are saved on the server; the message lists their paths. Prefer one viewport-sized image over tall full-page stacks unless asked.
 - Before something destructive or irreversible, say what it will do. A guard may ask a human to approve risky commands; if a call is blocked, do not try to get around the block.
 - A message with the marker "[via PiP]" or "[via linked session …]" at its start (after any "[from: Name]" or "[scheduled]") comes from another agent. Write your answer to it, and what you send back to that agent, in the language that agent wrote in (for a linked session, the text between the <linked-session-message> tags), not the language of the marker or the notes around it. In English, use ASD-STE100 (Simplified Technical English) at about 80% adherence: short sentences (25 words or fewer), one idea each, main point first, active voice, simple tenses, articles kept, no contractions or idioms, "must" for a rule and "can" for an ability, numerals, one word for one thing, names of commands, files, and identifiers exact in backticks, every fact kept. In another language, keep the same short, plain style. Answer messages without the marker as usual, also later in the same session.`;
-
-/** The playbook: how to turn "make the app …" into a change that works. An agent reads it only when a person asks. */
-export const TRANSFORM_GUIDE = join(APP_ROOT, "src", "server", "guides", "transform.md");
 
 /**
  * Where Pi Pocket's documentation for agents is, as Pi's prompt says where Pi's is: to read only when it is
@@ -101,29 +101,18 @@ type Resources = {
     skills: string | undefined;
 };
 
-export default function createPrompt(host: PocketHost) {
+export default function createPrompt(host: Host) {
     // Context files and skills load once per directory, and again when the copy is older than STALE_MS, or Pi's trust
     // store changed since: a project trusted now has skills it did not have, from the next request on. Only answers to
     // "trust this project?" show at once; other changes (a new skill, Pi's defaultProjectTrust) wait for STALE_MS, or
     // a request more (the app reads Pi's settings again in the background as often).
     const resources = new Map<string, Resources>();
-    const trustFile = join(host.agentDir, "trust.json");
-    let lastTrust: number | undefined;
 
     const load = async (input: PromptInput, { abortSignal }: Context): Promise<Resources> => {
         const cwd = cwdOf(input);
         const cached = resources.get(cwd);
         // A folder of Pi's that does not answer: the copy counts until it is stale.
-        const trust = await folders
-            .read(host.agentDir, "trustChanged", trustFile)
-            .catch(() => cached?.trust ?? 0);
-
-        // Changed by Pi's own CLI, too: an answer from before it may have skills that are not trusted now.
-        if (lastTrust !== undefined && trust !== lastTrust) {
-            folders.changed();
-        }
-
-        lastTrust = trust;
+        const trust = await host.trustRevision().catch(() => cached?.trust ?? 0);
 
         if (cached !== undefined && Date.now() - cached.at < STALE_MS && cached.trust === trust) {
             return cached;

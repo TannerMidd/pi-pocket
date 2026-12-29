@@ -1,7 +1,8 @@
 /**
- * "Done when": a session's goal is a check command, such as `npm test`. After each of Pi's final answers the goals
- * extension (`extensions/goals.ts`) runs the check in the session's folder; while it fails, Pi is told so, with the
- * end of the output, and keeps going, up to a number of checks. This module keeps the goal and runs the check.
+ * "Done when": a session's goal is a check command, such as `npm test`. After each of Pi's final answers the module that
+ * provides `goals` (`extensions/goals.ts`) has the check run in the session's folder; while it fails, that module tells
+ * Pi so, with the end of the output, and Pi keeps going, up to a number of checks. While no module does, goals do
+ * nothing. This file keeps the goal and runs the check.
  */
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -12,10 +13,6 @@ import { HttpError } from "./errors.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-/** The extension that runs checks after Pi's answers; while it is off, goals do nothing. */
-export const GOALS_EXTENSION = "pocket-goals";
-/** How the message telling Pi that a check failed starts. The web app shows these as check cards. */
-export const GOAL_PREFIX = "[goal] ";
 /** How many checks a goal gets before Pi stops trying. */
 const MAX_CHECKS = 5;
 /** How long a check may run. */
@@ -58,7 +55,7 @@ export class Goals {
             throw new HttpError(409, "Goals are paused while Freehand (experimental) is on.");
         }
 
-        if (!app.loader.extensionNames().includes(GOALS_EXTENSION)) {
+        if (app.webs.provider("cap:goals") === undefined) {
             throw new HttpError(409, "Goals are turned off in Extensions.");
         }
 
@@ -102,17 +99,6 @@ export class Goals {
 
             return true;
         }, context);
-    }
-
-    /** Whether Pi may take another round toward the goal: not past a spend limit. When not, the session is told why. */
-    mayContinue(id: ConversationId): boolean {
-        const why = this.#app.spend.heldBack(id);
-
-        if (why !== undefined) {
-            this.#app.notice("warning", `The check still fails, but ${why}, so Pi stopped.`, id);
-        }
-
-        return why === undefined;
     }
 
     /** Run a goal's check in the conversation's folder. */

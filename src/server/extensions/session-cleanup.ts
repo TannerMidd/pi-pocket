@@ -1,19 +1,20 @@
 /** Session cleanup: the owner removes the worktrees of archived sessions, or takes archived sessions out of the app with Pocket's own files. */
-// Types only: what it does is core's (`session-cleanup.ts`), through the host's internal `sessionCleanup`.
-import type { ExtensionWeb, PocketHost, WebRequest } from "../host.ts";
+import type { Host, Web, WebRequest } from "pi-pocket";
 
 const DAY = 24 * 60 * 60 * 1000;
-/** As many sessions as one request to core may name (`MAX_SESSIONS` in `session-cleanup.ts`). */
+/** As many sessions as one request to `host.sessionCleanup` may name. */
 const MAX_SESSIONS = 500;
 
-export default function createSessionCleanup(host: PocketHost, web?: ExtensionWeb) {
-    // A server that runs older code, which loaded this file as its checkout changed, has no cleanup: nothing until a
-    // restart.
-    const cleanup = (host as Partial<PocketHost>).sessionCleanup;
+export default function createSessionCleanup(host: Host, web: Web) {
+    const cleanup = (host as Partial<Host>).sessionCleanup;
 
-    if (web === undefined || typeof cleanup?.plan !== "function") {
+    // A server that runs older code, which loaded this file as its checkout changed: nothing until a restart.
+    if (typeof cleanup?.job !== "function") {
         return;
     }
+
+    // The automatic cleanup runs only while a module provides this.
+    web.provide({}, { capability: "session-cleanup" });
 
     // The owner's alone: the browser module and every route (`access` is the owner by default).
     web.client("session-cleanup");
@@ -57,113 +58,54 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
             .map((session) => session.id);
     };
 
-    web.route("GET", "job", async (request) => ({
-        job: typeof cleanup.jobStatus === "function" ? cleanup.jobStatus(request.user.id) : null,
-    }));
+    web.route("GET", "job", async (request) => ({ job: cleanup.job(request) }));
 
     web.route("POST", "plan", async (request) => ({
-        sessions: await cleanup.plan(request.user.id, chosen(request)),
-        ...(typeof cleanup.storageStatus === "function"
-            ? { storage: await cleanup.storageStatus(request.user.id) }
-            : {}),
-        ...(typeof cleanup.jobStatus === "function"
-            ? { job: cleanup.jobStatus(request.user.id) }
-            : {}),
-        ...(typeof cleanup.autoWorktreeCleanupStatus === "function"
-            ? { autoCleanup: cleanup.autoWorktreeCleanupStatus(request.user.id) }
-            : {}),
+        sessions: await cleanup.plan(request, chosen(request)),
+        storage: await cleanup.storage(request),
+        job: cleanup.job(request),
+        autoCleanup: cleanup.autoStatus(request),
     }));
 
-    web.route("POST", "worktree-inventory", async (request) => {
-        if (typeof cleanup.worktreeInventory !== "function") {
-            throw web.error(501, "Restart the server to inspect the worktree inventory.");
-        }
-
-        return {
-            inventory: await cleanup.worktreeInventory(request.user.id, request.signal),
-        };
-    });
+    web.route("POST", "worktree-inventory", async (request) => ({
+        inventory: await cleanup.worktreeInventory(request),
+    }));
 
     web.route("POST", "delete-kept-branch", async (request) => {
-        if (typeof cleanup.deleteKeptBranch !== "function") {
-            throw web.error(501, "Restart the server to delete a branch.");
-        }
-
         const { sessionId, commit } = request.body;
 
-        await cleanup.deleteKeptBranch(request.user.id, sessionId, commit);
+        await cleanup.deleteKeptBranch(request, sessionId, commit);
 
         return {};
     });
 
-    web.route("GET", "auto-cleanup", async (request) => {
-        if (typeof cleanup.autoWorktreeCleanupStatus !== "function") {
-            throw web.error(501, "Restart the server to configure automatic worktree cleanup.");
-        }
+    web.route("GET", "auto-cleanup", async (request) => ({
+        autoCleanup: cleanup.autoStatus(request),
+    }));
 
-        return {
-            autoCleanup: cleanup.autoWorktreeCleanupStatus(request.user.id),
-        };
-    });
-
-    web.route("POST", "auto-cleanup-preview", async (request) => {
-        if (typeof cleanup.previewAutoWorktreeCleanup !== "function") {
-            throw web.error(501, "Restart the server to preview automatic worktree cleanup.");
-        }
-
-        return {
-            preview: await cleanup.previewAutoWorktreeCleanup(
-                request.user.id,
-                request.body.idleDays,
-                request.signal,
-            ),
-        };
-    });
+    web.route("POST", "auto-cleanup-preview", async (request) => ({
+        preview: await cleanup.previewAuto(request, request.body.idleDays),
+    }));
 
     web.route("POST", "auto-cleanup-config", async (request) => {
-        if (typeof cleanup.setAutoWorktreeCleanup !== "function") {
-            throw web.error(501, "Restart the server to configure automatic worktree cleanup.");
-        }
+        const { enabled, idleDays } = request.body;
 
-        return {
-            autoCleanup: cleanup.setAutoWorktreeCleanup(request.user.id, {
-                ...(request.body.enabled === undefined ? {} : { enabled: request.body.enabled }),
-                ...(request.body.idleDays === undefined ? {} : { idleDays: request.body.idleDays }),
-            }),
-        };
+        return { autoCleanup: cleanup.setAuto(request, { enabled, idleDays }) };
     });
 
     web.route("POST", "clean-up", async (request) => ({
-        outcomes: await cleanup.cleanUp(request.user.id, named(request)),
+        outcomes: await cleanup.cleanUp(request, named(request)),
     }));
 
-    web.route("POST", "remove", async (request) => {
-        if (request.body.async === true && typeof cleanup.startRemove === "function") {
-            return { job: cleanup.startRemove(request.user.id, named(request)) };
-        }
+    web.route("POST", "remove", async (request) =>
+        request.body.async === true
+            ? { job: cleanup.startRemove(request, named(request)) }
+            : cleanup.remove(request, named(request)),
+    );
 
-        if (typeof cleanup.removeWithStats === "function") {
-            return cleanup.removeWithStats(request.user.id, named(request));
-        }
+    web.route("POST", "schedule-purge", async (request) => ({
+        scheduled: await cleanup.schedulePurge(request, { compact: request.body.compact === true }),
+    }));
 
-        return { outcomes: await cleanup.remove(request.user.id, named(request)) };
-    });
-
-    web.route("POST", "schedule-purge", async (request) => {
-        if (typeof cleanup.schedulePurge !== "function") {
-            throw web.error(501, "Restart the server to schedule a database purge.");
-        }
-
-        const compact = request.body.compact === true;
-
-        return { scheduled: await cleanup.schedulePurge(request.user.id, { compact }) };
-    });
-
-    web.route("POST", "cancel-purge", async (request) => {
-        if (typeof cleanup.cancelPurge !== "function") {
-            throw web.error(501, "Restart the server to manage a scheduled database purge.");
-        }
-
-        return cleanup.cancelPurge(request.user.id);
-    });
+    web.route("POST", "cancel-purge", async (request) => cleanup.cancelPurge(request));
 }

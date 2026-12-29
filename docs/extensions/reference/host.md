@@ -72,6 +72,33 @@ Since 0.12.0 · Stable
 
 Pi's skills for a session that works in the folder `cwd`. The list has the skills from all the places where Pi looks.
 
+### `projectPrompt`
+
+```ts
+projectPrompt(
+    conversationId: ConversationId,
+    cwd: string,
+    signal: AbortSignal | undefined,
+): Promise<{
+    files: { path: string; content: string }[] | { error: string };
+    skills: Skill[] | { error: string };
+}>;
+```
+
+Since 0.38.0 · Experimental
+
+The project's `AGENTS.md` files and Pi's skills for a session that works in `cwd`, as Pi's own prompt has them. A project that the owner does not trust gives none of its own. A folder that does not answer holds this call, not the server, and the session says so. A part that fails is its error.
+
+### `trustRevision`
+
+```ts
+trustRevision(): Promise<number>;
+```
+
+Since 0.38.0 · Experimental
+
+A number that changes when someone answers "trust this project?", also in Pi's own CLI: what `projectPrompt` gave before is then out of date. Rejects while Pi's folder does not answer.
+
 ## Models
 
 ### `resolveModel`
@@ -252,6 +279,40 @@ Since 0.38.0 · Experimental
 
 Whether a person may steer Pi in a session now: the owner or a guest, in a session that the person can see. It is `false` for a viewer, and for an id that is not a person here. It only reads, and gives no access. Check it again before work that waited, because access can end. Check that it is there first: `host.canSteer?.(id, personId)`.
 
+### `canDrive`
+
+```ts
+canDrive(
+    tx: Tx,
+    conversationId: ConversationId,
+    personId: string | undefined,
+): Promise<boolean>;
+```
+
+Since 0.38.0 · Experimental
+
+In a commit: whether a person may drive a session now. They may steer it, and while Take turns is on they have the wheel. Read only: it gives no access. A commit that waits for others gets the answer of its own time.
+
+### `canDraftPlan`
+
+```ts
+canDraftPlan(conversationId: ConversationId): boolean;
+```
+
+Since 0.38.0 · Experimental
+
+Whether a session can keep a draft of a plan: a main session, never a worker, a subagent, PiP, or a session in Freehand.
+
+### `isBuiltInTool`
+
+```ts
+isBuiltInTool(name: string): boolean;
+```
+
+Since 0.38.0 · Experimental
+
+Whether a tool's name is one that Pi Pocket keeps for itself, with its module on or off. Another module can wrap such a tool, so do not trust what its annotations say.
+
 ### `heldBack`
 
 ```ts
@@ -293,6 +354,16 @@ web.onDispose(
     }),
 );
 ```
+
+### `redactHidden`
+
+```ts
+redactHidden(text: string, conversationId: ConversationId): string;
+```
+
+Since 0.38.0 · Experimental
+
+Replaces the values hidden in this conversation with their placeholders before text leaves the session. It does not detect other secrets or authorize sharing.
 
 ## Approval observations
 
@@ -811,6 +882,572 @@ A linked session, as `list` gives it.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
 - `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged. Since 0.37.0, `accepted` also means archived by the lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of uncommitted work that was saved before the worktree went.
 
+## Goals, lessons, and earlier turns
+
+### `goals`
+
+```ts
+readonly goals: GoalChecks;
+```
+
+Since 0.38.0 · Experimental
+
+Runs and counts the check of a session's goal ("Done when"), for the module that provides `goals`.
+
+#### `goals.run`
+
+```ts
+run(
+    answer: TaskRef,
+    command: string,
+    context: Context,
+): Promise<{ passed: boolean; code: number; tail: string } | undefined>;
+```
+
+Since 0.38.0 · Experimental
+
+Runs the check of the session's goal in its folder, for 10 minutes at most. `command` must be the goal's own, as the caller read it. Undefined, and nothing runs, when the goal changed, is not at work, or whoever set it cannot steer the session now.
+
+#### `goals.record`
+
+```ts
+record(
+    answer: TaskRef,
+    command: string,
+    check: { passed: boolean; code: number; tail: string },
+    context: Context,
+): Promise<{ status: "working" | "met" | "gave-up"; tries: number; max: number } | undefined>;
+```
+
+Since 0.38.0 · Experimental
+
+Counts the check of one answer, once for each `answer.taskId`, and says where the goal stands. Undefined when the goal is gone, or is another one by now.
+
+### `memory`
+
+```ts
+readonly memory: Lessons;
+```
+
+Since 0.38.0 · Experimental
+
+Lessons that Pi keeps across sessions. A module reads those in force and proposes changes; only the owner approves.
+
+#### `memory.maxText`
+
+```ts
+readonly maxText: number;
+```
+
+Since 0.38.0 · Experimental
+
+How many characters a lesson can have.
+
+#### `memory.inForce`
+
+```ts
+inForce(
+    conversationId: ConversationId,
+    cwd: string | undefined,
+    signal?: AbortSignal,
+): Promise<{ project?: string; lessons: readonly Lesson[] }>;
+```
+
+Since 0.38.0 · Experimental
+
+The lessons in force for a session that works in `cwd`, and its project's name, for a prompt section.
+
+#### `memory.list`
+
+```ts
+list(call: ToolCallRef, context: Context): Promise<readonly Lesson[]>;
+```
+
+Since 0.38.0 · Experimental
+
+The lessons for the call's session. Of those that wait, only the ones that the same person asked for.
+
+#### `memory.add`
+
+```ts
+add(
+    call: ToolCallRef,
+    lesson: { text: string; scope?: LessonScope },
+    context: Context,
+): Promise<Lesson>;
+```
+
+Since 0.38.0 · Experimental
+
+Proposes a lesson, once for each call. With no project (PiP), the scope `project` is `everywhere`.
+
+#### `memory.update`
+
+```ts
+update(
+    call: ToolCallRef,
+    id: string,
+    text: string,
+    context: Context,
+): Promise<{ lesson: Lesson; proposed: boolean }>;
+```
+
+Since 0.38.0 · Experimental
+
+Changes a lesson's text. `proposed`: the old text stays in force until the owner approves this one.
+
+#### `memory.remove`
+
+```ts
+remove(
+    call: ToolCallRef,
+    id: string,
+    context: Context,
+): Promise<{ lesson: Lesson; proposed: boolean }>;
+```
+
+Since 0.38.0 · Experimental
+
+Forgets a lesson. `proposed`: it stays in force until the owner approves.
+
+### `transcriptRecall`
+
+```ts
+readonly transcriptRecall: TranscriptRecall;
+```
+
+Since 0.38.0 · Experimental
+
+Earlier turns of the session that a tool call runs in, for the module that provides `transcript-recall`.
+
+#### `transcriptRecall.search`
+
+```ts
+search(
+    call: ToolCallRef,
+    request: {
+        query: string;
+        mode?: "keywords" | "substring";
+        role?: "all" | "user" | "assistant" | "toolResult";
+        beforeEntryId?: number;
+        afterEntryId?: number;
+        snapshotEntryId?: number;
+        limit?: number;
+    },
+    context: Context,
+): Promise<{ text: string; details: JsonObject }>;
+```
+
+Since 0.38.0 · Experimental
+
+Searches the session, newest first.
+
+#### `transcriptRecall.read`
+
+```ts
+read(
+    call: ToolCallRef,
+    request: {
+        entryId: number;
+        before?: number;
+        after?: number;
+        offset?: number;
+        maxChars?: number;
+    },
+    context: Context,
+): Promise<{ text: string; details: JsonObject }>;
+```
+
+Since 0.38.0 · Experimental
+
+Reads one entry, with the visible ones around it.
+
+## The app itself, for the owner
+
+### `applyCustomization`
+
+```ts
+applyCustomization(
+    change: CustomizationChange,
+    call: ToolCallRef,
+    context: Context,
+): Promise<string>;
+```
+
+Since 0.38.0 · Experimental
+
+Shows a change of the app (a drop-in, a theme, or one layout item) in the owner's tab that asked for it, and returns what Pi can say about it. Core checks that the owner wrote the message that this call answers. A drop-in that is off waits for the owner's tap on its own card. The tab gets an Undo.
+
+### `sessionCleanup`
+
+```ts
+readonly sessionCleanup: SessionCleanup;
+```
+
+Since 0.38.0 · Experimental
+
+Cleans up archived sessions, for the owner. Each member takes the request of an owner-only route.
+
+#### `sessionCleanup.plan`
+
+```ts
+plan(request: WebRequest, ids: readonly unknown[]): Promise<readonly object[]>;
+```
+
+Since 0.38.0 · Experimental
+
+What a cleanup of these sessions would remove, and what stands in its way.
+
+#### `sessionCleanup.cleanUp`
+
+```ts
+cleanUp(request: WebRequest, ids: readonly unknown[]): Promise<readonly CleanupOutcome[]>;
+```
+
+Since 0.38.0 · Experimental
+
+Removes the clean worktrees of these sessions.
+
+#### `sessionCleanup.remove`
+
+```ts
+remove(
+    request: WebRequest,
+    ids: readonly unknown[],
+): Promise<{ outcomes: readonly CleanupOutcome[] }>;
+```
+
+Since 0.38.0 · Experimental
+
+Takes these sessions out of the app, and answers when it is done.
+
+#### `sessionCleanup.startRemove`
+
+```ts
+startRemove(request: WebRequest, ids: readonly unknown[]): object;
+```
+
+Since 0.38.0 · Experimental
+
+Starts `remove` as a job, for `job` to follow.
+
+#### `sessionCleanup.job`
+
+```ts
+job(request: WebRequest): object | null;
+```
+
+Since 0.38.0 · Experimental
+
+The removal at work now, or the last one, or null.
+
+#### `sessionCleanup.storage`
+
+```ts
+storage(request: WebRequest): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+How large the database is, and what a purge would free.
+
+#### `sessionCleanup.schedulePurge`
+
+```ts
+schedulePurge(request: WebRequest, options?: { compact?: boolean }): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+Purges removed sessions from the database at the next start. `compact` also makes its file smaller.
+
+#### `sessionCleanup.cancelPurge`
+
+```ts
+cancelPurge(request: WebRequest): { cancelled: boolean };
+```
+
+Since 0.38.0 · Experimental
+
+Takes a scheduled purge back.
+
+#### `sessionCleanup.worktreeInventory`
+
+```ts
+worktreeInventory(request: WebRequest): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+The worktrees and branches that Pi Pocket made and that are still there.
+
+#### `sessionCleanup.deleteKeptBranch`
+
+```ts
+deleteKeptBranch(request: WebRequest, sessionId: unknown, commit: unknown): Promise<void>;
+```
+
+Since 0.38.0 · Experimental
+
+Deletes the branch that a released worktree of a session left, while it is still at `commit`.
+
+#### `sessionCleanup.autoStatus`
+
+```ts
+autoStatus(request: WebRequest): object;
+```
+
+Since 0.38.0 · Experimental
+
+The automatic cleanup of idle worktrees: the owner's choice, and its last run.
+
+#### `sessionCleanup.setAuto`
+
+```ts
+setAuto(request: WebRequest, patch: { enabled?: unknown; idleDays?: unknown }): object;
+```
+
+Since 0.38.0 · Experimental
+
+Changes the owner's choice about the automatic cleanup.
+
+#### `sessionCleanup.previewAuto`
+
+```ts
+previewAuto(request: WebRequest, idleDays?: unknown): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+What the automatic cleanup would remove now.
+
+### `gallery`
+
+```ts
+readonly gallery: Gallery;
+```
+
+Since 0.38.0 · Experimental
+
+The extension gallery, for the owner. Core checks each download against its pinned hash and installs it off.
+
+#### `gallery.listing`
+
+```ts
+listing(request: WebRequest, fresh?: boolean): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+The index's entries for this Pi Pocket, each with how it stands here. `fresh` reads the index again.
+
+#### `gallery.installed`
+
+```ts
+installed(request: WebRequest): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+The extensions that the gallery installed.
+
+#### `gallery.reach`
+
+```ts
+reach(request: WebRequest): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+What a scan found that each entry's code reaches.
+
+#### `gallery.source`
+
+```ts
+source(request: WebRequest, name: string): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+An entry's files to read, as installed or from its pinned commit.
+
+#### `gallery.install`
+
+```ts
+install(request: WebRequest, name: string, pin: unknown): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+Installs the entry that the owner saw (`pin`), off.
+
+#### `gallery.updatePreview`
+
+```ts
+updatePreview(request: WebRequest, name: string): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+What an update would change, as a diff.
+
+#### `gallery.update`
+
+```ts
+update(request: WebRequest, name: string, pin: unknown, enabled: unknown): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+Applies the update that the owner saw (`pin`), while the extension is on or off as they saw it (`enabled`).
+
+#### `gallery.uninstall`
+
+```ts
+uninstall(request: WebRequest, name: string): Promise<void>;
+```
+
+Since 0.38.0 · Experimental
+
+Turns an extension off and removes its files, or moves a theme out of the way.
+
+#### `gallery.review`
+
+```ts
+review(request: WebRequest, name: string): Promise<{ cwd: string; prompt: string }>;
+```
+
+Since 0.38.0 · Experimental
+
+Where a session can review an installed extension, and what it asks Pi.
+
+#### `gallery.share`
+
+```ts
+share(request: WebRequest, file: string): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+A draft of an index entry for one of the owner's drop-ins.
+
+#### `gallery.shareTheme`
+
+```ts
+shareTheme(request: WebRequest, id: string): Promise<object>;
+```
+
+Since 0.38.0 · Experimental
+
+A draft of an index entry for one of the owner's themes.
+
+#### `gallery.settings`
+
+```ts
+settings(request: WebRequest): Promise<{ index: string; default: string }>;
+```
+
+Since 0.38.0 · Experimental
+
+The address of the index.
+
+#### `gallery.setIndex`
+
+```ts
+setIndex(request: WebRequest, address: unknown): Promise<{ index: string; default: string }>;
+```
+
+Since 0.38.0 · Experimental
+
+Changes the address of the index.
+
+#### `gallery.check`
+
+```ts
+check(): Promise<void>;
+```
+
+Since 0.38.0 · Experimental
+
+Reads the index again while something from it is installed, and tells the owner of a revoked version. For a timer.
+
+### `updates`
+
+```ts
+readonly updates: Updates;
+```
+
+Since 0.38.0 · Experimental
+
+Updates of Pi Pocket itself. An install needs the owner's request, or the owner's own setting.
+
+#### `updates.status`
+
+```ts
+status(): Promise<UpdateStatus>;
+```
+
+Since 0.38.0 · Experimental
+
+How this copy stands, with no look at the network.
+
+#### `updates.check`
+
+```ts
+check(signal?: AbortSignal): Promise<UpdateStatus>;
+```
+
+Since 0.38.0 · Experimental
+
+Looks for a new release now.
+
+#### `updates.subscribe`
+
+```ts
+subscribe(listener: (status: UpdateStatus) => void): () => void;
+```
+
+Since 0.38.0 · Experimental
+
+Hears each change of the status. Returns how to stop: pass it to `web.onDispose`.
+
+#### `updates.apply`
+
+```ts
+apply(
+    request: WebRequest,
+    options?: { confirmWarning?: boolean; allowBusy?: boolean },
+): Promise<{ restarting: true; version: string }>;
+```
+
+Since 0.38.0 · Experimental
+
+Installs the newest release and restarts, for the owner whose live request this is. It refuses a release with a warning, or sessions at work, unless the owner confirmed it.
+
+#### `updates.applyUnattended`
+
+```ts
+applyUnattended(
+    web: Web,
+    setting: string,
+    stillWanted?: () => string | undefined,
+): Promise<{ restarting: true; version: string }>;
+```
+
+Since 0.38.0 · Experimental
+
+Installs the newest release with nobody asked, only while the owner has turned on `setting`: one of the calling module's own on/off settings, off by default. It never confirms a warning or interrupts a session. `stillWanted` is asked again when the packages are there: a reason to stop, or undefined.
+
+#### `updates.followBetas`
+
+```ts
+followBetas(web: Web, setting: string): boolean;
+```
+
+Since 0.38.0 · Experimental
+
+Whether betas count as new releases: the owner's value of `setting`, one of the calling module's own on/off settings. True when that changed it.
+
 ## Types for events
 
 ### `AppEvents`
@@ -1094,6 +1731,176 @@ The page, with what Pi's `browser` tool does, but no script to run in it.
 - `type`, `click`, `select`, `press`, `scroll`, `waitFor`, `navigate`: as the `browser` tool's actions. `navigate` takes an http(s) address, host:port, or a file path.
 - What they return: `type`, `select`, and `scroll` give the description of what they acted on; `click` gives it with whether the page went elsewhere (`navigated`); `waitFor` gives whether what it waited for showed; `navigate` and `press` give nothing.
 
+## Types for goals, lessons, earlier turns, and the app itself
+
+### `TaskRef`
+
+```ts
+interface TaskRef {
+    readonly conversationId: ConversationId;
+    readonly taskId: TaskId;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The task that a module's hook or tool runs in: pass its `api`. Core refuses one that ended, or of another session.
+
+- `conversationId`: the session.
+- `taskId`: the running task.
+
+### `ToolCallRef`
+
+```ts
+interface ToolCallRef extends TaskRef {
+    readonly callId: string;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The tool call that a module's tool runs in: pass its `api`.
+
+- `callId`: the call's id.
+
+### `LessonScope`
+
+```ts
+type LessonScope = "project" | "everywhere" | "session";
+```
+
+Since 0.38.0 · Experimental
+
+Where a lesson applies: its project, everywhere, or the rest of one session.
+
+### `Lesson`
+
+```ts
+interface Lesson {
+    readonly id: string;
+    readonly text: string;
+    readonly scope: LessonScope;
+    readonly project?: string;
+    readonly pending?: true;
+    readonly proposed?: "text" | "forget";
+}
+```
+
+Since 0.38.0 · Experimental
+
+A lesson, as Pi may read it: on one line, with no invisible characters.
+
+- `id`: short and stable: what changes or removes it.
+- `project`: the project's name, for the scope `project`.
+- `pending`: it is not in force: it waits for the owner's approval.
+- `proposed`: it is in force, and a change to it waits for the owner: other text, or forgetting it.
+
+### `TranscriptRecallProvider`
+
+```ts
+interface TranscriptRecallProvider {
+    citations(): boolean;
+    crossProvider(): boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+What a module that provides `transcript-recall` offers core: the owner's choices, from its own settings. While none provides it, core indexes and cites nothing.
+
+- `citations`: whether a compaction's summary cites the turns that its points came from.
+- `crossProvider`: whether turns recorded under another model provider can go to the current one.
+
+### `CustomizationChange`
+
+```ts
+type CustomizationChange = { summary: string } & (
+    | { kind: "extension"; file: string }
+    | { kind: "theme"; id: string }
+    | {
+          kind: "layout";
+          slot: SlotName;
+          id: string;
+          action: "show" | "hide" | "earlier" | "later";
+      }
+);
+```
+
+Since 0.38.0 · Experimental
+
+A change of the app for `host.applyCustomization`. `summary` says what changes, in a few words.
+
+### `CleanupOutcome`
+
+```ts
+interface CleanupOutcome {
+    readonly id: number;
+    readonly done: boolean;
+    readonly why?: string;
+    readonly bytes?: number;
+}
+```
+
+Since 0.38.0 · Experimental
+
+What became of one session in a cleanup. `why`: the reason when it was not done.
+
+### `Release`
+
+```ts
+interface Release {
+    readonly tag: string;
+    readonly version: string;
+    readonly name: string;
+    readonly notes?: string;
+    readonly url?: string;
+    readonly publishedAt?: string;
+    readonly beta?: boolean;
+    readonly warning: boolean;
+    readonly unread?: boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A release of Pi Pocket.
+
+- `notes`: markdown. Undefined when only the tag was found.
+- `warning`: the notes have a warning.
+- `unread`: the notes could not be read: there can be a warning in them.
+
+### `UpdateStatus`
+
+```ts
+interface UpdateStatus {
+    readonly version: string;
+    readonly installKind: "git" | "npm-global" | "npm-local" | "npx" | "unknown";
+    readonly latest?: Release;
+    readonly checkedAt?: number;
+    readonly error?: string;
+    readonly available: boolean;
+    readonly blockers: readonly string[];
+    readonly cautions: readonly string[];
+    readonly busy: number;
+    readonly step?: string;
+    readonly last?: { readonly ok: boolean; readonly toVersion: string; readonly message: string };
+    readonly rollback: boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+How this copy stands against the newest release.
+
+- `error`: why the last look failed.
+- `available`: there is a newer release than this one.
+- `blockers`: what stops an update now, in words for the owner.
+- `cautions`: what to know before an update.
+- `busy`: sessions that Pi works in now.
+- `step`: the step of an update at work.
+- `last`: the last update, and whether it worked.
+- `rollback`: the launcher can go back when the new version does not start.
+
 ## Internal members
 
 The host has more members, for Pi Pocket's built-in modules only. They are not in the types file, and they can change in any release without notice. Do not use them in a drop-in. [API stability](../policies/api-stability.md) tells you what this means.
@@ -1102,15 +1909,11 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `guard`: Lancet Guard.
 - `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
 - `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
-- `goals`: Done when, for the goals module.
 - `browsers`: the built-in browser, for the browser tool.
-- `memory`: the lessons that Pi keeps across sessions, for the memory tool.
 - `watches`: the pull request watches of sessions, for the `watch_pr` tool.
 - `repoWatches`: the task of repository watches, for the triggers module.
 - `pip`: what the tools of PiP, the owner's assistant, do.
 - `pipCompaction`: PiP's own summaries when its context is compacted.
-- `gallery`: the extension gallery, for its own routes.
-- `sessionCleanup` (since 0.30.0): archived sessions' plans, worktrees cleaned up, and sessions removed from the app, for the Session cleanup module.
 - `toolNames`: the names of the tools that the modules that are on give now (built-in and drop-in), for codemode's Only mode.
 - `stopToolCall`, `waitsForLimit`, `alertOwner` (since 0.29.0): for the stall watches of Subagents and Agent Teams. They stop one running call, say whether a run waits for a provider's limit, and tell the owner (a notice and a push).
 - `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run. Since 0.33.0, `stopCall` with no `callId` stops the led session's run itself, for one that waits on its model past the stop time, while its task is still the `run` that `activity` gave.
@@ -1119,4 +1922,3 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
 - `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
 - `linkedSessions.readHistory`: for lead-only `team read` with `history: true`. It pages bounded visible text history (human, linked/automated input, and assistant text only, newest first) of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling without waking it, enforcing direct-parent, requester, whole-audience, reset, omit/replace, both-session hidden-value, and recipient-provider controls and failing closed when controls are unavailable or capped.
-- `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.

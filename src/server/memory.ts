@@ -25,8 +25,6 @@ import { snippet } from "./projection.ts";
 
 const context: Context = BACKGROUND_CONTEXT;
 
-/** Memory's extension: the tool and the prompt section. */
-export const MEMORY_EXTENSION = "pocket-memory";
 /** How long a lesson may be. */
 export const MAX_LESSON = 300;
 /** Lessons a project keeps, and lessons for everywhere, approved ones: pending ones do not take their room. */

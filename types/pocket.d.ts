@@ -28,6 +28,7 @@ import type {
     ConversationId,
     DocumentReader,
     Extension,
+    JsonObject,
     ModelRef,
     TaskId,
     Tx,
@@ -244,6 +245,28 @@ export interface Host {
      */
     skills(cwd: string): Skill[];
     /**
+     * The project's `AGENTS.md` files and Pi's skills for a session that works in `cwd`, as Pi's own prompt has them. A
+     * project that the owner does not trust gives none of its own. A folder that does not answer holds this call, not
+     * the server, and the session says so. A part that fails is its error.
+     * @since 0.38.0
+     * @experimental
+     */
+    projectPrompt(
+        conversationId: ConversationId,
+        cwd: string,
+        signal: AbortSignal | undefined,
+    ): Promise<{
+        files: { path: string; content: string }[] | { error: string };
+        skills: Skill[] | { error: string };
+    }>;
+    /**
+     * A number that changes when someone answers "trust this project?", also in Pi's own CLI: what `projectPrompt` gave
+     * before is then out of date. Rejects while Pi's folder does not answer.
+     * @since 0.38.0
+     * @experimental
+     */
+    trustRevision(): Promise<number>;
+    /**
      * Finds a model by `provider/modelId` (or a model id alone) that is signed in and whose sign-in works. Throws an
      * error when there is none. The error names no other models.
      * @since 0.1.0
@@ -315,6 +338,12 @@ export interface Host {
      */
     readonly pendingApprovals: PendingApprovals;
     /**
+     * Replace hidden values in text for this conversation. Does not identify arbitrary secrets.
+     * @since 0.38.0
+     * @experimental
+     */
+    redactHidden(text: string, conversationId: ConversationId): string;
+    /**
      * The conversation's current working folder or workspace URI.
      * @since 0.28.0
      * @experimental
@@ -333,6 +362,31 @@ export interface Host {
      * @experimental
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /**
+     * In a commit: whether a person may drive a session now. They may steer it, and while Take turns is on they have the
+     * wheel. Read only: it gives no access. A commit that waits for others gets the answer of its own time.
+     * @since 0.38.0
+     * @experimental
+     */
+    canDrive(
+        tx: Tx,
+        conversationId: ConversationId,
+        personId: string | undefined,
+    ): Promise<boolean>;
+    /**
+     * Whether a session can keep a draft of a plan: a main session, never a worker, a subagent, PiP, or a session in
+     * Freehand.
+     * @since 0.38.0
+     * @experimental
+     */
+    canDraftPlan(conversationId: ConversationId): boolean;
+    /**
+     * Whether a tool's name is one that Pi Pocket keeps for itself, with its module on or off. Another module can wrap
+     * such a tool, so do not trust what its annotations say.
+     * @since 0.38.0
+     * @experimental
+     */
+    isBuiltInTool(name: string): boolean;
     /**
      * Listens to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and runs that start and end. Returns how to stop: pass it to `web.onDispose`. PiP's conversations send none.
      * @since 0.22.0
@@ -416,6 +470,54 @@ export interface Host {
      */
     readonly compaction: Compaction;
     /**
+     * Runs and counts the check of a session's goal ("Done when"), for the module that provides `goals`.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly goals: GoalChecks;
+    /**
+     * Lessons that Pi keeps across sessions. A module reads those in force and proposes changes; only the owner approves.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly memory: Lessons;
+    /**
+     * Earlier turns of the session that a tool call runs in, for the module that provides `transcript-recall`.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly transcriptRecall: TranscriptRecall;
+    /**
+     * Shows a change of the app (a drop-in, a theme, or one layout item) in the owner's tab that asked for it, and
+     * returns what Pi can say about it. Core checks that the owner wrote the message that this call answers. A drop-in
+     * that is off waits for the owner's tap on its own card. The tab gets an Undo.
+     * @since 0.38.0
+     * @experimental
+     */
+    applyCustomization(
+        change: CustomizationChange,
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /**
+     * Cleans up archived sessions, for the owner. Each member takes the request of an owner-only route.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly sessionCleanup: SessionCleanup;
+    /**
+     * The extension gallery, for the owner. Core checks each download against its pinned hash and installs it off.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly gallery: Gallery;
+    /**
+     * Updates of Pi Pocket itself. An install needs the owner's request, or the owner's own setting.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly updates: Updates;
+    /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
      */
@@ -435,6 +537,531 @@ export interface Host {
      * @since 0.14.0
      */
     readonly thinkingLevels: readonly ModelThinkingLevel[];
+}
+
+/**
+ * The task that a module's hook or tool runs in: pass its `api`. Core refuses one that ended, or of another session.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface TaskRef {
+    /**
+     * The session.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly conversationId: ConversationId;
+    /**
+     * The running task.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly taskId: TaskId;
+}
+
+/**
+ * The tool call that a module's tool runs in: pass its `api`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ToolCallRef extends TaskRef {
+    /**
+     * The call's id.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly callId: string;
+}
+
+/**
+ * Checks of a session's goal. The goal itself is `GoalDoc` in `pi-pocket/api/goals`: people set and clear it, and Lancet
+ * Guard allowed its command then.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface GoalChecks {
+    /**
+     * Runs the check of the session's goal in its folder, for 10 minutes at most. `command` must be the goal's own, as
+     * the caller read it. Undefined, and nothing runs, when the goal changed, is not at work, or whoever set it cannot
+     * steer the session now.
+     * @since 0.38.0
+     * @experimental
+     */
+    run(
+        answer: TaskRef,
+        command: string,
+        context: Context,
+    ): Promise<{ passed: boolean; code: number; tail: string } | undefined>;
+    /**
+     * Counts the check of one answer, once for each `answer.taskId`, and says where the goal stands. Undefined when the
+     * goal is gone, or is another one by now.
+     * @since 0.38.0
+     * @experimental
+     */
+    record(
+        answer: TaskRef,
+        command: string,
+        check: { passed: boolean; code: number; tail: string },
+        context: Context,
+    ): Promise<{ status: "working" | "met" | "gave-up"; tries: number; max: number } | undefined>;
+}
+
+/**
+ * Where a lesson applies: its project, everywhere, or the rest of one session.
+ * @since 0.38.0
+ * @experimental
+ */
+export type LessonScope = "project" | "everywhere" | "session";
+
+/**
+ * A lesson, as Pi may read it: on one line, with no invisible characters.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Lesson {
+    /** Short and stable: what changes or removes it. */
+    readonly id: string;
+    readonly text: string;
+    readonly scope: LessonScope;
+    /** The project's name, for the scope `project`. */
+    readonly project?: string;
+    /** It is not in force: it waits for the owner's approval. */
+    readonly pending?: true;
+    /** It is in force, and a change to it waits for the owner: other text, or forgetting it. */
+    readonly proposed?: "text" | "forget";
+}
+
+/**
+ * Lessons, as `host.memory` gives them. A change acts for the person that Pi works for in the call's session, and waits
+ * for the owner. An error has a `status`: 404 for a lesson that is not there, 403, 409 when a list is full, or 413.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Lessons {
+    /**
+     * How many characters a lesson can have.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly maxText: number;
+    /**
+     * The lessons in force for a session that works in `cwd`, and its project's name, for a prompt section.
+     * @since 0.38.0
+     * @experimental
+     */
+    inForce(
+        conversationId: ConversationId,
+        cwd: string | undefined,
+        signal?: AbortSignal,
+    ): Promise<{ project?: string; lessons: readonly Lesson[] }>;
+    /**
+     * The lessons for the call's session. Of those that wait, only the ones that the same person asked for.
+     * @since 0.38.0
+     * @experimental
+     */
+    list(call: ToolCallRef, context: Context): Promise<readonly Lesson[]>;
+    /**
+     * Proposes a lesson, once for each call. With no project (PiP), the scope `project` is `everywhere`.
+     * @since 0.38.0
+     * @experimental
+     */
+    add(
+        call: ToolCallRef,
+        lesson: { text: string; scope?: LessonScope },
+        context: Context,
+    ): Promise<Lesson>;
+    /**
+     * Changes a lesson's text. `proposed`: the old text stays in force until the owner approves this one.
+     * @since 0.38.0
+     * @experimental
+     */
+    update(
+        call: ToolCallRef,
+        id: string,
+        text: string,
+        context: Context,
+    ): Promise<{ lesson: Lesson; proposed: boolean }>;
+    /**
+     * Forgets a lesson. `proposed`: it stays in force until the owner approves.
+     * @since 0.38.0
+     * @experimental
+     */
+    remove(
+        call: ToolCallRef,
+        id: string,
+        context: Context,
+    ): Promise<{ lesson: Lesson; proposed: boolean }>;
+}
+
+/**
+ * Earlier turns of a tool call's own session, never of another one. Core keeps the limits for each turn (the numbers are
+ * in `pi-pocket/api/transcript-recall`), what a reset or an edit took out, hidden values, and the owner's choice about
+ * other providers. It throws while no module provides `transcript-recall`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface TranscriptRecall {
+    /**
+     * Searches the session, newest first.
+     * @since 0.38.0
+     * @experimental
+     */
+    search(
+        call: ToolCallRef,
+        request: {
+            query: string;
+            mode?: "keywords" | "substring";
+            role?: "all" | "user" | "assistant" | "toolResult";
+            beforeEntryId?: number;
+            afterEntryId?: number;
+            snapshotEntryId?: number;
+            limit?: number;
+        },
+        context: Context,
+    ): Promise<{ text: string; details: JsonObject }>;
+    /**
+     * Reads one entry, with the visible ones around it.
+     * @since 0.38.0
+     * @experimental
+     */
+    read(
+        call: ToolCallRef,
+        request: {
+            entryId: number;
+            before?: number;
+            after?: number;
+            offset?: number;
+            maxChars?: number;
+        },
+        context: Context,
+    ): Promise<{ text: string; details: JsonObject }>;
+}
+
+/**
+ * What a module that provides `transcript-recall` offers core: the owner's choices, from its own settings. While none
+ * provides it, core indexes and cites nothing.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface TranscriptRecallProvider {
+    /** Whether a compaction's summary cites the turns that its points came from. */
+    citations(): boolean;
+    /** Whether turns recorded under another model provider can go to the current one. */
+    crossProvider(): boolean;
+}
+
+/**
+ * A change of the app for `host.applyCustomization`. `summary` says what changes, in a few words.
+ * @since 0.38.0
+ * @experimental
+ */
+export type CustomizationChange = { summary: string } & (
+    | { kind: "extension"; file: string }
+    | { kind: "theme"; id: string }
+    | {
+          kind: "layout";
+          slot: SlotName;
+          id: string;
+          action: "show" | "hide" | "earlier" | "later";
+      }
+);
+
+/**
+ * What became of one session in a cleanup. `why`: the reason when it was not done.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface CleanupOutcome {
+    readonly id: number;
+    readonly done: boolean;
+    readonly why?: string;
+    readonly bytes?: number;
+}
+
+/**
+ * Cleanup of archived sessions. Each member needs the live request of an owner-only route, and reads the person's role
+ * again. `ids` come from a browser: core checks each one. A result typed `object` is JSON for the module's own screen.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface SessionCleanup {
+    /**
+     * What a cleanup of these sessions would remove, and what stands in its way.
+     * @since 0.38.0
+     * @experimental
+     */
+    plan(request: WebRequest, ids: readonly unknown[]): Promise<readonly object[]>;
+    /**
+     * Removes the clean worktrees of these sessions.
+     * @since 0.38.0
+     * @experimental
+     */
+    cleanUp(request: WebRequest, ids: readonly unknown[]): Promise<readonly CleanupOutcome[]>;
+    /**
+     * Takes these sessions out of the app, and answers when it is done.
+     * @since 0.38.0
+     * @experimental
+     */
+    remove(
+        request: WebRequest,
+        ids: readonly unknown[],
+    ): Promise<{ outcomes: readonly CleanupOutcome[] }>;
+    /**
+     * Starts `remove` as a job, for `job` to follow.
+     * @since 0.38.0
+     * @experimental
+     */
+    startRemove(request: WebRequest, ids: readonly unknown[]): object;
+    /**
+     * The removal at work now, or the last one, or null.
+     * @since 0.38.0
+     * @experimental
+     */
+    job(request: WebRequest): object | null;
+    /**
+     * How large the database is, and what a purge would free.
+     * @since 0.38.0
+     * @experimental
+     */
+    storage(request: WebRequest): Promise<object>;
+    /**
+     * Purges removed sessions from the database at the next start. `compact` also makes its file smaller.
+     * @since 0.38.0
+     * @experimental
+     */
+    schedulePurge(request: WebRequest, options?: { compact?: boolean }): Promise<object>;
+    /**
+     * Takes a scheduled purge back.
+     * @since 0.38.0
+     * @experimental
+     */
+    cancelPurge(request: WebRequest): { cancelled: boolean };
+    /**
+     * The worktrees and branches that Pi Pocket made and that are still there.
+     * @since 0.38.0
+     * @experimental
+     */
+    worktreeInventory(request: WebRequest): Promise<object>;
+    /**
+     * Deletes the branch that a released worktree of a session left, while it is still at `commit`.
+     * @since 0.38.0
+     * @experimental
+     */
+    deleteKeptBranch(request: WebRequest, sessionId: unknown, commit: unknown): Promise<void>;
+    /**
+     * The automatic cleanup of idle worktrees: the owner's choice, and its last run.
+     * @since 0.38.0
+     * @experimental
+     */
+    autoStatus(request: WebRequest): object;
+    /**
+     * Changes the owner's choice about the automatic cleanup.
+     * @since 0.38.0
+     * @experimental
+     */
+    setAuto(request: WebRequest, patch: { enabled?: unknown; idleDays?: unknown }): object;
+    /**
+     * What the automatic cleanup would remove now.
+     * @since 0.38.0
+     * @experimental
+     */
+    previewAuto(request: WebRequest, idleDays?: unknown): Promise<object>;
+}
+
+/**
+ * The gallery. Each member but `check` needs the live request of an owner-only route, and reads the person's role again.
+ * A result typed `object` is JSON for the module's own screen. An error has a `status`, with words for the owner.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Gallery {
+    /**
+     * The index's entries for this Pi Pocket, each with how it stands here. `fresh` reads the index again.
+     * @since 0.38.0
+     * @experimental
+     */
+    listing(request: WebRequest, fresh?: boolean): Promise<object>;
+    /**
+     * The extensions that the gallery installed.
+     * @since 0.38.0
+     * @experimental
+     */
+    installed(request: WebRequest): Promise<object>;
+    /**
+     * What a scan found that each entry's code reaches.
+     * @since 0.38.0
+     * @experimental
+     */
+    reach(request: WebRequest): Promise<object>;
+    /**
+     * An entry's files to read, as installed or from its pinned commit.
+     * @since 0.38.0
+     * @experimental
+     */
+    source(request: WebRequest, name: string): Promise<object>;
+    /**
+     * Installs the entry that the owner saw (`pin`), off.
+     * @since 0.38.0
+     * @experimental
+     */
+    install(request: WebRequest, name: string, pin: unknown): Promise<object>;
+    /**
+     * What an update would change, as a diff.
+     * @since 0.38.0
+     * @experimental
+     */
+    updatePreview(request: WebRequest, name: string): Promise<object>;
+    /**
+     * Applies the update that the owner saw (`pin`), while the extension is on or off as they saw it (`enabled`).
+     * @since 0.38.0
+     * @experimental
+     */
+    update(request: WebRequest, name: string, pin: unknown, enabled: unknown): Promise<object>;
+    /**
+     * Turns an extension off and removes its files, or moves a theme out of the way.
+     * @since 0.38.0
+     * @experimental
+     */
+    uninstall(request: WebRequest, name: string): Promise<void>;
+    /**
+     * Where a session can review an installed extension, and what it asks Pi.
+     * @since 0.38.0
+     * @experimental
+     */
+    review(request: WebRequest, name: string): Promise<{ cwd: string; prompt: string }>;
+    /**
+     * A draft of an index entry for one of the owner's drop-ins.
+     * @since 0.38.0
+     * @experimental
+     */
+    share(request: WebRequest, file: string): Promise<object>;
+    /**
+     * A draft of an index entry for one of the owner's themes.
+     * @since 0.38.0
+     * @experimental
+     */
+    shareTheme(request: WebRequest, id: string): Promise<object>;
+    /**
+     * The address of the index.
+     * @since 0.38.0
+     * @experimental
+     */
+    settings(request: WebRequest): Promise<{ index: string; default: string }>;
+    /**
+     * Changes the address of the index.
+     * @since 0.38.0
+     * @experimental
+     */
+    setIndex(request: WebRequest, address: unknown): Promise<{ index: string; default: string }>;
+    /**
+     * Reads the index again while something from it is installed, and tells the owner of a revoked version. For a timer.
+     * @since 0.38.0
+     * @experimental
+     */
+    check(): Promise<void>;
+}
+
+/**
+ * A release of Pi Pocket.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Release {
+    readonly tag: string;
+    readonly version: string;
+    readonly name: string;
+    /** Markdown. Undefined when only the tag was found. */
+    readonly notes?: string;
+    readonly url?: string;
+    readonly publishedAt?: string;
+    readonly beta?: boolean;
+    /** The notes have a warning. */
+    readonly warning: boolean;
+    /** The notes could not be read: there can be a warning in them. */
+    readonly unread?: boolean;
+}
+
+/**
+ * How this copy stands against the newest release.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface UpdateStatus {
+    readonly version: string;
+    readonly installKind: "git" | "npm-global" | "npm-local" | "npx" | "unknown";
+    readonly latest?: Release;
+    readonly checkedAt?: number;
+    /** Why the last look failed. */
+    readonly error?: string;
+    /** There is a newer release than this one. */
+    readonly available: boolean;
+    /** What stops an update now, in words for the owner. */
+    readonly blockers: readonly string[];
+    /** What to know before an update. */
+    readonly cautions: readonly string[];
+    /** Sessions that Pi works in now. */
+    readonly busy: number;
+    /** The step of an update at work. */
+    readonly step?: string;
+    /** The last update, and whether it worked. */
+    readonly last?: { readonly ok: boolean; readonly toVersion: string; readonly message: string };
+    /** The launcher can go back when the new version does not start. */
+    readonly rollback: boolean;
+}
+
+/**
+ * Updates of Pi Pocket itself. An error has a `status`, with words for the owner.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Updates {
+    /**
+     * How this copy stands, with no look at the network.
+     * @since 0.38.0
+     * @experimental
+     */
+    status(): Promise<UpdateStatus>;
+    /**
+     * Looks for a new release now.
+     * @since 0.38.0
+     * @experimental
+     */
+    check(signal?: AbortSignal): Promise<UpdateStatus>;
+    /**
+     * Hears each change of the status. Returns how to stop: pass it to `web.onDispose`.
+     * @since 0.38.0
+     * @experimental
+     */
+    subscribe(listener: (status: UpdateStatus) => void): () => void;
+    /**
+     * Installs the newest release and restarts, for the owner whose live request this is. It refuses a release with a
+     * warning, or sessions at work, unless the owner confirmed it.
+     * @since 0.38.0
+     * @experimental
+     */
+    apply(
+        request: WebRequest,
+        options?: { confirmWarning?: boolean; allowBusy?: boolean },
+    ): Promise<{ restarting: true; version: string }>;
+    /**
+     * Installs the newest release with nobody asked, only while the owner has turned on `setting`: one of the calling
+     * module's own on/off settings, off by default. It never confirms a warning or interrupts a session. `stillWanted`
+     * is asked again when the packages are there: a reason to stop, or undefined.
+     * @since 0.38.0
+     * @experimental
+     */
+    applyUnattended(
+        web: Web,
+        setting: string,
+        stillWanted?: () => string | undefined,
+    ): Promise<{ restarting: true; version: string }>;
+    /**
+     * Whether betas count as new releases: the owner's value of `setting`, one of the calling module's own on/off
+     * settings. True when that changed it.
+     * @since 0.38.0
+     * @experimental
+     */
+    followBetas(web: Web, setting: string): boolean;
 }
 
 /**

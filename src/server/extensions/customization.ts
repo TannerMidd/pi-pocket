@@ -4,19 +4,16 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { CUSTOMIZATION_TOOL, type CustomizationInput } from "../customizations.ts";
-import type { PocketHost } from "../host.ts";
+import type { CustomizationChange, Host } from "pi-pocket";
 
-export default function createCustomization(host: PocketHost) {
-    // A server started before this module has no `host.customizations`: it installs nothing until it restarts.
-    const customizations = (host as Partial<PocketHost>).customizations;
-
-    if (customizations === undefined) {
+export default function createCustomization(host: Host) {
+    // A server started before this version has no `applyCustomization`: it installs nothing until it restarts.
+    if (typeof host.applyCustomization !== "function") {
         return defineExtension({ name: "pocket-customization" });
     }
 
     const tool = defineTool({
-        name: CUSTOMIZATION_TOOL,
+        name: "apply_customization",
         description:
             "Change the owner's app in their tab: a drop-in (a new one waits for their tap), a theme, or one layout item.",
         parameters: obj(
@@ -42,22 +39,22 @@ export default function createCustomization(host: PocketHost) {
         // After a restart, a card that waited shows again, for the files as they are then.
         replay: "safe",
         execute: async ({ kind, file, id, slot, action, summary }, api, context) => {
-            let input: CustomizationInput;
+            let change: CustomizationChange;
 
             if (kind === "layout") {
                 if (!slot || !id || !action) {
                     throw new Error("Give the layout slot, item id and action.");
                 }
 
-                input = { kind, slot, id, action, summary };
+                change = { kind, slot, id, action, summary };
             } else {
-                input =
+                change =
                     kind === "theme"
                         ? { kind, id: id ?? "", summary }
                         : { kind, file: file ?? "", summary };
             }
 
-            const text = await customizations.apply(input, api, context);
+            const text = await host.applyCustomization(change, api, context);
 
             return { output: [{ type: "text" as const, text }] };
         },
