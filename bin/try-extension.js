@@ -4,6 +4,7 @@
 // sessions, and Pi's sign-ins are not read or changed by it. The module itself still runs as you: this is no sandbox.
 //
 //   node bin/try-extension.js <module.ts> --check     load it, say what it adds or why it fails, and end (0 or 1)
+//   node bin/try-extension.js <module.ts> --check --browser    also try its browser module and views in Chromium
 //   node bin/try-extension.js <module.ts>             open it: prints sign-in links; a saved file loads again
 //
 // Options: --port <n> (default: any free one), --host <address> (default: 127.0.0.1).
@@ -26,7 +27,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const USAGE =
-    "Usage: node bin/try-extension.js <module.ts> [--check] [--port <n>] [--host <address>]";
+    "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
 let options;
 
 try {
@@ -34,6 +35,7 @@ try {
         allowPositionals: true,
         options: {
             check: { type: "boolean", default: false },
+            browser: { type: "boolean", default: false },
             port: { type: "string", default: "0" },
             host: { type: "string", default: "127.0.0.1" },
         },
@@ -52,6 +54,30 @@ if (positionals.length !== 1 || !/^[A-Za-z0-9][\w-]*\.ts$/.test(file) || !exists
     process.exit(2);
 }
 
+if (values.browser && (!values.check || values.host !== "127.0.0.1")) {
+    console.error(`--browser needs --check and the default loopback host.\n${USAGE}`);
+    process.exit(2);
+}
+
+await import("./strip-types.js");
+
+// Find installed browsers before replacing HOME. Keep container flags, never a profile or a debugging port.
+let browser;
+
+if (values.browser) {
+    const { findBrowser } = await import("../src/server/browser/discovery.ts");
+
+    browser = findBrowser();
+
+    if (!browser) {
+        console.error("No Chromium-based browser found. Set PI_POCKET_BROWSER to its path.");
+        process.exit(1);
+    }
+}
+
+const browserArgs = process.env.PI_POCKET_BROWSER_ARGS?.split(/\s+/).filter((flag) =>
+    ["--no-sandbox", "--disable-dev-shm-usage"].includes(flag),
+);
 const from = dirname(module);
 const name = file.slice(0, -3);
 const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-try-")));
@@ -144,7 +170,9 @@ for (const each of [
     mkdirSync(each, { recursive: true });
 }
 
-await import("./strip-types.js");
+if (browser && browserArgs?.length) {
+    process.env.PI_POCKET_BROWSER_ARGS = browserArgs.join(" ");
+}
 
 const [
     { PocketApp },
@@ -168,6 +196,7 @@ copy();
 
 const app = await PocketApp.open({
     dataDir: data,
+    browser,
     defaultCwd: work,
     home,
     supervised: false,
@@ -210,6 +239,7 @@ function report() {
         ...(web.commands?.length > 0 ? [`commands: ${web.commands.join(", ")}`] : []),
         ...(web.client ? [`browser module: for ${web.client}`] : []),
         ...(web.settings ? ["settings: for the owner"] : []),
+        ...(web.preferences ? ["preferences: per person"] : []),
     ];
 
     console.log(
@@ -223,12 +253,19 @@ function report() {
 
 const good = report();
 
-if (values.check) {
+if (values.check && (!good || !browser)) {
     await end(good ? 0 : 1);
+}
+
+if (browser && !app.loader.list().find((each) => each.file === file)?.web?.client) {
+    console.log("No browser module to check.");
+    await end(0);
 }
 
 // Something to look at: a few sessions in 2 folders, the last one with an answer.
 app.config.lastModel = { provider: model.provider.id, modelId: "scripted", thinkingLevel: "off" };
+
+let sample;
 
 for (const [title, folder] of [
     ["Water schedule", "garden"],
@@ -245,6 +282,11 @@ for (const [title, folder] of [
     });
 
     await (await app.harness.submission(submissionId, context))?.wait(context);
+
+    if (browser) {
+        sample = id;
+        break;
+    }
 }
 
 server = createServer(
@@ -261,6 +303,22 @@ await new Promise((done, failed) => {
     console.error(error.message);
     await end(1);
 });
+const { port } = server.address();
+
+if (browser) {
+    const { checkBrowser } = await import("./try-extension-browser.js");
+    const passed = await checkBrowser(app, port, name, sample).catch(() => {
+        // Page errors and browser logs can contain secrets. Do not print them, or any sign-in link.
+        console.error(
+            "Browser check failed to start or finish. Check Chromium and try the interactive copy.",
+        );
+
+        return false;
+    });
+
+    await end(passed ? 0 : 1);
+}
+
 app.watchLiveFiles();
 
 // A saved file goes into the copy a moment later, which loads it as the real app does.
@@ -279,7 +337,6 @@ watchers = [
     ...(existsSync(join(from, name)) ? [watch(join(from, name), { recursive: true }, saved)] : []),
 ];
 
-const { port } = server.address();
 const guest = app.config.addUser("Guest", "guest");
 const link = (user) =>
     `http://${values.host}:${port}/login?token=${encodeURIComponent(user === owner ? app.config.ownerToken : user.token)}`;

@@ -241,6 +241,7 @@ export interface ExtensionInfo {
         publicPage?: boolean;
         service?: boolean;
         settings?: boolean;
+        preferences?: boolean;
     };
     /** Why the module is not loaded, when it failed. */
     error?: string;

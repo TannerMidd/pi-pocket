@@ -36,19 +36,22 @@ Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.
 `bin/try-extension.js` is in Pi Pocket's own folder. It runs the extension in a Pi Pocket with its own data, a home folder of its own, and a scripted model. It touches no real session and spends nothing. The code itself still runs with your rights: read code from other people before you try it.
 
 ```sh
-node <pi-pocket>/bin/try-extension.js <name>.ts --check   # loads it, lists what it adds or why it fails, and ends
-node <pi-pocket>/bin/try-extension.js <name>.ts           # stays open: sign-in links, sample sessions, live edits
+node <pi-pocket>/bin/try-extension.js <name>.ts --check            # server load and browser file syntax
+node <pi-pocket>/bin/try-extension.js <name>.ts --check --browser  # also run the browser module and try views
+node <pi-pocket>/bin/try-extension.js <name>.ts                    # sign-in links, sample sessions, live edits
 ```
 
-Run the second one in the background, open the owner's link with the browser tool, and look at it at the size of a phone and of a desktop. A view shows once it is chosen: Appearance → **Layout**. Read the console. Try what a view replaced: open a session, search, answer an approval. Then show the person a screenshot, and stop the copy with the `kill` that it printed.
+For browser modules, use `--check --browser`. It needs a Chromium-based browser (`PI_POCKET_BROWSER` can give its path). It signs in as the owner on loopback, in a temporary headless profile. It checks registration, chooses each view alone, then tries the **Whole layout** (the first view of each part) on Home and in a sample session. It says which views drew: choosing one does not prove it showed. No browser, a failed registration, a view failure (such as a workspace without `Main`), or a console error gives a nonzero exit. It does not test buttons, pages, panels, or interactions.
+
+For a visual check, run the last command in the background, open the owner's link with the browser tool, and look at it at the size of a phone and of a desktop. A view shows once it is chosen: Appearance → **Layout**. Read the console. Try what a view replaced: open a session, search, answer an approval. Then show the person a screenshot, and stop the copy with the `kill` that it printed.
 
 ## 4. Hand it over
 
 An agent cannot turn an extension on, and must not try to. Tell the person:
 
 1. What it does, what it reads, and which files it has.
-2. Menu → **Extensions** → **Installed** → its name → **Enable extension**.
-3. For a view: Appearance → **Layout**, and which views to choose. Turning an extension on changes no view by itself. An extension with 2 views or more is one choice there, under **Whole layout**.
+2. Tools → **Extensions** → **Installed** → its name → **Enable extension**.
+3. For a view: **Choose in Layout** (or Appearance → **Layout**), and which views to choose. Turning an extension on changes no view by itself. An extension with views for 2 or more parts is one choice there, under **Whole layout**.
 
 ## 5. Change it while it is on
 
