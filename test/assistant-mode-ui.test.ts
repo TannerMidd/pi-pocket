@@ -2,6 +2,7 @@
 // `web/assistant-state.js`, `web/assistant-mic-gesture.js`, `web/assistant-hold.js`): quick tap starts and stays
 // listening, second tap sends once, long press holds and sends on release, drag-away cancels, bottom-bar button stays
 // tap-to-open / hold-to-talk, Esc / Close / Back cancel without sending, 60 s limit applies, and Space/Enter works.
+import { waitForModules } from "./browser-modules.ts";
 import { cleanUp, lastText, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -139,6 +140,9 @@ before(async () => {
     await page.navigate(
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(`/s/${sessionId}`)}`,
     );
+    // This click only gives the page its first gesture. On a slow machine the app's own plain message box shows first and
+    // the module's replaces it: click the one that stays.
+    await waitForModules(page, "pocket-workspace", "pocket-composer");
     await ready(`document.querySelector(".composer textarea")`);
     await page.click({ selector: ".composer textarea" });
     await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
