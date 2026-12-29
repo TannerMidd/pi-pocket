@@ -1191,10 +1191,6 @@ kbd {
     }
 }
 
-:root[data-rail="on"] .resize-handle {
-    display: none;
-}
-
 [data-under-controls="bar"] {
     app-region: drag;
 }

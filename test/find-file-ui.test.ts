@@ -254,3 +254,39 @@ test("quotes, punctuation, lines, and fragments still name the path", real, asyn
         null,
     ]);
 });
+
+test("rail mode omits the sidebar resize handle but keeps panels resizable", real, async () => {
+    async function assertResizable(selector: string) {
+        await has(selector);
+
+        const [width, hit] = await evaluate<[number, boolean]>(`
+            const handle = document.querySelector("${selector}");
+            const { x, y, width, height } = handle.getBoundingClientRect();
+
+            return JSON.stringify([width, document.elementFromPoint(x + width / 2, y + height / 2) === handle]);
+        `);
+
+        assert.ok(width > 0);
+        assert.equal(hit, true);
+    }
+
+    await page.setViewport(DESKTOP);
+    await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
+    await has(".sidebar [data-nav=sessions]");
+    await press(".sidebar [data-nav=sessions]");
+    await has(':root[data-rail="on"]');
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "files")`);
+
+    assert.equal(
+        await evaluate<boolean>(
+            'return JSON.stringify(!!document.querySelector(".sidebar > .resize-handle"));',
+        ),
+        false,
+    );
+    await assertResizable(".files-resize");
+    await page.evaluate(`(await import("/browser.js")).setBrowserOpen(true)`);
+    await assertResizable(".browser-resize");
+    await page.evaluate(`(await import("/browser.js")).setBrowserOpen(false)`);
+    await press(".sidebar [data-nav=sessions]");
+    await has(':root:not([data-rail="on"])');
+});
