@@ -27,6 +27,7 @@ import {
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
 import { pocketVersion } from "../versions.ts";
+import { messageActions } from "./messages-api.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -175,17 +176,13 @@ export function createPocketHost(
         sessions: app.extensionSessions,
         compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
-        schedules: app.schedules,
+        ...messageActions(app, registry),
         things: app.things,
         sessionCleanup: app.sessionCleanup,
         background: app.background,
         jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),
         goals: app.goals,
         browsers: app.browsers,
-        pip: app.pip,
-        pipCompaction: app.pipCompaction,
-        watches: app.watches,
-        repoWatches: app.repoWatches,
         memory: app.memory,
         customizations: app.customizations,
         transcriptRecall: app.transcriptRecall,

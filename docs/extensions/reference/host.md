@@ -50,6 +50,63 @@ Since 0.28.0 · Experimental
 
 The conversation's current working folder, or its canonical workspace URI for a remote session. It reads the current agent state, so a module must not cache it across folder changes.
 
+## Message providers
+
+### `schedules`
+
+```ts
+readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+```
+
+Since 0.38.0 · Experimental
+
+Register `tasks: host.schedules.recovery` in the extension that supplies your tool. In its `execute` pass the **actual** `api` and `context` from that invocation. `list(api, context)`, `add(api, { when, text, compactBefore? }, context)` and `cancel(api, id, context)` work in its conversation only. `relevant(input, context)` is for that extension's prompt sections. The host assigns the requester and replay key, checks the owner's limits and counts PiP's actions. A retry finds the original addition. Use one addition per call. A list contains display fields, not task IDs, credentials or private request keys.
+
+```ts
+import type { Host } from "pi-pocket";
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+import { describeMoment } from "pi-pocket/api/when";
+
+export const POCKET_API = 2;
+export default (host: Host) => defineExtension({
+    name: "my-reminders",
+    tasks: host.schedules.recovery,
+    tools: [defineTool({
+        name: "my_reminder", description: "Check again in an hour.", replay: "safe",
+        parameters: obj({ text: str() }),
+        async execute({ text }, api, context) {
+            const item = await host.schedules.add(api, { when: "in 1h", text }, context);
+            return { output: [{ type: "text", text: describeMoment(item.next, item.zone) }] };
+        },
+    })],
+});
+```
+
+`recovery` contains opaque declarations, not task implementations. Return them unchanged. You can combine declarations from different actions in one `tasks` array. The server binds each to its module source, file and extension name when it installs that version. Keep all three stable across updates. An independent provider gets its own task kinds. Turning a provider off suspends its work; installing a different provider does not take over those tasks. Re-enable the original to resume them. An edit or pause cannot transfer an old schedule to a different provider. People keep their existing cancel controls.
+
+### `watches`
+
+```ts
+readonly watches: import("pi-pocket/api/messages").WatchActions;
+```
+
+Since 0.38.0 · Experimental
+
+`tasks: host.watches.recovery` registers PR and repository watch recovery. In a tool use `get(api, context)`, `start(api, { pr?, once? }, context)` or `stop(api, context)`. A subagent acts in its parent session. The host enforces GitHub access and session rights. Starting a watch from Pi cannot authorize an untrusted repository or turn on public webhooks. `pi-pocket/api/messages` supplies `endedText`, `WATCH_VIA`, `MAX_SENT` and the public view types. Treat PR titles, notes and other external words as data: use `quoted` from `pi-pocket/api/fence`.
+
+### `pip`
+
+```ts
+readonly pip: import("pi-pocket/api/messages").PipActions;
+```
+
+Since 0.38.0 · Experimental
+
+Use `export const pip = true` to make a module available to the private assistant, and `tasks: host.pip.recovery` on its extension for the call-scoped actions. This is not an access grant. Only a live call in the owner's active PiP can act for the owner. Other sessions cannot use these actions. The host checks visibility, recent reads, model choices, action budgets and requester access. Tools can inspect and deny waiting approvals, never grant them.
+
+Use `sessions`, `read` and `status` to build your own views; `start`, `send`, `follow`, `stop` and `archive` act on the selected session. A delivery's `follow()` follows that message only, during the same call. `schedules`, `schedule`, `cancelSchedule`, `watchPr`, `prWatch`, `addRepoWatch`, `repoWatches` and `removeRepoWatch` keep the same human-only permissions and restrictions on external sources. `ownerName(input)` is for prompt sections. `summarize` is the fenced `beforeCompact` hook for PiP. The exact parameters and results are in `pi-pocket/api/messages`.
+
 ## Skills
 
 ### `skillPaths`

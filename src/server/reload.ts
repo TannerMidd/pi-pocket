@@ -40,6 +40,7 @@ import { describe } from "./errors.ts";
 import { documentImports, dropInEntry } from "./extension-document-imports.ts";
 import { ExtensionWebs, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import type { ExtensionModule, PocketHost, WebAccess } from "./host.ts";
+import { resolveMessageRecovery } from "./app/message-recovery.ts";
 import { moduleFiles, PluginCatalog, shippedPlugins } from "./plugin-metadata.ts";
 
 /**
@@ -871,8 +872,9 @@ export class ExtensionLoader {
             }
 
             // A new array, so that one the module froze or keeps is not changed.
-            const installed =
-                module.source === "drop-in" ? extensions.map(keepsContent) : extensions;
+            const installed = (
+                module.source === "drop-in" ? extensions.map(keepsContent) : extensions
+            ).map((extension) => resolveMessageRecovery(extension, module));
 
             this.#webs.check(part);
             this.#replace(installed, this.#installed.get(file) ?? []);
