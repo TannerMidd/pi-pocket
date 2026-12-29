@@ -711,6 +711,11 @@ export class ExtensionLoader {
         return [...this.#installed.values()].flat().map((extension) => extension.name);
     }
 
+    /** The extensions that one module installed. */
+    extensionsOf(module: string): string[] {
+        return (this.#installed.get(`${module}.ts`) ?? []).map((extension) => extension.name);
+    }
+
     /**
      * The extensions that also go to PiP, as their modules say, in the order the modules installed. From what is
      * installed, not from the folders: a file an editor removes for a moment while it saves keeps its place.

@@ -10,17 +10,20 @@
  * A call is not replayed after a restart (clicking twice is not harmless), and the page itself does not survive one:
  * its address comes back when it opens again, but not what was typed or clicked on it.
  */
-import { awaitWithContext } from "@earendil-works/chord/context";
 import { type ImageContent, StringEnum, type TextContent } from "@earendil-works/pi-ai";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
-import { AgentDoc, defineExtension, defineTool, section } from "@earendil-works/pi-durable";
-import type { BrowserPage, LogEntry, Target } from "../browser/page.ts";
-import { displayUrl, normalizeUrl, REMOTE_FILES } from "../browser/urls.ts";
-import { presetOf, viewportFrom, VIEWPORTS, type ViewportPreset } from "../browser/viewport.ts";
-import { classifierFor, type ClassifyRequest } from "../classify.ts";
-import { classifyFor } from "../classifier-activity.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { workspaceScheme } from "../paths.ts";
+import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
+import type {
+    BrowserCallPage,
+    BrowserLogEntry,
+    BrowserTarget,
+    ClassifyRequest,
+    Host,
+    Web,
+} from "pi-pocket";
+import { displayUrl, presetOf, VIEWPORTS, type ViewportPreset } from "pi-pocket/api/browser";
+import { classifyFor } from "pi-pocket/api/classifier-activity";
+import { classifierFor } from "pi-pocket/api/classify";
 
 const ACTIONS = [
     "navigate",
@@ -119,7 +122,7 @@ function withoutQuery(url: string): string {
 }
 
 /** Where the page is, for the end of every answer. */
-function where(page: BrowserPage): string {
+function where(page: BrowserCallPage): string {
     const viewport = page.viewport;
     const size = `${presetOf(viewport) ?? "custom"} ${viewport.width}×${viewport.height}`;
     const url = page.url === "about:blank" ? "a blank page" : page.url;
@@ -127,7 +130,7 @@ function where(page: BrowserPage): string {
     return `Page: ${page.title === "" ? "" : `"${page.title}" · `}${url} · ${size}`;
 }
 
-function formatLog(entry: LogEntry): string {
+function formatLog(entry: BrowserLogEntry): string {
     if (entry.level === "nav") {
         return `--- navigated to ${entry.text} ---`;
     }
@@ -135,10 +138,12 @@ function formatLog(entry: LogEntry): string {
     return `[${entry.level}] ${entry.text}${entry.source === undefined ? "" : ` (${entry.source})`}`;
 }
 
-export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
+export default function createBrowser(host: Host, web?: Web) {
     // With a web part, the owner can turn screenshot triage on and name its classifier model.
     if (web !== undefined) {
         web.client("browser", { access: "view" });
+        // The panel and `host.browser` work while a module offers this.
+        web.provide(Object.freeze({}), { capability: "browser" });
         // What it costs and which provider sees a screenshot is the owner's, also when others load its screen.
         web.settings(
             [
@@ -264,17 +269,15 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
         // Pages are shared and stateful: a round's calls run in order.
         executionMode: "sequential",
         execute: async (args, api, context) => {
-            const signal = context.abortSignal;
             const action = args.action as Action;
-            const agent = await api.snapshot(AgentDoc, api.conversationId, context);
-            const cwd = agent?.cwd ?? process.cwd();
             // A page opened again comes back at its last address, unless Pi is about to open another.
-            const page = await awaitWithContext(
-                host.browsers.open(Number(api.conversationId), { restore: action !== "navigate" }),
+            const page = await host.browserForCall(
+                api,
+                { restore: action !== "navigate" },
                 context,
             );
-            const before = page.logSeq;
-            const target: Target = {
+            const before = page.consoleSeq;
+            const target: BrowserTarget = {
                 ...(args.ref === undefined ? {} : { ref: args.ref.replace(/^\[|\]$/g, "") }),
                 ...(args.selector === undefined ? {} : { selector: args.selector }),
                 ...(args.label === undefined ? {} : { label: args.label }),
@@ -291,29 +294,12 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
             const lines: string[] = [];
             let image: ImageContent | undefined;
             let failed = false;
-            const run = <T>(promise: Promise<T>) => awaitWithContext(promise, context);
 
             switch (action) {
                 case "navigate": {
                     need(args.url !== undefined && args.url.trim() !== "", "a url");
-                    const url = normalizeUrl(args.url!, { trusted: true, cwd });
-
-                    if (url === undefined) {
-                        throw new Error(
-                            `"${args.url}" is not an address the browser opens: give an http(s) URL, host:port, or a file path.`,
-                        );
-                    }
-
-                    if (url.startsWith("file:") && workspaceScheme(cwd) !== undefined) {
-                        throw new Error(REMOTE_FILES);
-                    }
-
-                    const result = await run(
-                        page.navigate(url, {
-                            timeoutMs: args.timeoutMs ?? 30_000,
-                            ...(signal === undefined ? {} : { signal }),
-                        }),
-                    );
+                    const result = await page.navigate(args.url!, { timeoutMs: args.timeoutMs });
+                    const { url } = result;
 
                     if (result.error !== undefined) {
                         failed = true;
@@ -338,23 +324,21 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                 case "back":
 
                 case "forward": {
-                    const moved = await run(
-                        page.go(action === "back" ? -1 : 1, signal === undefined ? {} : { signal }),
-                    );
+                    const moved = await page.go(action === "back" ? -1 : 1);
 
                     lines.push(moved ? `Went ${action}.` : `There is no page to go ${action} to.`);
                     break;
                 }
 
                 case "reload":
-                    await run(page.reload(signal === undefined ? {} : { signal }));
+                    await page.reload();
                     lines.push("Reloaded.");
                     break;
                 case "snapshot":
                     break;
 
                 case "screenshot": {
-                    let shot = await run(page.screenshot({ fullPage: args.fullPage === true }));
+                    let shot = await page.screenshot({ fullPage: args.fullPage === true });
                     let triage: TriageLabel | undefined;
 
                     /** One classifier read of a shot: its label, or undefined to attach no line. */
@@ -402,7 +386,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
                         if (triage === "loading") {
                             await new Promise((resolve) => setTimeout(resolve, LOADING_RETRY_MS));
-                            shot = await run(page.screenshot({ fullPage: args.fullPage === true }));
+                            shot = await page.screenshot({ fullPage: args.fullPage === true });
                             triage = await read(shot.data, shot.mimeType);
                         }
                     }
@@ -435,9 +419,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
                 case "click": {
                     need(pointed, "a ref, selector, label, or x and y");
-                    const clicked = await run(
-                        page.click(target, signal === undefined ? {} : { signal }),
-                    );
+                    const clicked = await page.click(target);
 
                     lines.push(`Clicked ${clicked.label}.`);
 
@@ -456,18 +438,15 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
                 case "hover":
                     need(pointed, "a ref, selector, label, or x and y");
-                    lines.push(`The mouse is over ${await run(page.hover(target))}.`);
+                    lines.push(`The mouse is over ${await page.hover(target)}.`);
                     break;
 
                 case "type": {
                     need(args.text !== undefined, "text");
-                    const into = await run(
-                        page.type(pointed ? target : undefined, args.text!, {
-                            ...(args.append === undefined ? {} : { append: args.append }),
-                            ...(args.submit === undefined ? {} : { submit: args.submit }),
-                            ...(signal === undefined ? {} : { signal }),
-                        }),
-                    );
+                    const into = await page.type(pointed ? target : undefined, args.text!, {
+                        append: args.append,
+                        submit: args.submit,
+                    });
 
                     lines.push(
                         args.text === ""
@@ -479,30 +458,25 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
                 case "press":
                     need(args.key !== undefined && args.key !== "", "a key");
-                    await run(page.press(args.key!, signal === undefined ? {} : { signal }));
+                    await page.press(args.key!);
                     lines.push(`Pressed ${args.key}.`);
                     break;
                 case "select":
                     need(pointed && args.value !== undefined, "a ref or selector and a value");
-                    lines.push(`Selected "${await run(page.select(target, args.value!))}".`);
+                    lines.push(`Selected "${await page.select(target, args.value!)}".`);
                     break;
                 case "scroll":
                     lines.push(
-                        `Scrolled ${pointed ? "to " : ""}${await run(page.scroll(pointed ? target : undefined, args.dy))}.`,
+                        `Scrolled ${pointed ? "to " : ""}${await page.scroll(pointed ? target : undefined, args.dy)}.`,
                     );
                     break;
 
                 case "wait": {
-                    const found = await run(
-                        page.waitFor({
-                            ...(args.text === undefined ? {} : { text: args.text }),
-                            ...(args.selector === undefined ? {} : { selector: args.selector }),
-                            ...(args.timeoutMs === undefined
-                                ? {}
-                                : { timeoutMs: args.timeoutMs, ms: args.timeoutMs }),
-                            ...(signal === undefined ? {} : { signal }),
-                        }),
-                    );
+                    const found = await page.waitFor({
+                        text: args.text,
+                        selector: args.selector,
+                        timeoutMs: args.timeoutMs,
+                    });
                     const what = args.text !== undefined ? `"${args.text}"` : args.selector;
 
                     lines.push(
@@ -523,18 +497,12 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                 case "evaluate":
                     need(args.script !== undefined && args.script.trim() !== "", "a script");
                     lines.push(
-                        clip(
-                            await run(
-                                page.evaluate(args.script!, {
-                                    timeoutMs: args.timeoutMs ?? 30_000,
-                                }),
-                            ),
-                        ),
+                        clip(await page.evaluate(args.script!, { timeoutMs: args.timeoutMs })),
                     );
                     break;
 
                 case "console": {
-                    const entries = page.logs();
+                    const entries = page.console();
 
                     lines.push(
                         entries.length === 0
@@ -543,20 +511,15 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
                     );
 
                     if (args.clear === true) {
-                        page.clearLogs();
+                        page.clearConsole();
                     }
 
                     break;
                 }
 
                 case "viewport": {
-                    const viewport = viewportFrom(args.viewport);
+                    const viewport = await page.setViewport(args.viewport ?? "");
 
-                    if (viewport === undefined) {
-                        throw new Error("viewport needs mobile, tablet, desktop, or WIDTHxHEIGHT.");
-                    }
-
-                    await run(page.setViewport(viewport));
                     lines.push(
                         `The page is now ${presetOf(viewport) ?? "custom"} ${viewport.width}×${viewport.height}.`,
                     );
@@ -565,12 +528,13 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (action === "snapshot" || (args.snapshot === true && CHANGING.has(action))) {
-                const outline = await run(page.snapshot());
-                const below = outline.scrollHeight - outline.scrollY - outline.innerHeight;
+                const outline = await page.snapshot();
+                const { y, viewport, height } = outline.scroll;
+                const below = height - y - viewport;
 
                 lines.push(
-                    `Snapshot (scrolled ${outline.scrollY} of ${outline.scrollHeight}px${below > 0 ? `, ${below}px below the viewport` : ""}):`,
-                    outline.lines === "" ? "(no text or controls)" : outline.lines,
+                    `Snapshot (scrolled ${y} of ${height}px${below > 0 ? `, ${below}px below the viewport` : ""}):`,
+                    outline.text === "" ? "(no text or controls)" : outline.text,
                 );
 
                 if (outline.truncated) {
@@ -582,7 +546,7 @@ export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
 
             if (action !== "console") {
                 const errors = page
-                    .logs(before)
+                    .console(before)
                     .filter((entry) => entry.level === "error" || entry.level === "dialog");
 
                 if (errors.length > 0) {

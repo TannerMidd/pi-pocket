@@ -1,4 +1,4 @@
-/** Where Antigravity works in a session's folder: looks at the folder, so `folder-reads.ts` runs it in a helper. */
+/** Places inside a session's folder that a module works in (`host.folderPlaces`): `folder-reads.ts` looks at them in a helper. */
 import { lstat, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -34,10 +34,10 @@ export async function folderInside(cwd: string, folder: string | undefined): Pro
 }
 
 /**
- * Where the file of a diff is: `asked`, absolute or relative to `root`. Refused outside `root`, and for what is not a
- * plain file. Without a `parent` its folder is not there.
+ * Where a file is: `asked`, absolute or relative to `root`. Refused outside `root`, and for what is not a plain file.
+ * Without a `parent` its folder is not there.
  */
-export async function diffPlace(
+export async function filePlace(
     root: string,
     asked: string,
 ): Promise<{ shown: string; file: string; parent?: string; exists: boolean }> {
@@ -64,7 +64,7 @@ export async function diffPlace(
 
     const kind = await lstat(file).catch(() => undefined);
 
-    // A folder would diff all of it, a pipe would wait, and a link can point anywhere.
+    // A folder is more than one file, a pipe would wait, and a link can point anywhere.
     if (kind !== undefined && !kind.isFile()) {
         throw refused(400, "That is not a plain file: the viewer shows only a file's diff.");
     }

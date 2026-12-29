@@ -700,17 +700,6 @@ export {
     STOPPED,
 } from "./api/subagent-runs.ts";
 
-/** Values codemode scripts keep with `store(key, value)`, read back with `load(key)` in later scripts. */
-export const CodemodeStoreDoc = defineDoc<{ values: Record<string, JsonValue> }>({
-    kind: "pocket.codemode-store",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    initial: () => ({ values: {} }),
-});
-
 export type ChatMessage = {
     /** Made from the client's request id, so a retried send does not post twice. */
     id: string;

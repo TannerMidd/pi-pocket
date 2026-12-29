@@ -95,7 +95,7 @@ const design = () => import("./design/tokens.ts");
 const policy = () => import("./file-policy.ts");
 const files = () => import("./files.ts");
 const relay = () => import("./relay/files.ts");
-const antigravity = () => import("./extensions/antigravity/places.ts");
+const places = () => import("./folder-places.ts");
 
 export const reads = {
     // ─── What a request's system prompt has of the project ───────────────────
@@ -357,8 +357,8 @@ export const reads = {
     relayFiles: async (...args: Parameters<typeof import("./relay/files.ts").readFilesIn>) =>
         (await relay()).readFilesIn(...args),
     folderInside: async (cwd: string, folder: string | undefined) =>
-        (await antigravity()).folderInside(cwd, folder),
-    diffPlace: async (root: string, asked: string) => (await antigravity()).diffPlace(root, asked),
+        (await places()).folderInside(cwd, folder),
+    filePlace: async (root: string, asked: string) => (await places()).filePlace(root, asked),
 
     // ─── Who may read what ───────────────────────────────────────────────────
 
@@ -409,8 +409,8 @@ const NEEDS: Partial<Record<ReadName, () => Promise<unknown>>> = {
     writeExport: () => import("./design/files.ts"),
     relayFolder: relay,
     relayFiles: relay,
-    folderInside: antigravity,
-    diffPlace: antigravity,
+    folderInside: places,
+    filePlace: places,
     decideFiles: policy,
     privateWorktreePaths: policy,
     secretInPaths: () => import("./secrets.ts"),

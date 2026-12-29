@@ -4,8 +4,9 @@
  * Blocks become error results for the model. "Ask" verdicts wait for anyone in the conversation to approve or deny the
  * call in the app. The answer is stored in the call's memo, so a restart after the answer never asks twice.
  */
-import { AgentDoc, defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
-import type { ApprovalAnswer, PocketHost } from "../host.ts";
+import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
+import type { Host, Web } from "pi-pocket";
+import type { ApprovalAnswer } from "pi-pocket/api/approvals";
 
 function oneLine(text: string, max = 200): string {
     const flat = text.trim().replace(/[\r\n]+/g, " ");
@@ -13,26 +14,34 @@ function oneLine(text: string, max = 200): string {
     return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-export default function createGuard(host: PocketHost) {
+export default function createGuard(host: Host, web?: Web) {
+    // A server that has not restarted since its update has the guard itself here: the version that runs stays.
+    if ("installDir" in host.guard) {
+        throw new Error("Lancet Guard's module needs a newer running server.");
+    }
+
+    // Core then checks the commands of people and goals too, whichever module is the guard.
+    web?.provide(Object.freeze({}), { capability: "guard" });
+
     return defineExtension({
         name: "pocket-guard",
         hooks: [
             hook(ToolTask, {
                 beforeTool: async (call, api, context) => {
                     const requester = host.requesterOf?.(api.conversationId);
-                    const agent = await api.snapshot(AgentDoc, api.conversationId, context);
-                    const cwd = agent?.cwd ?? process.cwd();
-                    const judged = await host.guard.judge(
-                        call.name,
-                        call.arguments as Record<string, unknown>,
-                        cwd,
+                    const decision = await host.guard.judge(
+                        {
+                            name: call.name,
+                            arguments: call.arguments as Record<string, unknown>,
+                        },
+                        { conversationId: api.conversationId },
                     );
 
-                    if (judged === undefined) {
+                    if (decision === undefined) {
                         return undefined;
                     }
 
-                    const { decision, subject } = judged;
+                    const { subject } = decision;
                     const scored =
                         typeof decision.score === "number"
                             ? ` (score ${decision.score.toFixed(2)})`
