@@ -7,7 +7,6 @@ import {
     openApp,
     owner,
     root,
-    say,
     scriptedModel,
     work,
 } from "./helpers.ts";
@@ -68,10 +67,15 @@ async function setup(t: TestContext, folder: string) {
             ...(body ? { body: JSON.stringify(body) } : {}),
         });
 
-    const call = async (id: ConversationId, args: object) => {
+    const call = async (id: ConversationId, args: object, user = owner(app)) => {
         result = "";
         input = args;
-        await say(app, id, "Check the board");
+        const { submissionId } = await app.commands.submit(id, user, {
+            text: "Check the board",
+            requestId: crypto.randomUUID(),
+        });
+
+        await (await app.harness.submission(submissionId, context))!.wait(context);
 
         return result;
     };
@@ -154,14 +158,7 @@ test("the private board works across sessions and owner requests, never in a sha
     assert.match(await call(second, list), /Build window/);
     const invited = app.config.addUser("Writer", "guest", [String(second)]);
 
-    input = list;
-    const submission = await app.commands.submit(second, invited.user, {
-        text: "List",
-        requestId: crypto.randomUUID(),
-    });
-
-    await (await app.harness.submission(submission.submissionId, context))!.wait(context);
-    assert.match(result, denied);
+    assert.match(await call(second, list, invited.user), denied);
     app.config.removeUser(invited.user.id);
     app.config.removeUser(viewer.user.id);
     app.registerWorkspaceProvider("sandbox", {
