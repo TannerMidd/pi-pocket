@@ -17,20 +17,23 @@ import type {
     TaskId,
     Tx,
 } from "@earendil-works/pi-durable";
+import type {
+    CustomizationChange,
+    Gallery,
+    GoalChecks,
+    Lessons,
+    SessionCleanup,
+    ToolCallRef,
+    TranscriptRecall,
+    Updates,
+} from "../../types/pocket.d.ts";
 import type { Browsers } from "./browser.ts";
 import type { ClassifyRequest } from "./classify.ts";
-import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
-import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { ApprovalCall, ToolApprovals } from "./api/approvals.ts";
-import type { Customizations } from "./customizations.ts";
-import type { Memory } from "./memory.ts";
-import type { TranscriptRecall } from "./transcript-recall.ts";
-import type { SessionCleanup } from "./session-cleanup.ts";
 import type { BackgroundTasks } from "./background.ts";
 import type { JobSupervision } from "./job-supervision.ts";
-import type { Updates } from "./updates.ts";
 import type { FetchPublic } from "./public-fetch.ts";
 import type { BrowserControl } from "./browser/page.ts";
 import type { CommandEnvProvider, HiddenValue } from "./hidden.ts";
@@ -710,7 +713,7 @@ export interface PocketHost {
     skillPaths(): string[];
     /**
      * Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). It reads the folder in the
-     * server, which waits with it: core uses `projectPrompt`.
+     * server, which waits with it: use `projectPrompt` for a session's prompt.
      */
     skills(cwd: string): Skill[];
     /**
@@ -725,6 +728,12 @@ export interface PocketHost {
         files: { path: string; content: string }[] | { error: string };
         skills: Skill[] | { error: string };
     }>;
+    /**
+     * Changes when a project's trust does, also from Pi's own CLI: what `projectPrompt` gave before is out of date.
+     *
+     * @experimental @since 0.38.0
+     */
+    trustRevision(): Promise<number>;
     /**
      * `provider/modelId` (or a bare model id) to a signed-in model whose sign-in has not expired, or an error that says
      * it is not available. The error names no other models: models are a person's to choose.
@@ -822,8 +831,28 @@ export interface PocketHost {
      * @experimental In 0.38.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
-    /** Internal: a session that can keep a plan draft, never a worker or subagent. */
-    canDraftPlan?(conversationId: ConversationId): boolean;
+    /**
+     * In a commit: whether a person may drive a session now (they may steer, and have the wheel while turns are on).
+     *
+     * @experimental @since 0.38.0
+     */
+    canDrive(
+        tx: Tx,
+        conversationId: ConversationId,
+        personId: string | undefined,
+    ): Promise<boolean>;
+    /**
+     * Whether a session can keep a plan draft: never a worker, a subagent, PiP, or one in Freehand.
+     *
+     * @experimental @since 0.38.0
+     */
+    canDraftPlan(conversationId: ConversationId): boolean;
+    /**
+     * Whether Pi Pocket keeps this tool name for itself (`BUILT_IN_TOOLS`), with its module on or off.
+     *
+     * @experimental @since 0.38.0
+     */
+    isBuiltInTool(name: string): boolean;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.
@@ -926,24 +955,8 @@ export interface PocketHost {
     readonly widgets: Widgets;
     readonly artifacts: import("./api/artifacts.ts").Artifacts;
     readonly design: import("./api/design.ts").Design;
-    /** Archived sessions cleaned up and removed from the app. */
-    readonly sessionCleanup: Pick<
-        SessionCleanup,
-        | "plan"
-        | "cleanUp"
-        | "remove"
-        | "removeWithStats"
-        | "storageStatus"
-        | "jobStatus"
-        | "startRemove"
-        | "schedulePurge"
-        | "cancelPurge"
-        | "worktreeInventory"
-        | "autoWorktreeCleanupStatus"
-        | "setAutoWorktreeCleanup"
-        | "previewAutoWorktreeCleanup"
-        | "deleteKeptBranch"
-    >;
+    /** Archived sessions cleaned up and removed from the app, for the owner's live request (`app/session-cleanup-api.ts`). */
+    readonly sessionCleanup: SessionCleanup;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;
     /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
@@ -966,20 +979,20 @@ export interface PocketHost {
         | "takesTurns"
         | "heavyTurns"
     >;
-    /** Sessions' goals: the goals extension runs their checks and counts them. */
-    readonly goals: Pick<Goals, "get" | "run" | "record" | "mayContinue">;
+    /** Sessions' goals: the module that provides `goals` runs their checks and counts them (`app/goals-api.ts`). */
+    readonly goals: GoalChecks;
     /** The built-in browser: a page per conversation, which the people in it watch and use too. */
     readonly browsers: Pick<Browsers, "open">;
-
-    /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
-    readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
-    /** Changes to the app that the owner asked Pi for (`customizations.ts`): its tool shows them. */
-    readonly customizations: Pick<Customizations, "apply">;
-    /** Current-session pre-compaction recall (`transcript-recall.ts`), for the transcript-recall module. */
-    readonly transcriptRecall?: Pick<
-        TranscriptRecall,
-        "enabled" | "compactionCitationsEnabled" | "crossProviderEnabled" | "search" | "read"
-    >;
+    /** Lessons Pi keeps across sessions: a tool proposes them, and a section lists them (`app/memory-api.ts`). */
+    readonly memory: Lessons;
+    /** Show a change to the app that the owner asked Pi for, with all the checks of `customizations.ts`. */
+    applyCustomization(
+        change: CustomizationChange,
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /** Earlier turns of a tool call's own session (`app/transcript-recall-api.ts`). */
+    readonly transcriptRecall: TranscriptRecall;
     readonly cards: CardsApi;
     readonly relay: RelayApi;
     /**
@@ -990,29 +1003,10 @@ export interface PocketHost {
     readonly text: { quoted(text: string, max?: number): string; defang(text: string): string };
     /** The thinking levels, lowest first, as a model and a session name them. */
     readonly thinkingLevels: readonly ModelThinkingLevel[];
-    /** The extension gallery (`gallery.ts`): its extension's routes are the owner's way to it. */
-    readonly gallery: Pick<
-        Gallery,
-        | "settings"
-        | "setIndex"
-        | "listing"
-        | "installed"
-        | "check"
-        | "source"
-        | "install"
-        | "updatePreview"
-        | "update"
-        | "uninstall"
-        | "review"
-        | "share"
-        | "shareTheme"
-        | "reach"
-    >;
-    /** Updates of Pi Pocket itself (`updates.ts`): its extension's routes are the owner's way to them. */
-    readonly updates: Pick<
-        Updates,
-        "status" | "check" | "apply" | "subscribe" | "setBeta" | "beta"
-    >;
+    /** The extension gallery, for the owner's live request (`app/gallery-api.ts`). */
+    readonly gallery: Gallery;
+    /** Updates of Pi Pocket itself, for the owner's live request or their own setting (`app/updates-api.ts`). */
+    readonly updates: Updates;
     /** The names of the tools that the modules that are on install now, built-in and drop-in. */
     toolNames(): string[];
 }

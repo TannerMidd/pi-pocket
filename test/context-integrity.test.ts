@@ -47,7 +47,7 @@ import type { User } from "../src/server/config.ts";
 import type { SessionMeta } from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
-import { compactSystemReplays } from "../src/server/prompt-replay.ts";
+import { compactSystemReplays } from "../src/server/extensions/prompt/replay.ts";
 import {
     serializeSessionConversation,
     sessionSummaryPrompt,

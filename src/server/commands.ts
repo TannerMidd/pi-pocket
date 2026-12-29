@@ -1134,7 +1134,14 @@ export class Commands {
 
         this.#requireSession(id);
 
-        if (on && !app.loader.extensionNames().includes(PLAN_EXTENSION)) {
+        // A module must hold Pi to the plan: whichever provides it, and in Freehand, which leaves other modules out,
+        // only the app's own.
+        if (
+            on &&
+            (app.freehand
+                ? !app.loader.extensionNames().includes(PLAN_EXTENSION)
+                : app.webs.provider("cap:plan") === undefined)
+        ) {
             throw new HttpError(409, "Plan mode is turned off in Extensions.");
         }
 

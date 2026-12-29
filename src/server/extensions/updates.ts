@@ -4,8 +4,7 @@
  * working. Its routes and screens are the owner's alone (`updates.ts` does the work).
  */
 import { defineExtension } from "@earendil-works/pi-durable";
-import type { ExtensionWeb, PocketHost, WebHandler, WebRequest } from "../host.ts";
-import type { UpdateStatus } from "../updates.ts";
+import type { Host, UpdateStatus, Web, WebHandler, WebRequest } from "pi-pocket";
 
 /** How often it looks for a new release, and how long after the start it first looks. */
 const CHECK_MS = 6 * 60 * 60 * 1000;
@@ -32,8 +31,8 @@ export function installsByItself(status: UpdateStatus): boolean {
     );
 }
 
-export default function createUpdates(host: PocketHost, web: ExtensionWeb) {
-    const updates = (host as Partial<PocketHost>).updates;
+export default function createUpdates(host: Host, web: Web) {
+    const updates = (host as Partial<Host>).updates;
 
     web.client("updates", { access: "owner" });
 
@@ -107,11 +106,10 @@ export default function createUpdates(host: PocketHost, web: ExtensionWeb) {
     web.route(
         "POST",
         "apply",
-        handle(({ body, user }) =>
-            updates.apply({
-                confirmWarning: body.confirmWarning === true,
-                allowBusy: body.allowBusy === true,
-                by: `asked by ${user.name}`,
+        handle((request) =>
+            updates.apply(request, {
+                confirmWarning: request.body.confirmWarning === true,
+                allowBusy: request.body.allowBusy === true,
             }),
         ),
     );
@@ -137,16 +135,12 @@ export default function createUpdates(host: PocketHost, web: ExtensionWeb) {
     /** Install by itself: only what an owner could install with no question asked, while nobody works. */
     const autoInstall = (status: UpdateStatus) => {
         if (quiet() && installsByItself(status)) {
+            // Installing packages can take minutes: someone may have started to work meanwhile. Core checks for runs
+            // going too, and that the owner still wants it.
             void updates
-                .apply({
-                    by: "installed by itself",
-                    // Installing packages can take minutes: someone may have started to work meanwhile. Core
-                    // checks for runs going too.
-                    stillWanted: () =>
-                        quiet()
-                            ? undefined
-                            : "Someone started to work: the install by itself waits.",
-                })
+                .applyUnattended(web, "auto", () =>
+                    quiet() ? undefined : "Someone started to work: the install by itself waits.",
+                )
                 .catch(() => {});
         }
     };
@@ -159,23 +153,14 @@ export default function createUpdates(host: PocketHost, web: ExtensionWeb) {
         void updates.check().then(autoInstall, () => {});
     };
 
-    const channel = () => {
-        if (
-            typeof updates.setBeta !== "function" ||
-            updates.beta === (web.setting("beta") === true)
-        ) {
-            return;
-        }
-
-        updates.setBeta(web.setting("beta") === true);
-        look();
-    };
-
-    if (typeof updates.setBeta === "function") {
-        updates.setBeta(web.setting("beta") === true);
-    }
-
-    web.onDispose(web.onSettings(channel));
+    updates.followBetas(web, "beta");
+    web.onDispose(
+        web.onSettings(() => {
+            if (updates.followBetas(web, "beta")) {
+                look();
+            }
+        }),
+    );
 
     // Waiting for quiet sessions needs no new look at GitHub: the last one is enough.
     const wait = () => {

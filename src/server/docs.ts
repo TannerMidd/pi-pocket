@@ -823,28 +823,7 @@ export const DecisionsDoc = defineDoc<{ calls: Record<string, Decision> }>({
     initial: () => ({ calls: {} }),
 });
 
-/** Plan mode: while on, Pi reads and proposes, and anything that would change something is blocked. */
-export const PlanDoc = defineDoc<{ on: boolean; by?: string; at?: number }>({
-    kind: "pocket.plan",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    initial: () => ({ on: false }),
-});
-
-/** A draft belongs to one session, independently of its Plan mode and of any fork or subagent. */
-export const PlanDraftDoc = defineDoc<{ text: string; rev: number; by?: string; at?: number }>({
-    kind: "pocket.plan-draft",
-    version: 1,
-    scope: "conversation",
-    history: "latest",
-    fork: "initial",
-    initial: () => ({ text: "", rev: 0 }),
-    // A replacement already contains the full draft. Do not retain earlier large copies as deltas.
-    checkpointWhen: () => true,
-});
+export { PlanDoc, PlanDraftDoc } from "./api/plan.ts";
 
 export type Schedule = {
     /** Short and stable: what people and Pi use to cancel it. */
@@ -1012,32 +991,7 @@ export const BackgroundCallDoc = defineDocFamily<{ attemptId: string; requestedB
     },
 );
 
-/** The last check of a goal: whether it passed, its exit code, and the end of its output. */
-export type GoalCheck = { passed: boolean; code: number; at: number; tail: string };
-
-/**
- * "Done when": Pi keeps working until a check command passes, up to `max` checks. `counted` holds the generation
- * tasks whose answer was checked already, so an answer replayed after a restart is not counted twice.
- */
-export type Goal = {
-    command: string;
-    by: string;
-    max: number;
-    tries: number;
-    status: "working" | "met" | "gave-up";
-    last?: GoalCheck;
-    counted: string[];
-};
-
-export const GoalDoc = defineDoc<{ goal?: Goal }>({
-    kind: "pocket.goal",
-    version: 1,
-    ...rebased,
-    scope: "conversation",
-    history: "latest",
-    fork: "initial",
-    initial: () => ({}),
-});
+export { type Goal, type GoalCheck, GoalDoc } from "./api/goals.ts";
 
 /**
  * What Pi spent for each person, in dollars: the work goes to whoever asked for it. `counted` is how much of each

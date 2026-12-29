@@ -9,9 +9,9 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import { compile, int, obj, opt, str, type JsonSchema } from "@earendil-works/pi-schema";
-import { PlanDraftDoc, TurnsDoc } from "./docs.ts";
-import type { PocketHost } from "./host.ts";
-import { teamToolPolicy } from "./team-tool-policy.ts";
+import type { Host } from "pi-pocket";
+import { PlanDraftDoc } from "pi-pocket/api/plan";
+import { teamToolPolicy } from "pi-pocket/api/team-tool-policy";
 
 // Even 6 bytes per escaped code point plus the JSON envelope fit Durable's 50 KiB tool output.
 const PAGE = 8000;
@@ -71,8 +71,8 @@ const reply = (value: unknown) => ({
     output: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
 
-export function planDrafts(host: PocketHost) {
-    const restricted = (id: ConversationId) => !host.canDraftPlan?.(id);
+export function planDrafts(host: Host) {
+    const restricted = (id: ConversationId) => !host.canDraftPlan(id);
     const drafts = (name: string) => name === "read_plan" || name === "write_plan";
     const policy = teamToolPolicy({
         active: restricted,
@@ -83,18 +83,13 @@ export function planDrafts(host: PocketHost) {
     });
 
     async function authorize(tx: Tx, id: ConversationId, by: string | undefined) {
-        const turns = await tx.doc(TurnsDoc, id);
+        const drives = await host.canDrive(tx, id, by);
 
         if (restricted(id)) {
             throw new Error(REFUSAL);
         }
 
-        if (
-            !by ||
-            by !== host.requesterOf(id) ||
-            !host.canSteer(id, by) ||
-            (turns.on && turns.driver !== by)
-        ) {
+        if (!by || by !== host.requesterOf(id) || !drives || !host.canSteer(id, by)) {
             throw new Error("The original requester cannot steer this session now.");
         }
 
@@ -123,7 +118,7 @@ export function planDrafts(host: PocketHost) {
                 return { text: doc.text, rev: doc.rev };
             }, context);
 
-            return reply(page(rev, host.redactHidden?.(text, id) ?? text, offset, limit));
+            return reply(page(rev, host.redactHidden(text, id), offset, limit));
         },
     });
     const write = defineTool({
@@ -160,7 +155,7 @@ export function planDrafts(host: PocketHost) {
                     );
                 }
 
-                doc.text = host.redactHidden?.(text, id) ?? text;
+                doc.text = host.redactHidden(text, id);
                 doc.rev++;
                 doc.by = by;
                 doc.at = Date.now();

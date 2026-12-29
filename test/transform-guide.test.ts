@@ -18,7 +18,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 import htm from "htm";
 import ts from "typescript";
 import { dropInDigest } from "../src/server/dropin-digest.ts";
-import { TRANSFORM_GUIDE } from "../src/server/extensions/prompt.ts";
+import { TRANSFORM_GUIDE } from "../src/server/api/transform-guide.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const guide = readFileSync(TRANSFORM_GUIDE, "utf8");

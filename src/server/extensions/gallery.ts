@@ -5,8 +5,7 @@
  * work).
  */
 import { defineExtension } from "@earendil-works/pi-durable";
-import { HttpError } from "../errors.ts";
-import type { ExtensionWeb, PocketHost, WebHandler, WebRequest } from "../host.ts";
+import type { Host, Web, WebHandler, WebRequest } from "pi-pocket";
 
 /**
  * An extension's name in the index, as a route's `:name` (`NAME` in `gallery/entry.ts`). Kept here rather than imported:
@@ -22,8 +21,8 @@ const FILE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ts$/;
 /** How often the index is read again while extensions from it are installed, so a revoked one is told soon. */
 const CHECK_MS = 12 * 60 * 60 * 1000;
 
-export default function createGallery(host: PocketHost, web: ExtensionWeb) {
-    const gallery = (host as Partial<PocketHost>).gallery;
+export default function createGallery(host: Host, web: Web) {
+    const gallery = (host as Partial<Host>).gallery;
 
     if (gallery === undefined) {
         // A server from before the gallery: its next start has it.
@@ -34,6 +33,9 @@ export default function createGallery(host: PocketHost, web: ExtensionWeb) {
         return defineExtension({ name: "pocket-gallery" });
     }
 
+    // The app shows the gallery while a module provides this.
+    web.provide({}, { capability: "gallery" });
+
     /** The gallery's errors as they are, to the owner: they say what went wrong, and name nothing secret. */
     const handle =
         (run: (request: WebRequest) => unknown): WebHandler =>
@@ -41,8 +43,16 @@ export default function createGallery(host: PocketHost, web: ExtensionWeb) {
             try {
                 return await run(request);
             } catch (error) {
-                if (error instanceof HttpError) {
-                    throw web.error(error.status, error.message);
+                // Core's refusals carry their status, told by their shape.
+                const status = (error as { status?: unknown } | null)?.status;
+
+                if (
+                    error instanceof Error &&
+                    typeof status === "number" &&
+                    status >= 400 &&
+                    status <= 599
+                ) {
+                    throw web.error(status, error.message);
                 }
 
                 throw error;
@@ -62,58 +72,49 @@ export default function createGallery(host: PocketHost, web: ExtensionWeb) {
     web.route(
         "GET",
         "index",
-        handle(({ query }) => gallery.listing(query.get("refresh") === "1")),
+        handle((request) => gallery.listing(request, request.query.get("refresh") === "1")),
     );
     web.route(
         "GET",
         "installed",
-        handle(() => gallery.installed()),
+        handle((request) => gallery.installed(request)),
     );
     web.route(
         "GET",
         "reach",
-        handle(() => {
-            if ((gallery as Partial<typeof gallery>).reach === undefined) {
-                throw web.error(
-                    503,
-                    "Restart the server (menu → Restart server) to see what extensions reach",
-                );
-            }
-
-            return gallery.reach();
-        }),
+        handle((request) => gallery.reach(request)),
     );
     web.route(
         "GET",
         "source/:name",
-        handle((request) => gallery.source(name(request), request.signal)),
+        handle((request) => gallery.source(request, name(request))),
     );
     web.route(
         "POST",
         "install/:name",
-        handle((request) => gallery.install(name(request), request.body.pin, request.signal)),
+        handle((request) => gallery.install(request, name(request), request.body.pin)),
     );
     web.route(
         "GET",
         "update/:name",
-        handle((request) => gallery.updatePreview(name(request), request.signal)),
+        handle((request) => gallery.updatePreview(request, name(request))),
     );
     web.route(
         "POST",
         "update/:name",
         handle((request) =>
-            gallery.update(name(request), request.body.pin, request.body.enabled, request.signal),
+            gallery.update(request, name(request), request.body.pin, request.body.enabled),
         ),
     );
     web.route(
         "POST",
         "uninstall/:name",
-        handle((request) => gallery.uninstall(request.user, name(request))),
+        handle((request) => gallery.uninstall(request, name(request))),
     );
     web.route(
         "GET",
         "review/:name",
-        handle((request) => gallery.review(name(request))),
+        handle((request) => gallery.review(request, name(request))),
     );
     web.route(
         "GET",
@@ -125,7 +126,7 @@ export default function createGallery(host: PocketHost, web: ExtensionWeb) {
                 throw web.error(400, "That is not a drop-in's module file");
             }
 
-            return gallery.share(file);
+            return gallery.share(request, file);
         }),
     );
     web.route(
@@ -138,18 +139,18 @@ export default function createGallery(host: PocketHost, web: ExtensionWeb) {
                 throw web.error(400, "That is not a theme's id");
             }
 
-            return gallery.shareTheme(id);
+            return gallery.shareTheme(request, id);
         }),
     );
     web.route(
         "GET",
         "settings",
-        handle(() => gallery.settings()),
+        handle((request) => gallery.settings(request)),
     );
     web.route(
         "POST",
         "settings",
-        handle(({ body }) => gallery.setIndex(body.index)),
+        handle((request) => gallery.setIndex(request, request.body.index)),
     );
 
     // Revoked versions: look again a minute after the start, then twice a day. Nothing is read with none installed.
