@@ -278,8 +278,21 @@ test("the desktop app's launcher: a ready file, a window that signs in once, no 
 
         assert.deepEqual(
             modules.filter((each) => each.enabled).map((each) => each.file),
-            ["prompt.ts", "claude-code.ts", "customization.ts", "updates.ts"],
-            "a new profile through the desktop installer's launcher has its features off",
+            [
+                "prompt.ts",
+                "pocket-home.ts",
+                "pocket-navigation.ts",
+                "pocket-workspace.ts",
+                "pocket-topbar.ts",
+                "pocket-sessions.ts",
+                "pocket-transcript.ts",
+                "pocket-composer.ts",
+                "pocket-files.ts",
+                "claude-code.ts",
+                "customization.ts",
+                "updates.ts",
+            ],
+            "the desktop installer's launcher starts a new profile with the default modules",
         );
         assert.deepEqual(
             modules.flatMap((each) => each.error ?? []),
