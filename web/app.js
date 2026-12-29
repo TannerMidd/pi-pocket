@@ -23,11 +23,13 @@ import { PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, StatusLine } from "./composer.js";
 import "./files-service.js";
 import {
+    browserModuleState,
     closeExtPanel,
     ExtensionPage,
     ExtensionPanel,
     extensionLauncherItems,
     extPanelShown,
+    safeMode,
 } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { listBesideHome, startSession } from "./home-service.js";
@@ -104,7 +106,7 @@ import {
     toggleList,
     toggleThinking,
 } from "./theme.js";
-import { PARTS } from "./shipped-points.js";
+import { DEFAULTS, PARTS } from "./shipped-points.js";
 import { hasView, renderView, viewKey } from "./views.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn, useWorkspaceFocus, workspaceView } from "./workspace-parts.js";
@@ -675,8 +677,61 @@ function useLeftOut() {
     return hasView("workspace") ? out : none;
 }
 
+// Only providers that draw the initial route. Never wait for an optional screen or a person's drop-in.
+const initialModules = (...points) => new Set(points.map((point) => DEFAULTS[point].split(":")[1]));
+const shell = ["workspace", "navigation", "sessions"];
+const homeModules = initialModules(...shell, "home");
+const sessionModules = initialModules(
+    ...shell,
+    "topbar",
+    "conversation",
+    "composer",
+    "core:open-file",
+);
+
+// Do not offer controls that the first imports will immediately detach. A checked device copy stays instant.
+// Once the shell has appeared, a reconnect, an edit or a late module must never put it behind Boot again.
+function useStartingShell(state) {
+    const shown = useRef(false);
+    const [expired, expire] = useState(false);
+    const ready = Boolean(state.me || state.view.conversation);
+    const needed = state.conversationId === null ? homeModules : sessionModules;
+    const waiting = Boolean(
+        !shown.current &&
+        !expired &&
+        state.me &&
+        !safeMode() &&
+        (!state.view.conversation || viewSynced(state.conversationId)) &&
+        state.server?.ui?.some(({ module, url, shipped }) => {
+            if (shipped !== true || !needed.has(module)) {
+                return false;
+            }
+
+            const status = browserModuleState(module, url)?.status;
+
+            return status === undefined || status === "loading";
+        }),
+    );
+
+    useLayoutEffect(() => {
+        if (waiting) {
+            // All imports run together. A stalled one gets one second in total, then plain controls take over.
+            const timer = setTimeout(() => expire(true), 1000);
+
+            return () => clearTimeout(timer);
+        }
+
+        if (ready) {
+            shown.current = true;
+        }
+    }, [waiting, ready]);
+
+    return waiting;
+}
+
 function App() {
     const state = store.state;
+    const starting = useStartingShell(state);
     const leftOut = useLeftOut();
     const changingWorkspace = useWorkspaceFocus(state, viewKey("workspace"));
     const boardOver = useRef(null);
@@ -699,7 +754,7 @@ function App() {
     }, [state.view.conversation?.title]);
 
     // A checked device view can draw before `/api/me`; with no copy, keep the usual boot screen.
-    if (state.me === undefined && state.view.conversation == null) {
+    if (starting || (state.me === undefined && state.view.conversation == null)) {
         return html`<${Boot}
             caption=${state.notices.some((notice) => notice.level === "error") ? "waiting for the server" : "starting"}
         />

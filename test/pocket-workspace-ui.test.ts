@@ -168,8 +168,12 @@ test("workspace: delayed start, panel and page handoff, nested choices and a ren
     );
     await until(() => held.length > 0, "the shipped workspace request");
     await see(`${has(".sidebar .session-row")} && ${box} && !${has(".sidebar .resize-handle")}`);
-    await page.type({ selector: editor }, draft);
-    await focus();
+    // The startup budget has expired. Click and type in the usable fallback before releasing the provider.
+    await page.click({ selector: editor });
+    assert.ok(await read(`document.activeElement === ${box}`));
+    await page.type(undefined, draft);
+    await page.evaluate(`${box}.setSelectionRange(2, 8, 'backward')`);
+    await kept();
     wait = false;
 
     for (const load of held) {
