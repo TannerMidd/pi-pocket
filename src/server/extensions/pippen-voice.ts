@@ -18,8 +18,7 @@ import {
     symlinkSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { ONNX_RUNTIME_NODE_VERSION, onnxPlatformUnsupportedReason } from "../onnx-runtime.ts";
+import type { Host, Web, WebRequest } from "pi-pocket";
 import {
     buildModelStatus,
     createJsonLineEngine,
@@ -27,11 +26,14 @@ import {
     downloadModelBundle,
     hasOnnxRuntime,
     INSTALL_TIMEOUT_MS,
-    installOnnxRuntime,
     type ModelManifest,
     readInstalledVersion,
     readModelManifest,
-} from "./local-models/local-model.ts";
+} from "pi-pocket/api/local-models";
+import {
+    ONNX_RUNTIME_NODE_VERSION,
+    onnxPlatformUnsupportedReason,
+} from "pi-pocket/api/onnx-runtime";
 
 export const DEFAULT_MODELS_URL =
     "https://github.com/TannerMidd/pippen-voice/releases/download/v0.1.0";
@@ -644,7 +646,7 @@ interface SynthJob {
     finished: boolean;
 }
 
-export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) {
+export default function createPippenVoice(host: Host, web?: Web) {
     if (web === undefined || typeof host.dataDir !== "string") {
         return;
     }
@@ -745,7 +747,8 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
 
     const changed = () => web.send("status", status());
 
-    function setup(): Promise<void> {
+    /** `request` is the owner's tap on Set up, which core checks before it installs a runtime. */
+    function setup(request: WebRequest): Promise<void> {
         installing ??= (async () => {
             failure = undefined;
             mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -759,10 +762,9 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
             if (!adoptSharedRuntime()) {
                 step = `Installing onnxruntime-node ${ONNX_RUNTIME_NODE_VERSION}…`;
                 changed();
-                await installOnnxRuntime({
-                    target: ownRuntime,
+                await host.installOnnxRuntime(request, {
+                    name: "pippen-voice",
                     feature: "Pippen voice",
-                    packageName: "pocket-pippen-voice-runtime",
                     signal,
                 });
             }
@@ -974,12 +976,12 @@ export default function createPippenVoice(host: PocketHost, web?: ExtensionWeb) 
 
     web.route("GET", "status", () => status(), { access: "steer" });
 
-    web.route("POST", "setup", () => {
+    web.route("POST", "setup", (request) => {
         if (status().state === "unavailable") {
             throw web.error(400, status().detail);
         }
 
-        void setup();
+        void setup(request);
 
         return status();
     });

@@ -239,6 +239,122 @@ First, registration refreshes models locally only. A provider whose catalog come
 
 Second, every refresh, even a local one, calls `refreshModels`. When `allowNetwork` is false, return the models you have: `stored?.models ?? []`, or another fallback list. Returning `[]` empties the provider in Pi until the next network pass, because an empty list still counts as the provider's answer.
 
+### `registerNativeProvider`
+
+```ts
+registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+```
+
+Since 0.38.0 · Experimental
+
+Registers a provider that answers model requests itself: pi-ai's `Provider`, as its `createProvider` makes one. Use it for models that another program on this computer runs. For an address with an API that Pi knows, use `registerModelProvider`.
+
+Registrations of a name replace each other as those of `registerModelProvider` do. The return value removes this one, so give it to `web.onDispose`:
+
+```ts
+web.onDispose(host.registerNativeProvider(provider, { close: () => program.end() }));
+```
+
+- An answer on its way when the module is edited or turned off goes on to its end. `close("removed")` tells the provider that no more requests come.
+- When the server stops, `close("stop")` comes after the work that goes on is stored.
+- Core still decides which models people and Pi may use, their limits, and what they spent.
+
+### `requestPlace`
+
+```ts
+requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
+```
+
+Since 0.38.0 · Experimental
+
+Where a request to a provider comes from. `sessionId` is the one in the options that the provider's stream gets. It is `undefined` for a request that is not from a run or a compaction, such as one for a title.
+
+### `agentEnv`
+
+```ts
+agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+```
+
+Since 0.38.0 · Experimental
+
+An environment for a program that a module starts, made from `env`, most often `process.env`. It leaves out the variables that are there for Pi Pocket's own server alone, as the commands of agents have it. It is not a filter for secrets: a key that the owner set for the server stays in it.
+
+### `installOnnxRuntime`
+
+```ts
+installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
+```
+
+Since 0.38.0 · Experimental
+
+Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's local model, and resolves to its folder: `models/<name>/runtime` in the data folder. No install script runs, and a failed install leaves the runtime from before in place.
+
+`request` is the request that the module's own route got, not a copy. The route must have `access: "owner"`, which is the default, and core checks the person again. Any other request is refused with a 403.
+
+### `NativeProviderOptions`
+
+```ts
+interface NativeProviderOptions {
+    readonly signIn?: OutsideSignIn;
+    close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `signIn`: for a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own for it.
+- `close`: ends what the provider holds, such as its processes. After `stop`, it has 5 seconds.
+
+### `OutsideSignIn`
+
+```ts
+interface OutsideSignIn {
+    check(): Promise<boolean>;
+    about?(): string | undefined;
+    readonly help: string;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `check`: asks the other program again, as the Providers sheet opens. `true` when the sign-in changed: Pi Pocket then loads the provider's models again.
+- `about`: the line of the provider's row in Providers, when the usual one would leave something out. Pi Pocket shows its first 300 characters.
+- `help`: what to do instead, for a person who signs in here.
+
+### `RequestPlace`
+
+```ts
+interface RequestPlace {
+    readonly conversationId: ConversationId;
+    readonly session: ConversationId;
+    readonly folder?: string;
+    running(): boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `conversationId`: the conversation that sends the request, a session's or a subagent's.
+- `session`: its session. For a subagent, the one that it works for.
+- `folder`: the folder it works in, only when that is on this computer.
+- `running`: whether a run of the conversation goes on now.
+
+### `OnnxRuntimeInstall`
+
+```ts
+interface OnnxRuntimeInstall {
+    readonly name: string;
+    readonly feature: string;
+    readonly signal: AbortSignal;
+}
+```
+
+Since 0.38.0 · Experimental
+
+- `name`: the model's folder in `models/`: 1 to 40 lowercase letters, digits, and `-`. Pi Pocket's own models (`pulse-nano`, `pulse-nano-runtime`, `lancet-guard`) are refused.
+- `feature`: what people call the model, for the words of an error.
+- `signal`: stops the install.
+
 ### `shapeModelRequests`
 
 ```ts
@@ -946,6 +1062,7 @@ interface AppEvents {
     };
     "session.renamed": { conversationId: number; title: string };
     "session.archived": { conversationId: number; archived: boolean };
+    "session.accepted": { conversationId: number };
     "session.removed": { conversationId: number };
     "message.sent": {
         conversationId: number;
@@ -976,6 +1093,7 @@ What each event's listener gets.
 
 - `session.created`: a session in the list was made, by a person, a fork (`forkedFrom`), a linked start (`linkedFrom`), or a resend. `createdBy` is a person's id. Subagents are not sessions in the list, and send none.
 - `session.renamed`, `session.archived`: its new title, or whether it is archived now.
+- `session.accepted` (since 0.38.0): a lead accepted the finished work of a session that it started. More work can still come there, but seldom does: a good time to end what your module holds for it.
 - `session.removed` (since 0.30.0): the owner removed an archived session from the app (Session cleanup). Its id is not shown again: drop what your module keeps for it.
 - `message.sent`: a person's message to Pi, a steer or a queued one too. `by` is their id. `text` is the words as stored, with values that extensions hide already hidden and attachments left out. `via` names what sent it for them, such as PiP or a schedule.
 - `run.started`, `run.ended`: Pi started or stopped working in a conversation. `conversationId` is that conversation, a session's or a subagent's; `session` is the session it belongs to. Since 0.28.0, `run.ended` also says how the run stopped: `outcome` is `done` when it finished, `failed` when it gave up, or `aborted` when it was stopped. `failure` is why it gave up, the same short line the session list shows, and only when `outcome` is `failed`. A session's failure stands until a later run starts. Since 0.33.0, `stop` says why an `aborted` session run was stopped, when Pi Pocket knows: a person's Stop, its lead, a spend limit, an Interrupt, lost access, or the stall watch (`deadline`). `who` is the person, and `note` the lead's reason, the limit, or how long it made no progress.
@@ -988,7 +1106,7 @@ type AppEventName = keyof AppEvents;
 
 Since 0.22.0 · Experimental
 
-The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
+The name of an event: `"session.created"`, `"session.renamed"`, `"session.archived"`, `"session.accepted"`, `"session.removed"`, `"message.sent"`, `"run.started"`, or `"run.ended"`.
 
 ## Types for asking, hiding, and the browser
 

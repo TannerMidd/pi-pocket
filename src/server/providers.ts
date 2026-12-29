@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto";
 import type { AuthPrompt } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
-import { CLAUDE_CODE } from "./claude-code/provider.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ModelRefresh } from "./model-refresh.ts";
@@ -163,9 +162,11 @@ export class Providers {
      * seconds, and a mark found later reaches the sheet with the models it marks.
      */
     async checkAll(waitMs = CHECK_MS): Promise<void> {
-        const models = this.#app.models;
+        const { models, modelProviders } = this.#app;
         const checks = Promise.all([
-            this.checkClaudeCode().catch(() => undefined),
+            ...modelProviders
+                .withOutsideSignIn()
+                .map((provider) => this.checkOutside(provider).catch(() => undefined)),
             ...models
                 .getProviders()
                 .filter((provider) => models.isUsingOAuth(provider.id))
@@ -181,20 +182,25 @@ export class Providers {
         ]).finally(() => clearTimeout(timer));
     }
 
-    /** Ask Claude Code for its sign-in: the person signs in and out there. After a change, tabs get its models. */
-    async checkClaudeCode(): Promise<void> {
-        const { claudeCode, models } = this.#app;
-        const changed = await claudeCode.check();
+    /**
+     * Ask a provider for its sign-in in another program (`NativeProviderOptions.signIn`), such as Claude Code's: the
+     * person signs in and out there. After a change, tabs get its models.
+     */
+    async checkOutside(providerId: string): Promise<void> {
+        const { modelProviders, models } = this.#app;
+        const signIn = modelProviders.signInOf(providerId);
 
-        if (
-            changed ||
-            (claudeCode.problem === undefined && models.getModels(CLAUDE_CODE).length === 0)
-        ) {
+        if (signIn === undefined || (await signIn.check()) !== true) {
+            return;
+        }
+
+        // Another version, or none, can be there by now.
+        if (modelProviders.signInOf(providerId) === signIn) {
             await models.refresh({
                 allowNetwork: process.env.PI_OFFLINE === undefined,
-                providers: [CLAUDE_CODE],
+                providers: [providerId],
             });
-            this.#signedInOrOut(CLAUDE_CODE);
+            this.#signedInOrOut(providerId);
             this.#changed();
         }
     }
@@ -294,9 +300,9 @@ export class Providers {
                 }
             ).auth;
             const piOnly = PI_ONLY_PROVIDERS[provider.id];
-            // Its sign-in is in Claude Code, not here.
-            const outside = provider.id === CLAUDE_CODE;
-            const about = outside ? this.#app.claudeCode.about : undefined;
+            // Its sign-in is in another program, not here.
+            const outside = this.#app.modelProviders.signInOf(provider.id) !== undefined;
+            const about = this.#app.modelProviders.about(provider.id);
 
             return {
                 id: provider.id,
@@ -358,8 +364,10 @@ export class Providers {
             throw new HttpError(400, piOnly.reason);
         }
 
-        if (providerId === CLAUDE_CODE) {
-            throw new HttpError(400, "Sign in with Claude Code itself: claude auth login");
+        const outside = app.modelProviders.signInOf(providerId);
+
+        if (outside !== undefined) {
+            throw new HttpError(400, outside.help);
         }
 
         // An endpoint's key goes in its form, which keeps it to its address. A sign-in open here would

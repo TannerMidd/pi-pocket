@@ -1,14 +1,20 @@
+/**
+ * For a module that runs a model on this server: a release downloaded against a pinned manifest of SHA-256 sums, put in
+ * place in one step, its state for a card, and a child process that answers in lines of JSON. The model, its release, and
+ * its engine script are the module's own. `host.installOnnxRuntime` installs the ONNX runtime that an engine loads.
+ */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { open, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { installStagedNpmPackages, ONNX_RUNTIME_NODE_VERSION } from "../../onnx-runtime.ts";
+import { ONNX_RUNTIME_NODE_VERSION } from "./onnx-runtime.ts";
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 5;
 
+/** How long one setup may take, unless the model is large. */
 export const INSTALL_TIMEOUT_MS = 10 * 60_000;
 /** Idle timeout before unloading an engine child process. */
 export const DEFAULT_IDLE_MS = 3 * 60_000;
@@ -31,8 +37,10 @@ export interface DownloadRetryOptions {
 
 class FatalDownloadError extends Error {}
 
-type LocalModelState = "missing" | "installing" | "ready" | "failed" | "unavailable";
+/** Where a local model stands, as Pocket Models shows it. */
+export type LocalModelState = "missing" | "installing" | "ready" | "failed" | "unavailable";
 
+/** A release's `manifest.json`: its version, and each file's size and SHA-256. */
 export type ModelManifest = {
     schemaVersion?: unknown;
     version: string;
@@ -40,13 +48,15 @@ export type ModelManifest = {
     files: Record<string, { bytes: number; sha256: string }>;
 };
 
-interface ModelPin {
+/** The manifest of the default release, so that its host is a transport and not a trust root. */
+export interface ModelPin {
     readonly version: string;
     readonly bytes: number;
     readonly sha256: string;
 }
 
-interface LocalModelStatus {
+/** What a module's `status` route gives the model's card. */
+export interface LocalModelStatus {
     state: LocalModelState;
     detail: string;
     model: string;
@@ -113,6 +123,10 @@ export async function fetchKeepingHttps(
     }
 }
 
+/**
+ * Read `manifest.json` of the release at `base`. From `defaultUrl` it must have exactly the pinned bytes. Each of `files`
+ * must be in it, with a SHA-256 and a size of at most `maxFileBytes`.
+ */
 export async function readModelManifest(
     base: string,
     signal: AbortSignal,
@@ -240,6 +254,10 @@ function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
     });
 }
 
+/**
+ * Download one file into `folder` and check its size and SHA-256. A stalled or cut download goes on where it stopped, in
+ * `maxAttempts` attempts at most. `got` hears each number of bytes, a negative one when it starts again.
+ */
 export async function downloadVerifiedFile(
     base: string,
     name: string,
@@ -521,6 +539,7 @@ export async function downloadVerifiedFile(
     }
 }
 
+/** Whether a folder, which must not be a link, has an `onnxruntime-node` that resolves. */
 export function hasOnnxRuntime(dir: string): boolean {
     const pkg = join(dir, "package.json");
 
@@ -541,28 +560,6 @@ export function hasOnnxRuntime(dir: string): boolean {
     } catch {
         return false;
     }
-}
-
-export async function installOnnxRuntime(options: {
-    target: string;
-    feature: string;
-    packageName: string;
-    signal: AbortSignal;
-}): Promise<void> {
-    await installStagedNpmPackages({
-        target: options.target,
-        packageName: options.packageName,
-        packages: [`onnxruntime-node@${ONNX_RUNTIME_NODE_VERSION}`],
-        signal: options.signal,
-        failure: `Installing ${options.feature} ONNX runtime`,
-        parentIsLink: `the ${options.feature} models folder is a symbolic link`,
-        targetIsLink: `the ${options.feature} runtime folder is a symbolic link`,
-        verify: (folder) => {
-            if (!hasOnnxRuntime(folder)) {
-                throw new Error("onnxruntime-node could not be resolved after install");
-            }
-        },
-    });
 }
 
 /** Stage beside `target` and swap atomically; restores the previous folder if replacement fails. */
@@ -610,6 +607,7 @@ export async function swapIn(
     }
 }
 
+/** Download the files of a manifest, and put them at `target` in one step once each is checked. */
 export async function downloadModelBundle(
     options: {
         base: string;
@@ -667,6 +665,7 @@ export async function downloadModelBundle(
     });
 }
 
+/** The version in the `manifest.json` of an installed model. */
 export function readInstalledVersion(modelDir: string): string | undefined {
     const manifestPath = join(modelDir, "manifest.json");
 
@@ -685,6 +684,7 @@ export function readInstalledVersion(modelDir: string): string | undefined {
     }
 }
 
+/** The status of a model, in the words that each local model uses. */
 export function buildModelStatus(options: {
     unsupportedReason: string | undefined;
     installing: boolean;
@@ -742,7 +742,8 @@ export function buildModelStatus(options: {
     };
 }
 
-interface JsonLineEngineOptions<TReady> {
+/** What `createJsonLineEngine` runs, and what it does with each line. */
+export interface JsonLineEngineOptions<TReady> {
     /** The engine's name in the error when it exits, such as "The speech engine". */
     engineLabel: string;
     /** The error of `start()` once `stopSignal` is aborted. */
@@ -760,13 +761,18 @@ interface JsonLineEngineOptions<TReady> {
     onQuit: () => void;
 }
 
-interface JsonLineEngine<TReady> {
+/** A running engine: `start` starts it once, and `quit` ends it until the next `start`. */
+export interface JsonLineEngine<TReady> {
     start(): Promise<TReady>;
     isRunning(): boolean;
     send(payload: unknown): boolean;
     quit(): void;
 }
 
+/**
+ * One child process of this Node.js that runs `scriptPath`, takes a line of JSON for each request, and prints one for
+ * each answer. Its first line is `{ "ready": true }`, or `{ "fatal": "why" }`. It ends with `stopSignal`.
+ */
 export function createJsonLineEngine<TReady>(
     options: JsonLineEngineOptions<TReady>,
 ): JsonLineEngine<TReady> {

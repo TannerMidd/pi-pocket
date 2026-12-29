@@ -1,7 +1,13 @@
 import type { Context } from "@earendil-works/chord/context";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
-import type { Api, ClassifierAnswer, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type {
+    Api,
+    ClassifierAnswer,
+    Model,
+    ModelThinkingLevel,
+    Provider,
+} from "@earendil-works/pi-ai";
 import type {
     CompactionResult,
     ConversationId,
@@ -46,6 +52,46 @@ export type { AppEventName, AppEvents } from "./app-events.ts";
 
 export type { BrowserControl } from "./browser/page.ts";
 export type { CommandEnvProvider, CommandRun, HiddenValue } from "./hidden.ts";
+
+/** A provider's sign-in in another program on this computer: Pi Pocket offers none of its own for it. */
+export interface OutsideSignIn {
+    /** Ask that program again. True when the provider's models must be loaded again, as the sign-in changed. */
+    check(): Promise<boolean>;
+    /** The line of the provider's row in Providers, when the usual one would leave something out. */
+    about?(): string | undefined;
+    /** What to do instead, for a person who signs in here. */
+    readonly help: string;
+}
+
+/** What a native provider tells about itself. */
+export interface NativeProviderOptions {
+    readonly signIn?: OutsideSignIn;
+    /**
+     * End what the provider holds, such as its processes. `removed`: no request comes after those on their way. `stop`:
+     * the server ends, and work that goes on is stored, so end all of it now, in 5 seconds at most.
+     */
+    close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+
+/** Where a request to a provider comes from. */
+export interface RequestPlace {
+    readonly conversationId: ConversationId;
+    /** Its session: itself, or the one that its subagent works for. */
+    readonly session: ConversationId;
+    /** The folder it works in, only when that is on this computer. */
+    readonly folder?: string;
+    /** Whether a run of the conversation goes on now. */
+    running(): boolean;
+}
+
+/** An ONNX runtime for a module's local model. */
+export interface OnnxRuntimeInstall {
+    /** The model's folder in `models/` of the data folder: 1 to 40 lowercase letters, digits, and `-`. */
+    readonly name: string;
+    /** What people call the model, for the words of an error. */
+    readonly feature: string;
+    readonly signal: AbortSignal;
+}
 
 /** A session linked to another, as `host.linkedSessions.list` gives it to the session that asks. */
 export interface LinkedSession {
@@ -718,6 +764,35 @@ export interface PocketHost {
      * that is not the last one changes nothing.
      */
     registerModelProvider(provider: string, config: ProviderConfig): () => void;
+    /**
+     * Register a provider that answers model requests itself (pi-ai's `Provider`, as `createProvider` makes one), such
+     * as one that asks another program on this computer (`app/model-providers-api.ts`). Registrations of a name replace
+     * each other as those of `registerModelProvider` do, and the return value removes this one.
+     *
+     * @experimental @since 0.38.0
+     */
+    registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+    /**
+     * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
+     * run or compaction sends it now. Undefined for any other request, such as one for a title.
+     *
+     * @experimental @since 0.38.0
+     */
+    requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
+    /**
+     * An environment for a program that a module starts, made from `env` (most often `process.env`): without what is
+     * there for Pi Pocket's own server alone, as the commands of agents have it (`agent-env.ts`).
+     *
+     * @experimental @since 0.38.0
+     */
+    agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+    /**
+     * Install the ONNX runtime that Pi Pocket pins, for a module's local model, in `models/<name>/runtime` of the data
+     * folder (`app/local-models-api.ts`). `request` is the owner's request to a route of the module, checked again.
+     *
+     * @experimental @since 0.38.0
+     */
+    installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
     /** @experimental @since 0.28.0 */
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void;
     /**

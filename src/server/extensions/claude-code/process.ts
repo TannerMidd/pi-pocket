@@ -10,7 +10,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { agentEnv } from "../agent-env.ts";
 
 /** A line of Claude Code's output. */
 export type Line = {
@@ -64,9 +63,9 @@ const ALONE = "Claude Code went on by itself.";
 const NOT_PASSED =
     /^(?:ANTHROPIC_|CLAUDECODE$|CLAUDE_CODE_(?:USE_|ENTRYPOINT|EXTRA_BODY|EFFORT_LEVEL|SESSION))/i;
 
-/** The environment of each `claude`: the person's sign-in counts, and nothing that would replace it. */
-export function claudeEnv(): NodeJS.ProcessEnv {
-    const env = agentEnv();
+/** The environment of each `claude`, from the one it is given: the person's sign-in counts, and nothing that would replace it. */
+export function claudeEnv(given: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const env = { ...given };
 
     for (const name of Object.keys(env)) {
         if (NOT_PASSED.test(name)) {
@@ -211,6 +210,7 @@ export class ClaudeProcess {
     readonly launch: Launch;
     readonly #server: ToolServer;
     readonly #dir: string;
+    readonly #env: NodeJS.ProcessEnv;
     #child: ChildProcess | undefined;
     #stderr = "";
     /** Why it can no longer be used. */
@@ -231,10 +231,12 @@ export class ClaudeProcess {
     readonly #calls = new Map<string, (result: ToolResult) => void>();
     readonly #results = new Map<string, ToolResult>();
 
-    constructor(launch: Launch, server: ToolServer, dir: string) {
+    /** `env` is what `claudeEnv` made. */
+    constructor(launch: Launch, server: ToolServer, dir: string, env: NodeJS.ProcessEnv) {
         this.launch = launch;
         this.#server = server;
         this.#dir = join(dir, this.id);
+        this.#env = env;
     }
 
     get busy(): boolean {
@@ -307,7 +309,7 @@ export class ClaudeProcess {
             "--allowedTools",
             `mcp__${SERVER}`,
         ];
-        const env = claudeEnv();
+        const env = this.#env;
         const noProxy = [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
 
         // Its input closes with the server, also when that crashes: then it ends by itself.

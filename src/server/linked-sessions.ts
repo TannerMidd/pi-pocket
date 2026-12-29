@@ -3774,7 +3774,7 @@ export class LinkedSessions {
             autoCleanup.scheduleCompletionRelease(id, handoffToken);
         }
 
-        app.endClaudeCode(Number(id));
+        app.events.emit("session.accepted", { conversationId: Number(id) });
 
         if (changed && result.delayHours !== undefined) {
             await app.collab.activity(
