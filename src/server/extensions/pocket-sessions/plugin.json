@@ -1,0 +1,11 @@
+{
+    "title": "Session list",
+    "order": 49,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "chat",
+        "line": "Find, group and sort your sessions.",
+        "order": 249
+    }
+}
