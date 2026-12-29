@@ -16,10 +16,10 @@ const real = { skip: findBrowser() === undefined ? "no Chromium" : false };
 after(cleanUp);
 
 test("automation views use only public client code, not routes or credentials", () => {
-    assert.doesNotMatch(
-        readFileSync(`${shipped}.ts`, "utf8"),
-        /from ["'](?!.*types\/pocket\.d\.ts)/,
-    );
+    const entry = readFileSync(`${shipped}.ts`, "utf8");
+
+    assert.match(entry, /^import type .* from ["']pi-pocket["'];$/m);
+    assert.doesNotMatch(entry, /from ["'](?!pi-pocket["'])/);
     for (const file of readdirSync(shipped).filter((each) => each.endsWith(".js"))) {
         const js = readFileSync(join(shipped, file), "utf8");
 
@@ -78,7 +78,7 @@ const fixture = `
         if (enabled) extensions.push('pocket-schedules','pocket-background','pocket-pr-watch');
         if (triggers) extensions.push('pocket-triggers');
         store.set({server:{...server, extensions},sessions:sessions.map(each => each.id === session ? {...each, background:1} : each),
-            view:{...view,turns:{on:other,driver:other ? 'else' : me.id},
+            view:{...view,turns:{on:other,driver:other ? 'else' : me.id,asks:[]},
             watch:{number:12,url:'https://example.invalid/12',status:'merged',sent:1,max:10},
             schedules:[{id:'s', text:'example message',version:'1', next:Date.now()+600000, zone:Intl.DateTimeFormat().resolvedOptions().timeZone}]}});
     };
@@ -146,7 +146,7 @@ test(
                 await page.setViewport(phone);
                 await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
                 await page.navigate(`${base}/s/${session}`);
-                await has(".composer textarea");
+                await has(role === "viewer" ? ".composer-wrap .view-only" : ".composer textarea");
                 await run(fixture);
                 await see(`(await import('/views.js')).viewKey('core:schedules')`);
                 await has(".schedules-now");
@@ -193,7 +193,8 @@ test(
                     continue;
                 }
                 await tap(".sched-card");
-                await has(".sched-editor");
+                // The editor takes focus in an effect. Until then Escape closes the whole sheet.
+                await see(`document.activeElement?.closest('.sched-editor')`);
                 await page.press("Escape");
                 await see(`document.activeElement?.matches('.sched-card')`);
                 await run(`closeSheet(); seed(true,true)`);
