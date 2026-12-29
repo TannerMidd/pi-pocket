@@ -1,0 +1,12 @@
+{
+    "title": "Pippen voice",
+    "order": 370,
+    "default": "off",
+    "needs": ["pip", "hush"],
+    "library": {
+        "group": "Work & safety",
+        "icon": "pulse",
+        "line": "Speak PiP’s replies aloud on this server.",
+        "order": 240
+    }
+}

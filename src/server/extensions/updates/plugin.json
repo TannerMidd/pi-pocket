@@ -1,0 +1,11 @@
+{
+    "title": "Pi Pocket updates",
+    "order": 320,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Tools & system",
+        "icon": "download",
+        "line": "Check for new versions of Pi Pocket.",
+        "order": 350
+    }
+}

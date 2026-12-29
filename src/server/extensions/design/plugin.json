@@ -1,0 +1,13 @@
+{
+    "title": "Design",
+    "order": 330,
+    "default": "on-in-old-profiles",
+    "needs": ["artifacts"],
+    "tools": ["design_preview", "design_export", "design_system"],
+    "library": {
+        "group": "Creation & display",
+        "icon": "palette",
+        "line": "Design and check screens in the canvas.",
+        "order": 270
+    }
+}

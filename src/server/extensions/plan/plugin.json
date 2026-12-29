@@ -1,0 +1,12 @@
+{
+    "title": "Plan mode",
+    "order": 130,
+    "default": "on-in-old-profiles",
+    "tools": ["read_plan", "write_plan"],
+    "library": {
+        "group": "Work & safety",
+        "icon": "eye",
+        "line": "Explore a plan without changing files.",
+        "order": 170
+    }
+}

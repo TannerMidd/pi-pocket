@@ -1,0 +1,12 @@
+{
+    "title": "Background tasks",
+    "order": 100,
+    "default": "on-in-old-profiles",
+    "tools": ["background"],
+    "library": {
+        "group": "Agents & automation",
+        "icon": "terminal",
+        "line": "Run and monitor background commands.",
+        "order": 60
+    }
+}

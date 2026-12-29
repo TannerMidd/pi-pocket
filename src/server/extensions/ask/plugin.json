@@ -1,0 +1,12 @@
+{
+    "title": "Ask",
+    "order": 290,
+    "default": "on-in-old-profiles",
+    "tools": ["ask"],
+    "library": {
+        "group": "Communication",
+        "icon": "chat",
+        "line": "Ask a question in the conversation.",
+        "order": 110
+    }
+}

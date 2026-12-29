@@ -1,0 +1,12 @@
+{
+    "title": "Triggers",
+    "order": 210,
+    "default": "on-in-old-profiles",
+    "tools": ["watch_pr"],
+    "library": {
+        "group": "Agents & automation",
+        "icon": "pulse",
+        "line": "Watch for changes and notify Pi.",
+        "order": 70
+    }
+}
