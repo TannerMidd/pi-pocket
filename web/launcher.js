@@ -24,6 +24,7 @@ import { canCustomize, startCustomizing } from "./customize.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
+import { actionKeys, keyNames } from "./keys.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
@@ -177,7 +178,7 @@ function actionItems() {
         canStart && {
             label: "New session",
             icon: "plus",
-            keys: "Alt N",
+            action: "core:new-session",
             run: () => openSheet({ type: "cwd", mode: "new" }),
         },
         canStart &&
@@ -209,7 +210,7 @@ function actionItems() {
         WIDE.matches && {
             label: listFolded() ? "Unfold the sidebar" : "Fold the sidebar",
             icon: "sidebar",
-            keys: "Mod B",
+            action: "core:sidebar",
             run: toggleList,
         },
         {
@@ -230,7 +231,7 @@ function actionItems() {
             detail: "other sessions beside this one",
             keywords: "peeks live",
             icon: "tiles",
-            keys: "Alt P",
+            action: "core:peeks",
             run: togglePeeks,
         },
         {
@@ -238,7 +239,7 @@ function actionItems() {
             detail: "thoughts folded or open",
             keywords: "thoughts reasoning",
             icon: "sparkle",
-            keys: "Alt T",
+            action: "core:thinking",
             run: () => {
                 const mode = toggleThinking();
 
@@ -270,7 +271,7 @@ function actionItems() {
                 label: store.state.browserOpen ? "Close the browser" : "Open the browser",
                 keywords: "pages web",
                 icon: "globe",
-                keys: "Alt B",
+                action: "core:browser",
                 run: toggleBrowser,
             },
         conversation &&
@@ -300,7 +301,7 @@ function actionItems() {
                         : "Files",
                 keywords: "browse folder",
                 icon: "folder",
-                keys: "Alt E",
+                action: "core:files",
                 run: () => toggleFiles("files"),
             },
         conversation &&
@@ -327,7 +328,7 @@ function actionItems() {
             label: "Find in this session",
             keywords: "search messages",
             icon: "search",
-            keys: "Mod F",
+            action: "core:find",
             run: () => openSheet({ type: "find" }),
         },
         conversation &&
@@ -515,7 +516,7 @@ function actionItems() {
             label: "Ask PiP",
             detail: "your assistant",
             icon: "pip",
-            keys: "Alt A",
+            action: "core:pip",
             run: () => openPip(),
         },
         assistantEnabled() && {
@@ -668,7 +669,7 @@ function actionItems() {
             },
         { label: "Sign out", detail: "this browser", icon: "logout", run: signOut },
         // What extensions' browser modules added (`extension-ui.js`).
-        ...extensionLauncherItems(),
+        ...extensionLauncherItems().map((item) => ({ ...item, action: item.id })),
         // Last: a list that is cut keeps the actions above, however many favorites there are (up to 100).
         ...(canStart
             ? folderFavorites.map((path, index) => ({
@@ -686,8 +687,12 @@ function actionItems() {
             : []),
     ];
 
+    // The keys as the person has them now (`keys.js`), extensions' too.
+    const keys = new Map(actionKeys().map(({ id, key }) => [id, key && keyNames(key).join(" ")]));
+
     return list.filter(Boolean).map((item) => ({
         ...item,
+        keys: item.action ? keys.get(item.action) : item.keys,
         kind: "action",
         key: item.key ?? `action:${item.label}`,
         text: `${item.label} ${item.detail ?? ""} ${item.keywords ?? ""}`,

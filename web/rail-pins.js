@@ -2,6 +2,7 @@
 import { widgetOf } from "./widget-target.js";
 import { startTouchHold } from "./assistant-hold.js";
 import { allArtifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
+import { keyHint } from "./keys.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
 import { prefetchRunning } from "./running-fetch.js";
@@ -118,7 +119,7 @@ pinned("pip", "PiP", {
         return pin?.({
             id: "core:pip",
             label: "PiP",
-            title: "PiP, your assistant (Alt+A)",
+            title: `PiP, your assistant${keyHint("core:pip")}`,
             icon: "pip",
             badge: "",
             lit: busy,
@@ -140,7 +141,7 @@ pinned("peeks", "Peek tiles", {
         return pin?.({
             id: "core:peeks",
             label: "Peeks",
-            title: open ? "Hide peek tiles (Alt+P)" : "Peek at other sessions (Alt+P)",
+            title: `${open ? "Hide peek tiles" : "Peek at other sessions"}${keyHint("core:peeks")}`,
             icon: "tiles",
             badge: "",
             open,

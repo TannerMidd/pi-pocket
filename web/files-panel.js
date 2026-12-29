@@ -14,6 +14,7 @@ import {
     useWidth,
 } from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
+import { keyHint } from "./keys.js";
 import { FileView } from "./sheets/file.js";
 import {
     actions,
@@ -972,7 +973,7 @@ function FilesPanelContent({ leaving = false }) {
                     class="icon-button files-back"
                     type="button"
                     aria-label="Back to the conversation"
-                    title="Back (Alt+E)"
+                    title=${`Back${keyHint("core:files")}`}
                     onClick=${() => setFilesOpen(false)}
                 >
                     <${Icon} name="back" size=${22} />
@@ -1009,7 +1010,7 @@ function FilesPanelContent({ leaving = false }) {
                     class="icon-button"
                     type="button"
                     aria-label="Close the files"
-                    title="Close (Alt+E)"
+                    title=${`Close${keyHint("core:files")}`}
                     onClick=${() => setFilesOpen(false)}
                 >
                     <${Icon} name="close" size=${17} />
@@ -1043,7 +1044,7 @@ export function FilesButton() {
         class=${`icon-button top-toggle files-toggle ${filesOpen ? "on" : ""}`}
         aria-label="Files"
         aria-pressed=${filesOpen}
-        title="Files and changes (Alt+E)"
+        title=${`Files and changes${keyHint("core:files")}`}
         onClick=${() => toggleFiles()}
     >
         <${Icon} name="folder" size=${18} />

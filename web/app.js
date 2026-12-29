@@ -19,6 +19,7 @@ import {
     isAssistantShortcut,
     openAssistant,
 } from "./assistant-mode.js";
+import { assistantShortcut } from "./assistant-shortcut.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
@@ -36,10 +37,17 @@ import {
     setFilesOpen,
     toggleFilesByKey,
 } from "./files-panel.js";
-import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
+import {
+    closeExtPanel,
+    ExtensionPage,
+    ExtensionPanel,
+    extensionLauncherItems,
+    extPanelShown,
+} from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
 import { currentWorkspace, startInWorkspace } from "./workspaces.js";
+import { bindActions, keyHint, runKey } from "./keys.js";
 import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
 import { Walkthrough } from "./onboarding-screen.js";
@@ -85,7 +93,7 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinStrip } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
-import { artifactsAvailable, subagentsAvailable } from "./features.js";
+import { artifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import { headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
@@ -143,7 +151,7 @@ import {
     usePresence,
 } from "./ui.js";
 import { useBarFit } from "./top-bar-fit.js";
-import { toggleDictation } from "./voice.js";
+import { toggleDictation, voiceAvailable } from "./voice.js";
 
 /** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
 function ChangesButton() {
@@ -219,7 +227,7 @@ defineItem("topbar", {
             class="icon-button top-toggle find-toggle"
             aria-label="Find in this session"
             aria-expanded=${store.state.sheet?.type === "find"}
-            title=${`Find in this session (${APPLE ? "⌘F" : "Ctrl+F"})`}
+            title=${`Find in this session${keyHint("core:find")}`}
             disabled=${!store.state.view.conversation}
             onClick=${() => openSheet({ type: "find" })}
         >
@@ -1326,7 +1334,70 @@ function step(by) {
     navigate(next);
 }
 
-/** Whether the keys go to App settings' Shortcut field, which records them instead. */
+/** The panels are not beside a board, nor an extension's page. */
+const besideSession = () => !store.state.board && !store.state.page;
+
+// How each action of the app's runs from its key. `available` says whether this person has it here at all, `when` whether
+// it can run now, and `overPage` that its key stays the app's while the built-in browser's page has the keyboard. A `run`
+// that gives false leaves the key to the browser.
+bindActions({
+    choices: () => prefs().keys,
+    extensions: extensionLauncherItems,
+    assistant: () => (assistantEnabled() ? assistantShortcut() : null),
+    actions: {
+        "core:previous-session": { overPage: true, run: () => step(-1) },
+        "core:next-session": { overPage: true, run: () => step(1) },
+        "core:new-session": {
+            overPage: true,
+            available: () => canSteer() && !scoped(),
+            run: newSession,
+        },
+        "core:sidebar": {
+            overPage: true,
+            run() {
+                // Where a person's own workspace leaves the list out, the drawer has it.
+                if (WIDE.matches && !drawn("sessions")) {
+                    toggleSessions();
+                } else {
+                    toggleList();
+                }
+            },
+        },
+        "core:browser": {
+            overPage: true,
+            available: browserAvailable,
+            when: () => store.state.conversationId !== null && besideSession(),
+            run: toggleBrowser,
+        },
+        "core:files": { available: filesAvailable, when: besideSession, run: toggleFilesByKey },
+        // PiP, the assistant over every screen; not under a sheet, where it would open unseen.
+        "core:pip": {
+            overPage: true,
+            available: pipAvailable,
+            when: () => !store.state.sheet,
+            run: () => void togglePip(),
+        },
+        "core:peeks": { available: () => store.state.server?.peeks === true, run: togglePeeks },
+        "core:next-widget": { available: widgetsAvailable, run: () => nextWidget() },
+        "core:thinking": {
+            run: () => void notify("info", `Show thinking: ${thinkingName(toggleThinking())}.`),
+        },
+        // The browser's own find misses the messages the transcript does not draw.
+        "core:find": {
+            when: () => store.state.view.conversation && !store.state.launcher && besideSession(),
+            run: () => void openSheet({ type: "find" }),
+        },
+        // Into the message box in view: PiP's while it is open, else the session's.
+        "core:dictation": {
+            overPage: true,
+            available: voiceAvailable,
+            when: () => !store.state.sheet && !store.state.launcher,
+            run: toggleDictation,
+        },
+    },
+});
+
+/** Whether the keys go to a field that records a shortcut (App settings, Keyboard shortcuts), which takes them instead. */
 const recordingKeys = (event) => event.target?.closest?.('[data-recording="true"]') != null;
 
 // Assistant mode's shortcut, before any field, button, or list sees the keys (capture): a combination it allows, such
@@ -1401,36 +1472,6 @@ addEventListener("keydown", (event) => {
         return;
     }
 
-    // Find in this session: the browser's own find misses the messages the transcript does not draw.
-    if (
-        mod &&
-        !event.altKey &&
-        !event.shiftKey &&
-        key === "f" &&
-        store.state.view.conversation &&
-        !store.state.launcher &&
-        !store.state.board &&
-        !store.state.page
-    ) {
-        event.preventDefault();
-        openSheet({ type: "find" });
-
-        return;
-    }
-
-    if (mod && !event.altKey && !event.shiftKey && key === "b") {
-        event.preventDefault();
-
-        // Where a person's own workspace leaves the list out, the drawer has it.
-        if (WIDE.matches && !drawn("sessions")) {
-            toggleSessions();
-        } else {
-            toggleList();
-        }
-
-        return;
-    }
-
     // Option types characters on Apple keyboards, and AltGr does on many layouts.
     const altShortcut =
         event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState?.("AltGraph");
@@ -1473,81 +1514,14 @@ addEventListener("keydown", (event) => {
         }
     }
 
-    if (altShortcut && !altTypes) {
-        if (event.code === "ArrowDown" || event.code === "ArrowUp") {
-            event.preventDefault();
-            step(event.code === "ArrowDown" ? 1 : -1);
-
-            return;
-        }
-
-        if (event.code === "KeyN" && canSteer() && !scoped()) {
-            event.preventDefault();
-            newSession();
-
-            return;
-        }
-
-        if (event.code === "KeyW" && nextWidget()) {
-            event.preventDefault();
-
-            return;
-        }
-
-        if (event.code === "KeyP" && store.state.server?.peeks === true) {
-            event.preventDefault();
-            togglePeeks();
-
-            return;
-        }
-
-        if (event.code === "KeyT") {
-            event.preventDefault();
-            notify("info", `Show thinking: ${thinkingName(toggleThinking())}.`);
-
-            return;
-        }
-
-        // The panels are not beside the subagents board, nor an extension's page.
-        if (
-            event.code === "KeyB" &&
-            store.state.conversationId !== null &&
-            !store.state.board &&
-            !store.state.page &&
-            browserAvailable()
-        ) {
-            event.preventDefault();
-            toggleBrowser();
-
-            return;
-        }
-
-        if (event.code === "KeyE" && !store.state.board && !store.state.page && filesAvailable()) {
-            event.preventDefault();
-            toggleFilesByKey();
-
-            return;
-        }
-
-        // PiP, the assistant over every screen; not under a sheet, where it would open unseen.
-        if (event.code === "KeyA" && pipAvailable() && !store.state.sheet) {
-            event.preventDefault();
-            togglePip();
-
-            return;
-        }
-
-        // Dictation into the message box in view: PiP's while it is open, else the session's.
-        if (
-            event.code === "KeyV" &&
-            !store.state.sheet &&
-            !store.state.launcher &&
-            toggleDictation()
-        ) {
-            event.preventDefault();
-
-            return;
-        }
+    // The actions whose keys a person can change, the app's and extensions' (`keys.js`).
+    if (
+        runKey(event, {
+            typing: typingIn(event.target),
+            covered: Boolean(store.state.sheet || store.state.launcher),
+        })
+    ) {
+        return;
     }
 
     // Esc closes PiP first, unless a sheet or the launcher is over it: those close first.

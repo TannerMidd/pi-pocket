@@ -18880,6 +18880,70 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
+/* An action whose key a person can change: the key is a button that records, and what it says goes under the action. */
+.shortcut-row {
+    display: contents;
+}
+
+.shortcut-key {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    min-height: 24px;
+    margin: -3px -4px -3px 0;
+    padding: 2px 4px;
+    border: 1px solid transparent;
+    border-radius: calc(var(--r-row) - 1px);
+    background: none;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.shortcut-key kbd {
+    border-color: var(--accent-line);
+    color: var(--text);
+}
+
+.shortcut-key.recording {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--text);
+}
+
+@media (hover: hover) {
+    .shortcut-key:hover:where(:not(.recording, [data-touch-hover])) {
+        background: var(--hover);
+        color: var(--text);
+    }
+}
+
+@media (pointer: coarse) {
+    .shortcut-key {
+        min-height: 40px;
+        margin-block: -6px;
+    }
+}
+
+.shortcut-note {
+    display: block;
+    font-size: 12.5px;
+    color: var(--muted);
+}
+
+.shortcut-note.refused {
+    color: var(--err);
+}
+
+.shortcuts .shortcut-actions {
+    margin: 6px 0;
+}
+
+.shortcut-foot .button {
+    margin-left: 6px;
+}
+
 /* The theme: a card for each theme folder, in the app's own colors (a theme cannot be drawn small, as colors can). */
 .look-grid {
     display: grid;

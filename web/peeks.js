@@ -12,6 +12,7 @@ import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { describeCall } from "./calls.js";
 import { onPageVisibility, pageVisible } from "./host.js";
+import { actionText, keyHint } from "./keys.js";
 import { messageGist } from "./running-board.js";
 import { finishedUnseen, markSeen, seenSince } from "./seen.js";
 import {
@@ -209,7 +210,7 @@ export function PeeksRailButton() {
         class=${`list-item menu-row tool-row rail-button rail-peeks ${on ? "open" : ""}`}
         data-part="rail-button"
         data-state=${railState(on)}
-        title=${on ? "Hide peek tiles (Alt+P)" : "Peek at other sessions (Alt+P)"}
+        title=${`${on ? "Hide peek tiles" : "Peek at other sessions"}${keyHint("core:peeks")}`}
         aria-label="Peek tiles"
         aria-pressed=${on}
         onClick=${() => {
@@ -241,7 +242,7 @@ export function PeeksButton() {
         class=${`icon-button badge-host top-toggle ${on ? "on" : ""}`}
         aria-label="Peek tiles"
         aria-pressed=${on}
-        title=${on ? "Hide peek tiles (Alt+P)" : "Peek at other sessions (Alt+P)"}
+        title=${`${on ? "Hide peek tiles" : "Peek at other sessions"}${keyHint("core:peeks")}`}
         onClick=${togglePeeks}
     >
         <${Icon} name="tiles" size=${18} />
@@ -981,6 +982,7 @@ function PeekColumn({ tiles, leaving = false }) {
     const list = useRef(null);
     const props = tileProps(tiles, false);
     const away = useAwayWaiting(list, props.map((tile) => `${tile.key}:${tile.status}`).join());
+    const hideKey = actionText("core:peeks");
 
     useOnScreen(list);
 
@@ -998,7 +1000,7 @@ function PeekColumn({ tiles, leaving = false }) {
                 html`<div class="peeks-empty">
                     <${Icon} name="tiles" size=${28} />
                     <p>Active, waiting, or pinned sessions appear here.</p>
-                    <p class="muted small">Alt+P to hide</p>
+                    ${hideKey && html`<p class="muted small">${hideKey} to hide</p>`}
                 </div>`
             }
         </div>
