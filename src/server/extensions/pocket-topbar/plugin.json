@@ -1,0 +1,11 @@
+{
+    "title": "Top bar",
+    "order": 48,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "more",
+        "line": "Show the session title, status and buttons that fit.",
+        "order": 248
+    }
+}
