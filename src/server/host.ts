@@ -18,6 +18,7 @@ import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { FolderWaits } from "./folder-waits.ts";
+import type { Customizations } from "./customizations.ts";
 import type { Memory } from "./memory.ts";
 import type { TranscriptRecall } from "./transcript-recall.ts";
 import type { Pip } from "./pip.ts";
@@ -423,6 +424,8 @@ export interface ApprovalRequest {
     requestedBy?: string;
     /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
+    /** Turning on a new drop-in that Pi made: only its own card allows it (`customizations.ts`). Always `ownerOnly`. */
+    customization?: { file: string; title: string; summary: string };
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
      * person Pi works for answers it; anyone who can steer can decline it. Its values go to the asker, never here.
@@ -1030,6 +1033,8 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
+    /** Changes to the app that the owner asked Pi for (`customizations.ts`): its tool shows them. */
+    readonly customizations: Pick<Customizations, "apply">;
     /** Current-session pre-compaction recall (`transcript-recall.ts`), for the transcript-recall module. */
     readonly transcriptRecall?: Pick<
         TranscriptRecall,

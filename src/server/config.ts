@@ -237,6 +237,12 @@ function sameHash(a: string, b: string): boolean {
 /** The most invites one person keeps live at once. */
 export const MAX_INVITES = 50;
 
+/**
+ * Built-in modules that a clean-slate profile leaves on their default (`reload.ts`) until the owner chooses, as an older
+ * one does for all: without App changes, "change the app" would start with a visit to Extensions. It turns no drop-in on.
+ */
+const ON_WITHOUT_CHOICE: ReadonlySet<string> = new Set(["customization.ts"]);
+
 /** `config.json` in the data directory, written atomically with mode 0600. */
 export class ConfigStore {
     readonly file: string;
@@ -639,7 +645,7 @@ export class ConfigStore {
 
     /**
      * Whether a module is on or off by the owner's choice. Without a choice: off in a clean-slate profile, and undefined
-     * in an older one, so the module's default applies.
+     * in an older one, or for a module of `ON_WITHOUT_CHOICE`, so the module's default applies.
      */
     extensionChoice(file: string): boolean | undefined {
         if (this.#config.disabledExtensions?.includes(file)) {
@@ -650,7 +656,7 @@ export class ConfigStore {
             return true;
         }
 
-        return this.#config.cleanSlate === true ? false : undefined;
+        return this.#config.cleanSlate === true && !ON_WITHOUT_CHOICE.has(file) ? false : undefined;
     }
 
     setExtensionEnabled(file: string, enabled: boolean): void {

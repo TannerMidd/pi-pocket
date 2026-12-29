@@ -103,6 +103,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "customization.ts",
+        {
+            does: "You ask Pi to change Pi Pocket itself, and the change shows in the tab you asked from. Undo takes it back.",
+            helps: "Useful when you want another layout or look, such as your sessions on the right.",
+            note: "New code stays off until you tap Turn on. It then runs with your rights, and later edits of it go live.",
+        },
+    ],
+    [
         "surfaces.ts",
         {
             does: "Pi can show a card with buttons, check boxes, or a form in the conversation. What you tap or type goes back to Pi.",

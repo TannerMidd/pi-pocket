@@ -82,6 +82,7 @@ const ORDER = [
     "ask.ts",
     "ask-someone.ts",
     "surfaces.ts",
+    "customization.ts",
     "updates.ts",
     "design.ts",
     "tool-search.ts",
@@ -148,6 +149,7 @@ const TITLES: Record<string, string> = {
     "ask.ts": "Ask",
     "ask-someone.ts": "Ask someone",
     "surfaces.ts": "Surfaces",
+    "customization.ts": "App changes",
     "updates.ts": "Pi Pocket updates",
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
@@ -201,6 +203,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "ask",
     "ask_someone",
     "ui",
+    "apply_customization",
     "design_preview",
     "design_export",
     "design_system",
@@ -592,6 +595,11 @@ export class ExtensionLoader {
         const name = file.replace(/\.ts$/, "");
 
         return this.#webs.clients({ role: "owner" }).find((each) => each.module === name)?.url;
+    }
+
+    /** How the present version of a drop-in's browser module did in the owner's tabs; undefined until one says. */
+    browserStatus(file: string): DropInStatus["browser"] {
+        return statusOf({ enabled: true, running: true, browser: this.#browserOf(file) }).browser;
     }
 
     /** What tabs said of a drop-in's browser module, if that is still the version there is. */

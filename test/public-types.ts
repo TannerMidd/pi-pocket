@@ -89,6 +89,7 @@ type Internal =
     | "goals"
     | "browsers"
     | "memory"
+    | "customizations"
     | "surfaces"
     | "canSteer"
     | "canDriveDesign"
