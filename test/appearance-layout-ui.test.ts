@@ -219,6 +219,102 @@ test("a whole layout, Reset all and Undo leave file viewers alone", real, async 
     assert.deepEqual(await choices(), file);
 });
 
+test(
+    "Layout opens at its top with every part folded, or at the part a link names",
+    real,
+    async () => {
+        const at = () =>
+            read(`
+            await new Promise((done) => setTimeout(done, 400));
+            const label = document.querySelector(".layout-label").getBoundingClientRect();
+            const body = document.querySelector(".sheet-body").getBoundingClientRect();
+
+            return {
+                open: [...document.querySelectorAll(".layout-area.open")].map((each) => each.dataset.area),
+                top: label.top >= body.top && label.bottom <= body.bottom,
+            };
+        `);
+
+        for (const [name, viewport] of Object.entries(SCREENS)) {
+            await page.setViewport(viewport);
+            await open({ tab: "layout" });
+            assert.deepEqual(await at(), { open: [], top: true }, name);
+            await shot(`layout-entry-${name}`);
+        }
+
+        for (const [area, part] of [
+            ["workspace", "workspace"],
+            ["rail", "navigation"],
+            ["places", "places"],
+        ]) {
+            await open({ area });
+            assert.deepEqual(((await at()) as { open: string[] }).open, [part], area);
+        }
+    },
+);
+
+test("Undo takes back the last change alone, and nothing that came after it", real, async () => {
+    const undo = ".layout-label button";
+    const offered = () =>
+        read<boolean>(
+            `return [...document.querySelectorAll("${undo}")].some((each) => each.innerText === "Undo")`,
+        );
+    const pins = () => read<string[]>('return (await import("/theme.js")).railPins()');
+    const atlas = { sessions: "ext:atlas:days", home: "ext:atlas:map" };
+
+    await open({ tab: "layout", area: "home" });
+    await click('[aria-label="Whole layout"] .layout-choice', "Atlas");
+    // One part after the whole layout: Undo gives back the layout, not what was there before it.
+    await click('[data-area="home"] .layout-choice', "Tide");
+    assert.deepEqual(await choices(), { ...atlas, home: "ext:tide:home" });
+    await click(undo, "Undo");
+    assert.deepEqual(await choices(), atlas);
+    await see(
+        `![...document.querySelectorAll("${undo}")].some((each) => each.innerText === "Undo")`,
+    );
+
+    // The same for an item, and a key chosen since is not the layout's.
+    await click('[data-area="places"] .layout-area-head');
+    await see('document.querySelector("[data-slot=places] [role=switch]")');
+    const places = await rows("places");
+
+    await click(`[data-slot="places"] [aria-label="Show ${places[0]}"]`);
+    await see(`document.querySelector('[data-slot="places"] [aria-checked="false"]')`);
+    await page.evaluate(
+        '(await import("/theme.js")).setPrefs({ keys: { "core:files": "Alt+Shift+E" } })',
+    );
+    await click(undo, "Undo");
+    assert.deepEqual(await rows("places"), places);
+    assert.deepEqual(await choices(), atlas);
+    assert.deepEqual(await read('return (await import("/theme.js")).prefs().keys'), {
+        "core:files": "Alt+Shift+E",
+    });
+
+    // A pin changed elsewhere in the app: the change before it can no longer be taken back.
+    await click('[aria-label="Whole layout"] .layout-choice', "Built-in");
+    assert.equal(await offered(), true);
+    await page.evaluate('(await import("/theme.js")).toggleRailPin("core:running")');
+    await see(
+        `![...document.querySelectorAll("${undo}")].some((each) => each.innerText === "Undo")`,
+    );
+    assert.deepEqual(await pins(), ["core:widgets", "core:running"]);
+    assert.deepEqual(await choices(), {});
+
+    // Nor when another tab changed one, which this tab learns of only as Undo is pressed.
+    await click('[aria-label="Whole layout"] .layout-choice', "Atlas");
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+        const saved = JSON.parse(localStorage.getItem("pocket.appearance"));
+        saved.personal[store.state.me.id].railPins = ["core:extensions"];
+        localStorage.setItem("pocket.appearance", JSON.stringify(saved));
+    `);
+    await click(undo, "Undo");
+    assert.deepEqual(await choices(), atlas);
+    assert.deepEqual(await pins(), ["core:extensions"]);
+    assert.equal(await offered(), false);
+    await page.evaluate('(await import("/theme.js")).setPrefs({ keys: {} })');
+});
+
 test("a choice waits for a view that is away, and says so", real, async () => {
     await page.evaluate(
         `(await import("/view-choices.js")).setViewChoice("home", "ext:gone:main")`,
