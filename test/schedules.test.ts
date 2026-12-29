@@ -404,7 +404,7 @@ test("the limits in force bound what a session can schedule", async () => {
     const id = await newSession(app);
     const limits = app.schedules.limits;
 
-    assert.deepEqual(limits, DEFAULT_SCHEDULE_LIMITS);
+    assert.deepEqual({ ...limits }, DEFAULT_SCHEDULE_LIMITS);
 
     try {
         limits.perSession = 2;
