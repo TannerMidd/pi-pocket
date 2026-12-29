@@ -7,6 +7,7 @@ import {
     safeMode,
 } from "../extension-ui.js";
 import { useBack } from "../back.js";
+import { customizeExtension } from "../customize.js";
 import { api, attempt, onExtensionEvent, openSheet, store } from "../store.js";
 import { Collapse, focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
@@ -837,6 +838,18 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                         onClick=${() => mutate(`${path}/reload`, {})}
                     >
                         <${Icon} name="reload" size=${14} /> Reload
+                    </button>`
+                }
+                ${
+                    owner &&
+                    !galleryManaged &&
+                    dropIn &&
+                    installed === null &&
+                    html`<button
+                        class="button small"
+                        onClick=${() => attempt(() => customizeExtension(module.file))}
+                    >
+                        <${Icon} name="sparkle" size=${14} /> Edit with Pi
                     </button>`
                 }
                 ${
