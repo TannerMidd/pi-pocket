@@ -152,12 +152,14 @@ Makes, lists, and ends the module's public links. Unlike the registering calls, 
 ### `provide`
 
 ```ts
-provide(service: object): void;
+provide(service: object, options?: { capability: string }): void;
 ```
 
 Since 0.22.0 · Experimental
 
 Offers other modules an object of this module's own: functions and values that they call with `web.use(module)`. A module provides one service, while it loads. When this version of the module goes (an edit, or the owner turns it off), its service goes too, and modules that listen with `onService` hear it. A service is what it says it is: it runs with the providing module's code, so check what other modules give it, as you check what a person gives a route. See [Extensions that work together](../services-settings.md#services).
+
+An optional `capability` lets peers find a service independently of its file name. Use `web.provide(service, { capability: "formatter" })`, `web.use("cap:formatter")` and `web.onService("cap:formatter", refresh)`. The name has 1 to 64 lowercase letters, digits and hyphens, starting with a letter. The first successfully loaded provider keeps its place through edits. If it stops providing, the next live provider takes its place. Failed edits change nothing. A capability is not a grant, proof of identity, or permission to receive secrets or private data.
 
 ### `use`
 
@@ -257,12 +259,12 @@ Do not put text in `message` that this person must not see. Any other error that
 ### `onDispose`
 
 ```ts
-onDispose(dispose: () => unknown): void;
+onDispose(dispose: (reason: "reload" | "off" | "stop") => unknown): void;
 ```
 
 Since 0.14.0 · Stable
 
-Runs `dispose` when this version of the module goes: an edit replaces it, the owner turns it off, or the server stops. Stop timers and close connections there. `dispose` can return a promise. [Cleanups](../cleanups.md) tells you how long a stopping server waits for it.
+Runs `dispose` when this version of the module goes: an edit replaces it, the owner turns it off, or the server stops. The reason is `"reload"` for a replacement or discarded load, `"off"` when turned off or removed, and `"stop"` when the server stops. Older servers give no reason. Stop timers and close connections there. `dispose` can return a promise. [Cleanups](../cleanups.md) tells you how long a stopping server waits for it.
 
 ## Requests
 
