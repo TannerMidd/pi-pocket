@@ -1678,6 +1678,14 @@ export function Composer({ focusOnOpen = true }) {
             }
         }
 
+        // A source can still be searching when no files match. Escape must also dismiss its late answer.
+        if (event.key === "Escape" && (matches.length > 0 || askKey)) {
+            event.preventDefault();
+            setHiddenMention(mention.start);
+
+            return;
+        }
+
         if (matches.length > 0) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
@@ -1685,13 +1693,6 @@ export function Composer({ focusOnOpen = true }) {
                 event.preventDefault();
                 heldRow.current = null;
                 setPick((fileAt + move + matches.length) % matches.length);
-
-                return;
-            }
-
-            if (event.key === "Escape") {
-                event.preventDefault();
-                setHiddenMention(mention.start);
 
                 return;
             }
