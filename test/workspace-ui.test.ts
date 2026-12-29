@@ -115,7 +115,9 @@ async function session(
 ) {
     const custom = appearance !== "built-in";
 
-    assert.ok(await page.waitFor({ selector: custom ? ".desk-feed" : '[data-part="reply"]' }));
+    const expected = custom ? ".desk-feed" : '[data-part="reply"]';
+
+    assert.ok(await page.waitFor({ selector: expected }), `${appearance} must draw ${expected}`);
     assert.ok(await page.waitFor({ selector: box }));
 
     if (pending) {
@@ -395,6 +397,13 @@ test("a personal workspace keeps one composer and one owner review through recov
     await session(page, "built-in", draft);
     await page.reload();
     await moduleState(page, "ready");
+    // A device preview can still have the read-only review it saved before Deny. The first server view replaces it.
+    await until(
+        async () =>
+            (await page.evaluate(`return (await import('/store.js')).viewSynced(${first})`)) ===
+            "true",
+        "the current session's approvals after reload",
+    );
     await session(page, "built-in", draft);
     assert.deepEqual(
         page.logs().filter((entry) => entry.level === "error" && entry.text.startsWith("Uncaught")),
