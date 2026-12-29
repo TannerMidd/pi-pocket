@@ -1,0 +1,11 @@
+{
+    "title": "Session tags",
+    "order": 280,
+    "default": "off",
+    "library": {
+        "group": "Work & safety",
+        "icon": "star",
+        "line": "Organize sessions with shared labels.",
+        "order": 210
+    }
+}

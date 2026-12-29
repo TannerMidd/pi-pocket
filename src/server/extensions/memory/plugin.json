@@ -1,0 +1,12 @@
+{
+    "title": "Memory",
+    "order": 180,
+    "default": "on-in-old-profiles",
+    "tools": ["memory"],
+    "library": {
+        "group": "Work & safety",
+        "icon": "pin",
+        "line": "Keep lessons across sessions.",
+        "order": 180
+    }
+}

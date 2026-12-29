@@ -1408,7 +1408,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.extensionPreferences(user, second, change));
         }
 
-        // A module's settings (`web.settings`): the owner sets them; whoever its browser module is for reads them.
+        // A module's settings (`web.settings`): the owner sets them; `settingsAccess` says who reads them.
         if (first === "extension-settings" && second !== undefined && third === undefined) {
             if (method === "GET") {
                 return json(response, 200, app.extensionSettings(user, second));

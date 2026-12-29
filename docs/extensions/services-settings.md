@@ -105,7 +105,7 @@ web.onSettings(() => restartTimer(every()));
 - **Types:** `boolean`, `text`, `number` (with `min` and `max`), and `choice`. Each has a `label`, a `description` if you want one, and a `default`.
 - **Secrets:** a `text` setting with `secret: true` never leaves the server. The sheet shows only that it is set, and the owner can replace or clear it. Read it on the server with `web.setting`. It is kept in `config.json`, which the server keeps private (mode 0600), with the owner's token.
 - **Only the owner changes settings.** Read them with `web.setting(name)` when you need them, and hear changes with `web.onSettings`.
-- **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes.
+- **In the browser:** `pocket.settings()` gives the values to the people whose tabs load the module, without secrets, and `pocket.onSettings(run)` hears changes. To keep them to fewer people than load the browser module, give an audience: `web.settings(fields, { access: "owner" })` (since 0.38.0). It never opens them to more. For anyone else `pocket.settings()` rejects, and `pocket.onSettings` hears nothing.
 - **Versions:** when a new version of the module drops a setting, its value goes at the next save. A value that no longer fits a changed field gives the default until the owner sets it again.
 
 ## Personal preferences

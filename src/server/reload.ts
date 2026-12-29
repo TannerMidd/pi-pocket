@@ -40,6 +40,7 @@ import { describe } from "./errors.ts";
 import { documentImports, dropInEntry } from "./extension-document-imports.ts";
 import { ExtensionWebs, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import type { ExtensionModule, PocketHost, WebAccess } from "./host.ts";
+import { moduleFiles, PluginCatalog, shippedPlugins } from "./plugin-metadata.ts";
 
 /**
  * How long a module may take to load (its import, and an async default export) before its load fails. At the server's
@@ -49,114 +50,13 @@ const LOAD_LIMIT_MS = 30_000;
 /** Loads so far in this process: each import of a module gets an address of its own. */
 let imports = 0;
 
-/** Built-in extension modules, in install order. Other `.ts` files in the directory load after them, by name. */
-const ORDER = [
-    "prompt.ts",
-    "freehand.ts",
-    "artifacts.ts",
-    "things.ts",
-    "browser.ts",
-    "diagrams.ts",
-    "subagents.ts",
-    "agent-teams.ts",
-    "schedules.ts",
-    "background.ts",
-    "antigravity.ts",
-    "goals.ts",
-    "plan.ts",
-    "anthropic-subscription.ts",
-    "claude-code.ts",
-    "guard.ts",
-    "codemode.ts",
-    "memory.ts",
-    "transcript-recall.ts",
-    "pip.ts",
-    "triggers.ts",
-    "pocket-relay.ts",
-    "relay-triage.ts",
-    "run-outcomes.ts",
-    "classifier-hub.ts",
-    "gallery.ts",
-    "session-cleanup.ts",
-    "session-tags.ts",
-    "ask.ts",
-    "ask-someone.ts",
-    "surfaces.ts",
-    "customization.ts",
-    "updates.ts",
-    "design.ts",
-    "tool-search.ts",
-    "gondolin.ts",
-    "hush.ts",
-    "pippen-voice.ts",
-];
-
 /** The built-in modules' names (their files' without `.ts`): a drop-in with one of them is never loaded. */
-export const BUILT_IN_MODULES: ReadonlySet<string> = new Set(
-    ORDER.map((file) => file.replace(/\.ts$/, "")),
-);
-/** Always on: the module the app cannot work without, and the one that only holds the settings of a provider. */
-const REQUIRED = new Set(["prompt.ts", "claude-code.ts"]);
+export const BUILT_IN_MODULES: ReadonlySet<string> = shippedPlugins.names();
 /**
- * The built-in modules that are off in a profile older than 0.37.0 with no saved choice. In a newer profile every module
- * is off until the owner turns it on (`cleanSlate` in `config.ts`). Drop-ins are off in both.
+ * Always on: the module the app cannot work without, and the one that only holds the settings of a provider. Core says
+ * so here: a module's own declaration (`plugin-metadata.ts`) cannot.
  */
-const OFF_BY_DEFAULT = new Set([
-    "freehand.ts",
-    "guard.ts",
-    "agent-teams.ts",
-    "anthropic-subscription.ts",
-    "session-tags.ts",
-    "ask-someone.ts",
-    "pocket-relay.ts",
-    "relay-triage.ts",
-    "run-outcomes.ts",
-    "tool-search.ts",
-    "gondolin.ts",
-    "hush.ts",
-    "pippen-voice.ts",
-    "antigravity.ts",
-]);
-const TITLES: Record<string, string> = {
-    "prompt.ts": "System prompt",
-    "freehand.ts": "Freehand (experimental)",
-    "artifacts.ts": "Artifacts",
-    "things.ts": "Widgets",
-    "browser.ts": "Browser",
-    "diagrams.ts": "Diagrams",
-    "subagents.ts": "Subagents",
-    "agent-teams.ts": "Agent Teams",
-    "schedules.ts": "Scheduled messages",
-    "background.ts": "Background tasks",
-    "antigravity.ts": "Antigravity",
-    "goals.ts": "Done when",
-    "plan.ts": "Plan mode",
-    "anthropic-subscription.ts": "Claude subscription billing",
-    "claude-code.ts": "Claude Code",
-    "guard.ts": "Lancet Guard",
-    "codemode.ts": "Codemode",
-    "memory.ts": "Memory",
-    "transcript-recall.ts": "Total Recall",
-    "pip.ts": "PiP",
-    "triggers.ts": "Triggers",
-    "pocket-relay.ts": "Relay",
-    "relay-triage.ts": "Relay triage",
-    "run-outcomes.ts": "Run outcomes",
-    "classifier-hub.ts": "Classifier Hub",
-    "gallery.ts": "Extension gallery",
-    "session-tags.ts": "Session tags",
-    "session-cleanup.ts": "Session cleanup",
-    "ask.ts": "Ask",
-    "ask-someone.ts": "Ask someone",
-    "surfaces.ts": "Surfaces",
-    "customization.ts": "App changes",
-    "updates.ts": "Pi Pocket updates",
-    "design.ts": "Design",
-    "tool-search.ts": "Tool search",
-    "gondolin.ts": "Gondolin sandboxes",
-    "hush.ts": "Hush",
-    "pippen-voice.ts": "Pippen voice",
-};
+const REQUIRED = new Set(["prompt.ts", "claude-code.ts"]);
 
 /**
  * Names Pi Pocket keeps for itself, whether the module that uses them is on or off. Installing an extension, or a tool,
@@ -165,50 +65,13 @@ const TITLES: Record<string, string> = {
  */
 export const RESERVED_EXTENSIONS = /^(pocket-.*|coding-tools)$/;
 
-/** The tools of Pi Durable's coding tools and of the built-in modules, kept in step with what they install by hand. */
+/** The tools of Pi Durable's coding tools, and those that the built-in modules declare, on or off. */
 export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "read",
-    "read_plan",
-    "write_plan",
     "write",
     "edit",
     "bash",
-    "artifact",
-    // Not a tool since 0.28.0, but kept: old sessions hold its calls, and a drop-in must not take the name (`legacyInline`).
-    "artifact_inline",
-    "widget",
-    "browser",
-    "subagent",
-    "team",
-    "schedule",
-    "background",
-    "antigravity",
-    "codemode",
-    "tool_search",
-    "memory",
-    "transcript_search",
-    "transcript_read",
-    "sessions",
-    "session_read",
-    "session_start",
-    "session_send",
-    "session_follow",
-    "session_stop",
-    "session_archive",
-    "session_schedule",
-    "approvals",
-    "watch_pr",
-    "repo_watch",
-    "session_watch_pr",
-    "ask",
-    "ask_someone",
-    "ui",
-    "apply_customization",
-    "design_preview",
-    "design_export",
-    "design_system",
-    "relay_reply",
-    "relay_fetch",
+    ...shippedPlugins.tools(),
 ]);
 
 /** Pi Pocket's own modules, or the owner's from the drop-in folder. */
@@ -258,17 +121,6 @@ export interface ExtensionInfo {
 }
 
 type Module = { file: string; directory: string; source: ModuleSource };
-
-/** Extension modules in a folder: `.ts` files, except tests and files starting with `_`. A missing folder has none. */
-function moduleFiles(directory: string): string[] {
-    try {
-        return readdirSync(directory).filter(
-            (file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.startsWith("_"),
-        );
-    } catch {
-        return [];
-    }
-}
 
 /**
  * Make the drop-in folder, with a `node_modules` link to Pi Pocket's own packages for editors; drop-ins import them
@@ -446,6 +298,9 @@ export class ExtensionLoader {
     /** What the owner's tabs said of each drop-in's browser module, at the address of the version they loaded. */
     readonly #browser = new Map<string, { url: string; failures: BrowserFailure[]; at: number }>();
     #statusTimer: NodeJS.Timeout | undefined;
+    /** What the built-in modules declare, and the modules it was read for (`#declared`). */
+    #catalog = shippedPlugins;
+    #catalogKey: string | undefined;
     #closed = false;
 
     /**
@@ -509,13 +364,37 @@ export class ExtensionLoader {
         }
     }
 
+    /**
+     * What the built-in modules declare. Read again when a module comes or goes, as one that a change of the checkout
+     * adds is listed at once; an edited declaration counts from the next start.
+     */
+    #declared(files: readonly string[]): PluginCatalog {
+        const key = [...files].sort().join("\0");
+
+        if (key !== this.#catalogKey) {
+            this.#catalogKey = key;
+            this.#catalog = new PluginCatalog(this.#builtIn, files);
+
+            for (const [file, problem] of this.#catalog.problems) {
+                this.#notify("error", `The declaration of ${file} does not hold: ${problem}`);
+            }
+        }
+
+        return this.#catalog;
+    }
+
+    /** A module's title in the Extensions sheet: a built-in's own, or a drop-in's file name. */
+    #titleOf({ file, source }: Module): string {
+        return (
+            (source === "built-in" ? this.#catalog.get(file)?.title : undefined) ??
+            file.replace(/\.ts$/, "")
+        );
+    }
+
     /** Every module, built-in ones first in install order. A drop-in with a built-in's name is left out. */
     #modules(): Module[] {
         const present = moduleFiles(this.#builtIn);
-        const builtIn = [
-            ...ORDER.filter((file) => present.includes(file)),
-            ...present.filter((file) => !ORDER.includes(file)).sort(),
-        ];
+        const builtIn = this.#declared(present).inOrder(present);
         const dropIns = this.#dropIn === undefined ? [] : moduleFiles(this.#dropIn).sort();
 
         return [
@@ -559,7 +438,7 @@ export class ExtensionLoader {
         return (
             REQUIRED.has(module.file) ||
             (this.#choice(module.file) ??
-                (module.source === "built-in" && !OFF_BY_DEFAULT.has(module.file)))
+                (module.source === "built-in" && this.#catalog.startsOn(module.file, false)))
         );
     }
 
@@ -813,7 +692,7 @@ export class ExtensionLoader {
 
             return {
                 file,
-                title: titleOf(file),
+                title: this.#titleOf(module),
                 source: module.source,
                 ...(module.source === "drop-in" ? { path: join(module.directory, file) } : {}),
                 summary: summary(join(module.directory, file)),
@@ -937,7 +816,7 @@ export class ExtensionLoader {
 
         // What it adds to the app counts only once it installed; a version that fails leaves the one before in place,
         // and what it set up (its cleanups) goes. The new version starts before the old one's cleanups run.
-        const { part, web } = this.#webs.stage(file, module.directory, titleOf(file));
+        const { part, web } = this.#webs.stage(file, module.directory, this.#titleOf(module));
         let committed = false;
 
         try {
@@ -1474,11 +1353,6 @@ function declared(extension: Extension): ExtensionInfo["extensions"][number] {
             "tool" in each ? `tool ${each.tool}` : `section ${each.section}`,
         ),
     };
-}
-
-/** A module's title in the Extensions sheet: a built-in's own, or a drop-in's file name. */
-function titleOf(file: string): string {
-    return TITLES[file] ?? file.replace(/\.ts$/, "");
 }
 
 /** The first sentence of a module's doc comment: its description in the Extensions sheet. */

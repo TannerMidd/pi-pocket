@@ -1,0 +1,11 @@
+{
+    "title": "Run outcomes",
+    "order": 240,
+    "default": "off",
+    "library": {
+        "group": "Agents & automation",
+        "icon": "check",
+        "line": "Label how a finished run ended.",
+        "order": 50
+    }
+}

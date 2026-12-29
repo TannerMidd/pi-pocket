@@ -1,0 +1,12 @@
+{
+    "title": "Subagents",
+    "order": 70,
+    "default": "on-in-old-profiles",
+    "tools": ["subagent"],
+    "library": {
+        "group": "Agents & automation",
+        "icon": "users",
+        "line": "Hand off a focused piece of work.",
+        "order": 20
+    }
+}

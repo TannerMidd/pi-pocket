@@ -414,12 +414,13 @@ export async function setLimitWaitHours(
 }
 
 /**
- * A module's settings as `user` may see them: the owner, and whoever its browser module is for. A secret's value
+ * A module's settings as `user` may see them: the owner, and whoever its browser module is for, unless
+ * the module keeps them to fewer (`web.settings`). A secret's value
  * never leaves the server: only whether it is set. 404 for anyone else, and for a module that is off or has none.
  */
 export function extensionSettings(app: PocketApp, user: User, module: string) {
     const fields = app.webs.settingsOf(module);
-    const access = app.webs.clientAccess(module);
+    const access = app.webs.settingsAccess(module);
 
     if (
         fields === undefined ||

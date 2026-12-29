@@ -1,0 +1,12 @@
+{
+    "title": "Ask someone",
+    "order": 300,
+    "default": "off",
+    "tools": ["ask_someone"],
+    "library": {
+        "group": "Communication",
+        "icon": "reply",
+        "line": "Draft a question for someone outside the chat.",
+        "order": 120
+    }
+}

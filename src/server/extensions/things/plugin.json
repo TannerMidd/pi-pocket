@@ -1,0 +1,12 @@
+{
+    "title": "Widgets",
+    "order": 40,
+    "default": "on-in-old-profiles",
+    "tools": ["widget"],
+    "library": {
+        "group": "Creation & display",
+        "icon": "widget",
+        "line": "Make small tools you can reopen anywhere.",
+        "order": 260
+    }
+}

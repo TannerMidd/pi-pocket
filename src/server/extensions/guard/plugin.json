@@ -1,0 +1,11 @@
+{
+    "title": "Lancet Guard",
+    "order": 160,
+    "default": "off",
+    "library": {
+        "group": "Work & safety",
+        "icon": "shield",
+        "line": "Check risky tool calls before they run.",
+        "order": 150
+    }
+}

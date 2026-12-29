@@ -1,0 +1,11 @@
+{
+    "title": "Diagrams",
+    "order": 60,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Creation & display",
+        "icon": "grid",
+        "line": "Render diagrams and math in the conversation.",
+        "order": 280
+    }
+}

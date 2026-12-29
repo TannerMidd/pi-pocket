@@ -138,24 +138,28 @@ function formatLog(entry: LogEntry): string {
 export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
     // With a web part, the owner can turn screenshot triage on and name its classifier model.
     if (web !== undefined) {
-        web.settings([
-            {
-                name: "triageScreenshots",
-                label: "Triage screenshots",
-                description:
-                    "Classifies each screenshot (retries once if still loading). Needs image input; sends screenshot, page URL (no query), and title to the classifier provider.",
-                type: "boolean",
-                default: false,
-            },
-            {
-                name: "classifyModel",
-                label: "Screenshot classifier model",
-                description:
-                    "provider/modelId with image input. Empty uses the Providers classifier.",
-                type: "text",
-                default: "",
-            },
-        ]);
+        // What it costs and which provider sees a screenshot is the owner's, also when others load its screen.
+        web.settings(
+            [
+                {
+                    name: "triageScreenshots",
+                    label: "Triage screenshots",
+                    description:
+                        "Classifies each screenshot (retries once if still loading). Needs image input; sends screenshot, page URL (no query), and title to the classifier provider.",
+                    type: "boolean",
+                    default: false,
+                },
+                {
+                    name: "classifyModel",
+                    label: "Screenshot classifier model",
+                    description:
+                        "provider/modelId with image input. Empty uses the Providers classifier.",
+                    type: "text",
+                    default: "",
+                },
+            ],
+            { access: "owner" },
+        );
     }
 
     /** The classifier model for triage: this module's setting, else the owner's choice; undefined: none. */

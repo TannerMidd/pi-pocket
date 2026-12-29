@@ -1,0 +1,12 @@
+{
+    "title": "Relay triage",
+    "order": 230,
+    "default": "off",
+    "needs": ["pocket-relay"],
+    "library": {
+        "group": "Communication",
+        "icon": "shield",
+        "line": "Screen inbound messages and replies.",
+        "order": 100
+    }
+}
