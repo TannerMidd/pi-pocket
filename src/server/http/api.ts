@@ -585,6 +585,54 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
+        // A workspace has a separate, versioned set of read-only session mounts on the same event stream.
+        if (first === "panes" && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+            const { connection, ids, seq, visit, id, before } = body;
+            const whole = (n: unknown): n is number =>
+                typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
+            if (typeof connection !== "string" || !connection || !whole(seq)) {
+                throw new HttpError(400, "Expected a connection and sequence number");
+            }
+
+            if (second === "earlier" && whole(id) && whole(before)) {
+                const entries = app.paneWatch.earlier(
+                    user,
+                    connection,
+                    seq,
+                    conversationId(String(id)),
+                    before,
+                );
+
+                if (entries === undefined) {
+                    throw new HttpError(404, "No such open pane");
+                }
+
+                return json(response, 200, entries);
+            }
+
+            if (
+                second !== undefined ||
+                !whole(visit) ||
+                !Array.isArray(ids) ||
+                ids.length > MAX_PEEKS ||
+                !ids.every(whole)
+            ) {
+                throw new HttpError(400, "Expected a visit number and a list of session ids");
+            }
+
+            app.paneWatch.set(
+                user,
+                connection,
+                visit,
+                seq,
+                ids.map((each) => conversationId(String(each))),
+            );
+
+            return json(response, 200, { ok: true });
+        }
+
         // The widgets a connection has open: it gets `widget` events of them until it sends another list.
         if (first === "widgets" && second === "open" && method === "POST") {
             const body = await readJson<{

@@ -115,6 +115,7 @@ import { FolderFavorites } from "./folder-favorites.ts";
 import { WidgetLayouts } from "./widget-layouts.ts";
 import { type LiveRow, type LiveWish, WidgetLive } from "./widget-live.ts";
 import { WidgetWatch } from "./widget-watch.ts";
+import { PaneWatch } from "./pane-watch.ts";
 import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
@@ -618,6 +619,7 @@ export class PocketApp {
     readonly workspaceNames = new WorkspaceNames(this);
     readonly widgetLayouts = new WidgetLayouts(this);
     readonly widgetWatch = new WidgetWatch(this);
+    readonly paneWatch = new PaneWatch(this, MAX_PEEKS);
     /** What a widget may read of a person's agents, when they allow it (`pi.live`, `widget-live.ts`). */
     readonly widgetLive = new WidgetLive(this);
     /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
@@ -2093,6 +2095,8 @@ export class PocketApp {
                     this.#evict(client, "This session was removed.");
                 }
 
+                this.paneWatch.revalidate(client);
+
                 for (const peek of client.peeks ?? []) {
                     if (!this.canSee(client.user, peek)) {
                         client.peeks?.delete(peek);
@@ -2697,6 +2701,7 @@ export class PocketApp {
             }
 
             client.switchSeq = seq;
+            this.paneWatch.drop(client);
             const previous = client.conversationId;
 
             if (previous !== undefined) {
@@ -2803,6 +2808,7 @@ export class PocketApp {
         }
 
         client.peeks = undefined;
+        this.paneWatch.drop(client);
         this.widgetWatch.drop(client);
         this.#closePip(client);
 
@@ -3971,7 +3977,7 @@ export class PocketApp {
 
     /** Close a room shortly after its last tab (or peek tile) left, unless one comes back first. */
     releaseRoom(room: Room): void {
-        if (room.clients.size === 0 && room.peekers.size === 0) {
+        if (room.clients.size === 0 && room.peekers.size === 0 && room.panes.size === 0) {
             room.closeLater(() => this.#rooms.delete(room.id));
         }
     }
@@ -4028,6 +4034,8 @@ export class PocketApp {
                 refreshModels: user.role === "owner",
                 // Tells the web app this server sends peek tiles (`POST /api/peeks`, `peek` events).
                 peeks: true,
+                // Workspace readers use the same bound as live tiles but get their own transcript deltas.
+                panes: MAX_PEEKS,
                 // And open widgets on the tab's own connection (`POST /api/widgets/open`, `widget` events).
                 widgets: true,
                 // Tells the web app it may show another session on the connection it has (`POST /api/switch`).
@@ -5100,6 +5108,8 @@ export class PocketApp {
             ) {
                 this.#evict(client, "This session is no longer shared with you.");
             }
+
+            this.paneWatch.revalidate(client);
 
             for (const id of client.peeks ?? []) {
                 if (!this.canSee(updated, id)) {

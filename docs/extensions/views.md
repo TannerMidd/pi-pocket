@@ -83,6 +83,12 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 
 `model.part` is null for a complete workspace. When a layout asks for a whole window, only that window's pieces go to the standard provider, with its name in `model.part`. Without that provider, including in safe mode, the app mounts the required pieces in a simple layout.
 
+**Several sessions.** A workspace contribution with `data: { panes: true }` gets `model.panes`, a frozen list of [`ViewSession`](reference/pocket.md#viewsession) summaries, including the active session. It is empty off a wide session route, for a restricted invitation or without a listed active session. Older versions omit it. The standard workspace requests no panes and changes no tiling preference.
+
+Keep one `parts.Main` for `model.conversationId`. In each other visible split, mount `parts["pane:" + session.id]` once, keyed by id, in a sized flex container. The active id has no second mount. Give tabs `actions.open(id)`; on narrow screens use `BuiltIn` or keep just the active tab. Put the active `parts.Panel` beside the splits, or mount its pieces instead. Use your own split sizes and tab groups. Do not mount inactive tabs behind the visible one.
+
+Only visible mounts read live prose, up to the same limit as peek tiles. They have independent scroll positions. They do not join presence, mark a conversation read, or run another editor. Open makes a session the real route, with its own draft, attachments, history, Stop and reviews. Closing a reader, switching the route, losing access, or leaving the layout ends its subscription. To change just how these readers look, contribute to `pocket-workspace.pane` with [`WorkspacePane`](reference/pocket.md#workspacepane).
+
 ### `navigation`: the rail, and a phone's bottom bar
 
 |           |                                                                                                                                                                        |

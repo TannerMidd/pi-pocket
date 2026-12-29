@@ -21,7 +21,10 @@ export const DEFAULTS = Object.freeze({
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
-export const PARTS = Object.freeze({ Welcome: "pocket-home.welcome" });
+export const PARTS = Object.freeze({
+    Welcome: "pocket-home.welcome",
+    Pane: "pocket-workspace.pane",
+});
 
 /** The points that draw the parts of the session list that views had before they were points. */
 export const SESSION_PARTS = Object.freeze({
