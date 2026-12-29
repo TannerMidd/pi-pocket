@@ -3475,6 +3475,58 @@ export interface ToolCallSpec<A = Record<string, unknown>> {
      * @since 0.14.0
      */
     summary?: (args: A) => CallSummary;
+    /**
+     * What a finished call came to, in a few words on the right of its line: `"3 failed"`. The error of a failed call
+     * and the decisions of people stay the app's.
+     * @since 0.38.0
+     * @experimental
+     */
+    outcome?: (call: ToolCallView<A>) => string | undefined;
+    /**
+     * Draws the opened call in the place of its input and output, which the person can still show. The app draws a call
+     * that waits, or was denied or stopped, and one whose component throws.
+     * @since 0.38.0
+     * @experimental
+     */
+    component?: ComponentType<ToolCallProps<A>>;
+}
+
+/**
+ * One call of a module's tool, as a frozen copy.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ToolCallView<A = Record<string, unknown>> {
+    /** The call's id. */
+    readonly id: string;
+    /** The session it is in. */
+    readonly conversationId: number;
+    /** The tool's name. */
+    readonly tool: string;
+    /** What Pi gave the tool. Long text is cut while `clipped` is true. */
+    readonly args: Readonly<A>;
+    /** How it stands. */
+    readonly state: "running" | "ok" | "failed";
+    /** The text the tool gave: while it runs, the end of it so far. */
+    readonly output: string;
+    /** The `details` of the tool's result. Large ones are missing, or only in part, while `clipped` is true. */
+    readonly details: unknown;
+    /** Whether something above is not whole: `load` gets it. */
+    readonly clipped: boolean;
+}
+
+/**
+ * The props of a tool call's `component`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ToolCallProps<A = Record<string, unknown>> {
+    readonly pocket: Pocket;
+    readonly call: ToolCallView<A>;
+    /** Gets the whole of a stored call. `call` then changes. A failure shows in a notice, and `call` stays clipped. */
+    readonly load: () => Promise<void>;
+    /** The call's input and output as the app draws them. */
+    readonly BuiltIn: FunctionComponent;
 }
 
 /**

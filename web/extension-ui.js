@@ -16,7 +16,7 @@ import {
 } from "preact/hooks";
 import { useBack } from "./back.js";
 import { parseActionKey, parseKeys, setBoxKeys } from "./box-keys.js";
-import { describersChanged, setCallDescriber } from "./calls.js";
+import { describersChanged, setCallDescriber, setCallView } from "./calls.js";
 import { jumpToEntry } from "./chat.js";
 import { modulePresentationMode, setPresentationMode } from "./entry-presentation.js";
 import { markdownChanged, setFences, setMath } from "./markdown-ext.js";
@@ -1571,7 +1571,7 @@ function pocketFor(record) {
                 },
             });
         },
-        /** How calls of one of its tools show: in a line in transcripts and peek tiles, and in a group's summary. */
+        /** How calls of one of its tools show: their line, a group's summary, and the result in the opened step. */
         toolCall(spec) {
             tick(record);
 
@@ -1761,7 +1761,7 @@ function toolCallOf(record, spec) {
         throw new Error(`${name}: give it a label function`);
     }
 
-    for (const field of ["subject", "summary"]) {
+    for (const field of ["subject", "summary", "outcome", "component"]) {
         if (copy[field] !== undefined && typeof copy[field] !== "function") {
             throw new Error(`${name}: ${field} is a function`);
         }
@@ -1775,6 +1775,9 @@ function toolCallOf(record, spec) {
 
     return copy;
 }
+
+/** The longest an extension's outcome shows, on the right of a call's line. */
+const OUTCOME_TEXT = 40;
 
 /** The module that describes a tool's calls, first in the server's order, and what it gave. */
 function describerOf(tool) {
@@ -1892,6 +1895,38 @@ setCallSummary((tool, args) => {
         verb: kind.verb.trim(),
         ...(kind.noun === undefined ? {} : { noun: kind.noun.trim() }),
         ...(kind.by === undefined ? {} : { by: kind.by }),
+    };
+});
+
+// The result of a module's own tool: `transcript-activity.js` asks, and keeps the line, the decision, and every call that
+// waits, or was denied or stopped.
+setCallView((tool) => {
+    const { record, spec } = describerOf(tool) ?? {};
+
+    if (spec?.outcome === undefined && spec?.component === undefined) {
+        return undefined;
+    }
+
+    const current = () => liveRecord(record) && record.calls.get(tool) === spec;
+
+    return {
+        outcome:
+            spec.outcome &&
+            ((call) => described(record, tool, "outcome", spec.outcome, call, OUTCOME_TEXT)),
+        draw:
+            spec.component &&
+            (({ call, load }, original) =>
+                inPlaceOf(original, {
+                    record,
+                    spec,
+                    current,
+                    name: `The result of ${tool}`,
+                    // Another try once it ends, and once it is whole.
+                    reset: `${call.state} ${call.clipped}`,
+                    props: { call },
+                    // It gives nothing back, so one from a version that went only does nothing.
+                    asks: { load: async () => (current() ? load() : undefined) },
+                })),
     };
 });
 

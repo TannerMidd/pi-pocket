@@ -81,6 +81,8 @@ export type ClientEntry =
           isError: boolean;
           at?: number;
           details?: unknown;
+          /** Its details are not all here: they are in the full entry. */
+          detailsClipped?: boolean;
           clipped?: number;
           /** Image parts in the result; browsers load them from `/api/c/:id/image/:entry/:index`. */
           images?: number;
@@ -272,6 +274,8 @@ export type ClientToolSlot = {
     status: "pending" | "running" | "waiting" | "sleeping" | "done";
     output?: string;
     details?: unknown;
+    /** As a stored result's. */
+    detailsClipped?: boolean;
 };
 
 /** A run waiting to retry (`limit-gate.ts`), as a tab shows it. Times are the server's clock. */
@@ -485,13 +489,17 @@ function projectBlocks(content: unknown, full = false, live = false): ClientBloc
     return blocks;
 }
 
-function projectDetails(details: unknown, full: boolean): unknown {
+/** A tool's details for the browser, and whether some of them are only in the full entry. */
+function projectDetails(
+    details: unknown,
+    full: boolean,
+): { details?: unknown; detailsClipped?: true } {
     if (details === undefined || details === null) {
-        return undefined;
+        return {};
     }
 
     if (typeof details !== "object") {
-        return details;
+        return { details };
     }
 
     const record = details as Record<string, unknown>;
@@ -499,15 +507,31 @@ function projectDetails(details: unknown, full: boolean): unknown {
     if (typeof record.diff === "string") {
         const { patch: _patch, ...rest } = record;
 
-        return full ? rest : { ...rest, diff: clip(record.diff, 20000).text };
+        if (full) {
+            return { details: rest };
+        }
+
+        const { text, clipped } = clip(record.diff, 20000);
+
+        return {
+            details: { ...rest, diff: text },
+            ...(clipped === undefined ? {} : { detailsClipped: true }),
+        };
     }
 
     const json = JSON.stringify(details);
 
     if (full || json.length < 4000) {
-        return details;
+        return { details };
     }
 
+    const kept = compactDetails(record);
+
+    return { ...(kept === undefined ? {} : { details: kept }), detailsClipped: true };
+}
+
+/** What the app's own cards need of details that are too large to send whole. */
+function compactDetails(record: Record<string, unknown>): unknown {
     // A long codemode script keeps its list of calls, without their errors: the transcript shows it, and the Changes
     // sheet finds the script's writes in it.
     if (Array.isArray(record.calls)) {
@@ -709,7 +733,6 @@ export function projectEntry(
             const { text, clipped } = full
                 ? { text: textOfContent(message?.content), clipped: undefined }
                 : clip(textOfContent(message?.content), OUTPUT_LIMIT);
-            const details = projectDetails(message?.details, full);
             const images = countImages(message?.content);
 
             return {
@@ -719,7 +742,7 @@ export function projectEntry(
                 name: String(message?.toolName ?? "?"),
                 text,
                 isError: message?.isError === true,
-                ...(details === undefined ? {} : { details }),
+                ...projectDetails(message?.details, full),
                 ...(clipped === undefined ? {} : { clipped }),
                 ...(images === 0 ? {} : { images }),
                 ...madeAt(message),
@@ -882,7 +905,7 @@ export function projectLive(live: LiveState | undefined): ClientLive {
             status: slot.status,
             ...(slot.taskId === undefined ? {} : { taskId: slot.taskId as unknown as number }),
             ...(slot.output === undefined ? {} : { output: tail(slot.output, LIVE_OUTPUT_LIMIT) }),
-            ...(slot.details === undefined ? {} : { details: projectDetails(slot.details, false) }),
+            ...projectDetails(slot.details, false),
         }));
     }
 

@@ -92,6 +92,8 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **A call's label:** one line, cut to 80 characters.
 - **A call's subject:** one line, cut to 160 characters.
 - **The words of a summary:** `verb`, `noun`, and `by` are 60 characters at most each. A longer one gives the default display.
+- **A call's outcome:** one line, cut to 40 characters.
+- **What a call has before `load`:** `output` is cut in its middle past 8,000 characters, and to its last 4,000 while the tool runs. A text in `args` is cut past 1,500. `details` of 4,000 characters of JSON or more are missing, but for a `diff` (20,000) and lists named `calls`.
 
 ## Mentions
 

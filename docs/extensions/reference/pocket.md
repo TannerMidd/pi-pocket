@@ -1536,6 +1536,8 @@ interface ToolCallSpec<A = Record<string, unknown>> {
     label: (args: A) => string;
     subject?: (args: A) => string;
     summary?: (args: A) => CallSummary;
+    outcome?: (call: ToolCallView<A>) => string | undefined;
+    component?: ComponentType<ToolCallProps<A>>;
 }
 ```
 
@@ -1548,7 +1550,51 @@ How the calls of one tool show, from their arguments.
 - `subject`: what the call acts on.
 - `summary`: how a group of calls counts this call. See [`CallSummary`](#callsummary).
 - `icon`, `iconPath`: the call's icon in peek tiles, as for a rail button.
-Each function gets a copy of the call's arguments. What it returns shows as one line of text, never as HTML. When a function throws, or returns something that is not text, the call shows the default way. The browser's console has the error.
+- `outcome` (since 0.38.0 · experimental): what a finished call came to, in a few words on the right of its line. It gets a [`ToolCallView`](#toolcallview).
+- `component` (since 0.38.0 · experimental): draws the opened call. It gets [`ToolCallProps`](#toolcallprops). [Draw the result](../tool-calls.md#draw-the-result) tells you more.
+
+`label`, `subject`, and `summary` get a copy of the call's arguments. What a function returns shows as one line of text, never as HTML. When a function throws, or returns something that is not text, the call shows the default way. The browser's console has the error.
+
+### `ToolCallView`
+
+```ts
+interface ToolCallView<A = Record<string, unknown>> {
+    readonly id: string;
+    readonly conversationId: number;
+    readonly tool: string;
+    readonly args: Readonly<A>;
+    readonly state: "running" | "ok" | "failed";
+    readonly output: string;
+    readonly details: unknown;
+    readonly clipped: boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+One call, as a copy that cannot change.
+
+- `output`: the text the tool gave. While the tool runs, it is the end of the text so far.
+- `details`: the `details` of the tool's result.
+- `clipped`: whether `args`, `output`, or `details` is not whole. Long text is cut, and large `details` are missing or only in part ([limits](limits.md#tool-calls)). `load` gets the rest.
+
+### `ToolCallProps`
+
+```ts
+interface ToolCallProps<A = Record<string, unknown>> {
+    readonly pocket: Pocket;
+    readonly call: ToolCallView<A>;
+    readonly load: () => Promise<void>;
+    readonly BuiltIn: FunctionComponent;
+}
+```
+
+Since 0.38.0 · Experimental
+
+What a tool call's `component` gets.
+
+- `load`: gets the whole of a finished call. `call` then changes, and its `clipped` is false. When it fails, a notice says so, and `call` stays as it is. It does nothing while the tool runs.
+- `BuiltIn`: the call's input and output as the app draws them.
 
 ### `FileViewerSpec`
 
