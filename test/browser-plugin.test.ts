@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import type { ContributionSpec } from "pi-pocket";
 
 const folder = new URL("../src/server/extensions/browser/", import.meta.url);
 const setup = (await import(new URL("index.js", folder).href)).default;
@@ -38,6 +39,7 @@ test("Browser owns the panel, launcher, key and slash command, and publishes ope
     let id: number | null = 5;
     const events: unknown[][] = [];
     let panel!: { id: string; frame: string; news(): boolean; button: unknown; place: unknown };
+    let watch!: ContributionSpec;
     let launcher!: {
         id: string;
         keys: string;
@@ -67,6 +69,10 @@ test("Browser owns the panel, launcher, key and slash command, and publishes ope
             assert.equal(spec.mode, "slot");
         },
         panel: (spec: typeof panel) => (panel = spec),
+        contribute: (point: string, spec: ContributionSpec) => {
+            assert.equal(point, "pocket-transcript.step-extra");
+            watch = spec;
+        },
         launcher: (spec: typeof launcher) => (launcher = spec),
         menu: (spec: typeof menu) => (menu = spec),
         isPanelOpen: () => opened,
@@ -81,6 +87,10 @@ test("Browser owns the panel, launcher, key and slash command, and publishes ope
     assert.equal(typeof panel.button, "function");
     assert.equal(typeof panel.place, "function");
     assert.equal(panel.news(), false);
+    assert.equal(watch.id, "watch");
+    assert.equal(watch.key, "browser");
+    assert.deepEqual(watch.data, { panel: panel.id });
+    assert.equal(typeof watch.component, "function");
     assert.equal(launcher.id, panel.id);
     assert.equal(launcher.keys, "Alt+B");
     assert.equal(launcher.slash.name, "browser");

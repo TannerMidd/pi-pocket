@@ -57,7 +57,10 @@ function copy(name: string, tools: Record<string, string> = {}): void {
     const own = (source: string) =>
         Object.entries(tools).reduce(
             (text, [from, to]) =>
-                text.replaceAll(new RegExp(`(?<!capability: )"${from}"`, "g"), `"${to}"`),
+                text.replaceAll(
+                    new RegExp(`(?<!capability: |web\\.client\\()"${from}"`, "g"),
+                    `"${to}"`,
+                ),
             source.replaceAll('name: "pocket-', 'name: "my-'),
         );
 
@@ -239,6 +242,11 @@ test("a memory module of someone's own proposes lessons for whom Pi works for, a
 
     await replaced("memory", async () => {
         assert.ok((await extensions()).includes("pocket-memory"));
+        assert.equal(app.webs.provider("cap:memory"), "my-memory");
+        assert.equal(
+            app.webs.file("my-memory", ["index.js"], owner(app))?.file,
+            join(dropIns, "memory", "index.js"),
+        );
         await say(app, id, 'run my_memory {"action":"add","text":"Run npm test."}');
         assert.match(await last(id), /Saved \[\w+\].*approv/);
 

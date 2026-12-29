@@ -163,16 +163,21 @@ test("independent message tasks recover only with their own provider; existing w
 test("PiP resolves the current artifact policy at wrap time and never enables inline actions by default", () => {
     const host = { dataDir: root, pip: { recovery: [] } } as unknown as Host;
     let provider: unknown;
-    const web = {
+    const clients: Parameters<Web["client"]>[] = [];
+    const web: Pick<Web, "client" | "settings" | "use"> = {
+        client(...args) {
+            clients.push(args);
+        },
         settings() {},
-        use(name: string) {
+        use(name) {
             assert.equal(name, "cap:artifacts");
 
             return provider;
         },
-    } as unknown as Web;
-    const wrap = createPip(host, web).wraps![0]!;
+    };
+    const wrap = createPip(host, web as Web).wraps![0]!;
 
+    assert.deepEqual(clients, [["pip", { access: "owner" }]]);
     assert.equal(wrap.kind, "tool");
     const tool = { name: "artifact", description: "original" } as ToolRegistration;
 
