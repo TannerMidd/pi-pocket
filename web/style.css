@@ -9192,12 +9192,6 @@ pre.diff .del {
     outline-offset: 1px;
 }
 
-@media (hover: none) {
-    .session-actions {
-        display: none;
-    }
-}
-
 @media (hover: hover) {
     .session-act:hover {
         color: var(--accent);
@@ -9219,20 +9213,20 @@ pre.diff .del {
         :is(.session-time, .session-num) {
         display: none;
     }
-    /* Keyboard focus in the row shows them too, not the focus a click leaves on the open session's row. Kept apart from
-       the rules above: a browser without :has() drops only these. */
-    .session-row.with-acts:has(:focus-visible) .session-actions {
-        pointer-events: auto;
-    }
-    .session-row.with-acts:has(:focus-visible) .session-act {
-        opacity: 1;
-    }
-    .session-row.with-acts:has(:focus-visible) > .session {
-        padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
-    }
-    .session-row.with-acts:has(:focus-visible) .session-side :is(.session-time, .session-num) {
-        display: none;
-    }
+}
+
+/* A keyboard can also be used on a screen without hover. The buttons take no taps until shown. */
+.session-row.with-acts:has(:focus-visible) .session-actions {
+    pointer-events: auto;
+}
+.session-row.with-acts:has(:focus-visible) .session-act {
+    opacity: 1;
+}
+.session-row.with-acts:has(:focus-visible) > .session {
+    padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
+}
+.session-row.with-acts:has(:focus-visible) .session-side :is(.session-time, .session-num) {
+    display: none;
 }
 
 /*

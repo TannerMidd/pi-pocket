@@ -515,9 +515,9 @@ export function Composer({ focusOnOpen = true }) {
 
         return () => clearTimeout(timer);
     }, [interrupting]);
-    // A cached box can render before /api/me and run its effects after it. Its empty
-    // file list is not a removal. Only save files drawn for the current person.
-    useEffect(() => {
+    // Save the files with the render that shows them. A workspace switch can replace this box
+    // before passive effects run. An empty box drawn before /api/me is not a removal.
+    useLayoutEffect(() => {
         if (personId !== null && personId === store.state.me?.id) {
             saveAttached(conversationId, files);
         }

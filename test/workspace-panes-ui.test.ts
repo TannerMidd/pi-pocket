@@ -145,12 +145,27 @@ export default function setup(pocket) {
     await one();
     assert.equal(other.panes.size, 0);
     await page.type({ selector: editor }, draft);
-    await page.evaluate(`const data = new DataTransfer();
+    // Switch the layout as soon as the upload finishes, before a passive effect can save the chip.
+    const uploaded = q('.composer .files[aria-busy="false"] .chip:not(.failed)');
+
+    await page.evaluate(`
+        const { setViewChoices } = await import('/view-choices.js');
+        const composer = document.querySelector('.composer');
+        const watch = new MutationObserver(() => {
+            if (${uploaded}) {
+                watch.disconnect();
+                setViewChoices(${JSON.stringify(pair)});
+            }
+        });
+
+        watch.observe(composer, { subtree: true, childList: true, attributeFilter: ['aria-busy'] });
+        const data = new DataTransfer();
+
         data.items.add(new File(['notes'], 'first.txt', {type: 'text/plain'}));
-        document.querySelector('.composer').dispatchEvent(new DragEvent('drop', {dataTransfer:data, bubbles:true}));`);
-    await see(q('.composer .files[aria-busy="false"] .chip:not(.failed)'));
-    await choose(pair);
+        composer.dispatchEvent(new DragEvent('drop', {dataTransfer:data, bubbles:true}));
+    `);
     await see(`${pane}?.textContent.includes('echo: Second page')`);
+    assert.equal(await read(`${uploaded}?.querySelector('.chip-name')?.textContent`), "first.txt");
     await one();
     assert.equal(other.panes.size, 1);
     assert.equal(other.clients.size, 0);

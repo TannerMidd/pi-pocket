@@ -233,7 +233,9 @@ test(
             );
         };
 
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1440, height: 900 });
+        const wide = { ...VIEWPORTS.desktop, width: 1440, height: 900 };
+
+        await page.setViewport(wide);
         await page.navigate(
             `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
         );
@@ -342,13 +344,25 @@ test(
         await see(`${panes} === "Map tiles load twice"`);
         // The app's own list, over the window: the button of a row, with the keyboard.
         await click({ label: "Sessions" });
-        const row = `[...document.querySelectorAll('[data-part~="session-row"]')].find((each) => each.innerText.includes("Seed order")).querySelector('[aria-label="Open beside"]')`;
+        const row = `[...document.querySelectorAll('[data-part~="session-row"]')].find((each) => each.innerText.includes("Seed order"))`;
+        const beside = `${row}.querySelector('[aria-label="Open beside"]')`;
 
-        await see(row);
-        await page.evaluate(`${row}.focus()`);
+        // Even without hover, the keyboard must reach the action. Hidden buttons must not take taps.
+        await page.setViewport({ ...wide, mobile: true });
+        await see(`matchMedia('(hover: none)').matches && ${beside}`);
+        assert.equal(await read(`getComputedStyle(${beside}).pointerEvents`), "none");
+        await page.evaluate(`${row}.querySelector('[data-part~="session-button"]').focus()`);
+        await page.press("Tab");
+        assert.equal(
+            await read(`document.activeElement === ${beside}`),
+            true,
+            "Tab reaches Open beside",
+        );
+        await see(`getComputedStyle(${beside}).opacity === "1"`);
         await page.press("Enter");
         await see(`${panes} === "Map tiles load twice,Seed order for spring"`);
         await page.press("Escape");
+        await page.setViewport(wide);
         await see(
             `document.querySelectorAll(".workbench-pane .workspace-reader-scroll p").length >= 4`,
         );
@@ -466,7 +480,7 @@ test(
         await whole();
         assert.equal(await read(`document.documentElement.scrollWidth <= innerWidth`), true);
         await shot("phone");
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1440, height: 900 });
+        await page.setViewport(wide);
         await see(drawn);
 
         // Safe mode runs no drop-in, and the app works. Out of it, the choice is still there.
