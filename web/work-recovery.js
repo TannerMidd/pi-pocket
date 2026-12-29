@@ -1,11 +1,12 @@
 // Safe mode loads no module's browser part, so the controls that the plan, goals and memory modules bring are not there.
 // What turns plan mode on, sets a check and opens the lessons then comes from here, plainer, and through the same
 // services as theirs: each only where its feature is on and this person has it. Outside safe mode there is nothing here.
-import { insertIntoComposer } from "./composer-state.js";
+import { drafts, insertIntoComposer } from "./composer-state.js";
 import { attempt, notify } from "./notices.js";
 import { serviceOf } from "./points.js";
 import { safeMode } from "./safe-mode.js";
-import { itemOrder } from "./shipped-points.js";
+import { itemOrder, keyFits } from "./shipped-points.js";
+import { store } from "./store-state.js";
 import { html } from "./ui.js";
 
 const plan = () => serviceOf("core:plan");
@@ -48,6 +49,7 @@ export function plainLauncherItems() {
             id: "core:until",
             label: "Done when",
             listed: false,
+            when: () => keyFits("core:until", drafts.get(store.state.conversationId)),
             run: () => insertIntoComposer("/until ", [], { inline: true }),
             slash: {
                 name: "until",

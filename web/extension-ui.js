@@ -43,7 +43,15 @@ import "./artifact-frame.js";
 import "./session-service.js";
 import { plainComposerItems, plainLauncherItems, plainMenuItems } from "./work-recovery.js";
 import "./work-service.js";
-import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder, TOOL_POINT } from "./shipped-points.js";
+import {
+    ADAPTERS,
+    CHOICES,
+    DEFAULTS,
+    itemName,
+    itemOrder,
+    keyFits,
+    TOOL_POINT,
+} from "./shipped-points.js";
 import { keyHint, reservedKey } from "./keys.js";
 import {
     checkDock,
@@ -60,6 +68,7 @@ import {
     canSteer,
     closePeople,
     closeSheet,
+    drafts,
     insertIntoComposer,
     navigate,
     notify,
@@ -3041,7 +3050,7 @@ export function extensionLauncherItems() {
             keywords: Array.isArray(spec.keywords) ? spec.keywords.join(" ") : "",
             when: record.adds.panel.has(spec.id)
                 ? () => canShowPanel(store.state) && !store.state.board && !store.state.page
-                : undefined,
+                : () => keyFits(itemId(record, spec), drafts.get(store.state.conversationId)),
         }));
 }
 

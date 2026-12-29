@@ -96,6 +96,12 @@ export function itemName({ module, shipped }, id) {
     return shipped === true && Object.hasOwn(ITEMS, row) ? ITEMS[row] : `ext:${row}`;
 }
 
+/** Items whose key only starts a command in the message box: after other words it would be no command. */
+const STARTS_COMMAND = new Set(["core:until"]);
+
+/** Whether an item's key can run with `draft` in the message box. When not, it leaves the draft as it is. */
+export const keyFits = (item, draft) => !STARTS_COMMAND.has(item) || draft === "";
+
 /** Where those items stand in a slot before the person moves them. */
 const ORDERS = Object.freeze({
     composer: Object.freeze({ "core:plan": 400 }),

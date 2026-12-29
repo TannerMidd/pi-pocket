@@ -9,7 +9,7 @@ export default function setup(pocket) {
         id: "until",
         label: "Done when",
         // It needs a command, which only the person knows: the launcher has no row for it, and its key puts the start of
-        // `/until` in the message box, to finish and send.
+        // `/until` in an empty message box, to finish and send. The app leaves a box with words in it alone.
         listed: false,
         available: () => goals().available(),
         run: () => pocket.insertText("/until ", { inline: true }),
