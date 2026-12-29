@@ -65,6 +65,14 @@ export const CORE_POINTS = Object.freeze({
         title: "PiP mark in the corner",
         selectable: true,
     }),
+    "core:settings": Object.freeze({
+        id: "core:settings",
+        mode: "list",
+        title: "Settings rows",
+        validate: ({ keys, draws }) =>
+            (draws && keys.length > 0 && !keys.includes("*")) ||
+            "give a component and name the section in key",
+    }),
     "core:pip-strip": Object.freeze({
         id: "core:pip-strip",
         mode: "list",
