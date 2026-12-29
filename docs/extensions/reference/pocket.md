@@ -954,7 +954,7 @@ An action in the launcher.
 - `detail`: a line under the label. The default is the module's title.
 - `icon`, `iconPath`: the action's icon, as for a rail button.
 - `keywords`: more words that find the action when a person types them.
-- `keys` (since 0.38.0 · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field.
+- `keys` (since 0.38.0 · experimental): a key that runs the action, such as `"Alt+Shift+D"` or `"Mod+Shift+L"` (`Mod` is ⌘ on Apple's systems, and Ctrl elsewhere). It needs Ctrl, Alt, or Cmd, or is a function key. The keys that open sessions (Alt+1 to Alt+9), the launcher's, and those that copy, paste, and undo are refused. The person's own keys and the app's come first. Older apps ignore the field. See [Action keys](../action-keys.md).
 
 ### `PageSpec`
 

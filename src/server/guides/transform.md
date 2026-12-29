@@ -34,7 +34,7 @@ Mix layers when the wish has layers: a theme for the look, 1 drop-in for the par
 
 - Suggest an issue, page, or session after `@` with [`pocket.mention`](../../../docs/extensions/mentions.md). Search only the query, stop on abort, and insert without sending.
 - Show a file format with [`pocket.fileViewer`](../../../docs/extensions/file-viewers.md). Keep `BuiltIn` available.
-- Give an action a default shortcut with `keys` on [`pocket.launcher`](../../../docs/extensions/reference/pocket.md#launcherspec). Keep the action usable without the key.
+- Give an action a default shortcut with `keys` on [`pocket.launcher`](../../../docs/extensions/action-keys.md). Keep the action usable without the key. A person can change it in **Keyboard shortcuts** (`?`) for their account in this browser.
 - Draw the result of the module's own tool with [`pocket.toolCall`](../../../docs/extensions/tool-calls.md#draw-the-result). If `call.clipped`, use `load()` in an effect for the rest. The app keeps approvals and errors.
 
 **Data, not settings.** For records that must survive a reload or restart, use Pi Durable's `defineDoc` as in [clock.ts](../../../docs/examples/clock.ts). Keep the kind `x.<module>.<name>` stable. In [a route](../../../docs/extensions/routes.md#the-request), check access and scope, read with `request.snapshot`, and await `request.commit` for an atomic change. Do not build another store.
@@ -198,7 +198,7 @@ First get the person back to a working app. Then find the cause.
 
 ## 9. Say the limits early
 
-- Views and other browser modules are for the **web app**, also when it is installed on a phone or a desktop. The native Pi Pocket Desktop shows its own parts, and does not run them.
+- Views, file viewers, `@` sources, and action keys are for the **web app**, including an installed web app. Native Pi Pocket Desktop can use the server's tools but draws its own interface. It does not run browser modules.
 - A person who was invited to 1 session does not load drop-ins, and sees the built-in app.
 - A page of a drop-in cannot load scripts, fonts, or data from another site. Its server part fetches the data.
 - When no public part does it, say so in 1 sentence. Then give the nearest thing that works. Do not reach into private code to look able.

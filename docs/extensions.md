@@ -38,6 +38,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | Ask for a password or a key, hide it, or drive the browser page | [People's values and the browser](extensions/people-values.md)                                                  |
 | React to sessions and runs, use other modules, add settings     | [Events, services, and settings](extensions/services-settings.md)                                               |
 | Add rail buttons, pages, sheets, panels, status items, menus    | [Browser modules](extensions/browser-modules.md)                                                                |
+| Give a launcher action a key                                    | [Action keys](extensions/action-keys.md)                                                                        |
 | Replace or rearrange a part of the app, or the whole window     | [Views](extensions/views.md)                                                                                    |
 | Run something from the message box, without Pi                  | [Slash commands](extensions/commands.md)                                                                        |
 | Add rows to the message box's `@` list                          | [Sources for `@`](extensions/mentions.md)                                                                       |

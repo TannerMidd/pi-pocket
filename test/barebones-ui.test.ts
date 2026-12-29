@@ -438,12 +438,15 @@ test("saved pins win, and the default pin comes once", real, async () => {
     const changed = await read(
         ownerPage,
         `
-        const { setPrefs, toggleRailPin, railPins } = await import("/theme.js");
+        const { setPrefs, changeKeys, toggleRailPin, railPins } = await import("/theme.js");
         const id = (await import("/store.js")).store.state.me.id;
         const key = ${JSON.stringify(KEY)};
         const saved = JSON.parse(localStorage.getItem(key));
         saved.personal[id].railPins = ["core:widgets"];
+        saved.personal[id].keys = { "core:files": "Alt+Shift+F" };
         localStorage.setItem(key, JSON.stringify(saved));
+        // Saving a key keeps the other tab's pins; saving a pin keeps both keys.
+        changeKeys(keys => ({ ...keys, "core:thinking": "Alt+J" }));
         setPrefs({ text: 18 });
         const shown = railPins();
         const next = JSON.parse(localStorage.getItem(key));
@@ -452,7 +455,8 @@ test("saved pins win, and the default pin comes once", real, async () => {
         localStorage.setItem(key, JSON.stringify(next));
         toggleRailPin("core:running");
         const now = JSON.parse(localStorage.getItem(key));
-        return { shown, stored, text: now.text, personal: now.personal[id].railPins, legacy: now.railPins };
+        return { shown, stored, text: now.text, personal: now.personal[id].railPins,
+            legacy: now.railPins, keys: now.personal[id].keys };
     `,
     );
 
@@ -462,9 +466,14 @@ test("saved pins win, and the default pin comes once", real, async () => {
         text: 18,
         personal: ["core:extensions", "core:running"],
         legacy: ["core:running"],
+        keys: { "core:files": "Alt+Shift+F", "core:thinking": "Alt+J" },
     });
     await reload(ownerPage);
     assert.deepEqual(await pins(ownerPage), ["core:extensions", "core:running"]);
+    assert.deepEqual(await read(ownerPage, `return (await import("/theme.js")).prefs().keys`), {
+        "core:files": "Alt+Shift+F",
+        "core:thinking": "Alt+J",
+    });
 });
 
 test("the app starts with the storage of the browser full", real, async () => {
