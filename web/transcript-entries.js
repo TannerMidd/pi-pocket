@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { useBack } from "./back.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { resendable } from "./entry-presentation.js";
+import { setSummaryOpen, summaryOpen } from "./open-summaries.js";
 import { fromServer } from "./seen.js";
 import { defineItem, layoutItems, slotItems } from "./slots.js";
 import { actions, attempt, canSteer, collab, discuss, notify, openSheet, store } from "./store.js";
@@ -593,7 +594,8 @@ function unwrapSummary(summary) {
 }
 
 function Divider({ entry }) {
-    const [open, setOpen] = useState(false);
+    const [, redraw] = useState(0);
+    const open = summaryOpen(entry.id);
     const bodyRef = useRef(null);
     const cited = useMemo(
         () =>
@@ -655,7 +657,13 @@ function Divider({ entry }) {
     };
 
     return html`<div class="divider" id=${`entry-${entry.id}`}>
-        <button class="link" onClick=${() => setOpen(!open)}>
+        <button
+            class="link"
+            onClick=${() => {
+                setSummaryOpen(entry.id, !open);
+                redraw((count) => count + 1);
+            }}
+        >
             Context compacted ${open ? "▾" : "▸"}
         </button>
         ${
