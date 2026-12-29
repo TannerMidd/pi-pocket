@@ -27,8 +27,8 @@ export const SLOTS = {
 };
 
 /**
- * The app's own items, by slot: `{ id, label, order, fixed, required, optional, pin, available(), render(context),
- * detail(context) }`. `available` says whether its feature is there at all: without it the item is not drawn, and Layout
+ * The app's own items, by slot: `{ id, label, order, fixed, required, optional, pin, pins, available(), render(context),
+ * detail(context) }`, and in the rail `place(where)` for a module's button that is no pin. `available` says whether its feature is there at all: without it the item is not drawn, and Layout
  * does not list it. `render` gives what shows, or null when it has nothing to show now; `detail`, what a tap on the
  * status line says of it. `context` is what the place that draws the slot gives: the answer, for the actions under one.
  */
@@ -132,7 +132,14 @@ function arrange(slot) {
             : (item.order ?? SLOTS[slot].extensions);
     let list = [...core.get(slot), ...extensionItems(slot)]
         .map((item, index) => ({ item, index }))
-        .sort((a, b) => defaultPlace(a.item) - defaultPlace(b.item) || a.index - b.index)
+        .sort(
+            (a, b) =>
+                defaultPlace(a.item) - defaultPlace(b.item) ||
+                // Pins that are not pinned share one place: their own order says which comes first.
+                (a.item.order ?? SLOTS[slot].extensions) -
+                    (b.item.order ?? SLOTS[slot].extensions) ||
+                a.index - b.index,
+        )
         .map(({ item }) => item);
 
     for (const item of list.filter((each) => each.before || each.after)) {
@@ -180,7 +187,8 @@ export const layoutItems = (slot) =>
 
 /**
  * What a slot shows now: `{ id, node, detail, pin }` for each item that shows and has something to show, in its order. Each
- * node keeps its item's key, so a reorder moves it rather than drawing it again.
+ * node keeps its item's key, so a reorder moves it rather than drawing it again. `pin` is also true for the rail's item
+ * that gives several pins at once (`pins`).
  */
 export function slotItems(slot, context = {}) {
     return layoutItems(slot)
@@ -189,7 +197,7 @@ export function slotItems(slot, context = {}) {
             id: item.id,
             node: item.render(context),
             detail: item.detail?.(context),
-            pin: item.pin === true,
+            pin: item.pin === true || item.pins === true,
         }))
         .filter(({ node }) => node !== null && node !== undefined && node !== false)
         .map(({ node, ...entry }) => ({ ...entry, node: h(Fragment, { key: entry.id }, node) }));

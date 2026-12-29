@@ -75,6 +75,8 @@ function get() {
     return Object.freeze({
         conversationId,
         background: here && session() && backgroundAvailable(),
+        /** Also in a subagent's conversation, which can have commands of its own to list. */
+        commands: here && backgroundAvailable(),
         schedules: schedules !== null,
         count: schedules?.length ?? 0,
         paused: schedules?.filter((each) => each.paused !== undefined).length ?? 0,
@@ -93,7 +95,7 @@ function open(id, which) {
     if (
         current.conversationId === id &&
         ["background", "schedules", "webhooks"].includes(which) &&
-        current[which]
+        current[which === "background" ? "commands" : which]
     ) {
         openSheet({ type: which === "webhooks" ? "hooks" : which });
     }

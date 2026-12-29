@@ -83,14 +83,21 @@ const ITEMS = Object.freeze({
     "pocket-artifact-views:artifacts": "core:artifacts",
     "pocket-artifact-views:all-artifacts": "core:all-artifacts",
     "pocket-widget-views:widgets": "core:next-widget",
+    "pocket-widget-views:library": "core:widgets",
+    "pocket-widget-views:open": "core:open-widgets",
     "pocket-automations:background": "core:background",
     "pocket-automations:schedules": "core:schedules",
     "pocket-automations:schedule": "core:schedule",
     "pocket-automations:watch": "core:watch",
     "pocket-automations:watch-command": "core:watch-command",
     "pocket-automations:webhooks": "core:webhooks",
+    "pocket-automations:here-background": "core:background",
+    "pocket-automations:here-schedules": "core:schedules",
     "pocket-files:changes": "core:changes",
     "pocket-files:files": "core:files",
+    "pocket-peeks:peeks": "core:peeks",
+    "pocket-running:running": "core:running",
+    "pocket-running:subagents": "core:subagents",
 });
 
 /** An item's name in its slot, in saved orders, pins, and keys. `shipped` is the server's word, never the module's. */
@@ -106,11 +113,40 @@ const STARTS_COMMAND = new Set(["core:until"]);
 /** Whether an item's key can run with `draft` in the message box. When not, it leaves the draft as it is. */
 export const keyFits = (item, draft) => !STARTS_COMMAND.has(item) || draft === "";
 
-/** Where those items stand in a slot before the person moves them. */
+/**
+ * Where those items stand in a slot before the person moves them. The rail's is also the order of their rows in Activity
+ * and Tools, and of the pins that Layout offers.
+ */
 const ORDERS = Object.freeze({
     composer: Object.freeze({ "core:plan": 400 }),
-    topbar: Object.freeze({ "core:changes": 200, "core:files": 400, "core:browser": 500 }),
-    places: Object.freeze({ "core:files": 10, "core:changes": 20, "core:browser": 30 }),
+    topbar: Object.freeze({
+        "core:subagents": 100,
+        "core:changes": 200,
+        "core:peeks": 300,
+        "core:files": 400,
+        "core:browser": 500,
+        "core:artifacts": 600,
+    }),
+    places: Object.freeze({
+        "core:files": 10,
+        "core:changes": 20,
+        "core:browser": 30,
+        "core:artifacts": 100,
+        "core:widgets": 200,
+        "core:pip": 700,
+        "core:peeks": 800,
+    }),
+    menu: Object.freeze({ "core:subagents": 100, "core:assistant": 100 }),
+    rail: Object.freeze({
+        "core:assistant": 300,
+        "core:running": 410,
+        "core:subagents": 420,
+        "core:widgets": 430,
+        "core:all-artifacts": 440,
+        "core:pip": 450,
+        "core:peeks": 460,
+        "core:open-widgets": 600,
+    }),
 });
 
 /** An item's order in `slot`, by its `itemName`: undefined for one that Pi Pocket gives no place there. */

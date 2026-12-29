@@ -23,7 +23,7 @@ export function menuBody({ html, Icon, me }) {
     }
 
     return function Menu({ model, actions, parts }) {
-        const { type, routes, pinned, buttons, places } = model;
+        const { type, routes, pinned, places } = model;
         const available = (id) => routes.includes(id);
         const row = (id, label, icon, hint = null, next = true) =>
             available(id) &&
@@ -50,11 +50,7 @@ export function menuBody({ html, Icon, me }) {
 
             return (
                 node &&
-                html`<div
-                    key=${id}
-                    class="pinnable-row"
-                    onPointerDown=${id === "core:running" ? actions.prefetch : undefined}
-                >
+                html`<div key=${id} class="pinnable-row">
                     ${node}
                     <button
                         type="button"
@@ -70,32 +66,19 @@ export function menuBody({ html, Icon, me }) {
             );
         };
 
-        const shortcut = (id, label, icon, hint) =>
-            pin(`core:${id}`, label, row(id, label, icon, hint));
+        // What modules put here with `pocket.rail`. Each can be pinned.
+        const across = model.rows.filter(({ here }) => !here);
+        const button = ({ id, title }) => pin(id, title, html`<${parts[id]} />`);
 
         if (type === "activity") {
-            const { working, waiting, agents } = model;
-            const failed = agents.failed - agents.dealt;
-            const work = [working && `${working} working`, waiting && `${waiting} waiting`]
-                .filter(Boolean)
-                .join(" · ");
-            const summary = [
-                agents.working && `${agents.working} working`,
-                agents.waiting && `${agents.waiting} waiting for approval`,
-                failed > 0 && `${failed} failed`,
-            ]
-                .filter(Boolean)
-                .join(" · ");
-
             return [
-                group("Across sessions", [
-                    shortcut("running", "Running now", "pulse", work || null),
-                    shortcut("subagents", "Subagents", "fork", summary),
-                ]),
-                group("This session", [
-                    row("background", "Background", "terminal"),
-                    row("schedules", "Scheduled messages", "clock"),
-                ]),
+                group("Across sessions", across.map(button)),
+                group(
+                    "This session",
+                    model.rows
+                        .filter(({ here }) => here)
+                        .map(({ id }) => html`<${parts[id]} key=${id} />`),
+                ),
             ];
         }
 
@@ -133,10 +116,9 @@ export function menuBody({ html, Icon, me }) {
             ];
         }
 
-        const button = ({ id, title }) => pin(id, title, html`<${parts[id]} />`);
         const rows = (show) =>
             places.filter(show).map((id) => {
-                const matching = buttons.filter(({ panelPlace }) => panelPlace === id);
+                const matching = across.filter(({ panelPlace }) => panelPlace === id);
 
                 return matching.length
                     ? matching.map(button)
@@ -157,16 +139,13 @@ export function menuBody({ html, Icon, me }) {
             group("Application", [
                 matchMedia("(pointer: coarse)").matches &&
                     row("launcher", "Launcher", "command", null, false),
-                shortcut("extensions", "Extensions", "grid"),
+                pin("core:extensions", "Extensions", row("extensions", "Extensions", "grid")),
                 row("setup", "Set up features", "sparkle", null, false),
             ]),
-            group("Across sessions", [
-                shortcut("widgets", "Widgets", "widget"),
-                shortcut("all-artifacts", "All artifacts", "artifact"),
-                parts.Pip && pin("core:pip", "PiP", html`<${parts.Pip} />`),
-                parts.Peeks && pin("core:peeks", "Peek tiles", html`<${parts.Peeks} />`),
-                buttons.filter(({ panelPlace }) => !places.includes(panelPlace)).map(button),
-            ]),
+            group(
+                "Across sessions",
+                across.filter(({ panelPlace }) => !places.includes(panelPlace)).map(button),
+            ),
         ];
     };
 }

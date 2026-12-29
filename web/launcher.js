@@ -4,17 +4,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
-import { subagentsAvailable, workersAvailable } from "./delegation.js";
+import { workersAvailable } from "./delegation.js";
 import { widgetsAvailable } from "./media.js";
 import { canCustomize, startCustomizing } from "./customize.js";
 import { useDragToClose } from "./gestures.js";
-import { togglePeeks } from "./peeks.js";
 import { actionKeys, keyNames } from "./keys.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openWalkthrough } from "./onboarding.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
-import { markRead, sessionStatus, setArchived, toggleBoard } from "./sessions.js";
+import { markRead, sessionStatus, setArchived } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
@@ -217,14 +216,7 @@ function actionItems() {
             icon: "swatch",
             run: () => setPrefs({ tiling: !prefs().tiling }),
         },
-        {
-            label: prefs().peeks ? "Hide peek tiles" : "Show peek tiles",
-            detail: "other sessions beside this one",
-            keywords: "peeks live",
-            icon: "tiles",
-            action: "core:peeks",
-            run: togglePeeks,
-        },
+        place("core:peeks"),
         {
             label: prefs().showThinking === "off" ? "Show thinking" : "Hide thinking",
             detail: "thoughts folded or open",
@@ -458,19 +450,9 @@ function actionItems() {
             icon: "grid",
             run: () => openSheet({ type: "tools" }),
         },
-        {
-            label: "Running now",
-            detail: "active runs and schedules",
-            icon: "pulse",
-            run: () => toggleBoard("running"),
-        },
+        place("core:running"),
         place("core:background"),
-        (store.state.board === "subagents" || subagentsAvailable()) && {
-            label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
-            detail: "across sessions",
-            icon: "fork",
-            run: () => toggleBoard("subagents"),
-        },
+        place("core:subagents"),
         collab() && {
             label: "Notifications",
             keywords: "approvals chat finished alerts push",

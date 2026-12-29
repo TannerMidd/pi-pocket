@@ -1,7 +1,13 @@
-// Safe mode loads no module's browser part, so the controls that the plan, goals and memory modules bring are not there.
-// What turns plan mode on, sets a check and opens the lessons then comes from here, plainer, and through the same
-// services as theirs: each only where its feature is on and this person has it. Outside safe mode there is nothing here.
+// The app's plain ways in, where no module gives its own. Safe mode loads no module's browser part, so the controls that
+// the modules bring are not there. A module that draws saved work can also be off, or fail: the work itself is still
+// there. Each plain control takes the place of one item, by its name, and goes when a module gives that item
+// (`extension-ui.js`). It uses the same services as the modules' own.
+// In safe mode, each shows where its feature is on and this person has it. Outside safe mode, a plain control never brings
+// back what was turned off: it shows only while there is saved work to reach, or something that is on to turn off.
+import { backgroundCount } from "./automations.js";
 import { drafts, insertIntoComposer } from "./composer-state.js";
+import { subagentsAvailable, subagentsLeft } from "./delegation.js";
+import { savedMedia } from "./media.js";
 import { attempt, notify } from "./notices.js";
 import { serviceOf } from "./points.js";
 import { safeMode } from "./safe-mode.js";
@@ -43,6 +49,38 @@ export function plainLauncherItems() {
                 listed: true,
                 run: () => pip().setup(),
             },
+        store.state.me && {
+            id: "core:running",
+            label: "Running now",
+            detail: "active runs and schedules",
+            icon: "pulse",
+            listed: true,
+            run: () => boards().toggle("running"),
+        },
+        agentsHere() && {
+            id: "core:subagents",
+            label: boards().get().board === "subagents" ? "Close the subagents board" : "Subagents",
+            detail: "across sessions",
+            icon: "fork",
+            listed: true,
+            run: () => boards().toggle("subagents"),
+        },
+        peeksHere() && {
+            id: "core:peeks",
+            label: peeks().get().on ? "Hide peek tiles" : "Show peek tiles",
+            keyLabel: "Show or hide peek tiles",
+            keys: "Alt+P",
+            detail: "other sessions beside this one",
+            keywords: "peeks live",
+            icon: "tiles",
+            listed: true,
+            run: () => peeks().toggle(),
+            slash: {
+                name: "peek",
+                description: "Show or hide peek tiles: other sessions' live work beside this one",
+                run: () => peeks().toggle(),
+            },
+        },
         planHere() && {
             id: "core:plan",
             label: plan().get().on ? "Turn plan mode off" : "Turn plan mode on",
@@ -120,29 +158,159 @@ export function plainLauncherItems() {
     ].filter(Boolean);
 }
 
-/** The rows of the session menu's group `group`, as `extensionMenuItems` gives the modules' own. */
-export const plainMenuItems = (group) =>
-    group === "app" && safeMode() && pip()?.get().assistant
-        ? [
-              {
-                  id: "core:assistant",
-                  key: "core:assistant",
-                  label: "Assistant",
-                  icon: "mic",
-                  hint: `Hold ${pip().get().shortcut.replaceAll(" ", "+")}`,
-                  run: () => pip().assistant(),
-              },
-          ]
-        : group === "agent" && memoryHere()
-          ? [
-                {
-                    key: "core:memory",
-                    label: "Memory",
-                    hint: memory().hint(),
-                    run: () => memory().open(),
-                },
-            ]
-          : [];
+const boards = () => serviceOf("core:boards");
+const peeks = () => serviceOf("core:peeks");
+const media = () => serviceOf("core:media");
+const jobs = () => serviceOf("core:automations");
+
+const mediaHere = (name) => () =>
+    media().available(name) && (safeMode() || savedMedia[name]());
+
+const agentsHere = () => (safeMode() ? subagentsAvailable() : subagentsLeft());
+
+const peeksHere = () => peeks().get().available && (safeMode() || peeks().get().on);
+
+/** A session's saved jobs: its schedules, or commands that run. */
+const jobsHere = (name) => () => {
+    const now = jobs().get();
+
+    return name === "schedules"
+        ? now.schedules && (safeMode() || now.count > 0)
+        : now.commands && (safeMode() || backgroundCount() > 0);
+};
+
+const openJobs = (name) => () => jobs().open(store.state.conversationId, name);
+
+const runningButton = {
+    id: "core:running",
+    title: "Running now",
+    label: "Running",
+    icon: "pulse",
+    group: "activity",
+    pressed: () => boards().get().board === "running",
+    run: () => boards().toggle("running"),
+};
+const peeksButton = {
+    id: "core:peeks",
+    icon: "tiles",
+    available: peeksHere,
+    pressed: () => peeks().get().on,
+    run: () => peeks().toggle(),
+};
+
+/** By kind, as a module gives them to `pocket.rail`, `pocket.place` and `pocket.menu`. */
+const plainPip = {
+    id: "core:pip",
+    title: "PiP",
+    icon: "pip",
+    available: () => safeMode() && pip()?.get().available,
+    news: () => pip().get().news,
+    run: () => pip().open(),
+};
+const plainAssistant = {
+    id: "core:assistant",
+    label: "Assistant",
+    title: "Assistant",
+    icon: "mic",
+    available: () => safeMode() && pip()?.get().assistant,
+    run: () => pip().assistant(),
+};
+const PLAIN = {
+    rail: [
+        { ...plainPip, pressed: () => pip().get().open, press: (event) => pip().hold(event), run: () => pip().toggle() },
+        {
+            ...plainAssistant,
+            group: "navigation",
+            shows: ({ location, touchWide }) => location === "bar" || touchWide,
+            press: (event) => pip().hold(event),
+        },
+        // What runs can always be found, and stopped.
+        runningButton,
+        {
+            id: "core:subagents",
+            title: "Subagents",
+            icon: "fork",
+            group: "activity",
+            available: agentsHere,
+            pressed: () => boards().get().board === "subagents",
+            run: () => boards().toggle("subagents"),
+        },
+        ...[
+            ["widgets", "Widgets", "widget"],
+            ["all-artifacts", "All artifacts", "artifact"],
+        ].map(([name, title, icon]) => ({
+            id: `core:${name}`,
+            title,
+            icon,
+            keepMenu: true,
+            available: mediaHere(name),
+            run: () => media().open(name),
+        })),
+        { ...peeksButton, title: "Peek tiles", label: "Peeks" },
+        {
+            // A large touch screen has no pills: a folded widget is only here.
+            id: "core:open-widgets",
+            title: "Open widgets",
+            available: () => media().widgets().some(({ folds }) => folds),
+            pins: () =>
+                media()
+                    .widgets()
+                    .filter(({ folds }) => folds)
+                    .map((widget) => ({
+                        widget: widget.id,
+                        title: widget.name,
+                        label: widget.short,
+                        icon: widget.icon,
+                        open: widget.open,
+                        toggles: true,
+                        alert: widget.alert,
+                        run: () => media().openWidget(widget.id),
+                    })),
+        },
+    ],
+    place: [
+        plainPip,
+        ...[
+            ["artifacts", "Artifacts", "artifact"],
+            ["widgets", "Widgets", "widget"],
+        ].map(([name, title, icon]) => ({
+            id: `core:${name}`,
+            title,
+            icon,
+            keepMenu: true,
+            available: mediaHere(name),
+            run: () => media().open(name),
+        })),
+        { ...peeksButton, title: "Peeks" },
+    ],
+    menu: [
+        { ...plainAssistant, getHint: () => `Hold ${pip().get().shortcut.replaceAll(" ", "+")}` },
+        {
+            id: "core:memory",
+            label: "Memory",
+            group: "agent",
+            keepMenu: true,
+            available: memoryHere,
+            getHint: () => memory().hint(),
+            run: () => memory().open(),
+        },
+        ...[
+            ["background", "Background", "terminal"],
+            ["schedules", "Scheduled messages", "clock"],
+        ].map(([name, label, icon]) => ({
+            id: `core:${name}`,
+            label,
+            icon,
+            group: "activity",
+            keepMenu: true,
+            available: jobsHere(name),
+            run: openJobs(name),
+        })),
+    ],
+};
+
+/** The plain controls of a kind. Each says with `available` whether it is needed now. */
+export const plainControls = (kind) => PLAIN[kind] ?? [];
 
 /** The message box's Plan button. */
 export const plainComposerItems = () => [

@@ -41,7 +41,7 @@ import {
 } from "./points.js";
 import "./artifact-frame.js";
 import "./session-service.js";
-import { plainComposerItems, plainLauncherItems, plainMenuItems } from "./work-recovery.js";
+import { plainComposerItems, plainControls, plainLauncherItems } from "./work-recovery.js";
 import "./work-service.js";
 import {
     ADAPTERS,
@@ -129,6 +129,7 @@ const KINDS = [
     "panel",
     "status",
     "topbar",
+    "place",
     "composerButton",
     "replyAction",
     "sessionChips",
@@ -156,7 +157,10 @@ const MENU_GROUPS = {
     session: { where: "Session menu", exact: "the session menu" },
     agent: { where: "Session menu → Agent", exact: "the session menu" },
     automation: { where: "Session menu → Automation", exact: "the session menu" },
+    activity: { where: "Activity", exact: "Activity" },
 };
+/** The most pins that 1 rail item gives at once. */
+const PINS_MAX = 40;
 /** What a rail button, menu row, launcher action, or status item can open: one of the module's own. */
 const OPENS = ["page", "sheet", "panel"];
 /** The event core sends a module's tabs when the owner changes its settings (`app.setExtensionSettings`). */
@@ -471,7 +475,7 @@ const noticeBudgets = new Map();
  * a version that went or failed (an action of it that fails late): it would use up the next version's.
  */
 function noticeFrom(record, level, message, action) {
-    if (!liveRecord(record)) {
+    if (!runs(record)) {
         return;
     }
 
@@ -1179,9 +1183,16 @@ function check(kind, spec, module) {
     }
 
     if (
-        ["rail", "page", "sheet", "panel", "topbar", "composerButton", "sessionFilter"].includes(
-            kind,
-        )
+        [
+            "rail",
+            "page",
+            "sheet",
+            "panel",
+            "topbar",
+            "place",
+            "composerButton",
+            "sessionFilter",
+        ].includes(kind)
     ) {
         text("title");
     } else if (kind === "status") {
@@ -1265,10 +1276,12 @@ function check(kind, spec, module) {
 
     const does = [...OPENS, "run"].filter((field) => spec[field] !== undefined);
 
-    // A status item may only show; the others do one thing.
+    // A status item may only show, and each pin of a rail item with `pins` does its own thing; the others do one.
+    const only = kind === "status" || (kind === "rail" && spec.pins !== undefined);
+
     if (
-        does.length > 1 ||
-        (does.length === 0 && kind !== "status") ||
+        does.length > (spec.pins === undefined ? 1 : 0) ||
+        (does.length === 0 && !only) ||
         (spec.run !== undefined && typeof spec.run !== "function")
     ) {
         throw new Error(
@@ -1411,11 +1424,15 @@ function pocketFor(record) {
 
         let current = specOf(kind, spec, record.module);
         // A panel's top bar button has the panel's id: a top bar button of the same id would be a second item of it.
-        const sharing = { panel: "topbar", topbar: "panel" }[kind];
+        // It has a tile of the same name too.
+        const sharing = { panel: ["topbar", "place"], topbar: ["panel"], place: ["panel"] }[kind];
+        const taken = sharing?.find((other) => record.adds[other].has(current.id));
 
-        if (sharing !== undefined && record.adds[sharing].has(current.id)) {
+        if (taken !== undefined) {
             throw new Error(
-                `pocket.${kind} ${current.id}: a panel and a top bar button share their ids in the top bar: give another`,
+                [kind, taken].includes("place")
+                    ? `pocket.${kind} ${current.id}: a panel has a tile among the places already: give another id`
+                    : `pocket.${kind} ${current.id}: a panel and a top bar button share their ids in the top bar: give another`,
             );
         }
 
@@ -1934,6 +1951,7 @@ function pocketFor(record) {
         panel: (spec) => add("panel", spec),
         status: (spec) => add("status", spec),
         topbar: (spec) => add("topbar", spec),
+        place: (spec) => add("place", spec),
         composerButton: (spec) => add("composerButton", spec),
         replyAction: (spec) => add("replyAction", spec),
         sessionChips: (spec) => add("sessionChips", spec),
@@ -2801,16 +2819,20 @@ export function moduleEntryPoints(moduleName) {
     for (const spec of record.adds.rail.values()) {
         const key = targetKey(spec, `rail:${spec.id}`);
 
-        if (seen.has(key)) {
+        // The item with several pins has no row, and opens nothing itself.
+        if (seen.has(key) || spec.pins !== undefined) {
             continue;
         }
+
+        const where =
+            { activity: "Activity", navigation: "Navigation" }[spec.group] ?? "Tools";
 
         seen.add(key);
         points.push({
             kind: "rail",
             label: spec.title,
-            exact: `${spec.title} from Tools`,
-            where: `Tools → ${spec.title}`,
+            exact: `${spec.title} from ${where}`,
+            where: `${where} → ${spec.title}`,
             open: openerFor(spec),
         });
     }
@@ -2882,6 +2904,7 @@ export function moduleEntryPoints(moduleName) {
     if (points.length === 0) {
         const places = [
             ["topbar", "Top bar"],
+            ["place", "Places"],
             ["composerButton", "Message box"],
             ["replyAction", "Reply actions"],
             ["sessionFilter", "Session list"],
@@ -2932,31 +2955,92 @@ export function moduleEntryPoints(moduleName) {
 
 // ─── Where they show ─────────────────────────────────────────────────────────
 
+/** Stands for the app itself, for the plain controls of `work-recovery.js`: no module's name has a `:`. */
+const PLAIN = Object.freeze({ module: "core:recovery", title: "Pi Pocket" });
+const runs = (record) => record === PLAIN || liveRecord(record);
+/** The module that Layout names beside an item. */
+const moduleTitle = (record) => (record === PLAIN ? undefined : record.title);
+
 /**
- * Rail buttons appear in Tools. A panel target names its place so Tools can show the button there only once.
+ * The controls of a kind, each with its item's name: what the modules added, and the app's plain ones that no module
+ * gives now (`plainControls`).
  */
-export function extensionRailItems() {
-    return added("rail").filter(railAvailable).map(railItem);
+function controls(kind) {
+    const list = added(kind).map(({ record, spec }) => ({ record, spec, id: itemId(record, spec) }));
+    const given = new Set(list.map(({ id }) => id));
+
+    return [
+        ...list,
+        ...plainControls(kind)
+            .filter(({ id }) => !given.has(id))
+            .map((spec) => ({ record: PLAIN, spec, id: spec.id })),
+    ];
 }
 
+/**
+ * The rows that a module left out of Activity and Tools: what it hides of the rail (`pocket.arrange`), but not Running now,
+ * where what runs is found and stopped. A pin is the person's own choice, and stays.
+ */
+const railHides = (id) =>
+    id !== "core:running" &&
+    order.some((module) =>
+        readyRecord(module)?.arrangements.get("rail")?.hide.includes(id),
+    );
+
+/**
+ * The rail buttons' rows in one of the navigation menus, `"tools"` or `"activity"`, in their order. A panel target names
+ * its place so Tools can show the button there only once.
+ */
+export function extensionRailItems(group = "tools") {
+    return controls("rail")
+        .filter(
+            (entry) =>
+                entry.spec.pins === undefined &&
+                (entry.spec.group ?? "tools") === group &&
+                !railHides(entry.id) &&
+                railAvailable(entry),
+        )
+        .sort((a, b) => railOrder(a.id) - railOrder(b.id))
+        .map(railItem);
+}
+
+/** Where a rail item stands before the person moves it, and its row in Activity or Tools. */
+export const railOrder = (id) => itemOrder(id, "rail") ?? SLOTS.rail.extensions;
+
 const railAvailable = ({ record, spec }) =>
-    liveRecord(record) &&
-    record.adds.rail.get(spec.id) === spec &&
+    runs(record) &&
+    (record === PLAIN || record.adds.rail.get(spec.id) === spec) &&
+    dockAvailable(spec) &&
     (spec.panel === undefined || canShowPanel(store.state));
 
-function railItem({ record, spec }) {
-    const id = itemId(record, spec);
-    const open = opened(record, spec);
-    const toggles = spec.page !== undefined || spec.panel !== undefined;
-    const badge = badgeFor(spec);
+/** A button's badge now: what its `getBadge` gives, else its own. */
+const liveBadge = (spec) =>
+    spec.getBadge === undefined
+        ? badgeFor(spec)
+        : badgeOf(dockValue(spec.getBadge, 0) || dockValue(spec.getBadge, ""));
+
+/** A rail button as it is now: the facts that its pin draws from (`drawPin`), and its row in a menu as `node`. */
+function railItem({ record, spec, id }) {
+    const entry = { record, spec, id };
+    const own = spec.pressed !== undefined;
+    const open = own
+        ? dockValue(spec.pressed, false)
+        : opened(record, spec) || dockValue(spec.current, false);
+    const toggles = own || spec.page !== undefined || spec.panel !== undefined;
+    const badge = liveBadge(spec);
     const iconPath = pathOf(spec);
+    const title = dockValue(spec.getTitle, spec.title);
+    const hint = dockValue(spec.getHint, "");
+    const [lit, news, alert] = [spec.lit, spec.news, spec.alert].map((read) =>
+        dockValue(read, false),
+    );
 
     const onClick = () => {
-        if (!railAvailable({ record, spec })) {
+        if (!railAvailable(entry)) {
             return;
         }
 
-        if (spec.sheet === undefined) {
+        if (spec.sheet === undefined && spec.keepMenu !== true) {
             closeSheet();
         }
 
@@ -2967,55 +3051,133 @@ function railItem({ record, spec }) {
         }
     };
 
+    // A finger or the mouse goes down on it: to load ahead, or to hear a hold. `leave` closes what lies over the page.
+    const onPointerDown =
+        spec.press &&
+        ((event, leave = closeSheet) =>
+            railAvailable(entry) &&
+            activate(record, { id: spec.id, run: () => spec.press(event, leave) }));
+
     return {
         id,
-        title: spec.title,
-        label: spec.title,
+        title,
+        label: spec.label ?? spec.title,
         module: record.title,
         iconPath,
         badge,
         open,
         toggles,
+        lit,
+        news,
+        alert,
+        onPointerDown,
         onClick,
         panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
         node: html`<button
-            key=${`${record.module}:${spec.id}`}
-            class=${`list-item menu-row tool-row rail-button rail-ext ${open ? "open" : ""}`}
+            key=${id}
+            class=${`list-item menu-row tool-row rail-button ${id.startsWith("core:") ? `rail-${id.slice(5)}` : "rail-ext"} ${open ? "open" : ""} ${lit ? "lit" : ""}`}
             data-part="rail-button"
-            data-state=${railState(open)}
-            title=${spec.title}
-            aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
+            data-state=${railState(open, lit)}
+            title=${title}
+            aria-label=${[spec.title, hint || badge, lit && "working", news && "something new"].filter(Boolean).join(", ")}
             aria-pressed=${toggles ? open : undefined}
+            onPointerDown=${onPointerDown && ((event) => onPointerDown(event))}
             onClick=${onClick}
         >
-            <${Icon} path=${iconPath} size=${18} />
-            <span class="tool-label">${spec.title}</span>
-            ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
+            <${Icon} path=${iconPath} size=${19} stroke=${1.65} />
+            <span class=${`tool-label ${hint ? "menu-row-label" : ""}`}>
+                <span class="menu-name">${spec.title}</span>${hint && html`<small>${hint}</small>`}
+            </span>
+            ${badge !== "" && !hint && html`<span class="rail-count">${badge}</span>`}
+            ${news && html`<span class="rail-news" aria-hidden="true"></span>`}
         </button>`,
     };
+}
+
+/** How the navigation shows a rail item: as a place that always shows, as one pin, or as several. */
+function railDrawing(entry) {
+    const { spec } = entry;
+
+    if (spec.group === "navigation") {
+        return {
+            // `where` is `{ location, touchWide }`. Without a `shows` it is in the rail and in a phone's bar.
+            place: (where) =>
+                spec.shows === undefined || dockValue(spec.shows, false, where)
+                    ? railItem(entry)
+                    : null,
+            render: () => null,
+        };
+    }
+
+    return spec.pins === undefined
+        ? { pin: true, render: ({ pin }) => pin?.(railItem(entry)) ?? null }
+        : { pins: true, render: (context) => drawPins(entry, context) };
+}
+
+function drawPins(entry, { pin }) {
+    const pins = pin ? severalPins(entry).map((each) => pin(each)) : [];
+
+    return pins.length > 0 ? pins : null;
+}
+
+/** The pins that 1 rail item gives at once (`pins`), such as the favorite widgets, as `drawPin` reads them. */
+function severalPins({ record, spec, id }) {
+    const list = runs(record) ? dockValue(spec.pins, []) : [];
+
+    return (Array.isArray(list) ? list : []).slice(0, PINS_MAX).flatMap((pin) => {
+        if (typeof pin?.title !== "string" || typeof pin.run !== "function") {
+            return [];
+        }
+
+        const name = String(pin.widget ?? pin.id ?? pin.title);
+
+        return {
+            // The app's own names stay as they were, for tests, themes and focus.
+            id:
+                pin.widget !== undefined && id === "core:open-widgets"
+                    ? `widget:${name}`
+                    : `${id}:${name}`,
+            widget: pin.widget,
+            title: pin.title,
+            label: typeof pin.label === "string" ? pin.label : pin.title,
+            iconPath: pathOf(pin),
+            badge: badgeOf(pin.badge),
+            open: pin.open === true,
+            toggles: pin.toggles === true,
+            alert: pin.alert === true,
+            onClick: () => {
+                if (runs(record)) {
+                    closeSheet();
+                    activate(record, { id: spec.id, run: pin.run });
+                }
+            },
+        };
+    });
 }
 
 /** Close what a button opened: its page or its panel. */
 const closeOf = (spec) => (spec.page !== undefined ? closePage() : closeExtPanel());
 
 /**
- * The menu's rows that extensions added: `{ key, label, hint, run }`, run closing the menu first. In safe mode, the plain
- * ones that stand in for the app's own modules (`work-recovery.js`).
+ * The menu's rows that extensions added: `{ id, key, label, hint, run }`, run closing the menu first. Where no module
+ * gives one, as in safe mode, the plain ones that stand in for the app's own modules (`work-recovery.js`).
  */
 export function extensionMenuItems(group = "app") {
-    if (safeMode()) {
-        return plainMenuItems(group);
-    }
-
-    return added("menu")
+    return controls("menu")
         .filter(({ spec }) => (spec.group ?? "app") === group && dockAvailable(spec))
-        .map(({ record, spec }) => ({
-            id: itemId(record, spec),
+        .map(({ record, spec, id }) => ({
+            id,
+            // The few of the app's own modules that stand before the app's rows in their group.
+            first: itemOrder(id, "menu") !== undefined,
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: dockValue(spec.getHint, spec.hint ?? ""),
             iconPath: pathOf(spec),
             run: () => {
+                if (!runs(record) || !dockAvailable(spec)) {
+                    return;
+                }
+
                 // A page or panel shows under the menu, which closes; a sheet takes the menu's place, and back from it
                 // is the menu again.
                 if (spec.sheet === undefined && spec.keepMenu !== true) {
@@ -3035,14 +3197,14 @@ const typedCommand = ({ slash, ...action }) => ({
 
 /**
  * The launcher's actions that extensions added, as launcher items. `id` names one for a person's own key, and `keys` is
- * the key its module asks for (`keys.js` decides who gets it). In safe mode, the plain ones (`work-recovery.js`).
+ * the key its module asks for (`keys.js` decides who gets it). Where no module gives one, as in safe mode, the plain ones
+ * (`work-recovery.js`).
  */
 export function extensionLauncherItems() {
-    if (safeMode()) {
-        return plainLauncherItems();
-    }
+    const list = added("launcher");
+    const given = new Set(list.map(({ record, spec }) => itemId(record, spec)));
 
-    return added("launcher")
+    const items = list
         .filter(({ spec }) => dockAvailable(spec))
         .map(({ record, spec }) => ({
             ...typedCommand(launcherAction(record, spec, itemId(record, spec), activate)),
@@ -3053,6 +3215,8 @@ export function extensionLauncherItems() {
                 ? () => canShowPanel(store.state) && !store.state.board && !store.state.page
                 : () => keyFits(itemId(record, spec), drafts.get(store.state.conversationId)),
         }));
+
+    return [...items, ...plainLauncherItems().filter(({ id }) => !given.has(id))];
 }
 
 // ─── Files and mentions ──────────────────────────────────────────────────────
@@ -3564,12 +3728,20 @@ function statusNode(record, spec) {
 }
 
 /** Buttons of the app's own modules that are in the menu until a person puts them in the top bar. */
-const IN_MENU = new Set(["core:browser", "ext:design:design", "ext:session-tags:edit"]);
+const IN_MENU = new Set([
+    "core:artifacts",
+    "core:browser",
+    "core:peeks",
+    "core:subagents",
+    "ext:design:design",
+    "ext:session-tags:edit",
+]);
 const inMenu = (id) => (IN_MENU.has(id) ? { optional: true, note: "In the menu" } : {});
 
 /**
  * The menu's rows for extensions' top bar buttons that are not in the bar: those that wait there for a person
- * (`IN_MENU`), and those without room (`barLeft`, from `pocket-topbar/fit.js`), but not one whose module has a row that does the same.
+ * (`IN_MENU`), and those without room (`barLeft`, from `pocket-topbar/fit.js`), but not one whose module has a row or a
+ * tile of its own for it.
  */
 export function topbarMenuItems() {
     const left = new Set(store.state.barLeft);
@@ -3586,7 +3758,10 @@ export function topbarMenuItems() {
     }
 
     return [...added("panel"), ...added("topbar")]
-        .filter(({ spec }) => !spec.place && dockAvailable(spec))
+        .filter(
+            ({ record, spec }) =>
+                !spec.place && !record.adds.place.has(spec.id) && dockAvailable(spec),
+        )
         .map(({ record, spec }) => ({
             record,
             spec,
@@ -3626,7 +3801,9 @@ function dockItems(slot) {
     const places = slot === "places";
     const rows = [
         ...added("panel"),
-        ...added("topbar").filter(({ spec }) => !places || spec.place),
+        ...added("topbar").filter(
+            ({ record, spec }) => !places || (spec.place && !record.adds.place.has(spec.id)),
+        ),
     ];
 
     return rows.map(({ record, spec }) => {
@@ -3698,9 +3875,42 @@ function topbarButton(record, spec, action) {
     </button>`;
 }
 
-/** A default tile for every panel; a top bar action can supply a place as well. */
+/** A default tile for every panel; a top bar action can supply a place as well, and `pocket.place` adds only a tile. */
 function placeItems() {
-    return dockItems("places");
+    return [...dockItems("places"), ...controls("place").map(ownPlace)];
+}
+
+function ownPlace({ record, spec, id }) {
+    const available = () => runs(record) && dockAvailable(spec);
+
+    return {
+        id,
+        label: spec.title,
+        module: moduleTitle(record),
+        order: itemOrder(id, "places"),
+        available,
+        news: () => dockValue(spec.news, false),
+        render: () => html`<${PlaceTile}
+            place=${{
+                id: id.replace(/^core:/, ""),
+                label: spec.title,
+                iconPath: pathOf(spec),
+                badge: liveBadge(spec),
+                dot: dockValue(spec.news, false),
+                dotLabel: spec.newsLabel ?? "something new",
+                on: spec.pressed === undefined ? undefined : dockValue(spec.pressed, false),
+                run: () => {
+                    if (available()) {
+                        if (spec.sheet === undefined && spec.keepMenu !== true) {
+                            closeSheet();
+                        }
+
+                        activate(record, spec);
+                    }
+                },
+            }}
+        />`,
+    };
 }
 
 function placeTile(record, spec, action) {
@@ -3823,13 +4033,13 @@ function replyItems() {
 const sources = {
     rail: () =>
         // Cache the registration, never an open flag, a badge or a session-specific handler.
-        added("rail").map((entry) => ({
-            id: itemId(entry.record, entry.spec),
+        controls("rail").map((entry) => ({
+            id: entry.id,
             label: entry.spec.title,
-            module: entry.record.title,
-            pin: true,
+            module: moduleTitle(entry.record),
+            order: itemOrder(entry.id, "rail"),
             available: () => railAvailable(entry),
-            render: ({ pin }) => pin?.(railItem(entry)) ?? null,
+            ...railDrawing(entry),
         })),
     status: statusItems,
     topbar: topbarItems,

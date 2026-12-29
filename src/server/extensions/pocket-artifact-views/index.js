@@ -4,6 +4,8 @@ export default function setup(pocket) {
 
     const media = () => pocket.use("core:media");
     const here = () => media()?.open("artifacts");
+    const offered = (name) => media()?.offered(name) === true;
+    const count = () => (pocket.use("core:artifacts")?.get(pocket.conversationId()) ?? []).length;
 
     pocket.launcher({
         id: "artifacts",
@@ -22,6 +24,41 @@ export default function setup(pocket) {
         available: () => media()?.available("all-artifacts"),
         run: () => media()?.open("all-artifacts"),
     });
+    pocket.rail({
+        id: "all-artifacts",
+        title: "All artifacts",
+        label: "Artifacts",
+        icon: "artifact",
+        keepMenu: true,
+        available: () => offered("all-artifacts"),
+        current: () => media()?.shown() === "all-artifacts",
+        run: () => media()?.open("all-artifacts"),
+    });
+
+    const button = {
+        id: "artifacts",
+        title: "Artifacts",
+        icon: "artifact",
+        available: () => offered("artifacts"),
+        run: here,
+    };
+
+    pocket.place({ ...button, keepMenu: true, getBadge: count });
+    pocket.topbar({ ...button, button: TopButton });
+
+    function TopButton({ open }) {
+        const artifacts = count();
+
+        return html`<button
+            class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
+            aria-label="Artifacts"
+            title="Artifacts"
+            onClick=${open}
+        >
+            <${Icon} name="artifact" />
+            ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
+        </button>`;
+    }
 
     function Overview({ items, open }) {
         const groups = new Map();

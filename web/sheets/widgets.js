@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { actions } from "../actions.js";
 import { insertIntoComposer } from "../composer-state.js";
 import { api, canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
-import { featureOn } from "../features.js";
+import { featureOn } from "../store-state.js";
 import { canAskForWidget } from "../media.js";
 import { renderView } from "../views.js";
 import { formatBytes, html, Loader, Sheet } from "../ui.js";

@@ -40,6 +40,37 @@ export default function setup(pocket) {
         available: () => pocket.use("core:media")?.available("widgets"),
         run: () => pocket.use("core:media")?.open("widgets"),
     });
+    const media = () => pocket.use("core:media");
+    const library = {
+        id: "library",
+        title: "Widgets",
+        icon: "widget",
+        keepMenu: true,
+        available: () => media()?.offered("widgets") === true,
+        run: () => media()?.open("widgets"),
+    };
+    const shown = () => media()?.shown() === "widgets";
+
+    pocket.rail({ ...library, current: shown });
+    pocket.place({ ...library, pressed: shown });
+    // Favorite widgets: one tap from anywhere. On a large touch screen the rail has every open widget too, where a
+    // computer has pills over the message box.
+    pocket.rail({
+        id: "open",
+        title: "Open and favorite widgets",
+        available: library.available,
+        pins: () =>
+            (media()?.widgets() ?? []).map(({ id, name, short, icon, open, folds, alert }) => ({
+                widget: id,
+                title: name,
+                label: short,
+                icon,
+                open,
+                toggles: folds,
+                alert,
+                run: () => media()?.openWidget(id),
+            })),
+    });
     pocket.contribute("core:widgets", {
         id: "library",
         title: "Widget library",

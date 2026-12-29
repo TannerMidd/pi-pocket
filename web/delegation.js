@@ -2,9 +2,8 @@
 // as sessions have some left.
 import { featureOn, store } from "./store-state.js";
 
-/** Pi can start subagents, or sessions have some that the board shows. */
-export const subagentsAvailable = () =>
-    featureOn("subagents") ||
+/** Sessions have subagents that the board shows, also from before the feature was turned off. */
+export const subagentsLeft = () =>
     store.state.sessions.some(
         ({ archived, subagents }) =>
             subagents &&
@@ -15,6 +14,9 @@ export const subagentsAvailable = () =>
                         (count) => count > 0,
                     ))),
     );
+
+/** Pi can start subagents, or sessions have some. */
+export const subagentsAvailable = () => featureOn("subagents") || subagentsLeft();
 
 /** Pi can hand work to an agent of its own: a subagent, or a linked session. */
 export const delegationOn = () => featureOn("subagents") || featureOn("agent-teams");

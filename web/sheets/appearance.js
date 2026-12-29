@@ -33,11 +33,10 @@ import {
     plainWindowPreferences,
     windowPreferences,
 } from "../pip-settings.js";
-import { settingsRows } from "../settings-rows.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
 import { LayoutParts, SettingRow } from "./layout.js";
-import { memoryAvailable } from "./memory.js";
+import { settingsRows } from "../settings-rows.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -670,16 +669,7 @@ function AppearanceLayout({ p, desktop, area }) {
                     )}
                 </div>
             <//>
-            <${SettingRow}
-                title="Peek tiles"
-                detail=${`Active sessions beside this one${touch ? "" : keyHint("core:peeks")}`}
-            >
-                <${Switch}
-                    on=${p.peeks}
-                    label="Peek tiles"
-                    onChange=${() => setPrefs({ peeks: !p.peeks })}
-                />
-            <//>
+            ${settingsRows("window")}
             ${
                 desktop?.wallpaper &&
                 html`<${SettingRow}
@@ -736,7 +726,7 @@ function AppearanceLayout({ p, desktop, area }) {
                     )}
                 </div>
             <//>
-            ${settingsRows("window", windowPreferences, plainWindowPreferences)}
+            ${settingsRows("placement", windowPreferences, plainWindowPreferences)}
             <${SettingRow}
                 title="Motion"
                 detail="Auto follows your system setting; Fluid adds spring motion"
@@ -853,29 +843,7 @@ function AppearanceConversation({ p }) {
                     onChange=${() => setPrefs({ foldActivity: !p.foldActivity })}
                 />
             <//>
-            ${
-                memoryAvailable() &&
-                html`<${SettingRow}
-                    title="Lessons in folded activity"
-                    detail="Pending lessons: show Approve card or count badge"
-                >
-                    <div class="segmented">
-                        ${[
-                            ["card", "Card"],
-                            ["badge", "Badge"],
-                        ].map(
-                            ([value, label]) =>
-                                html`<button
-                                    class=${(p.foldedLessons ?? "card") === value ? "on" : ""}
-                                    aria-pressed=${(p.foldedLessons ?? "card") === value}
-                                    onClick=${() => setPrefs({ foldedLessons: value })}
-                                >
-                                    ${label}
-                                </button>`,
-                        )}
-                    </div>
-                <//>`
-            }
+            ${settingsRows("conversation")}
             <${SettingRow}
                 title="Reply to a passage"
                 detail="Show a Reply button when selecting text in Pi's replies"

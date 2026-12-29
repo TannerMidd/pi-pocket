@@ -107,7 +107,7 @@ export function addSettings(pocket) {
 
     for (const [key, title, component] of [
         ["app", "Assistant mode", App],
-        ["window", "PiP", Window],
+        ["placement", "PiP", Window],
         ["passages", "Ask PiP about a passage", Passage],
         ["shortcuts", "Hold for Assistant mode", Shortcut],
     ]) {

@@ -2,7 +2,6 @@
 import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { togglePeeks } from "./peeks.js";
 import { safeMode } from "./safe-mode.js";
 import {
     actions,
@@ -310,12 +309,7 @@ const COMMANDS = [
         run: (arg) => openSheet({ type: "branch", query: arg }),
     },
     { item: "core:pip" },
-    {
-        name: "peek",
-        description: "Show or hide peek tiles: other sessions' live work beside this one",
-        available: () => store.state.server?.peeks === true,
-        run: () => togglePeeks(),
-    },
+    { item: "core:peeks" },
     { item: "core:artifacts" },
     {
         name: "login",
