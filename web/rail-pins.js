@@ -8,8 +8,7 @@ import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
 import { prefetchRunning } from "./running-fetch.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { defineItem, slotItems } from "./slots.js";
-import { isRailPinned, toggleRailPin } from "./theme.js";
-import { html, Icon, railState, useScrollMore } from "./ui.js";
+import { html, Icon, railState } from "./ui.js";
 import { favorites, openThisWidget } from "./widget-open.js";
 import { saidOf, Short, symbolOf, wants } from "./widget-said.js";
 import { railWidgets } from "./widget-layer.js";
@@ -272,15 +271,6 @@ export function drawPin(item, { compact = false, onPick = null } = {}) {
     </button>`;
 }
 
-/** Pins that stand together in the rail: they scroll on their own, so its destinations stay in reach. */
-export function PinGroup({ children }) {
-    const more = useScrollMore();
-
-    return html`<div class="rail-pins" ref=${more} role="group" aria-label="Pinned shortcuts">
-        ${children}
-    </div>`;
-}
-
 /** The pins as a strip, in the drawer and on a phone's home screen. */
 export function PinStrip({ onPick = null }) {
     const items = slotItems("rail", { pin: (item) => drawPin(item, { compact: true, onPick }) });
@@ -292,20 +282,4 @@ export function PinStrip({ onPick = null }) {
             ${pins.map(({ node }) => node)}
         </div>`
     );
-}
-
-/** Pin/unpin toggle shown beside pinnable rows in Tools and Activity. */
-export function PinButton({ id, label }) {
-    const pinned = isRailPinned(id);
-
-    return html`<button
-        type="button"
-        class=${`icon-button rail-pin-toggle ${pinned ? "pinned" : ""}`}
-        title=${pinned ? "Unpin from rail" : "Pin to rail"}
-        aria-label=${pinned ? `Unpin ${label} from rail` : `Pin ${label} to rail`}
-        aria-pressed=${pinned}
-        onClick=${() => toggleRailPin(id)}
-    >
-        <${Icon} name="pin" size=${14} />
-    </button>`;
 }

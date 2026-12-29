@@ -4,6 +4,8 @@
 
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
 export const DEFAULTS = Object.freeze({
+    navigation: "ext:pocket-navigation:rail",
+    "core:navigation-menu": "ext:pocket-navigation:menus",
     "core:open-file": "ext:pocket-files:open",
 });
 

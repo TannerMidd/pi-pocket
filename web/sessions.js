@@ -3,9 +3,7 @@
 import { Component } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
-import { useTouchHoldToTalk } from "./assistant-hold.js";
-import { assistantEnabled, openAssistant } from "./assistant-mode.js";
-import { Avatar, folderColor, initials } from "./avatar.js";
+import { Avatar, folderColor } from "./avatar.js";
 import { goBack, routeUnder, useBack } from "./back.js";
 import {
     sessionActions,
@@ -18,8 +16,8 @@ import {
 import { useDragToClose } from "./gestures.js";
 import { keyHint } from "./keys.js";
 import { wholeOnTile } from "./peeks.js";
-import { pipUnread } from "./pip.js";
-import { drawPin, isPin, PinGroup, PinStrip, resolvedRailPins } from "./rail-pins.js";
+import { Navigation } from "./navigation.js";
+import { PinStrip } from "./rail-pins.js";
 import { DraftLabel } from "./session-draft.js";
 import {
     ancestorMatches,
@@ -37,7 +35,6 @@ import {
     shortcutsMore,
 } from "./session-tree.js";
 import { nameOf } from "./sheets/paths.js";
-import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
     attempt,
@@ -59,25 +56,16 @@ import {
     openFamily,
     openId as markedOpen,
     toggleNavigation,
-    toSessions,
     viewSynced,
     worktreeReleasedOf,
 } from "./store.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { openApproval } from "./transcript-approvals.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
-import {
-    isPinned,
-    isRailPinned,
-    motionLevel,
-    prefs,
-    setPrefs,
-    toggleList,
-    togglePin,
-} from "./theme.js";
+import { isPinned, motionLevel, prefs, setPrefs, togglePin } from "./theme.js";
 import { renderView } from "./views.js";
 import { LIST_OVER, TOUCH_WIDE, WIDE } from "./wide.js";
-import { Drawn, drawn } from "./workspace-parts.js";
+import { drawn } from "./workspace-parts.js";
 import {
     APPLE,
     dragWidth,
@@ -86,14 +74,12 @@ import {
     html,
     Icon,
     memo,
-    railState,
     scrimPress,
     shortPath,
     Slide,
     timeAgo,
     useMinute,
     usePresence,
-    useScrollMore,
     useSide,
     useSlide,
 } from "./ui.js";
@@ -4413,174 +4399,6 @@ export const toggleBoard = (which = "subagents") =>
             : { board: which, boardAgents: null, drawer: false, page: null, sheet: null },
     );
 
-// The second letter in lower case, in the sans face, so that "IO" does not read as 10.
-function tileMark(title) {
-    const [first = "?", second = ""] = initials(title);
-
-    return first + second.toLowerCase();
-}
-
-/** The folded sidebar's sessions, numbered like Waybar's workspaces. */
-function RailTiles() {
-    const conversationId = markedOpen();
-    const items = useRef(null);
-    const order = workspaceOrder();
-    // The tiles are as tall as each other: the open session's place in the order says where its marker goes.
-    const at = order.findIndex((session) => session.id === conversationId);
-    const indicator = useSlide(items, ".ws.active", "y", at);
-    const more = useScrollMore();
-    // One ref for both: the marker's slide reads the element, and the fades follow its scrolling.
-    const [ref] = useState(() => (element) => {
-        items.current = element;
-        more(element);
-    });
-    const [hidden, setHidden] = useState({ up: 0, down: 0 });
-    const [count] = useState(() => () => {
-        const box = items.current?.getBoundingClientRect();
-        let up = 0;
-        let down = 0;
-
-        for (const tile of items.current?.querySelectorAll(".ws") ?? []) {
-            const rect = tile.getBoundingClientRect();
-
-            if (rect.top < box.top - 1) {
-                up++;
-            } else if (rect.bottom > box.bottom + 1) {
-                down++;
-            }
-        }
-
-        setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
-    });
-
-    useLayoutEffect(() => {
-        const box = items.current;
-        const sizes = new ResizeObserver(() => {
-            // The counters cover the edges. Keep the selected number between them on short rails.
-            const tile = box.querySelector(".ws.active");
-
-            if (tile && box.scrollHeight > box.clientHeight) {
-                const top = tile.offsetTop - box.scrollTop;
-
-                if (top < 21 || top + tile.offsetHeight > box.clientHeight - 21) {
-                    box.scrollTop = tile.offsetTop - (box.clientHeight - tile.offsetHeight) / 2;
-                }
-            }
-
-            count();
-        });
-
-        sizes.observe(box);
-        box.addEventListener("scroll", count, { passive: true });
-
-        return () => {
-            sizes.disconnect();
-            box.removeEventListener("scroll", count);
-        };
-    }, [at]);
-
-    useEffect(count, [order.length]);
-
-    const scroll = (dir) =>
-        items.current?.scrollBy({
-            top: dir * Math.max(36, items.current.clientHeight - 72),
-            behavior: motionLevel() === "reduced" ? "auto" : "smooth",
-        });
-
-    const counter = (dir, n) => {
-        const where = dir < 0 ? "above" : "below";
-        const label = `${n} more ${n === 1 ? "session" : "sessions"} ${where}`;
-
-        return html`<button
-            type="button"
-            class=${`rail-more ${where}`}
-            tabindex="-1"
-            title=${label}
-            aria-label=${label}
-            onClick=${() => scroll(dir)}
-        >
-            +${n}
-        </button>`;
-    };
-
-    return html`<div class="rail-tiles" style=${`--tiles:${order.length}`}>
-        <div class="rail-items" ref=${ref}>
-            <${Slide} box=${indicator} />
-            ${order.map((session, index) => {
-                const title = session.title ?? "New session";
-                const state = session.waiting
-                    ? ", waiting"
-                    : session.busy
-                      ? ", working"
-                      : session.failed
-                        ? ", failed"
-                        : session.background > 0
-                          ? ", running commands in the background"
-                          : "";
-
-                return html`<button
-                    key=${session.id}
-                    class=${`ws ${session.id === conversationId ? "active" : ""} ${session.busy ? "busy" : ""} ${session.waiting ? "waiting" : ""} ${session.failed ? "failed" : ""} ${session.background > 0 ? "has-background" : ""}`}
-                    style=${`--i:${index}`}
-                    title=${`${title}${session.failed ? " (failed)" : ""}${index < 9 ? ` (Alt+${index + 1})` : ""}`}
-                    aria-label=${`${title}${state}`}
-                    aria-current=${session.id === conversationId ? "page" : undefined}
-                    onClick=${() => navigate(session.id)}
-                >
-                    ${index < 9 ? index + 1 : html`<span class="ws-mark">${tileMark(title)}</span>`}
-                    ${
-                        session.failed &&
-                        html`<${Icon} class="ws-failed" name="close" size=${9} stroke=${2.4} />`
-                    }
-                    ${
-                        ((collab() && sessionUnread(session)) || isUnread(session.id)) &&
-                        session.id !== conversationId &&
-                        html`<span class="unread-dot"></span>`
-                    }
-                </button>`;
-            })}
-        </div>
-        ${hidden.up > 0 && counter(-1, hidden.up)}
-        ${hidden.down > 0 && counter(1, hidden.down)}
-    </div>`;
-}
-
-/** The edge follows the selected destination, not the pinned shortcuts in their own scroller. */
-function RailEdge({ rail, mobile, at }) {
-    const box = useSlide(rail, "[data-nav].on", mobile ? "x" : "y", at);
-
-    if (!box) {
-        return null;
-    }
-
-    return html`<span
-        class=${`rail-edge ${box.instant ? "instant" : ""}`}
-        aria-hidden="true"
-        style=${`--center:${box.at + box.size / 2}px;--place-length:${box.size}px`}
-    ></span>`;
-}
-
-// The app's own items of the rail's slot (`slots.js`), in the desktop rail and the phone's bottom bar: a person can move
-// them, and hide all but Sessions, which says what needs them, and Account, the way to Appearance. The pins are in
-// `rail-pins.js`. `Rail` draws each one (`place`), as they share its counts and what is open.
-for (const [id, label, order, more] of [
-    ["sessions", "Sessions", 100, { required: true }],
-    ["new", "New session", 150, { note: "When the sidebar is folded" }],
-    ["tiles", "Numbered sessions", 160, { note: "When the sidebar is folded" }],
-    ["activity", "Activity", 200],
-    ["assistant", "Assistant", 300, { available: () => assistantEnabled() }],
-    ["tools", "Tools", 400],
-    ["account", "Account", 1000, { fixed: true }],
-]) {
-    defineItem("rail", {
-        id: `core:${id}`,
-        label,
-        order,
-        ...more,
-        render: ({ place }) => place?.(id),
-    });
-}
-
 /** What waits for this person, and Account: the ways that stay when a person's own view draws the navigation. */
 export function EssentialNav({ floating = false }) {
     const needs = needsYouCount();
@@ -4626,356 +4444,29 @@ export function EssentialNav({ floating = false }) {
 /** Where the drawer has the list: what draws the workspace, or Home, leaves it out. */
 export const toggleSessions = () => store.set((state) => ({ drawer: !state.drawer }));
 
-/**
- * The rail, and a phone's bottom bar. In a person's own workspace that stacks its parts, it lies across (`across`).
- */
+/** The list and navigation count the same sessions, including the same unread failures. */
 function Rail({ folded = false, mobile = false }) {
-    const { sessions, board, me, sheet, page, extPanel, pip, pipOpen, unread, peekSeen, server } =
-        store.state;
-    const canStart = canSteer() && !scoped();
+    const { sessions, unread, peekSeen, server } = store.state;
     const { work, agents } = useMemo(
         () => ({ work: workCounts(sessions), agents: subagentTotals(sessions) }),
         [sessions],
     );
     const needs = useMemo(() => needsYouCount(sessions), [sessions, unread, peekSeen, server]);
-    const role = me?.role === "owner" ? "owner" : me?.role === "viewer" ? "view only" : "guest";
-    const more = useScrollMore();
-    const rail = useRef(null);
-    const track = useMemo(
-        () => (element) => {
-            rail.current = element;
-            more(element);
-        },
-        [more],
-    );
-    const root = useRef(null);
-    const assistantHold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
-    const showAssistant = (mobile || TOUCH_WIDE.matches) && assistantEnabled();
-    // The rail of a phone unfolded has the bottom bar's places, and gives the rest of its height to the widgets.
-    const slim = !mobile && innerWidth < 960;
-    const home = store.state.conversationId === null;
-    const atHome = home && !board && !page && !store.state.family;
-    // Where the list opens over the conversation, the home screen is the list.
-    const listShown = LIST_OVER.matches ? store.state.drawer || home : !folded;
 
-    if (
-        !sheet ||
-        sheet.navigationRoot ||
-        (!sheet.section && ["activity", "tools", "account", "menu", "places"].includes(sheet.type))
-    ) {
-        root.current = sheet?.type ?? null;
-    }
-
-    const boardPinned = !mobile && Boolean(board) && isRailPinned(`core:${board}`);
-    const [across, setAcross] = useState(false);
-    const flat = mobile || across;
-
-    useLayoutEffect(() => {
-        const parent = rail.current.parentElement;
-
-        setAcross(
-            !mobile &&
-                !rail.current.closest(".sidebar") &&
-                getComputedStyle(parent).flexDirection.startsWith("column"),
-        );
-    });
-    const openPins = !mobile && (sheet || page || extPanel) ? resolvedRailPins() : [];
-    const extPinnedOpen = openPins.some((item) => item.id.startsWith("ext:") && item.open);
-    const sheetPinned =
-        sheet && openPins.some((item) => item.id === `core:${sheet.type}` && item.open);
-    const active = sheetPinned
-        ? null
-        : ["activity", "tools", "account"].includes(root.current)
-          ? root.current
-          : board
-            ? boardPinned
-                ? null
-                : "activity"
-            : page || extPanel
-              ? extPinnedOpen
-                  ? null
-                  : "tools"
-              : "sessions";
-
-    const select = (id) => {
-        if (id === "sessions") {
-            if (sheet) {
-                closeSheet();
-            }
-
-            if (!sheet && !drawn("sessions") && (!mobile || atHome)) {
-                toggleSessions();
-            } else if (mobile) {
-                toSessions();
-            } else if (store.state.family && !sheet && !board && !page) {
-                toSessions();
-            } else if (sheet || board || page) {
-                store.set({ board: false, boardAgents: null, page: null });
-
-                if (!listShown) {
-                    toggleList();
-                }
-            } else if (!LIST_OVER.matches || !home) {
-                toggleList();
-            }
-        } else {
-            toggleNavigation({ type: id });
-        }
-    };
-
-    const place = (id, label, icon, { title = label, description, count, alert, news } = {}) => {
-        const current = id === active;
-        const expanded =
-            id === "sessions"
-                ? mobile
-                    ? undefined
-                    : listShown
-                : Boolean(sheet && root.current === id);
-
-        return html`<button
-            class=${`rail-button rail-place rail-${id} ${current ? "on" : ""}`}
-            data-nav=${id}
-            data-part="rail-button"
-            data-state=${railState(id === "sessions" ? (mobile ? current : listShown) : current, id !== "sessions" && Boolean(count || news))}
-            aria-current=${current ? "page" : undefined}
-            aria-expanded=${expanded}
-            aria-label=${description ?? label}
-            title=${title}
-            onClick=${() => select(id)}
-        >
-            ${icon}
-            <span class="rail-label">${label}</span>
-            ${
-                count > 0 &&
-                (id === "sessions"
-                    ? html`<span class="rail-count attn" data-part="rail-needs">${count}</span>`
-                    : html`<span class="rail-count">${count}</span>`)
-            }
-            ${alert && html`<span class="rail-trouble" aria-hidden="true"></span>`}
-            ${news && html`<span class="rail-news" aria-hidden="true"></span>`}
-        </button>`;
-    };
-
-    // Its own buttons, by the ids of the slot's items (above): what each shows needs what is worked out here once.
-    const places = {
-        sessions: () =>
-            place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
-                title: mobile ? "Sessions" : `Sessions${keyHint("core:sidebar")}`,
-                description: needs
-                    ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} ${canSteer() ? "you" : "attention"}`
-                    : "Sessions",
-                count: needs,
-            }),
-        new: () =>
-            folded &&
-            !slim &&
-            canStart &&
-            html`<button
-                class="rail-button rail-new"
-                data-part="rail-button"
-                title=${`New session${keyHint("core:new-session")}`}
-                aria-label="New session"
-                onClick=${() => openSheet({ type: "cwd", mode: "new" })}
-            >
-                <${Icon} name="plus" size=${19} />
-            </button>`,
-        tiles: () => folded && !slim && !across && html`<${RailTiles} />`,
-        activity: () =>
-            place("activity", "Activity", html`<${Icon} name="pulse" size=${19} />`, {
-                count: work.working + work.waiting,
-                alert: failing(agents) > 0 || agents.waiting > 0,
-                description: [
-                    "Activity",
-                    work.working &&
-                        `${work.working} ${work.working === 1 ? "session" : "sessions"} working`,
-                    work.waiting && `${work.waiting} waiting`,
-                    failing(agents) > 0 &&
-                        `${failing(agents)} failed ${failing(agents) === 1 ? "subagent" : "subagents"}`,
-                ]
-                    .filter(Boolean)
-                    .join(", "),
-            }),
-        assistant: () =>
-            showAssistant &&
-            html`<button
-                type="button"
-                class="rail-button rail-place rail-assistant"
-                data-part="rail-button"
-                data-assistant-trigger="rail"
-                title="Assistant"
-                aria-label="Assistant: tap to open, hold to talk"
-                onPointerDown=${assistantHold.onPointerDown}
-                onClick=${openAssistant}
-            >
-                <${Icon} name="mic" size=${19} />
-                <span class="rail-label">Assistant</span>
-            </button>`,
-        tools: () =>
-            place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
-                news: server?.pip && (pip?.busy || (!pipOpen && pipUnread())),
-            }),
-        account: () =>
-            place(
-                "account",
-                "Account",
-                me
-                    ? html`<${Avatar}
-                          person=${store.state.users.find((each) => each.id === me.id) ?? me}
-                          size=${20}
-                      />`
-                    : html`<${Icon} name="users" size=${19} />`,
-                { title: `${me?.name ?? "Account"} · ${role}` },
-            ),
-    };
-    const entries = slotItems("rail", {
-        mobile,
-        folded,
-        place: (id) => places[id](),
-        pin: (item) => drawPin(item),
-    }).filter((entry) => !mobile || !isPin(entry));
-    const account = entries.find(({ id }) => id === "core:account")?.node;
-
-    /** Items in their order: pins that stand together scroll in a group. */
-    const items = (shown = entries) => {
-        const nodes = [];
-        let group = null;
-        let groups = 0;
-
-        for (const entry of shown) {
-            if (!isPin(entry)) {
-                group = null;
-                nodes.push(entry.node);
-            } else if (group) {
-                group.push(entry.node);
-            } else {
-                group = [entry.node];
-                nodes.push(html`<${PinGroup} key=${`pins:${groups++}`}>${group}<//>`);
-            }
-        }
-
-        return nodes;
-    };
-
-    const own = entries.filter(({ id }) => id !== "core:account");
-    const one = (id) => () => own.find((entry) => entry.id === `core:${id}`)?.node ?? places[id]();
-    const builtIn = () => html`
-        <${RailEdge}
-            rail=${rail}
-            mobile=${flat}
-            at=${`${active}:${folded}:${across}:${entries.map(({ id }) => id).join()}:${sessions.length}:${canStart}:${prefs().density}`}
-        />
-        ${
-            !mobile &&
-            !slim &&
-            html`<button
-                class="rail-brand"
-                data-part="brand-mark"
-                title="Home"
-                aria-label="Home"
-                onClick=${toSessions}
-            >
-                <span aria-hidden="true">π</span>
-            </button>`
-        }
-        ${items(own)}
-    `;
-    // What an item of a person's own navigation is, and does, as its button here would.
-    const destinations = {
-        "core:sessions": ["Sessions", needs, "sessions"],
-        "core:activity": ["Activity", work.working + work.waiting, "activity"],
-        "core:tools": ["Tools", 0, "tools"],
-    };
-
-    const describe = () => {
-        const pins = new Map(mobile ? [] : resolvedRailPins().map((pin) => [pin.id, pin]));
-        const listed = [...new Set([...own.map(({ id }) => id), ...pins.keys()])]
-            .map((id) => {
-                const pin = pins.get(id);
-                const [label, count, name] = destinations[id] ?? [];
-
-                if (!pin && !label) {
-                    return id === "core:assistant" && showAssistant
-                        ? { id, label: "Assistant", badge: "", active: false }
-                        : null;
-                }
-
-                return Object.freeze(
-                    pin
-                        ? { id, label: pin.title, badge: pin.badge, active: pin.open }
-                        : {
-                              id,
-                              label,
-                              badge: count > 0 ? String(count) : "",
-                              active: name === active,
-                          },
-                );
-            })
-            .filter(Boolean);
-
-        return {
-            model: {
-                location: mobile ? "bar" : "rail",
-                across: flat,
-                folded,
-                active: active && `core:${active}`,
-                needsYou: needs,
-                working: work.working,
-                waiting: work.waiting,
-                items: Object.freeze(listed),
-            },
-            actions: {
-                open(id) {
-                    if (destinations[id]) {
-                        select(destinations[id][2]);
-                    } else if (id === "core:assistant" && showAssistant) {
-                        openAssistant();
-                    } else {
-                        resolvedRailPins()
-                            .find((pin) => pin.id === id)
-                            ?.onClick();
-                    }
-                },
-                home: toSessions,
-            },
-            parts: {
-                Items: builtIn,
-                Sessions: one("sessions"),
-                Activity: one("activity"),
-                Assistant: one("assistant"),
-                Tools: one("tools"),
-                Tiles: () => html`<${RailTiles} />`,
-                Pins: () => items(entries.filter(isPin)),
-            },
-            exclusive: ["Sessions", "Activity", "Assistant", "Tools", "Tiles", "Pins"].map(
-                (part) => ["Items", part],
-            ),
-        };
-    };
-
-    // The bar's columns are as many as its places.
-    return html`<nav
-        class=${`rail places-rail ${mobile ? "mobile-rail" : "desktop-rail"} ${across ? "across" : ""}`}
-        style=${mobile ? `--places:${entries.length}` : undefined}
-        data-part="rail"
-        aria-label="Main navigation"
-        ref=${track}
-    >
-        <${Drawn} name="navigation" />
-        ${renderView(
-            "navigation",
-            () => html`${builtIn()}${account}`,
-            describe,
-            (node) => html`
-                <div class="navigation-view" data-part="navigation-view">${node}</div>
-                <${EssentialNav} />
-            `,
-        )}
-    </nav>`;
+    return html`<${Navigation}
+        folded=${folded}
+        mobile=${mobile}
+        needs=${needs}
+        work=${work}
+        agents=${agents}
+    />`;
 }
 
 /** The numbered sessions, badges, avatar, and selected destination, but not each streaming answer. */
 const RAIL_KEYS = [
     "sessions",
+    "workspace",
+    "workspaces",
     "users",
     "server",
     "me",
