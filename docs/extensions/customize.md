@@ -1,8 +1,8 @@
 # Changing the app with Pi
 
-Ask Pi for the Pi Pocket you want: "put my sessions on the right", "a home that shows each project", "a calmer message box". The app changes in front of you, in the browser where you asked. Say what to change next, and it changes again. **Undo** brings the old one back.
+Ask Pi for the Pi Pocket you want: "put my sessions on the right", "a home that shows each project", "a calmer message box". The app changes in front of you, in the browser where you asked. Say what to change next, and it changes again. **Undo** brings the old layout back. Say “undo that” to have Pi put back the files from before an edit.
 
-**Start one** in any session: just ask. **Customize Pi Pocket with Pi** in the launcher (Ctrl+K or ⌘+K) begins the message for you, in the session that is open. When none fits, it opens a new one. Only the owner can, as an extension runs with the owner's rights.
+**Start in an ordinary local session:** just ask. **Customize Pi Pocket with Pi** in the launcher (Ctrl+K or ⌘+K) begins the message for you, in the session that is open. When none fits, it opens a new one. Only the owner can, as an extension runs with the owner's rights. **App changes** starts on. You can turn it off in Tools → **Extensions**.
 
 **1 question, the first time.** When Pi made something new that has code, the app asks you in the conversation: “Turn on desk.ts?” **Turn on** turns on that extension only, and shows it in this browser. **Decline** changes nothing. Colors and other looks have no code, so they show with no question. After that, Pi's edits of it show at once, with no question. Other extensions stay as they are, and a new file that you or Pi put in the folder stays off until you turn it on.
 
@@ -14,14 +14,15 @@ The rest of this page is for the agent that makes the change: the steps, and the
 
 ## 1. Pick the lightest change
 
-| The person wants                                                 | Make                                                                    |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| To hide, show, or move a button, or to choose a view that exists | Nothing new: they have it in Appearance → **Layout**                    |
-| Other colors, type, corners, or spacing                          | A theme ([themes.md](themes.md))                                        |
-| Another arrangement or look of a part of the app                 | A **view** ([views.md](views.md))                                       |
-| Something new: a page, a panel, a button, a live number          | A browser module ([browser-modules.md](browser-modules.md))             |
-| Data from a file, a program, or a service                        | A route for it ([routes.md](routes.md)), which the browser module reads |
-| Pi to do something new, or never to do it                        | A tool or a hook ([../extensions.md](../extensions.md))                 |
+| The person wants                                        | Make                                                                    |
+| ------------------------------------------------------- | ----------------------------------------------------------------------- |
+| An existing theme or a drop-in's set of views           | No new files: use `apply_customization` (section 3)                     |
+| To hide, show, or move a button                         | Nothing new: they have it in Appearance → **Layout**                    |
+| Other colors, type, corners, or spacing                 | A theme ([themes.md](themes.md))                                        |
+| Another arrangement or look of a part of the app        | A **view** ([views.md](views.md))                                       |
+| Something new: a page, a panel, a button, a live number | A browser module ([browser-modules.md](browser-modules.md))             |
+| Data from a file, a program, or a service               | A route for it ([routes.md](routes.md)), which the browser module reads |
+| Pi to do something new, or never to do it               | A tool or a hook ([../extensions.md](../extensions.md))                 |
 
 One extension can do several of these. Before you write a new one, look in the drop-in folder (`extensions/` in the data folder) for one to change. Say in 1 sentence what you will make, and ask only what changes the result.
 
@@ -34,28 +35,28 @@ Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.
 - Leave the browser module's `access` at `"owner"`, its default. With a wider one, its code also loads for other people: only when the owner asks for that.
 - Lay it out for 390 px first, then wide. A touch control is at least 44 px.
 - A choice that each person makes: `web.preferences` and `pocket.preferences`. A choice for everyone, or a key: `web.settings` ([services-settings.md](services-settings.md)). Do not write a settings screen: the app draws both.
-- Put server helpers in `<name>/` and import them by relative `.ts` paths. Keep them there: the owner's yes covers the files of this extension and the `_*.ts` files beside it, and an import from another place is refused. [Which helpers reload](modules.md#loading-it-again).
+- For the app's types, use `import type { Host, Web } from "./_pocket.d.ts";`. Put server helpers in `<name>/` and import them by relative `.ts` paths. The app checks the code and web files in that folder, the `<name>.*` files beside it and shared helpers whose names start with `_`. Do not use links or import files elsewhere. [Which helpers reload](modules.md#loading-it-again).
 
 ## 3. Show it in the app
 
-1. Run `node --check` on each browser file. It cannot read the `.ts` file: the app says if that one loads.
+1. Run `node --check` on each browser script. The app reports whether the `.ts` module loads.
 2. Say in 1 or 2 sentences what will change. For a server part, say also what it reads, runs, and calls.
 3. Call the tool `apply_customization` with `{ kind: "extension", file: "<name>.ts", summary }`. `summary` is 1 line, 120 characters at most. For a drop-in that is off, the app asks the owner in the conversation. **Turn on** turns on this drop-in, and chooses its first view for each part, in the browser where the owner tapped. An agent cannot give this answer, and must not look for another way to turn a drop-in on.
-4. Edit none of these files while the question waits, nor a `_*.ts` file beside them. The tap is for the files as they were, so you must ask again.
+4. Do not edit these files or the shared helpers while the question waits. The tap is for the files as they were, so you must ask again.
 5. When the owner says no, nothing changed. Do not ask again.
 
-The tool works only in the turn that the owner's own message started, in an ordinary session. It refuses a guest's request, a subagent, a linked worker, PiP, and an extension from the gallery.
+The tool works in an ordinary local session on the owner's own turn. It refuses a guest, a subagent, a linked worker, PiP, an isolated session, and work started by automation alone. It cannot turn on a drop-in from the gallery. If the owner has turned this feature off, leave it off. Do not use a file edit to bypass a refusal.
 
-A theme has no code to turn on: `{ kind: "theme", id, summary }` chooses it at once, with no question, in the tab where the owner asked ([themes.md](themes.md)). A view of an extension that is on and runs works the same way. Without that tab, or when it is in safe mode, the result says that it is ready but not shown. It never goes to another tab, or to a later message.
+A theme has no code to turn on: `{ kind: "theme", id, summary }` chooses it at once, with no question, in the tab where the owner asked ([themes.md](themes.md)). A view of an extension that is on and runs works the same way. If the tab has closed or left the session, the result says it is ready but not shown. Safe mode ignores the choice. It never goes to another tab, or to a later message.
 
-When PiP, a schedule, or another session asked for the work, only the files are made. The owner opens that session and sends "Show it": this message of their own is what shows it, or brings the question.
+When a new layout is ready in a session that PiP started, the owner opens that session and sends "Show it". Their own message shows it or brings the question. The owner does not need this second message when they ask in the session themselves.
 
 To check a large change by yourself first, there is [a throwaway copy](testing.md#try-it-on-a-throwaway-copy). It is optional, and never a step for the person.
 
 ## 4. Undo it
 
 - **Undo** in the app's notice brings back the views or the theme that this browser had. When that change also turned on the extension, Undo turns it off again. It never turns off an extension that was on before, or that changed or was turned on again since. It takes back no newer choice, and changes no file. After a restart of the server it still brings the views back, but the extension stays on: turn it off in Tools → Extensions → **Installed**.
-- **"Undo that"** after an edit is for you: put back the files from before the edit. So copy them before each wish that changes them, to a new numbered folder: `.before/<name>/1/`, then `2/`, in the drop-in folder. Nothing in a folder that starts with a dot loads. The app keeps no older versions of a drop-in.
+- **"Undo that"** after an edit is for you: put back the files from before that edit, preserving any newer work. Before each wish that changes them, copy them to a new numbered folder: `.before/<name>/1/`, then `2/`, in `extensions/` or `themes/`. The app loads nothing there and keeps no file history of its own.
 
 ## 5. Change it while it is on
 
