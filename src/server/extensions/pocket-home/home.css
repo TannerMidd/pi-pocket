@@ -1,0 +1,497 @@
+/* The welcome beside the session list: a fastfetch for Pi Pocket. It is in the app's own cascade layer, after its rules. */
+
+/* Only where the list stands beside it: the same query as WIDE in `wide.js`. */
+.splash {
+    display: none;
+}
+
+@media (min-width: 960px),
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
+    .splash {
+        display: flex;
+    }
+}
+
+/* Keep the actions where a full list puts them, even while the sessions are on their way. */
+.splash {
+    container: splash / inline-size;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
+    align-items: center;
+    flex-direction: column;
+    gap: clamp(8px, 8vh - 50px, 12px + 12px * var(--space-y));
+    padding: max(64px + env(safe-area-inset-top), 50vh - 380px) 24px clamp(8px, 20vh - 136px, 64px);
+    position: relative;
+}
+
+.splash > * {
+    width: min(var(--scale-home, 1000px), 100%);
+    flex: none;
+}
+
+/* Home already offers New. Keep the list's button everywhere else, including on a phone. */
+.layout:has(> .pane > .splash) .sidebar .first-session .button {
+    display: none;
+}
+
+:root:not([data-motion="reduced"]) .splash > :is(.splash-actions, .splash-recent, .fetch) {
+    animation: rise-in 0.36s var(--ease-out);
+}
+
+/* The menu (App items only, with no session open), where a session's top bar keeps it. */
+.splash > .splash-menu {
+    position: absolute;
+    top: calc(env(safe-area-inset-top) + 3px + 6px * var(--space-y));
+    right: calc(10px + var(--inset-r));
+    width: 40px;
+}
+
+.fetch {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+}
+
+.splash-recent + .fetch {
+    border-top: 1px solid var(--hair);
+    padding-top: clamp(8px, 10vh - 64px, 16px + 16px * var(--space-y));
+}
+
+.splash-actions + .fetch {
+    max-width: 840px;
+    margin-block: auto;
+}
+
+.fetch-logo {
+    margin: 0;
+    font: 10px / 1.15 var(--mono);
+    color: var(--brand);
+    user-select: none;
+}
+
+.fetch-info {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr));
+    gap: 4px 16px;
+}
+
+.fetch-title {
+    grid-column: 1 / -1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    margin-bottom: 6px;
+    font: 600 var(--scale-title, 15px) var(--mono);
+    color: var(--text);
+}
+
+.fetch-title b {
+    color: var(--accent);
+}
+
+.fetch-row {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1fr);
+    gap: 12px;
+    margin: 0;
+    font-size: var(--scale-small, 13px);
+    line-height: 1.5;
+}
+
+.fetch-row dt {
+    color: var(--muted);
+}
+
+.fetch-row dd {
+    margin: 0;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fetch-colors {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+}
+
+.fetch-colors span {
+    width: 12px;
+    height: 12px;
+    border-radius: var(--r-mark);
+}
+
+.splash-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.splash-actions .button {
+    min-height: var(--scale-place, 44px);
+    padding: 0 14px;
+    gap: 8px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-control);
+    background: var(--card);
+    color: var(--text);
+    font-size: var(--scale-title, 14px);
+    font-weight: 500;
+}
+
+.splash-start {
+    max-width: 10ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font: 12px var(--mono);
+    margin-inline-end: 6px;
+}
+
+.splash-launcher {
+    flex: auto;
+}
+
+.splash-launcher .launcher-label {
+    display: none;
+}
+
+.splash-launcher kbd:first-of-type {
+    margin-left: auto;
+}
+
+@media (hover: hover) {
+    .splash-actions .button:hover:where(:not([data-touch-hover])) {
+        border-color: var(--hair-2);
+        background: var(--card-2);
+    }
+}
+
+.splash-actions .button.primary {
+    border-color: transparent;
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+    font-weight: 600;
+}
+
+@media (hover: hover) {
+    .splash-actions .button.primary:hover:where(:not([data-touch-hover])) {
+        border-color: transparent;
+        background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
+    }
+}
+
+/* The key's name, in mono beside the label. */
+.splash-actions .button kbd {
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: 400 12px var(--mono);
+    color: var(--muted);
+    opacity: 1;
+}
+
+.splash-actions .button.primary kbd {
+    color: inherit;
+}
+
+.splash-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    min-height: var(--scale-button, 44px);
+    margin-bottom: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.splash-heading h2 {
+    margin: 0;
+    font-size: var(--scale-name, 20px);
+    font-weight: 600;
+    color: var(--text);
+}
+
+.splash-links {
+    display: flex;
+    gap: 12px;
+}
+
+.splash-link,
+.splash-row {
+    align-items: center;
+    min-height: var(--scale-button, 44px);
+    padding: 4px 8px;
+    border-radius: var(--r-control);
+    transition: background-color var(--t-hover) var(--ease-out);
+}
+
+.splash-link {
+    display: flex;
+    gap: 8px;
+    font-size: var(--scale-small, 14px);
+    font-weight: 500;
+}
+
+.splash-link span {
+    font: var(--scale-label, 13px) var(--mono);
+}
+
+.splash-link[data-family-open="home-attention"] {
+    color: var(--warn);
+}
+
+.splash-link small {
+    color: var(--muted);
+    font-size: var(--scale-small, 13px);
+    font-weight: 400;
+}
+
+@container splash (min-width: 776px) {
+    .splash-link small {
+        padding-inline-start: 10px;
+        border-inline-start: 1px solid var(--hair-2);
+    }
+}
+
+@container splash (max-width: 775px) {
+    .splash-link[data-family-open="home-attention"] {
+        display: grid;
+        grid-template-columns: auto auto auto;
+        line-height: 1.25;
+        row-gap: 0;
+        justify-items: start;
+    }
+    .splash-link small {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        font-size: 12px;
+    }
+}
+
+.splash-row {
+    display: grid;
+    width: 100%;
+    grid-template-columns: 52px 10px 17% minmax(0, 1fr) 136px;
+    align-content: center;
+    gap: 2px 12px;
+    min-height: clamp(
+        var(--scale-place, 44px),
+        6vh,
+        var(--scale-row, 40px) + 12px * var(--space-y)
+    );
+    padding-block: 2px;
+    text-align: left;
+}
+
+@media (hover: hover) {
+    :is(.splash-row, .splash-link):hover:where(:not([data-touch-hover])) {
+        background: var(--hover);
+    }
+    .splash-row:hover:where(:not([data-touch-hover])) .splash-key {
+        border-color: var(--edge);
+        color: var(--text);
+    }
+}
+
+.splash-row:is(:focus-visible, :active) .splash-key {
+    background: var(--accent-soft);
+    color: var(--text);
+    border-color: var(--accent-line);
+}
+
+.splash-key {
+    height: var(--scale-tool, 28px);
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--hair-2);
+    border-radius: calc(var(--r-tag) + 1px);
+    font: var(--scale-meta, 12px) / 1 var(--mono);
+    color: var(--body);
+}
+
+.splash-name {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.splash-name .session-draft:not(:empty) {
+    margin-inline: 10px 0;
+}
+
+.splash-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font: 500 var(--scale-heading, 16px) / 1.25 var(--sans);
+    color: var(--text);
+}
+
+.splash-folder,
+.splash-meta {
+    font: 12px / 1.35 var(--mono);
+    color: var(--muted);
+}
+
+.splash-folder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.splash-meta {
+    display: flex;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.splash-time {
+    min-width: 5ch;
+    text-align: end;
+}
+
+.splash-status {
+    font: 500 var(--scale-small, 13px) var(--sans);
+    color: var(--body);
+}
+
+.splash-row .waiting ~ .splash-meta .splash-status {
+    color: var(--warn);
+}
+
+.splash-status.failed {
+    color: var(--err);
+}
+
+@container splash (max-width: 639px) {
+    .splash-link:not([data-family-open="home-attention"]) {
+        display: none;
+    }
+    .splash-row {
+        grid-template-columns: 52px 10px minmax(0, 1fr) auto;
+        column-gap: 8px;
+    }
+    .splash-key {
+        grid-row: 1 / 3;
+    }
+    .splash-name {
+        grid-column: 2 / -1;
+        grid-row: 1;
+    }
+    .splash-title {
+        font-size: var(--scale-heading, 15px);
+        -webkit-line-clamp: 1;
+    }
+}
+
+@container splash (max-width: 739px) {
+    .splash-launcher .launcher-label {
+        display: inline;
+    }
+    .splash-launcher .launcher-purpose {
+        display: none;
+    }
+    .splash-actions .button {
+        padding-inline: 8px;
+        gap: 6px;
+    }
+}
+
+@container splash (max-width: 539px) {
+    .splash-actions .button svg {
+        display: none;
+    }
+    .splash-start {
+        max-width: 8ch;
+        margin-inline-end: 0;
+    }
+}
+
+@media (pointer: coarse) {
+    .splash-actions kbd {
+        display: none;
+    }
+}
+
+.splash .navigation-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: auto;
+    height: var(--scale-button, 40px);
+    min-height: var(--scale-button, 44px);
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    color: var(--text);
+    background: var(--card);
+    font-size: 13px;
+}
+
+.splash .navigation-trigger[aria-expanded="true"] {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+/* In a workspace. */
+.splash-none {
+    margin: 18px 0;
+    color: var(--muted);
+}
+
+.splash-heading h2:has(.workspace-mark) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.splash-heading h2 .workspace-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.splash-heading h2 .workspace-heading-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.splash-start.of-workspace {
+    max-width: 18ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.splash-row.no-folder {
+    grid-template-columns: 52px 10px minmax(0, 1fr) 136px;
+}
+
+@container splash (max-width: 639px) {
+    .splash-row.no-folder {
+        grid-template-columns: 52px 10px minmax(0, 1fr) auto;
+    }
+}
+
+/* A theme sizes a heading's own icons. */
+.splash-heading .workspace-mark > .icon {
+    width: 13px !important;
+    height: 13px !important;
+}
