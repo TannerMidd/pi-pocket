@@ -117,7 +117,7 @@ const DEFAULTS = {
      * come, then show it whole. Off, the tab's copy of it shows at once and the updates slide in (`holdsFor` in view-cache.js).
      */
     waitForUpdates: false,
-    /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
+    /** This person's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: ["core:widgets"],
@@ -231,6 +231,18 @@ const sidebarWidth = (p) => `${Math.min(556, Math.max(264, p.sidebarWidth))}px`;
 /** This browser's own choices: what it saved, over the defaults. */
 let own = { ...DEFAULTS, ...savedPrefs() };
 
+/**
+ * What each person who signs in here arranges for themselves, saved by their id (`own.personal`). What the browser saved
+ * before that counts for a person who arranged nothing since.
+ */
+const PERSONAL = ["layout", "railPins"];
+
+/** Who is signed in: as the server says, or before it did, as the page it sent does. */
+const personOf = ({ me }) => (me === undefined ? knownFromPage()?.user.id : me?.id);
+
+const arrangedBy = (personal, id) =>
+    id !== undefined && Object.hasOwn(personal ?? {}, id) ? personal[id] : {};
+
 /** Which of the theme (`look`) and the colors (`theme`) this browser's person chose; the rest follow the owner's default. */
 const CHOSEN = "pocket.themeChosen";
 const chosen = readJson(CHOSEN, null) ?? {
@@ -275,6 +287,7 @@ function inForce() {
 
     return {
         ...own,
+        ...arrangedBy(own.personal, personOf(store.state)),
         sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
         tiling: tiled(),
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
@@ -363,9 +376,10 @@ function morph(change) {
 
 /** The rail pins as another tab can have saved them since this one started. */
 function latestPins() {
-    const { railPins: saved } = readJson(KEY, {});
+    const saved = readJson(KEY, {});
+    const { railPins: pins = saved.railPins } = arrangedBy(saved.personal, personOf(store.state));
 
-    return Array.isArray(saved) ? saved : railPins();
+    return Array.isArray(pins) ? pins : railPins();
 }
 
 export function setPrefs(patch) {
@@ -375,11 +389,25 @@ export function setPrefs(patch) {
         return;
     }
 
-    // Only a change of the pins writes them.
     const { tiling, ...rest } = patch;
+    const id = personOf(store.state);
+    const arrangement = {};
 
-    // The choices of tiling as saved now: another tab can have made one since this one started.
-    own = { ...own, tilingBy: readJson(KEY, {}).tilingBy, railPins: latestPins(), ...rest };
+    for (const key of PERSONAL) {
+        if (id !== undefined && key in rest) {
+            arrangement[key] = rest[key];
+            delete rest[key];
+        }
+    }
+
+    // People's own choices as saved now: another tab can have made one since this one started.
+    const { tilingBy, personal } = readJson(KEY, {});
+
+    own = { ...own, tilingBy, personal, ...rest };
+
+    if (Object.keys(arrangement).length > 0) {
+        own.personal = { ...personal, [id]: { ...arrangedBy(personal, id), ...arrangement } };
+    }
 
     // Tiling is its person's, not the browser's (`tiled`): the `tiling` saved before stays as it was.
     if (tiling !== undefined) {
@@ -456,7 +484,7 @@ export function toggleList() {
     }
 }
 
-// ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
+// ─── Pinned rail shortcuts (this person's, in this browser) ──────────────────────────
 
 /** Shortcut ids pinned to the rail, in pin order. */
 export function railPins() {
@@ -477,6 +505,11 @@ export function toggleRailPin(id) {
     // What this tab shows decides which of the two the tap meant.
     setPrefs({ railPins: isRailPinned(id) ? others : [...others, id] });
 }
+
+/** Whether the rail has other pins than the app starts with. */
+export const railPinsChanged = () => railPins().join() !== DEFAULTS.railPins.join();
+
+export const resetRailPins = () => setPrefs({ railPins: DEFAULTS.railPins });
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────
 

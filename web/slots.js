@@ -3,12 +3,22 @@
 // What shows, and where, comes in layers: each item's default place, then where an extension asked to put its own item
 // (`before`, `after`), then what extensions arranged (`pocket.arrange`), then this browser's person's own choices
 // (Appearance → Layout), which win. An `optional` item is hidden until the person shows or orders it. Fixed items (the
-// menu, Lancet Guard) always show, in their own place.
+// menu, Lancet Guard) always show, in their own place; `required` ones (the rail's Sessions) always show too, but move.
+// The rail's `pin` items show while they are pinned (`railPins` in theme.js), however that was done.
 import { Fragment, h } from "preact";
-import { prefs, setPrefs } from "./theme.js";
+import {
+    isRailPinned,
+    prefs,
+    railPins,
+    railPinsChanged,
+    resetRailPins,
+    setPrefs,
+    toggleRailPin,
+} from "./theme.js";
 
 /** The slots, with their names for people and where extensions' items go by default. */
 export const SLOTS = {
+    rail: { label: "Navigation", extensions: 500 },
     topbar: { label: "Top bar buttons", extensions: 550 },
     status: { label: "Status line items", extensions: 500 },
     places: { label: "Places", extensions: 1000 },
@@ -17,10 +27,10 @@ export const SLOTS = {
 };
 
 /**
- * The app's own items, by slot: `{ id, label, order, fixed, optional, available(), render(context), detail(context) }`. `available`
- * says whether its feature is there at all: without it the item is not drawn, and Layout does not list it. `render` gives
- * what shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is
- * what the place that draws the slot gives: the answer, for the actions under one.
+ * The app's own items, by slot: `{ id, label, order, fixed, required, optional, pin, available(), render(context),
+ * detail(context) }`. `available` says whether its feature is there at all: without it the item is not drawn, and Layout
+ * does not list it. `render` gives what shows, or null when it has nothing to show now; `detail`, what a tap on the
+ * status line says of it. `context` is what the place that draws the slot gives: the answer, for the actions under one.
  */
 const core = new Map(Object.keys(SLOTS).map((slot) => [slot, []]));
 /** Where extensions' items come from (`extension-ui.js`): `(slot) => items`, with `before` and `after` too. */
@@ -29,7 +39,7 @@ let extensionItems = () => [];
 let extensionArrangements = () => [];
 /** Counts changes to the items and arrangements above: each slot's order (`arranged`) is kept until the next. */
 let version = 0;
-/** Each slot's order as it was last worked out: `{ version, layout, list, key }`. */
+/** Each slot's order as it was last worked out: `{ version, layout, pins, list, key }`. */
 const kept = new Map();
 
 /** Add one of the app's own items to a slot. */
@@ -90,10 +100,10 @@ export function arranged(slot) {
 }
 
 function keptFor(slot) {
-    const layout = prefs().layout;
+    const { layout, railPins: pins } = prefs();
     const last = kept.get(slot);
 
-    if (last?.version === version && last.layout === layout) {
+    if (last?.version === version && last.layout === layout && last.pins === pins) {
         return last;
     }
 
@@ -101,6 +111,7 @@ function keptFor(slot) {
     const next = {
         version,
         layout,
+        pins,
         list,
         key: list
             .map(({ item, hidden }) => `${item.id}${item.revision ?? ""}${hidden ? "-" : "+"}`)
@@ -113,7 +124,12 @@ function keptFor(slot) {
 }
 
 function arrange(slot) {
-    const defaultPlace = (item) => item.order ?? SLOTS[slot].extensions;
+    const pins = railPins();
+    const defaultPlace = (item) =>
+        item.pin
+            ? SLOTS[slot].extensions +
+              (pins.includes(item.id) ? pins.indexOf(item.id) : pins.length) / 1000
+            : (item.order ?? SLOTS[slot].extensions);
     let list = [...core.get(slot), ...extensionItems(slot)]
         .map((item, index) => ({ item, index }))
         .sort((a, b) => defaultPlace(a.item) - defaultPlace(b.item) || a.index - b.index)
@@ -141,6 +157,10 @@ function arrange(slot) {
     }
 
     return list.map((item) => {
+        if (item.fixed || item.required || item.pin) {
+            return { item, hidden: Boolean(item.pin) && !pins.includes(item.id), hiddenBy: null };
+        }
+
         const by = arrangements.find((each) => each.hide?.includes(item.id));
         const choice = mine.hidden?.[item.id];
         // An order saved while it showed (before it was optional) keeps it: `move` says which ones were hidden.
@@ -148,8 +168,8 @@ function arrange(slot) {
 
         return {
             item,
-            hidden: !item.fixed && (choice ?? (optional || by !== undefined)),
-            hiddenBy: !item.fixed && choice === undefined && by ? by.title : null,
+            hidden: choice ?? (optional || by !== undefined),
+            hiddenBy: choice === undefined && by ? by.title : null,
         };
     });
 }
@@ -159,7 +179,7 @@ export const layoutItems = (slot) =>
     arranged(slot).filter(({ item }) => item.available?.() ?? true);
 
 /**
- * What a slot shows now: `{ id, node, detail }` for each item that shows and has something to show, in its order. Each
+ * What a slot shows now: `{ id, node, detail, pin }` for each item that shows and has something to show, in its order. Each
  * node keeps its item's key, so a reorder moves it rather than drawing it again.
  */
 export function slotItems(slot, context = {}) {
@@ -169,9 +189,10 @@ export function slotItems(slot, context = {}) {
             id: item.id,
             node: item.render(context),
             detail: item.detail?.(context),
+            pin: item.pin === true,
         }))
         .filter(({ node }) => node !== null && node !== undefined && node !== false)
-        .map(({ id, node, detail }) => ({ id, node: h(Fragment, { key: id }, node), detail }));
+        .map(({ node, ...entry }) => ({ ...entry, node: h(Fragment, { key: entry.id }, node) }));
 }
 
 /**
@@ -203,14 +224,22 @@ function saveMine(slot, change) {
 
 /** Show or hide an item, over what any extension asked. */
 export function setShown(slot, id, shown) {
+    if (arranged(slot).some(({ item }) => item.id === id && item.pin)) {
+        if (isRailPinned(id) !== shown) {
+            toggleRailPin(id);
+        }
+
+        return;
+    }
+
     saveMine(slot, (mine) => ({ ...mine, hidden: { ...mine.hidden, [id]: !shown } }));
 }
 
-/** Move an item one place up (`-1`) or down (`1`) among the items that can move and that Layout lists. */
+/** Move an item one place up (`-1`) or down (`1`) among the items that can move and that show. */
 export function move(slot, id, by) {
     const movable = (list) => list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
     const ids = movable(arranged(slot));
-    const seen = movable(layoutItems(slot));
+    const seen = movable(layoutItems(slot).filter(({ hidden }) => !hidden));
     const from = seen.indexOf(id);
     const other = from === -1 ? undefined : seen[from + by];
 
@@ -232,7 +261,15 @@ export function move(slot, id, by) {
     }));
 }
 
+/** Whether this person changed a slot: Reset has something to do. */
+export const slotChanged = (slot) =>
+    Object.keys(prefs().layout?.[slot] ?? {}).length > 0 || (slot === "rail" && railPinsChanged());
+
 /** Back to the defaults and what extensions arranged. */
 export function resetSlot(slot) {
     saveMine(slot, () => ({}));
+
+    if (slot === "rail") {
+        resetRailPins();
+    }
 }

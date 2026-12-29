@@ -18376,11 +18376,30 @@ textarea.notes {
 /* ─── Appearance ───────────────────────────────────────────── */
 
 .appearance-themes,
-.appearance-settings {
+.appearance-settings,
+.appearance-layout,
+.appearance-conversation {
     display: flex;
     flex-direction: column;
     gap: inherit;
     overflow-wrap: anywhere;
+}
+
+/* One tab at a time where there is no room for two columns. */
+@media (max-width: 999px) {
+    .appearance-sheet:not(.show-theme) .appearance-themes,
+    .appearance-sheet.show-theme .appearance-settings,
+    .appearance-sheet:not(.show-layout) .appearance-layout,
+    .appearance-sheet:not(.show-conversation) .appearance-conversation {
+        display: none;
+    }
+    .appearance-tabs {
+        display: flex;
+        width: 100%;
+    }
+    .appearance-tabs > button {
+        flex: 1 0 auto;
+    }
 }
 
 /* Keep Layout on the sheet's scroll track so the Density button stays put when pressed. */
@@ -18388,6 +18407,9 @@ textarea.notes {
     .sheet.appearance-sheet {
         max-width: 1220px;
         height: 100%;
+    }
+    .appearance-tabs {
+        display: none;
     }
     .appearance-sheet .sheet-body {
         flex-direction: row;
@@ -18649,11 +18671,129 @@ textarea.notes {
     color: var(--err);
 }
 
-/* Appearance → Layout: a slot's items, each with arrows to move it and a switch to show it. */
-.slot-label {
+/* Appearance → Layout: the parts of the app. One opens at a time, to who draws it and what it holds. */
+.layout-label {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 4px;
+    min-height: 28px;
+}
+
+.layout-label > span {
+    flex: 1;
+}
+
+.layout-area {
+    scroll-margin-top: 12px;
+}
+
+.layout-area-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: calc(32px + 12px * var(--space-y));
+    padding: calc(8px * var(--space-y)) calc(14px * var(--space-x));
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: var(--scale-ui, 14px);
+    text-align: start;
+    cursor: pointer;
+}
+
+.layout-area-head:focus-visible {
+    outline-offset: -2px;
+}
+
+.layout-area-head > .layout-state {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    text-align: end;
+    color: var(--muted);
+}
+
+.layout-area-head > .icon {
+    flex: none;
+    color: var(--muted);
+    transform: rotate(90deg);
+    transition: transform var(--t-hover) var(--ease-out);
+}
+
+.layout-area.open > .layout-area-head > .icon {
+    transform: rotate(-90deg);
+}
+
+.layout-area.open > .layout-area-head {
+    font-weight: 500;
+}
+
+.layout-area-body {
+    padding-bottom: calc(8px * var(--space-y));
+}
+
+.layout-area-body .setting-row {
+    padding-block: calc(6px * var(--space-y));
+    min-height: 40px;
+}
+
+/* An item's note stands beside its name, and goes under it only when there is no room. */
+.slot-layout .setting-row .setting-text {
+    flex-flow: row wrap;
+    align-items: baseline;
+    column-gap: 8px;
+}
+
+.layout-choice {
+    cursor: pointer;
+}
+
+.layout-choice > input {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+
+.layout-choice + .layout-choice {
+    border-top: 0;
+}
+
+/* What draws the part, then what it holds. */
+.layout-area-body > [role="radiogroup"] + .slot-layout {
+    margin-top: calc(4px * var(--space-y));
+    padding-top: calc(4px * var(--space-y));
+    border-top: 1px solid var(--hair-2);
+}
+
+.layout-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: calc(6px * var(--space-y)) calc(14px * var(--space-x)) 0;
+}
+
+.layout-actions:empty {
+    display: none;
+}
+
+@media (hover: hover) {
+    .layout-area-head:hover,
+    .layout-choice:hover {
+        background: var(--hover);
+    }
+}
+
+@media (pointer: coarse) {
+    .layout-area-head,
+    .layout-area-body .setting-row,
+    .layout-label .button,
+    .layout-actions .button {
+        min-height: 44px;
+    }
 }
 
 .slot-moves {
@@ -18672,8 +18812,13 @@ textarea.notes {
     cursor: default;
 }
 
+/* The rows run down the page, so earlier is up. */
 .slot-moves .slot-earlier {
-    transform: scaleX(-1);
+    transform: rotate(-90deg);
+}
+
+.slot-moves .slot-later {
+    transform: rotate(90deg);
 }
 
 @media (min-width: 700px) {
