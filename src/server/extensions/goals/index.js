@@ -8,10 +8,11 @@ export default function setup(pocket) {
     pocket.launcher({
         id: "until",
         label: "Done when",
-        // A command with an argument that it needs: the launcher has nothing to run.
+        // It needs a command, which only the person knows: the launcher has no row for it, and its key puts the start of
+        // `/until` in the message box, to finish and send.
         listed: false,
         available: () => goals().available(),
-        run() {},
+        run: () => pocket.insertText("/until ", { inline: true }),
         slash: {
             name: "until",
             args: "<command>",
