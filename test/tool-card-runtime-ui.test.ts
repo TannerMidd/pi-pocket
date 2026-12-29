@@ -29,7 +29,9 @@ const transcript = `export default (pocket) => {
     pocket.definePoint("tool", { mode:"keyed", title:"Tool cards", validate: ({ id }) =>
         id.endsWith(":reject") ? "unsupported" : true });
     pocket.definePoint("step-extra", { mode:"list", title:"Step extras" });
-    pocket.contribute("${point}", { id:"card", key:"*", title:"Base", component: ({ parts }) => {
+    pocket.contribute("${point}", { id:"card", key:"*", title:"Base", component: ({ model, parts, BuiltIn }) => {
+        // Real steps, including apply_customization, need their own header and controls.
+        if (model.conversationId != null) return pocket.h(BuiltIn);
         if (window.breakBase) throw null;
         return ["base ", pocket.h(parts.Body)];
     } });
@@ -77,6 +79,7 @@ const cards = `export default (pocket) => {
             return h(parts.Body);
         } }).remove;
     contribute("${extra}", { id:"any", title:"Any", after:"ext:clock:detail", component: ({ parts }) => {
+        if (!parts.Body) return null;
         if (window.breakExtra) throw new Error("extra failed");
         return h(parts.Body);
     } });

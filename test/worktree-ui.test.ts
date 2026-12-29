@@ -940,12 +940,20 @@ test(
         });
 
         await ownerPage.evaluate(`
-            const { closeSheet, drafts, navigate } = await import("/store.js");
+            const { closeSheet, drafts } = await import("/store.js");
             closeSheet();
             drafts.set(${parentSession.id}, "Ordering parent draft");
             drafts.set(${workerA.id}, "Ordering worker A draft");
-            navigate(${workerA.id});
         `);
+
+        const selectSession = async (id: number) => {
+            const button = `.sidebar [data-id="${id}"] [data-part="session-button"]`;
+
+            await waitForSelector(ownerPage, button);
+            await click(ownerPage, button);
+        };
+
+        await selectSession(workerA.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -960,6 +968,14 @@ test(
                  (parentRow?.querySelector(".session-draft")?.textContent ?? "") === "Draft",
              );`,
             "workerA view, pre-release sessions, and sidebar drafts loaded",
+        );
+        assert.equal(
+            await inPage<boolean>(
+                ownerPage,
+                `return JSON.stringify((await import("/points.js")).serviceOf("core:automations").get().watch);`,
+            ),
+            true,
+            "the owner can watch a PR before release",
         );
         await ownerPage.evaluate(`
             const { store } = await import("/store.js");
@@ -1052,17 +1068,16 @@ test(
         }>(
             ownerPage,
             `const { store } = await import("/store.js");
-             const filesAvailable = (await import("/points.js")).serviceOf("pocket-files").available;
+             const { serviceOf } = await import("/points.js");
              const { branchAvailable } = await import("/sheets/branch.js");
              const { trustAvailable } = await import("/trust.js");
-             const { watchAvailable } = await import("/commands.js");
              return JSON.stringify({
                  viewReleased: Boolean(store.state.view.conversation?.id === ${workerA.id} && store.state.view.conversation?.worktreeReleased),
                  listReleased: Boolean(store.state.sessions.find((s) => s.id === ${workerA.id})?.worktreeReleased),
-                 filesAvailable: filesAvailable(),
+                 filesAvailable: serviceOf("pocket-files").available(),
                  branchAvailable: branchAvailable(),
                  trustAvailable: trustAvailable(),
-                 watchAvailable: watchAvailable(),
+                 watchAvailable: serviceOf("core:automations").get().watch,
              });`,
         );
 
@@ -1132,7 +1147,7 @@ test(
         assert.equal(settledSidebar.coexisted, false);
         assert.equal(settledSidebar.leaksText, false);
 
-        await navigateIn(ownerPage, workerB.id);
+        await selectSession(workerB.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1148,7 +1163,7 @@ test(
         await waitForSelector(ownerPage, ".files-tile", "workerB remembered Files open");
 
         // Switch away to parent so workerB's pre-release view is stored in keptViews.
-        await navigateIn(ownerPage, parentSession.id);
+        await selectSession(parentSession.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1199,21 +1214,20 @@ test(
         }>(
             ownerPage,
             `const { closeSheet, filesShown, navigate, store } = await import("/store.js");
-             const filesAvailable = (await import("/points.js")).serviceOf("pocket-files").available;
+             const { serviceOf } = await import("/points.js");
              const { branchAvailable } = await import("/sheets/branch.js");
              const { trustAvailable } = await import("/trust.js");
-             const { watchAvailable } = await import("/commands.js");
              closeSheet();
              navigate(${workerB.id});
              const viewId = store.state.view.conversation?.id ?? null;
              const viewReleased = Boolean(store.state.view.conversation?.worktreeReleased);
              const listReleased = Boolean(store.state.sessions.find((s) => s.id === ${workerB.id})?.worktreeReleased);
              const guards = {
-                 filesAvailable: filesAvailable(),
+                 filesAvailable: serviceOf("pocket-files").available(),
                  filesShown: filesShown(),
                  branchAvailable: branchAvailable(),
                  trustAvailable: trustAvailable(),
-                 watchAvailable: watchAvailable(),
+                 watchAvailable: serviceOf("core:automations").get().watch,
              };
              await Promise.resolve();
              await Promise.resolve();

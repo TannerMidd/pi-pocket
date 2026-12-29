@@ -212,6 +212,15 @@ test(
         try {
             await page.navigate(`${base}/s/${session}`);
             await shows(divider, "the plain transcript");
+            // The plain workspace scales in. Wait for its actual hit targets before clicking or scrolling.
+            await until(
+                () =>
+                    inPage<boolean>(`document.getAnimations().every(animation =>
+                        !animation.effect?.target?.contains(document.querySelector('${divider}')) ||
+                        animation.playState !== 'running' ||
+                        animation.effect.getComputedTiming().endTime === Infinity)`),
+                "the plain transcript to settle",
+            );
             await page.click({ selector: divider });
             await shows(".divider-body .evidence-chip", "the citation");
             await page.click({ selector: ".divider-body .evidence-chip" });
@@ -239,17 +248,24 @@ test(
             await until(() => visible(row), "the citation in view after handover");
 
             // A real wheel scroll is the reader taking over. The next handoff must not replay the jump.
+            // Headless Chromium can deliver a wheel event outside its real window without scrolling.
+            // Aim inside both the scroller and the window, not just the emulated desktop viewport.
             const point = await inPage<{ x: number; y: number }>(`(() => {
                 globalThis.oldScroller = document.querySelector('main.scroller');
-                const { left, top, width, height } = oldScroller.getBoundingClientRect();
-                return { x: left + width / 2, y: top + height / 2 };
+                globalThis.beforeWheel = oldScroller.scrollTop;
+                const { left, top, right, bottom } = oldScroller.getBoundingClientRect();
+                return {
+                    x: (left + Math.min(right, outerWidth)) / 2,
+                    y: (top + Math.min(bottom, outerHeight)) / 2,
+                };
             })()`);
 
             await page.input([{ type: "wheel", ...point, dy: 900 }]);
             await until(
                 () =>
                     inPage<boolean>(
-                        `document.querySelector('${row}').getBoundingClientRect().bottom < oldScroller.getBoundingClientRect().top`,
+                        `oldScroller.scrollTop > beforeWheel &&
+                         document.querySelector('${row}').getBoundingClientRect().bottom < oldScroller.getBoundingClientRect().top`,
                     ),
                 "the person scrolled past the target",
             );
