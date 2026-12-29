@@ -293,6 +293,16 @@ function stateOf({ id, view, slot }, options) {
     return slot !== undefined && slotChanged(slot) ? "Changed" : "";
 }
 
+/** The owner's: a session with a message begun, not sent, about one part of the app, or without `part`, any of it. */
+function ChangeWithPi({ part }) {
+    return html`<button
+        class="button small"
+        onClick=${() => attempt(() => startCustomizing(part))}
+    >
+        <${Icon} name="sparkle" size=${14} /> Change with Pi
+    </button>`;
+}
+
 function Area({ area, options, items, open, onToggle }) {
     const { id, label, slot } = area;
     const state = stateOf(area, options);
@@ -329,16 +339,7 @@ function Area({ area, options, items, open, onToggle }) {
                 }
                 ${items.length > 0 && html`<${Items} slot=${slot} />`}
                 <div class="layout-actions">
-                    ${
-                        area.view &&
-                        canCustomize() &&
-                        html`<button
-                            class="button small"
-                            onClick=${() => attempt(() => startCustomizing(id))}
-                        >
-                            <${Icon} name="sparkle" size=${14} /> Change with Pi
-                        </button>`
-                    }
+                    ${area.view && canCustomize() && html`<${ChangeWithPi} part=${id} />`}
                     ${
                         state !== "" &&
                         html`<button class="button ghost small" onClick=${reset}>Reset</button>`
@@ -378,11 +379,9 @@ export function LayoutParts({ area }) {
                 html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`
             }
         </div>
-        ${
-            wholes.length > 0 &&
-            html`<${WholeLayouts} wholes=${wholes} />
-                <div class="label">Parts</div>`
-        }
+        ${wholes.length > 0 && html`<${WholeLayouts} wholes=${wholes} />`}
+        ${canCustomize() && html`<div class="layout-whole-actions"><${ChangeWithPi} /></div>`}
+        ${wholes.length > 0 && html`<div class="label">Parts</div>`}
         <div class="sheet-list layout-areas" ref=${parts}>
             ${areas.map(
                 (each) => html`<${Area}
