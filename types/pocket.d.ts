@@ -4528,6 +4528,108 @@ export interface SessionsService {
 }
 
 /**
+ * One entry of the current session's artifact list. No content, saved state, asset names or share tokens.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ArtifactFacts {
+    readonly conversationId: number;
+    readonly id: string;
+    readonly title: string;
+    readonly type: "html" | "markdown" | "svg";
+    readonly shareable: boolean;
+    readonly versions: readonly {
+        readonly version: number;
+        readonly createdAt: number;
+        readonly size: number;
+    }[];
+}
+
+/**
+ * One inspected element. These are untrusted strings, including `html`: never insert them as markup.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ArtifactTarget {
+    pid?: string;
+    selector: string;
+    tag: string;
+    text: string;
+    html: string;
+    rect: { x: number; y: number; width: number; height: number };
+    styles: Record<string, string>;
+}
+
+/**
+ * Only for one mounted interactive frame. False for a stale frame, invalid input or a refused action.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ArtifactControls {
+    inspect(on: boolean): boolean;
+    editText(on: boolean): boolean;
+    tweak(values: Record<string, string | number | boolean | null>): boolean;
+    highlight(
+        targets: readonly {
+            selector: string;
+            pid?: string;
+            label?: string | number;
+            reveal?: boolean;
+        }[],
+    ): boolean;
+    goto(slide: number): boolean;
+}
+
+/**
+ * An existing version of an HTML artifact, in the app's sandbox. The inspector sends checked but untrusted data.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ArtifactFrameProps {
+    conversationId: number;
+    id: string;
+    version: number;
+    mode?: "preview" | "thumbnail" | "interactive";
+    class?: string;
+    title?: string;
+    colorScheme?: "light" | "dark";
+    onLoad?(): void;
+    onReady?(controls: ArtifactControls): void;
+    onPick?(target: ArtifactTarget): void;
+    onEdit?(target: ArtifactTarget, before: string, after: string): void;
+    onSize?(height: number): void;
+    onPin?(label: string, rect: ArtifactTarget["rect"] | null): void;
+    onDeck?(slides: number, current: number): void;
+    onTweaks?(
+        knobs: readonly {
+            name: string;
+            label?: string;
+            type: "range" | "color" | "select" | "toggle" | "text";
+            value: string | number | boolean;
+            min?: number;
+            max?: number;
+            step?: number;
+            unit?: string;
+            options?: string[];
+        }[],
+    ): void;
+}
+
+/**
+ * The `core:artifacts` service. Only the session open in this tab, and only HTML for the frame, URL and sharing.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ArtifactsService {
+    get(conversationId: number | null): readonly ArtifactFacts[] | null;
+    subscribe(run: () => void): () => void;
+    readonly Frame: FunctionComponent<ArtifactFrameProps>;
+    url(conversationId: number, id: string, version: number): string | null;
+    /** Opens the app's share sheet. Never publishes a link. */
+    share(conversationId: number, id: string, version: number): boolean;
+}
+
+/**
  * What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
  * @since 0.38.0
  * @experimental
@@ -5261,6 +5363,20 @@ export interface FenceProps {
 }
 
 /**
+ * The app's inline confirmation. Only the module's callbacks run; this does not answer an approval.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ConfirmProps {
+    open?: boolean;
+    title: string;
+    text: string;
+    yes: string;
+    onNo(): void;
+    onYes(): void | Promise<void>;
+}
+
+/**
  * The props of `pocket.Switch`.
  * @since 0.14.0
  */
@@ -5425,6 +5541,12 @@ export interface Pocket {
      * @since 0.14.0
      */
     readonly Switch: FunctionComponent<SwitchProps>;
+    /**
+     * An inline question with Keep it and an action of the module's own. It grants no permission.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly Confirm: FunctionComponent<ConfirmProps>;
     /**
      * HTML drawn as a page, with its scripts off.
      * @since 0.38.0
@@ -5672,11 +5794,12 @@ export interface Pocket {
      */
     provide(service: object): void;
     /**
-     * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it.
+     * What a module offers now, or the app (`core:sessions`, `core:artifacts`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it.
      * @since 0.38.0
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
+    use(service: "core:artifacts"): ArtifactsService;
     use(service: "core:home"): HomeService;
     use(service: "core:session-list"): SessionListService;
     use(service: "core:automations"): AutomationService;

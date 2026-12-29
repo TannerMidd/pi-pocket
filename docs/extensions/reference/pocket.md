@@ -246,6 +246,16 @@ Since 0.14.0 · Stable
 
 The app's on and off switch. See [`SwitchProps`](#switchprops).
 
+### `Confirm`
+
+```ts
+readonly Confirm: FunctionComponent<ConfirmProps>;
+```
+
+Since 0.38.0 · Experimental
+
+An inline question with Keep it and an action of the module’s own. It grants no permission and cannot answer an approval. See [`ConfirmProps`](#confirmprops).
+
 ### `HtmlPreview`
 
 ```ts
@@ -921,6 +931,7 @@ Offers other modules a service, one for each module. It counts from when the mod
 
 ```ts
 use(service: "core:sessions"): SessionsService;
+use(service: "core:artifacts"): ArtifactsService;
 use(service: "core:home"): HomeService;
 use(service: "core:session-list"): SessionListService;
 use(service: "core:automations"): AutomationService;
@@ -930,7 +941,7 @@ use<T extends object = object>(service: string): T | undefined;
 
 Since 0.38.0 · Experimental
 
-What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
+What a module offers now, or the app (`core:sessions`, `core:artifacts`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
 
 ### `onService`
 
@@ -1731,6 +1742,122 @@ The app's service `core:sessions`.
 
 - `subscribe`: calls `run` when a fact changes. Returns how to stop.
 - `short`: a path as the app shows it.
+
+### `ArtifactFacts`
+
+```ts
+interface ArtifactFacts {
+    readonly conversationId: number;
+    readonly id: string;
+    readonly title: string;
+    readonly type: "html" | "markdown" | "svg";
+    readonly shareable: boolean;
+    readonly versions: readonly {
+        readonly version: number;
+        readonly createdAt: number;
+        readonly size: number;
+    }[];
+}
+```
+
+Since 0.38.0 · Experimental
+
+An entry in the current session's frozen list. `versions` runs from oldest to newest. `createdAt` is a Unix time in milliseconds and `size` counts bytes. `shareable` means this person can open sharing. No content, saved state, asset names or share tokens.
+
+### `ArtifactTarget`
+
+```ts
+interface ArtifactTarget {
+    pid?: string;
+    selector: string;
+    tag: string;
+    text: string;
+    html: string;
+    rect: { x: number; y: number; width: number; height: number };
+    styles: Record<string, string>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+One inspected element. Treat all strings as untrusted data, including `html`: show them as text, never as markup.
+
+### `ArtifactControls`
+
+```ts
+interface ArtifactControls {
+    inspect(on: boolean): boolean;
+    editText(on: boolean): boolean;
+    tweak(values: Record<string, string | number | boolean | null>): boolean;
+    highlight(
+        targets: readonly {
+            selector: string;
+            pid?: string;
+            label?: string | number;
+            reveal?: boolean;
+        }[],
+    ): boolean;
+    goto(slide: number): boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A control returns false when this frame is gone, its session changed, the input is invalid or the action is not allowed. `inspect(true)`, `editText(true)` and `tweak` need steering rights. Tweaks change this frame only; null removes a CSS property. Send at most 100 values or pins at once. `goto` takes the slide index, from 0.
+
+### `ArtifactFrameProps`
+
+```ts
+interface ArtifactFrameProps {
+    conversationId: number;
+    id: string;
+    version: number;
+    mode?: "preview" | "thumbnail" | "interactive";
+    class?: string;
+    title?: string;
+    colorScheme?: "light" | "dark";
+    onLoad?(): void;
+    onReady?(controls: ArtifactControls): void;
+    onPick?(target: ArtifactTarget): void;
+    onEdit?(target: ArtifactTarget, before: string, after: string): void;
+    onSize?(height: number): void;
+    onPin?(label: string, rect: ArtifactTarget["rect"] | null): void;
+    onDeck?(slides: number, current: number): void;
+    onTweaks?(
+        knobs: readonly {
+            name: string;
+            label?: string;
+            type: "range" | "color" | "select" | "toggle" | "text";
+            value: string | number | boolean;
+            min?: number;
+            max?: number;
+            step?: number;
+            unit?: string;
+            options?: string[];
+        }[],
+    ): void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The app supplies the URL, sandbox and permissions. `preview` (the default) has no inspector. `thumbnail` also loads lazily and ignores focus and pointer input. Only `interactive` calls `onReady` with controls for that frame. The other inspector callbacks give checked but untrusted page data, never a message port. `onPin` gives a rectangle to reveal, or null for a tap. `onDeck` counts `current` from 0. `onSize` gives 0 for an unmeasurable page.
+
+### `ArtifactsService`
+
+```ts
+interface ArtifactsService {
+    get(conversationId: number | null): readonly ArtifactFacts[] | null;
+    subscribe(run: () => void): () => void;
+    readonly Frame: FunctionComponent<ArtifactFrameProps>;
+    url(conversationId: number, id: string, version: number): string | null;
+    share(conversationId: number, id: string, version: number): boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+`pocket.use("core:artifacts")` gives this service. `get` returns null until this tab shows the requested session and can read its list. `subscribe` calls `run` on a list or person change and returns how to stop. `Frame`, `url` and `share` take an existing version of an HTML artifact only. Otherwise they render nothing, return null or return false, respectively. `share` opens the app's review sheet; it never publishes a link. See [Points and services](../points.md).
 
 ### `HomeFacts`
 
@@ -2896,6 +3023,23 @@ interface FenceProps {
 Since 0.28.0 · Experimental
 
 The exact props the app passes to a `pocket.fence` component. `source` is the code text, `lang` is the language label from the fence, and `streaming` says whether the Markdown is still streaming.
+
+### `ConfirmProps`
+
+```ts
+interface ConfirmProps {
+    open?: boolean;
+    title: string;
+    text: string;
+    yes: string;
+    onNo(): void;
+    onYes(): void | Promise<void>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+`open` defaults to true. `onNo` handles Keep it, Escape and Back. `onYes` runs for the action labeled `yes`; it cannot run twice while its promise is pending. Close the question in your handler.
 
 ### `SwitchProps`
 

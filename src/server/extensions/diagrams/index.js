@@ -151,9 +151,9 @@ function renderMath(katex, source, display) {
 export default function (pocket) {
     const { h, useEffect, useRef, useState } = pocket;
     const runtime = { active: true, pele: null, katex: null, katexStyle: false };
-    const loadPele = () => (runtime.pele ??= import("/vendor/pele.mjs"));
+    const loadPele = () => (runtime.pele ??= import("pele"));
     const loadKatex = () =>
-        (runtime.katex ??= import("/vendor/katex.mjs").then((module) => {
+        (runtime.katex ??= import("katex").then((module) => {
             if (runtime.active && !runtime.katexStyle) {
                 pocket.style("math.css");
                 runtime.katexStyle = true;

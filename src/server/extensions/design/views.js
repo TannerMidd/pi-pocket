@@ -1,14 +1,13 @@
 // What can fill the canvas besides the live page: two versions side by side, a group's variations as a grid, the slide
 // strip of a deck, and the full-screen present mode.
-import { useArtifactBridge } from "/artifact-bridge.js";
 import { scaleOf, zoomOf } from "./devices.js";
-import { ALLOW, frameUrl, SANDBOX } from "./canvas.js";
 
 export function createViews(env, canvas) {
     const { pocket, store, parts } = env;
     const { html, useEffect, useRef, useState } = pocket;
     const { Ico, useSize, ago } = parts;
-    const { Stage, Still } = canvas;
+    const { Stage } = canvas;
+    const { Frame } = env.artifacts;
 
     // ─── Compare ─────────────────────────────────────────────────────────────
 
@@ -52,9 +51,12 @@ export function createViews(env, canvas) {
             <div class="dsn-compare-room dsn-canvas" data-backdrop=${s.backdrop} ref=${box}>
                 <div class="dsn-scroll" data-no-swipe>
                     <${Stage} size=${size} scale=${scale} label=${`Version ${version}`}>
-                        <${Still}
+                        <${Frame}
                             key=${`${version}#${s.reload}`}
-                            src=${frameUrl(s.conversation, design.id, version)}
+                            class="dsn-frame"
+                            conversationId=${s.conversation}
+                            id=${design.id}
+                            version=${version}
                             title=${`${design.title}, version ${version}`}
                         />
                     <//>
@@ -123,11 +125,12 @@ export function createViews(env, canvas) {
                     class="dsn-thumb-in"
                     style=${`width:${size.w}px;height:${size.h}px;transform:scale(${scale})`}
                 >
-                    <${Still}
-                        src=${frameUrl(s.conversation, each.id, latest)}
-                        title=${each.title}
-                        interactive=${false}
-                        lazy=${true}
+                    <${Frame}
+                        class="dsn-frame"
+                        conversationId=${s.conversation}
+                        id=${each.id}
+                        version=${latest}
+                        mode="thumbnail"
                     />
                 </span>
             </button>
@@ -246,29 +249,16 @@ export function createViews(env, canvas) {
         // The slide the canvas showed: the new frame reports slide 1 when it loads, before it can go there.
         const start = useRef(s.deck?.current ?? s.slide ?? 0);
         const deck = s.deck;
-        const bridge = useArtifactBridge(frame, {
-            artifact: design.id,
-            source: `the design “${design.title}”`,
-            enabled: true,
-            onMessage: (message) => {
-                if (
-                    message?.type === "pocket-deck" &&
-                    Number.isFinite(message.slides) &&
-                    Number.isFinite(message.current)
-                ) {
-                    store.set({
-                        deck: { slides: message.slides, current: message.current },
-                        slide: message.current,
-                    });
-                }
-            },
-            onReady: () => setReady((count) => count + 1),
-        });
+
+        const connected = (controls) => {
+            frame.current = controls;
+            setReady((count) => count + 1);
+        };
 
         const go = (slide) => {
             const to = Math.max(0, Math.min((store.get().deck?.slides ?? 1) - 1, slide));
 
-            if (bridge?.send?.({ type: "pocket-goto", slide: to })) {
+            if (frame.current?.goto(to)) {
                 store.set((now) => ({ deck: now.deck && { ...now.deck, current: to }, slide: to }));
             }
         };
@@ -326,7 +316,7 @@ export function createViews(env, canvas) {
             document.addEventListener("keydown", onKey, true);
 
             return () => document.removeEventListener("keydown", onKey, true);
-        }, [bridge]);
+        }, []);
 
         return html`<div
             class="dsn-present"
@@ -335,15 +325,15 @@ export function createViews(env, canvas) {
             aria-label="Present"
             aria-modal="true"
         >
-            <iframe
-                ref=${frame}
-                key=${frameUrl(s.conversation, design.id, version)}
+            <${Frame}
                 class="dsn-present-frame"
-                src=${frameUrl(s.conversation, design.id, version)}
-                sandbox=${SANDBOX}
-                allow=${ALLOW}
-                title=${design.title}
-            ></iframe>
+                conversationId=${s.conversation}
+                id=${design.id}
+                version=${version}
+                mode="interactive"
+                onReady=${connected}
+                onDeck=${(slides, current) => store.set({ deck: { slides, current }, slide: current })}
+            />
             <div class="dsn-present-bar">
                 <button
                     type="button"

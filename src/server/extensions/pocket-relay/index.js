@@ -1,5 +1,4 @@
 // Secrets never come to the browser: the form says only whether each one is set.
-import { Confirm } from "/model-confirm.js";
 
 export const pocketApi = 1;
 
@@ -71,7 +70,7 @@ const agoOf = (pocket, at) =>
     typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { Confirm, html, useEffect, useState } = pocket;
 
     let data = null;
     let failure = null;

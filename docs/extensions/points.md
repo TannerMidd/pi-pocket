@@ -160,6 +160,17 @@ A module offers one service, from when it is set up. Ask with `use` each time: d
 
 The app offers `core:sessions`, the facts of the session that the tab shows. `get()` gives a frozen object, and `subscribe(run)` hears of a change. It has only what the person can already see. See [`ShownSession`](reference/pocket.md#shownsession).
 
+For that session's artifacts, use [`core:artifacts`](reference/pocket.md#artifactsservice). Read its frozen list on each change. Stop the subscription when the module goes:
+
+```js
+const artifacts = pocket.use("core:artifacts");
+const refresh = () => showList(artifacts.get(pocket.conversationId()) ?? []);
+pocket.onDispose(artifacts.subscribe(refresh));
+refresh();
+```
+
+Render an HTML version with `pocket.h(artifacts.Frame, { conversationId, id, version })`. Use `mode: "interactive"` and `onReady` for inspection or slide controls. The app keeps the sandbox, checks the current session and handles saved state and follow-ups itself. The controls stop working when the frame goes. A share action only opens the app's sheet for review.
+
 It also offers `core:home`, for a home screen of your own: facts, how a session's row looks, and what the buttons open. Each action checks the person's role again. See [`HomeService`](reference/pocket.md#homeservice).
 
 For a session list of your own, it offers `core:session-list`: each session's facts, and what the list does with sessions, such as archive or pin. The app draws a call that waits, and answers it: `Ask` is a place for that. See [`SessionListService`](reference/pocket.md#sessionlistservice).
