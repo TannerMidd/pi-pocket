@@ -268,27 +268,24 @@ test("a personal workspace keeps one composer and one owner review through recov
 
     await session(page, "desk", draft, true);
 
-    // A different person in the original browser sees none of the owner's choices, draft or review.
-    const guest = app.config.addUser("Reader", "guest", [String(first)]);
-
-    for (const token of [guest.token, app.config.ownerToken]) {
+    // In the same browser, an invitation to one session never loads the desk. A guest with
+    // access to all sessions can choose it, but inherits no draft, preference or private review.
+    const switchAccount = async (token: string) => {
         await page.navigate(login(token));
         await click('form[action="/login"] button');
-        await moduleState(page, "ready");
+    };
 
-        if (token === guest.token) {
-            await session(page, "built-in", "");
-            await layout(page, "desk");
-            await template(page, "Brief");
-            await session(page, "desk", "");
-            assert.equal(
-                await page.evaluate(`document.querySelectorAll('.desk-index button').length`),
-                "1",
-            );
-            await layout(page, "Built-in");
-        }
-    }
-
+    await switchAccount(app.config.addUser("Reader", "guest", [String(first)]).token);
+    await session(page, "built-in", "");
+    await moduleState(page, "absent");
+    await switchAccount(app.config.addUser("Editor", "guest").token);
+    await moduleState(page, "ready");
+    await session(page, "built-in", "");
+    await layout(page, "desk");
+    await template(page, "Brief");
+    await session(page, "desk", "");
+    await layout(page, "Built-in");
+    await switchAccount(app.config.ownerToken);
     await page.setViewport(VIEWPORTS.mobile);
     await template(page, "Checklist");
     await session(page, "desk", draft, true);
