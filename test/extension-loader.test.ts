@@ -15,12 +15,22 @@ import {
 } from "./helpers.ts";
 import { noDirectoryWatch } from "./directory-watch.ts";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    symlinkSync,
+    unlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { createRegistry, UsageDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { type DropInStatus, STATUS_FILE } from "../src/server/dropin-status.ts";
 import { ExtensionWebs } from "../src/server/extension-web.ts";
 import type { PocketHost } from "../src/server/host.ts";
 import { ExtensionLoader } from "../src/server/reload.ts";
@@ -108,6 +118,11 @@ test("a helper edit reloads just its drop-in, once; a broken edit keeps the old 
     const { dropIn, loader, notices, webs, off } = setUp(undefined, () => redraws++);
     const folder = join(dropIn, "count");
     const helper = join(folder, "parts", "counter.ts");
+    const statusFile = join(dropIn, STATUS_FILE);
+    const status = (): DropInStatus | undefined =>
+        existsSync(statusFile)
+            ? JSON.parse(readFileSync(statusFile, "utf8")).extensions["count.ts"]
+            : undefined;
     const source = (start: number) => `let count = ${start}; export const next = () => ++count;`;
 
     mkdirSync(join(folder, "parts"), { recursive: true });
@@ -148,7 +163,10 @@ export default (_host, web) => {
         );
         assert.deepEqual(answer(webs, "count"), { v: 2 });
         assert.equal(shared.cleaned!.count, undefined);
+        await until(() => status()?.state === "kept", "the status file records the broken helper");
+        const failedAt = status()!.triedAt;
 
+        assert.ok(failedAt && status()!.error);
         writeFileSync(`${helper}.new`, source(10));
         renameSync(`${helper}.new`, helper);
         await until(
@@ -157,6 +175,9 @@ export default (_host, web) => {
         );
         assert.deepEqual(answer(webs, "count"), { v: 11 });
         assert.equal(loader.list().find((m) => m.file === "count.ts")?.error, undefined);
+        await until(() => status()?.state === "loaded", "the status file records the fixed helper");
+        assert.ok(Date.parse(status()!.triedAt!) > Date.parse(failedAt));
+        assert.equal(status()!.error, undefined);
 
         unlinkSync(helper);
         await until(
