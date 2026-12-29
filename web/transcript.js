@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { agyViewer } from "./agy-links.js";
 import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
+import { archiveJumps } from "./chat.js";
 import { markdownRevision } from "./markdown-ext.js";
 import { nameOf } from "./sheets/paths.js";
 import { DEFAULTS } from "./shipped-points.js";
@@ -580,9 +581,9 @@ function plainPage({ model, actions: act, parts }) {
             : kind === "mark"
               ? html`<span key=${key} class="entry-anchor entry-mark" id=${anchor}></span>`
               : html`<${Fragment} key=${key}>${parts[key]()}<//>`;
-    const more = html`<div class="divider">
+    const more = html`<div class=${history ? "divider history-controls" : "divider"}>
         <button class="link" disabled=${model.loading !== null} onClick=${act.earlier}>
-            Show earlier messages
+            ${history ? "Load earlier messages" : "Show earlier messages"}
         </button>
     </div>`;
 
@@ -595,7 +596,14 @@ function plainPage({ model, actions: act, parts }) {
                       ${history.items.map(row)}
                       ${
                           history.gap &&
-                          html`<div class="divider">
+                          html`<div class="divider history-gap">
+                              <span class="history-gap-label">
+                                  ${
+                                      history.around === null
+                                          ? "Archived context — later archived turns omitted"
+                                          : `Archived context around e#${history.around} — later archived turns omitted`
+                                  }
+                              </span>
                               <button class="link" onClick=${act.current}>
                                   Back to current context
                               </button>
@@ -727,6 +735,11 @@ function anchorOf(scroller, column, bottom) {
         const row = rows[i];
 
         if (row.offsetHeight && !passing(row)) {
+            // The archive wrapper has no entry id. Anchor the actual row the reader moved to.
+            if (row.classList.contains("history")) {
+                return anchorOf(scroller, row, false);
+            }
+
             return { row, bottom, at: layoutTop(row, scroller) - top };
         }
     }
@@ -1341,6 +1354,40 @@ export function Transcript({ jumpSlot }) {
         }
     }, [view, history, start, me, drawer]);
 
+    // A smooth jump can be between rows when the page or its workspace goes. On the replacement,
+    // finish at the requested entry, not at an intermediate frame or a distance from a resized bottom.
+    useLayoutEffect(() => {
+        const target = archiveJumps.get(history);
+        const element = scroller.current;
+
+        if (!target || !element?.clientHeight) {
+            return;
+        }
+
+        const entry = document.getElementById(`entry-${target.rowId}`);
+
+        if (!entry || !column.current?.contains(entry)) {
+            return;
+        }
+
+        const group = entry.closest(".activity");
+        const step =
+            target.callId &&
+            [...(group?.querySelectorAll(".step[data-call-id]") ?? [])].find(
+                (node) => node.dataset.callId === target.callId,
+            );
+        const row = step || group?.querySelector(".activity-head") || entry;
+        const height = element.clientHeight;
+        const offset =
+            row.offsetHeight > height / 2 ? 16 : Math.max(16, (height - row.offsetHeight) / 2);
+
+        jumping.current = true;
+        stick.current = false;
+        keep.current = null;
+        element.scrollTop = layoutTop(row, element) - offset;
+        readPosition(element);
+    }, [drawer]);
+
     // The same swap takes what had the focus with it: its twin in the same row has it next, or the conversation. Never
     // back from a sheet, or from the message box.
     const focused = useRef(null);
@@ -1726,7 +1773,11 @@ export function Transcript({ jumpSlot }) {
             scroller.current?.style.removeProperty("overflow-anchor");
         };
 
-        const back = () => (jumping.current = false);
+        const back = () => {
+            jumping.current = false;
+            archiveJumps.delete(store.state.history);
+        };
+
         const takes = ["wheel", "touchstart", "pointerdown", "keydown"];
 
         document.addEventListener("pocket:reveal", away);
@@ -1902,6 +1953,7 @@ export function Transcript({ jumpSlot }) {
 
         keep.current = null;
         jumping.current = false;
+        archiveJumps.delete(history);
         stick.current = true;
         toBottom(element);
         setShowJump(false);

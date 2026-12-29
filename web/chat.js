@@ -162,6 +162,10 @@ export function ago(at) {
 /** The newest jump: an earlier one still loading gives way to it. */
 let jumps = 0;
 
+// A provider can replace the rows or the entire scroller during a jump. Keep its destination only
+// for this window of history, until the reader takes over. It is not part of a saved session.
+export const archiveJumps = new WeakMap();
+
 /**
  * Close the sheet and scroll the transcript to a message, briefly highlighted. The docked People panel stays. Resolves
  * true once it shows, false when it cannot: not in the session's transcript, the session changed, or a newer jump came.
@@ -170,7 +174,9 @@ let jumps = 0;
 export function jumpToEntry(entryId, { quiet = false } = {}) {
     closeSheet();
     const jump = ++jumps;
-    const { view, conversationId } = store.state;
+    const { view, conversationId, history } = store.state;
+
+    archiveJumps.delete(history);
     const current = () => jump === jumps && store.state.conversationId === conversationId;
 
     // In the session but not loaded yet (a view brings only the newest): load back to it first.
@@ -353,6 +359,12 @@ export async function jumpToHistoricalEntry(entryId) {
 
         const pending = jumpToEntry(rowId);
         const afterJump = jumps;
+        const { history } = store.state;
+
+        if (history?.some((entry) => entry.id === rowId)) {
+            archiveJumps.set(history, { rowId, callId });
+        }
+
         const ok = await pending;
 
         if (
