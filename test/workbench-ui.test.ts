@@ -188,11 +188,14 @@ test(
         const count = (selector: string) =>
             read<number>(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 
-        /** The app lets go of a press less than 280 ms after the window changed under the mouse. A person is slower. */
-        const click = async (target: { selector: string } | { label: string }) => {
-            await new Promise((resolve) => setTimeout(resolve, 300));
+        const click = async (target: { selector: string } | { label: string }) =>
             assert.equal((await page.click(target)).covered, undefined);
-        };
+
+        /**
+         * Only right after a route or a layer moved at a tap: for 280 ms the app lets go of a press there, so that a
+         * double tap does not land on what slid in (`SETTLING_MS` in `web/back.js`).
+         */
+        const settled = () => new Promise((resolve) => setTimeout(resolve, 300));
 
         const send = async (text: string) => {
             await page.type({ selector: box }, text);
@@ -386,7 +389,8 @@ test(
             "yes",
             "not mounted again",
         );
-        // The tab leads back, and the draft is there.
+        // The tab leads back, and the draft is there. Open changed the route just now.
+        await settled();
         await click({ selector: ".workbench-tab .workbench-name" });
         await see(`location.pathname === "/s/${id}"`);
         await see(`document.querySelector("${box}").value === "A draft for the beds"`);
@@ -397,6 +401,8 @@ test(
             `(await import("/points.js")).serviceOf("pocket-files").open({ path: "beds.md" })`,
         );
         await see(`document.querySelector('[aria-label="Add to the brief"]')`);
+        // The file's sheet opened just after the tap on the tab.
+        await settled();
         await click({ selector: '[aria-label="Add to the brief"]' });
         await until(async () => /beds\.md is right/.test(await brief()), "the file in the brief");
         await shot("files");
