@@ -63,6 +63,7 @@ const SLOTS: Record<ViewSlot, true> = {
     conversation: true,
     message: true,
     turn: true,
+    activity: true,
     composer: true,
 };
 const MEMBERS = [

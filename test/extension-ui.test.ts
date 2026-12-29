@@ -21,7 +21,7 @@ import {
     userTurn,
 } from "./recall-helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -29,6 +29,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
+import { type DropInStatus, STATUS_FILE } from "../src/server/dropin-status.ts";
 import type { ExtensionWeb } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { Pocket } from "../types/pocket.d.ts";
@@ -667,6 +668,17 @@ test(
             `window.oldActions = snapshots.new.actions; compact.update({ component() { throw Error('broken'); } })`,
         );
         await check(`document.querySelectorAll('.activity-head').length === 3`);
+        await until(() => {
+            const { extensions } = JSON.parse(readFileSync(join(dropIns, STATUS_FILE), "utf8")) as {
+                extensions: Record<string, DropInStatus>;
+            };
+
+            return (
+                extensions["meter.ts"]?.browser?.failures?.some(
+                    (failure) => failure.problem === "view" && failure.part === "activity",
+                ) === true
+            );
+        }, "the activity view failure in the drop-in status file");
         await page.evaluate(`compact.remove(); oldActions.open('new')`);
         assert.equal(await has('.step.open[data-call-id="new"]'), false);
     },
