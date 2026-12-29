@@ -2567,7 +2567,7 @@ The app's service `core:pip`. `get()` gives the same frozen object until a fact 
 - `assistant`, `shortcut`, `dictation`: whether Assistant mode is on, its shortcut as space-separated key names, and whether local dictation works here.
 - `assistant()` opens the voice screen, never listening. `setup()` opens its setup in Pocket Models, without starting a download.
 - `hold(event)`: only in a rail item's `press`, with the event it received. The app handles the entire touch gesture, including release and cancellation. It gives no sound or microphone to the module.
-- `say(words)`: sends the words that the person typed after this module's own command, exactly as they are, as the person's message. Call it in the `run` of a launcher action's `slash`, before any `await`. Any other text goes with [`pocket.pip.ask`](#pocketpip), which says where it came from.
+- `say(words)`: sends the words that the person typed after this module's own command, exactly as they are, as the person's message. Call it in the `run` of a launcher action's `slash`, before any `await`. Any other text goes with [`pocket.pip.ask`](#pipapi), which says where it came from.
 
 ### `SessionListService`
 
