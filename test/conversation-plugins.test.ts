@@ -202,6 +202,22 @@ test("a plan module of someone's own holds Pi to Plan mode, and none leaves the 
     await replaced(
         "plan",
         async () => {
+            assert.ok((await extensions()).includes("pocket-plan"));
+            assert.ok(!app.loader.extensionNames().includes("pocket-plan"));
+            assert.equal(app.webs.provider("cap:plan"), "my-plan");
+            assert.equal(app.webs.serviceOf("plan"), undefined);
+            assert.equal(app.config.extensionChoice("plan.ts"), false);
+            await turn("freehand.ts", true);
+
+            try {
+                assert.equal(app.webs.provider("cap:plan"), "my-plan");
+                assert.ok(!(await extensions()).includes("pocket-plan"));
+                await assert.rejects(app.commands.setPlan(id, owner(app), true), /turned off/);
+            } finally {
+                await turn("freehand.ts", false);
+            }
+
+            assert.ok((await extensions()).includes("pocket-plan"));
             await app.commands.setPlan(id, owner(app), true);
             await say(app, id, 'run write {"path":"no.txt","content":"no"}');
             assert.ok(!existsSync(join(folder, "no.txt")), "the copy's guard held the write");
@@ -211,7 +227,10 @@ test("a plan module of someone's own holds Pi to Plan mode, and none leaves the 
             assert.equal((await app.harness.snapshot(PlanDraftDoc, id, context))?.text, "Step 1");
             await app.commands.setPlan(id, owner(app), false);
         },
-        () => assert.rejects(app.commands.setPlan(id, owner(app), true), /turned off/),
+        async () => {
+            assert.ok(!(await extensions()).includes("pocket-plan"));
+            await assert.rejects(app.commands.setPlan(id, owner(app), true), /turned off/);
+        },
     );
 });
 

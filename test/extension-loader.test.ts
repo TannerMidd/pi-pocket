@@ -395,6 +395,7 @@ export default (_host, web) => {
             assert.deepEqual(webs.clientExtensions([]), ["pocket-goals"]);
         }
 
+        assert.equal(refreshed, 2, "Plan requests a new hello without adding a generic marker");
         const second = webs.stage("alternate.ts", dropIn, "Alternate");
 
         second.web.onDispose((why) => reasons.push(why));
@@ -417,7 +418,7 @@ export default (_host, web) => {
         assert.deepEqual(events, [selected, { version: 2 }, { version: 3 }, undefined]);
         assert.equal(
             refreshed,
-            2,
+            3,
             "clients refresh when the legacy marker appears or goes, not on every edit",
         );
         assert.deepEqual(webs.clientExtensions([]), []);
