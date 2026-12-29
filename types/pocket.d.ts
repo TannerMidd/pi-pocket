@@ -2265,6 +2265,13 @@ export type LauncherSpec = Action & {
      * @since 0.14.0
      */
     keywords?: string[];
+    /**
+     * A key that runs the action, as `"Alt+Shift+D"`: with Ctrl, Alt, or Cmd, or a function key. The person's own keys
+     * and the app's come first. Older apps ignore this field.
+     * @since 0.38.0
+     * @experimental
+     */
+    keys?: string;
 };
 
 /**
@@ -3471,6 +3478,85 @@ export interface ToolCallSpec<A = Record<string, unknown>> {
 }
 
 /**
+ * Another way to show files of some types, which the person can choose in the file viewer.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface FileViewerSpec {
+    /** The viewer's id in the module. */
+    id: string;
+    /** Its name, for people. */
+    title: string;
+    /** The file extensions it is for, with no dot: `["csv", "tsv"]`. Matching ignores case. 1 to 32. */
+    extensions: string[];
+    /** `"text"`: only files that the server reads as text. `"bytes"`: binary files and images too, with `bytes()`. */
+    reads: "text" | "bytes";
+    /** Draws the file. */
+    component: ComponentType<FileViewerProps>;
+}
+
+/**
+ * The props of a file viewer's `component`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface FileViewerProps {
+    readonly pocket: Pocket;
+    /** The file, as a frozen copy. A new version of the file is a new object. */
+    readonly file: {
+        readonly name: string;
+        readonly path: string;
+        /** Its size in bytes, when known. */
+        readonly size: number | null;
+        /** The line that the person asked for. */
+        readonly line: number | null;
+        /** Its text, or null when it is not text. */
+        readonly text: string | null;
+        /** Whether `text` is only the file's start. */
+        readonly truncated: boolean;
+    };
+    /** Gets the whole file. Rejects when it is too large, or the file closes. */
+    readonly bytes: () => Promise<ArrayBuffer>;
+    /** The file as the app draws it. */
+    readonly BuiltIn: FunctionComponent;
+}
+
+/**
+ * A source of things to mention with @ in the message box.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface MentionSpec {
+    /** The source's id in the module. */
+    id: string;
+    /** Its name, for people. */
+    title: string;
+    /** The name of one of the app's icons. */
+    icon?: string;
+    /** An icon of your own: a stroked path in a 24 × 24 box. */
+    iconPath?: string;
+    /** Finds what matches the words after @. The first 3 items show. `signal` aborts when the words change. */
+    search(
+        query: string,
+        options: { readonly signal: AbortSignal },
+    ): readonly MentionItem[] | Promise<readonly MentionItem[]>;
+}
+
+/**
+ * One thing to mention.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface MentionItem {
+    /** Its row in the list. */
+    label: string;
+    /** Short words beside the label. */
+    hint?: string;
+    /** The text that goes in the message box, on one line: a Markdown link, say. Nothing is sent. */
+    text: string;
+}
+
+/**
  * What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, and `mathInline` return.
  * @since 0.14.0
  */
@@ -3923,6 +4009,18 @@ export interface Pocket {
      * @experimental
      */
     speech(spec: SpeechSpec): Added<SpeechSpec>;
+    /**
+     * Offers another way to show files of some types. Only the person can choose it over the app's own view.
+     * @since 0.38.0
+     * @experimental
+     */
+    fileViewer(spec: FileViewerSpec): Added<FileViewerSpec>;
+    /**
+     * Adds a source to the @ list of the message box.
+     * @since 0.38.0
+     * @experimental
+     */
+    mention(spec: MentionSpec): Added<MentionSpec>;
     /**
      * Draws matching code fences with a Preact component.
      * @since 0.28.0

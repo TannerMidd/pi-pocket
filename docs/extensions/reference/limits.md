@@ -93,6 +93,14 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **A call's subject:** one line, cut to 160 characters.
 - **The words of a summary:** `verb`, `noun`, and `by` are 60 characters at most each. A longer one gives the default display.
 
+## Mentions
+
+[`mention`](pocket.md#mention)
+
+- **Items of one search:** the first 3 show.
+- **A label:** 100 characters. **A hint:** 40. Longer ones are cut.
+- **The text of an item:** 2,000 characters. An item with a longer one does not show.
+
 ## Events
 
 [Events](../events.md)
