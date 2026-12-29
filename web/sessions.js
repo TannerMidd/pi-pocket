@@ -12,12 +12,13 @@ import {
     sessionChips,
     sessionFilters,
     sessionFilterTest,
+    sessionInfo,
     sessionWords,
 } from "./extension-ui.js";
 import { useDragToClose } from "./gestures.js";
 import { wholeOnTile } from "./peeks.js";
 import { pipUnread } from "./pip.js";
-import { PinnedRailShortcuts, resolvedRailPins } from "./rail-pins.js";
+import { drawPin, isPin, PinGroup, PinStrip, resolvedRailPins } from "./rail-pins.js";
 import { DraftLabel } from "./session-draft.js";
 import {
     ancestorMatches,
@@ -35,6 +36,7 @@ import {
     shortcutsMore,
 } from "./session-tree.js";
 import { nameOf } from "./sheets/paths.js";
+import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
     attempt,
@@ -71,7 +73,9 @@ import {
     toggleList,
     togglePin,
 } from "./theme.js";
+import { renderView } from "./views.js";
 import { LIST_OVER, TOUCH_WIDE, WIDE } from "./wide.js";
+import { Drawn, drawn } from "./workspace-parts.js";
 import {
     APPLE,
     dragWidth,
@@ -1027,6 +1031,76 @@ function teamOf(sessions) {
     }
 
     return teamFor.team;
+}
+
+/** Open a session's actions, as a finger held on its row does. `selection` is the list that its Select goes on in. */
+export function openRowMenu(id, selection = null) {
+    const session = store.state.sessions.find((each) => each.id === id);
+
+    if (session && (!session.archived || canSteer())) {
+        pressedIn = selection;
+        store.set({ sheet: { type: "session", id } });
+    }
+}
+
+/** What `viewSessions` gave last, and what it was made from. */
+let viewed = { from: [], list: Object.freeze([]), byId: new Map() };
+
+/**
+ * The sessions as a person's own views get them (`views.js`), newest first: `SessionInfo` with the state that the app
+ * works out for its own rows. Frozen, and a session that did not change is the same object as before.
+ */
+export function viewSessions() {
+    const { state } = store;
+    const { sessions, pinned, unread, peekSeen, chatRead, chatReads, server, me } = state;
+    const from = [
+        sessions,
+        pinned,
+        unread,
+        peekSeen,
+        chatRead,
+        chatReads,
+        server,
+        me,
+        markedOpen(),
+    ];
+
+    if (from.every((value, at) => Object.is(value, viewed.from[at]))) {
+        return viewed.list;
+    }
+
+    const team = teamOf(sessions);
+    const pins = new Set(pinned);
+    const collabs = collab();
+    const byId = new Map();
+
+    for (const session of sessions) {
+        const next = {
+            ...sessionInfo(session),
+            state: ROW_STATES[sessionMark(session).shape.split(" ")[0]],
+            running: atWork(session) || team.has(session.id),
+            needsYou: session.archived ? null : needOf(session),
+            unread:
+                isUnread(session.id) ||
+                finishedUnseen(session) ||
+                (collabs && session.id !== markedOpen() && sessionUnread(session)),
+            pinned: pins.has(session.id),
+            parentId: session.linkedFrom?.id ?? null,
+        };
+        const before = viewed.byId.get(session.id);
+
+        byId.set(session.id, before && sameValues(before, next) ? before : Object.freeze(next));
+    }
+
+    viewed = {
+        from,
+        byId,
+        list: Object.freeze(
+            [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id),
+        ),
+    };
+
+    return viewed.list;
 }
 
 /** Chain-link icon for linked sessions so they stay distinct from subagents' fork icon. */
@@ -2069,7 +2143,13 @@ const ROW_KEYS = [
     "extensionsRev",
 ];
 
-function AllSessions({ compact = false, explorer = null, canFind = false, inert = false }) {
+function AllSessions({
+    compact = false,
+    explorer = null,
+    canFind = false,
+    inert = false,
+    location = compact ? "drawer" : "home",
+}) {
     const { sessionsLoaded, server, pinned } = store.state;
     const grouped = !explorer && workspacesOn();
     const workspace = explorer ? null : currentWorkspace();
@@ -2304,7 +2384,12 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         if (shownWorkspace.current !== workspace?.id) {
             shownWorkspace.current = workspace?.id;
             Object.assign(scroll, { recent: 0, priority: 0, folders: 0, archived: 0 });
-            list.current.scrollTop = 0;
+
+            // A person's own view of the list can leave its rows out.
+            if (list.current) {
+                list.current.scrollTop = 0;
+            }
+
             clearSelection();
             switchList("filter");
         }
@@ -3435,7 +3520,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             folders: tab === "folders" && needle === "",
             rowDetails: prefs().sessionDetails === true,
         };
-        const kept = drawnRows.current.last[view].get(session.id);
+        // A part of the list that a view draws again on its own comes after `last` is let go: this draw's rows then.
+        const { last } = drawnRows.current;
+        const kept = (last ? last[view] : drawnRows.current[view].rows).get(session.id);
 
         if (kept && sameValues(kept.place, place)) {
             drawnRows.current[view].rows.set(session.id, kept);
@@ -3693,7 +3780,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         });
     };
 
-    const baseSections =
+    const baseSections = () =>
         frozen || !base ? null : sectionsOf(base.groups, "", fills.current.base, "base");
 
     wasSearching.current = searching;
@@ -3750,11 +3837,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         <${Icon} name="chevron" size=${14} />
     </button>`;
 
-    return html`<div
-        class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${explorer || grouped ? "" : "one-row"} ${tapping ? "tap-selecting" : ""}`}
-        data-part="session-list"
-        inert=${inert}
-    >
+    // The list's parts, in the order the app draws them: a person's own view (`views.js`) can use each one in its place.
+    const header = () => html`
         ${
             explorer
                 ? html`<header class="family-head">
@@ -3800,6 +3884,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             }
         </div>`
         }
+    `;
+    const search = () => html`
         <label class=${`search ${query ? "filled" : ""}`} data-part="session-search">
             <${Icon} name="search" size=${14} />
             <input
@@ -3903,6 +3989,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                 </button>`,
             )}
         </label>
+    `;
+    const tabBar = () => html`
         ${
             explorer
                 ? html`<div class="family-filters">
@@ -4010,6 +4098,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                 )}
             </div>`
         }
+    `;
+    const rowsOf = () => html`
         <div
             class="session-items"
             ref=${list}
@@ -4114,7 +4204,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                 </div>`
             }
             ${searching && shown.length > 0 && sectionsOf(groups, needle, fills.current.matches, "matches")}
-            <${Kept} hidden=${searching}>${baseSections}<//>
+            <${Kept} hidden=${searching}>${baseSections()}<//>
         </div>
         ${
             explorer &&
@@ -4185,6 +4275,41 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                 </button>
             </div>`
         }
+    `;
+    const all = () => html`${header()}${search()}${tabBar()}${rowsOf()}`;
+
+    const listed = (id) => store.state.sessions.find((session) => session.id === id);
+    // The index is the way to every session, whatever draws the list: it stays the app's own.
+    const body = explorer
+        ? all()
+        : renderView(
+              "sessions",
+              all,
+              () => ({
+                  model: {
+                      sessions: viewSessions(),
+                      activeId: conversationId,
+                      loaded: sessionsLoaded,
+                      location,
+                      query,
+                  },
+                  actions: {
+                      open: (id) => listed(id) && navigate(id),
+                      openMenu: (id) => openRowMenu(id, startSelect),
+                      search: (text) => setQuery(String(text ?? "").slice(0, 200)),
+                      ...(canStart ? { newSession: startSession } : {}),
+                  },
+                  parts: { Header: header, Search: search, Tabs: tabBar, List: rowsOf },
+              }),
+              (node) => html`<div class="sessions-view" data-part="sessions-view">${node}</div>`,
+          );
+
+    return html`<div
+        class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${explorer || grouped ? "" : "one-row"} ${tapping ? "tap-selecting" : ""}`}
+        data-part="session-list"
+        inert=${inert}
+    >
+        ${body}
     </div>`;
 }
 
@@ -4424,7 +4549,7 @@ function RailTiles() {
 
 /** The edge follows the selected destination, not the pinned shortcuts in their own scroller. */
 function RailEdge({ rail, mobile, at }) {
-    const box = useSlide(rail, ":scope > [data-nav].on", mobile ? "x" : "y", at);
+    const box = useSlide(rail, "[data-nav].on", mobile ? "x" : "y", at);
 
     if (!box) {
         return null;
@@ -4437,7 +4562,75 @@ function RailEdge({ rail, mobile, at }) {
     ></span>`;
 }
 
-/** The same four destinations stay in the desktop rail and the phone's bottom bar. */
+// The app's own items of the rail's slot (`slots.js`), in the desktop rail and the phone's bottom bar: a person can move
+// them, and hide all but Sessions, which says what needs them, and Account, the way to Appearance. The pins are in
+// `rail-pins.js`. `Rail` draws each one (`place`), as they share its counts and what is open.
+for (const [id, label, order, more] of [
+    ["sessions", "Sessions", 100, { required: true }],
+    ["new", "New session", 150, { note: "When the sidebar is folded" }],
+    ["tiles", "Numbered sessions", 160, { note: "When the sidebar is folded" }],
+    ["activity", "Activity", 200],
+    ["assistant", "Assistant", 300, { available: () => assistantEnabled() }],
+    ["tools", "Tools", 400],
+    ["account", "Account", 1000, { fixed: true }],
+]) {
+    defineItem("rail", {
+        id: `core:${id}`,
+        label,
+        order,
+        ...more,
+        render: ({ place }) => place?.(id),
+    });
+}
+
+/** What waits for this person, and Account: the ways that stay when a person's own view draws the navigation. */
+export function EssentialNav({ floating = false }) {
+    const needs = needsYouCount();
+    const { me, users, sheet } = store.state;
+    const label = `${needs} ${needs === 1 ? "session needs" : "sessions need"} ${canSteer() ? "you" : "attention"}`;
+
+    return html`<div class=${`essential-nav ${floating ? "floating" : ""}`} data-part="essential-nav">
+        ${
+            needs > 0 &&
+            html`<button
+                type="button"
+                class="icon-button badge-host"
+                data-nav="attention"
+                title=${label}
+                aria-label=${label}
+                onClick=${(event) => openFamily("attention", "", event.currentTarget)}
+            >
+                <${Icon} name="shield" size=${18} />
+                <span class="badge warn">${needs}</span>
+            </button>`
+        }
+        <button
+            type="button"
+            class="icon-button"
+            data-nav="account"
+            title="Account"
+            aria-label="Account"
+            aria-expanded=${sheet?.type === "account"}
+            onClick=${() => toggleNavigation({ type: "account" })}
+        >
+            ${
+                me
+                    ? html`<${Avatar}
+                          person=${users.find((each) => each.id === me.id) ?? me}
+                          size=${20}
+                      />`
+                    : html`<${Icon} name="users" size=${19} />`
+            }
+        </button>
+    </div>`;
+}
+
+/** Where the drawer has the list: what draws the workspace, or Home, leaves it out. */
+export const toggleSessions = () => store.set((state) => ({ drawer: !state.drawer }));
+
+/**
+ * The rail, and a phone's bottom bar. In a person's own workspace that stacks its parts, it lies across (`across`).
+ */
 function Rail({ folded = false, mobile = false }) {
     const { sessions, board, me, sheet, page, extPanel, pip, pipOpen, unread, peekSeen, server } =
         store.state;
@@ -4464,6 +4657,7 @@ function Rail({ folded = false, mobile = false }) {
     // The rail of a phone unfolded has the bottom bar's places, and gives the rest of its height to the widgets.
     const slim = !mobile && innerWidth < 960;
     const home = store.state.conversationId === null;
+    const atHome = home && !board && !page && !store.state.family;
     // Where the list opens over the conversation, the home screen is the list.
     const listShown = LIST_OVER.matches ? store.state.drawer || home : !folded;
 
@@ -4476,6 +4670,18 @@ function Rail({ folded = false, mobile = false }) {
     }
 
     const boardPinned = !mobile && Boolean(board) && isRailPinned(`core:${board}`);
+    const [across, setAcross] = useState(false);
+    const flat = mobile || across;
+
+    useLayoutEffect(() => {
+        const parent = rail.current.parentElement;
+
+        setAcross(
+            !mobile &&
+                !rail.current.closest(".sidebar") &&
+                getComputedStyle(parent).flexDirection.startsWith("column"),
+        );
+    });
     const openPins = !mobile && (sheet || page || extPanel) ? resolvedRailPins() : [];
     const extPinnedOpen = openPins.some((item) => item.id.startsWith("ext:") && item.open);
     const sheetPinned =
@@ -4500,7 +4706,9 @@ function Rail({ folded = false, mobile = false }) {
                 closeSheet();
             }
 
-            if (mobile) {
+            if (!sheet && !drawn("sessions") && (!mobile || atHome)) {
+                toggleSessions();
+            } else if (mobile) {
                 toSessions();
             } else if (store.state.family && !sheet && !board && !page) {
                 toSessions();
@@ -4551,16 +4759,113 @@ function Rail({ folded = false, mobile = false }) {
         </button>`;
     };
 
-    return html`<nav
-        class=${`rail places-rail ${mobile ? "mobile-rail" : "desktop-rail"}`}
-        data-part="rail"
-        aria-label="Main navigation"
-        ref=${track}
-    >
+    // Its own buttons, by the ids of the slot's items (above): what each shows needs what is worked out here once.
+    const places = {
+        sessions: () =>
+            place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
+                title: mobile ? "Sessions" : `Sessions (${keys})`,
+                description: needs
+                    ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} ${canSteer() ? "you" : "attention"}`
+                    : "Sessions",
+                count: needs,
+            }),
+        new: () =>
+            folded &&
+            !slim &&
+            canStart &&
+            html`<button
+                class="rail-button rail-new"
+                data-part="rail-button"
+                title="New session (Alt+N)"
+                aria-label="New session"
+                onClick=${() => openSheet({ type: "cwd", mode: "new" })}
+            >
+                <${Icon} name="plus" size=${19} />
+            </button>`,
+        tiles: () => folded && !slim && !across && html`<${RailTiles} />`,
+        activity: () =>
+            place("activity", "Activity", html`<${Icon} name="pulse" size=${19} />`, {
+                count: work.working + work.waiting,
+                alert: failing(agents) > 0 || agents.waiting > 0,
+                description: [
+                    "Activity",
+                    work.working &&
+                        `${work.working} ${work.working === 1 ? "session" : "sessions"} working`,
+                    work.waiting && `${work.waiting} waiting`,
+                    failing(agents) > 0 &&
+                        `${failing(agents)} failed ${failing(agents) === 1 ? "subagent" : "subagents"}`,
+                ]
+                    .filter(Boolean)
+                    .join(", "),
+            }),
+        assistant: () =>
+            showAssistant &&
+            html`<button
+                type="button"
+                class="rail-button rail-place rail-assistant"
+                data-part="rail-button"
+                data-assistant-trigger="rail"
+                title="Assistant"
+                aria-label="Assistant: tap to open, hold to talk"
+                onPointerDown=${assistantHold.onPointerDown}
+                onClick=${openAssistant}
+            >
+                <${Icon} name="mic" size=${19} />
+                <span class="rail-label">Assistant</span>
+            </button>`,
+        tools: () =>
+            place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
+                news: server?.pip && (pip?.busy || (!pipOpen && pipUnread())),
+            }),
+        account: () =>
+            place(
+                "account",
+                "Account",
+                me
+                    ? html`<${Avatar}
+                          person=${store.state.users.find((each) => each.id === me.id) ?? me}
+                          size=${20}
+                      />`
+                    : html`<${Icon} name="users" size=${19} />`,
+                { title: `${me?.name ?? "Account"} · ${role}` },
+            ),
+    };
+    const entries = slotItems("rail", {
+        mobile,
+        folded,
+        place: (id) => places[id](),
+        pin: (item) => drawPin(item),
+    }).filter((entry) => !mobile || !isPin(entry));
+    const account = entries.find(({ id }) => id === "core:account")?.node;
+
+    /** Items in their order: pins that stand together scroll in a group. */
+    const items = (shown = entries) => {
+        const nodes = [];
+        let group = null;
+        let groups = 0;
+
+        for (const entry of shown) {
+            if (!isPin(entry)) {
+                group = null;
+                nodes.push(entry.node);
+            } else if (group) {
+                group.push(entry.node);
+            } else {
+                group = [entry.node];
+                nodes.push(html`<${PinGroup} key=${`pins:${groups++}`}>${group}<//>`);
+            }
+        }
+
+        return nodes;
+    };
+
+    const own = entries.filter(({ id }) => id !== "core:account");
+    const one = (id) => () => own.find((entry) => entry.id === `core:${id}`)?.node ?? places[id]();
+    const builtIn = () => html`
         <${RailEdge}
             rail=${rail}
-            mobile=${mobile}
-            at=${`${active}:${folded}:${showAssistant}:${sessions.length}:${canStart}:${prefs().density}`}
+            mobile=${flat}
+            at=${`${active}:${folded}:${across}:${entries.map(({ id }) => id).join()}:${sessions.length}:${canStart}:${prefs().density}`}
         />
         ${
             !mobile &&
@@ -4575,72 +4880,98 @@ function Rail({ folded = false, mobile = false }) {
                 <span aria-hidden="true">π</span>
             </button>`
         }
-        ${place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
-            title: mobile ? "Sessions" : `Sessions (${keys})`,
-            description: needs
-                ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} ${canSteer() ? "you" : "attention"}`
-                : "Sessions",
-            count: needs,
-        })}
-        ${
-            folded &&
-            !slim &&
-            canStart &&
-            html`<button
-                class="rail-button rail-new"
-                data-part="rail-button"
-                title="New session (Alt+N)"
-                aria-label="New session"
-                onClick=${() => openSheet({ type: "cwd", mode: "new" })}
-            >
-                <${Icon} name="plus" size=${19} />
-            </button>`
-        }
-        ${folded && !slim && html`<${RailTiles} />`}
-        ${place("activity", "Activity", html`<${Icon} name="pulse" size=${19} />`, {
-            count: work.working + work.waiting,
-            alert: failing(agents) > 0 || agents.waiting > 0,
-            description: [
-                "Activity",
-                work.working &&
-                    `${work.working} ${work.working === 1 ? "session" : "sessions"} working`,
-                work.waiting && `${work.waiting} waiting`,
-                failing(agents) > 0 &&
-                    `${failing(agents)} failed ${failing(agents) === 1 ? "subagent" : "subagents"}`,
-            ]
-                .filter(Boolean)
-                .join(", "),
-        })}
-        ${
-            showAssistant &&
-            html`<button
-                type="button"
-                class="rail-button rail-place rail-assistant"
-                data-part="rail-button"
-                data-assistant-trigger="rail"
-                title="Assistant"
-                aria-label="Assistant: tap to open, hold to talk"
-                onPointerDown=${assistantHold.onPointerDown}
-                onClick=${openAssistant}
-            >
-                <${Icon} name="mic" size=${19} />
-                <span class="rail-label">Assistant</span>
-            </button>`
-        }
-        ${place("tools", "Tools", html`<${Icon} name="grid" size=${19} />`, {
-            news: server?.pip && (pip?.busy || (!pipOpen && pipUnread())),
-        })}
-        ${!mobile && html`<${PinnedRailShortcuts} />`}
-        ${place(
-            "account",
-            "Account",
-            me
-                ? html`<${Avatar}
-                      person=${store.state.users.find((each) => each.id === me.id) ?? me}
-                      size=${20}
-                  />`
-                : html`<${Icon} name="users" size=${19} />`,
-            { title: `${me?.name ?? "Account"} · ${role}` },
+        ${items(own)}
+    `;
+    // What an item of a person's own navigation is, and does, as its button here would.
+    const destinations = {
+        "core:sessions": ["Sessions", needs, "sessions"],
+        "core:activity": ["Activity", work.working + work.waiting, "activity"],
+        "core:tools": ["Tools", 0, "tools"],
+    };
+
+    const describe = () => {
+        const pins = new Map(mobile ? [] : resolvedRailPins().map((pin) => [pin.id, pin]));
+        const listed = [...new Set([...own.map(({ id }) => id), ...pins.keys()])]
+            .map((id) => {
+                const pin = pins.get(id);
+                const [label, count, name] = destinations[id] ?? [];
+
+                if (!pin && !label) {
+                    return id === "core:assistant" && showAssistant
+                        ? { id, label: "Assistant", badge: "", active: false }
+                        : null;
+                }
+
+                return Object.freeze(
+                    pin
+                        ? { id, label: pin.title, badge: pin.badge, active: pin.open }
+                        : {
+                              id,
+                              label,
+                              badge: count > 0 ? String(count) : "",
+                              active: name === active,
+                          },
+                );
+            })
+            .filter(Boolean);
+
+        return {
+            model: {
+                location: mobile ? "bar" : "rail",
+                across: flat,
+                folded,
+                active: active && `core:${active}`,
+                needsYou: needs,
+                working: work.working,
+                waiting: work.waiting,
+                items: Object.freeze(listed),
+            },
+            actions: {
+                open(id) {
+                    if (destinations[id]) {
+                        select(destinations[id][2]);
+                    } else if (id === "core:assistant" && showAssistant) {
+                        openAssistant();
+                    } else {
+                        resolvedRailPins()
+                            .find((pin) => pin.id === id)
+                            ?.onClick();
+                    }
+                },
+                home: toSessions,
+            },
+            parts: {
+                Items: builtIn,
+                Sessions: one("sessions"),
+                Activity: one("activity"),
+                Assistant: one("assistant"),
+                Tools: one("tools"),
+                Tiles: () => html`<${RailTiles} />`,
+                Pins: () => items(entries.filter(isPin)),
+            },
+            exclusive: ["Sessions", "Activity", "Assistant", "Tools", "Tiles", "Pins"].map(
+                (part) => ["Items", part],
+            ),
+        };
+    };
+
+    // The bar's columns are as many as its places.
+    return html`<nav
+        class=${`rail places-rail ${mobile ? "mobile-rail" : "desktop-rail"} ${across ? "across" : ""}`}
+        style=${mobile ? `--places:${entries.length}` : undefined}
+        data-part="rail"
+        aria-label="Main navigation"
+        ref=${track}
+    >
+        <${Drawn} name="navigation" />
+        ${renderView(
+            "navigation",
+            () => html`${builtIn()}${account}`,
+            describe,
+            (node) => html`
+                <div class="navigation-view" data-part="navigation-view">${node}</div>
+                <${EssentialNav} />
+            `,
         )}
     </nav>`;
 }
@@ -4679,6 +5010,7 @@ const RAIL_KEYS = [
 export const RailNav = drawnFor(RAIL_KEYS, Rail);
 
 /** The sidebar's list is this wide at least and at most; the rail beside it stays 64px. */
+const RAIL_WIDTH = 65;
 const LIST_MIN = 204;
 const LIST_MAX = 464;
 
@@ -4699,6 +5031,8 @@ export function ResizeHandle() {
         // The rail and the borders, which keep their width.
         const list = sidebar.querySelector(".sidebar-clip > :is(.sessions, .sheet-host)");
         const rest = sidebar.offsetWidth - (list?.offsetWidth ?? 0);
+        // The saved width counts the rail, which a person's own workspace can put elsewhere.
+        const apart = sidebar.querySelector(".rail") ? 0 : RAIL_WIDTH;
         const limit = getComputedStyle(sidebar).maxWidth;
         const max = Math.min(
             LIST_MAX + rest,
@@ -4715,7 +5049,7 @@ export function ResizeHandle() {
 
                 return Math.round(Math.min(max, Math.max(LIST_MIN + rest, across)));
             },
-            done: (width) => setPrefs({ sidebarWidth: width }),
+            done: (width) => setPrefs({ sidebarWidth: width + apart }),
         });
     };
 
@@ -4737,7 +5071,7 @@ export function Drawer() {
     const close = () => store.set({ drawer: false });
     // A theme may slide it in from the right: it is dragged back that way.
     const side = useSide(ref);
-    const beside = TOUCH_WIDE.matches && !LIST_OVER.matches;
+    const beside = TOUCH_WIDE.matches && !LIST_OVER.matches && drawn("sessions");
 
     useBack(store.state.drawer === true, close);
     // Unfolded or turned, the screen has the list beside the conversation.
@@ -4792,7 +5126,7 @@ export function Drawer() {
                 data-state=${leaving ? "closing" : undefined}
                 ref=${ref}
             >
-                ${!WIDE.matches && html`<${PinnedRailShortcuts} compact=${true} onPick=${close} />`}
+                ${!WIDE.matches && html`<${PinStrip} onPick=${close} />`}
                 <${SessionList} compact=${true} />
             </aside>
         </div>

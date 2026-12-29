@@ -66,13 +66,24 @@ import {
     togglePip,
 } from "./pip.js";
 import { LinkedSessions } from "./linked-sessions.js";
-import { Drawer, RailNav, ResizeHandle, SessionList, sessionMark, toSessions } from "./sessions.js";
+import {
+    Drawer,
+    EssentialNav,
+    openRowMenu,
+    RailNav,
+    ResizeHandle,
+    SessionList,
+    sessionMark,
+    toggleSessions,
+    toSessions,
+    viewSessions,
+} from "./sessions.js";
 import { SessionTabs } from "./session-tabs.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
 import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
-import { PinnedRailShortcuts } from "./rail-pins.js";
+import { PinStrip } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
 import { artifactsAvailable, subagentsAvailable } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
@@ -114,7 +125,9 @@ import {
     toggleList,
     toggleThinking,
 } from "./theme.js";
+import { hasView, renderView } from "./views.js";
 import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
+import { Drawn, drawn, onDrawn } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -328,7 +341,10 @@ function SubagentPlace({ conversation, agent }) {
         </button>`;
 }
 
-function Topbar({ jumpSlot }) {
+/** The top bar's items that stay the app's own when a person's view draws the bar. */
+const BAR_KEPT = new Set(["core:menu", "core:pip-close"]);
+
+function Topbar({ jumpSlot, essential = false }) {
     const [jump, setJump] = useState(null);
 
     useImperativeHandle(jumpSlot, () => setJump, []);
@@ -377,21 +393,15 @@ function Topbar({ jumpSlot }) {
     // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
 
-    const titleRef = useRef(null);
+    // The back button is always there, whatever draws the rest.
+    const backRef = useRef(null);
 
-    useBarFit(titleRef);
+    useBarFit(backRef);
 
-    return html`<header class="topbar" data-part="topbar" ref=${edge}>
-        <button
-            class=${`icon-button badge-host topbar-back ${fromIndex ? "index-back" : ""}`}
-            aria-label=${fromIndex ? "Back to results" : back}
-            title=${fromIndex ? "Back to results" : "Sessions"}
-            onClick=${fromIndex ? goBack : toSessions}
-        >
-            <${Icon} name="back" size=${22} />
-            ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
-        </button>
-        <div class="title" ref=${titleRef}>
+    const items = slotItems("topbar");
+    const nodes = (kept) => items.filter(({ id }) => kept(id)).map(({ node }) => node);
+    const titleBox = () => html`
+        <div class="title">
             <button
                 class="title-open"
                 aria-label=${`${label}${place}: session menu`}
@@ -427,9 +437,51 @@ function Topbar({ jumpSlot }) {
                 }
             </span>
         </div>
-        ${TOUCH.matches && html`<${LinkedSessions} />`}
-        ${jump}
-        ${slotItems("topbar").map(({ node }) => node)}
+    `;
+    const own = () => nodes((id) => !BAR_KEPT.has(id));
+    const linked = TOUCH.matches && html`<${LinkedSessions} />`;
+    const parent = conversation?.kind === "subagent" ? conversation.parent?.id : undefined;
+
+    return html`<header class="topbar" data-part="topbar" ref=${edge}>
+        <button
+            ref=${backRef}
+            class=${`icon-button badge-host topbar-back ${fromIndex ? "index-back" : ""}`}
+            aria-label=${fromIndex ? "Back to results" : back}
+            title=${fromIndex ? "Back to results" : "Sessions"}
+            onClick=${fromIndex ? goBack : toSessions}
+        >
+            <${Icon} name="back" size=${22} />
+            ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
+        </button>
+        ${renderView(
+            "topbar",
+            () => html`${titleBox()}${linked}${jump}${own()}`,
+            () => ({
+                model: {
+                    conversationId,
+                    title,
+                    folder: folder || null,
+                    branch: branch || null,
+                    state:
+                        viewSessions().find((each) => each.id === conversationId)?.state ?? "idle",
+                    subagentOf: parent ?? null,
+                    wide: WIDE.matches,
+                },
+                actions: {
+                    menu: () => conversation && me && toggleNavigation({ type: "menu" }),
+                    find: () => conversation && openSheet({ type: "find" }),
+                    model: () => conversation && openSheet({ type: "model" }),
+                    parent: () => parent && navigateUp(parent),
+                },
+                parts: { Title: titleBox, Items: own },
+            }),
+            (node) => html`
+                <div class="topbar-view" data-part="topbar-view">${node}</div>
+                ${linked}${jump}
+            `,
+        )}
+        ${essential && html`<${EssentialNav} />`}
+        ${nodes((id) => BAR_KEPT.has(id))}
     </header>`;
 }
 
@@ -751,7 +803,7 @@ const PANELS = {
     browser: BrowserPanel,
     extension: ExtensionPanel,
 };
-const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
+const activePanel = ".layout :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
 function PanelHost({ shown }) {
     const [kept, leaving] = usePresence(shown, 240);
@@ -848,11 +900,88 @@ function NotFound() {
 function SidebarList({ folded, canFind }) {
     const [shown, leaving] = usePresence(folded ? null : true, 240);
 
-    return shown && html`<${SessionList} inert=${leaving} canFind=${canFind} />`;
+    return shown && html`<${SessionList} location="sidebar" inert=${leaving} canFind=${canFind} />`;
+}
+
+/** Start a session: in the workspace that shows, or in a folder that the person picks. */
+function newSession() {
+    const workspace = currentWorkspace();
+
+    if (workspace) {
+        startInWorkspace(workspace, ".new-button");
+    } else {
+        openSheet({ type: "cwd", mode: "new" });
+    }
+}
+
+/** What `/` shows: the wide home screen beside the list, or where the list is not beside it, the list. */
+function Home({ sidebar, listOut }) {
+    const splash = sidebar && !LIST_OVER.matches;
+    const list = () => html`<div class="home-list" data-part="home-list">
+        ${!sidebar && html`<${PinStrip} />`}
+        <${Drawn} name="sessions" />
+        <${SessionList} location="home" />
+    </div>`;
+
+    return renderView(
+        "home",
+        () => (splash ? html`<${Splash} />` : list()),
+        () => ({
+            model: {
+                sessions: viewSessions(),
+                loaded: store.state.sessionsLoaded,
+                wide: sidebar,
+                user: store.state.me?.name ?? null,
+            },
+            actions: {
+                open: (id) =>
+                    store.state.sessions.some((session) => session.id === id) && navigate(id),
+                openMenu: (id) => openRowMenu(id),
+                launcher: () => store.set({ launcher: true }),
+                ...(canSteer() && !scoped() ? { newSession } : {}),
+            },
+            parts: {
+                Welcome: () => html`<${Splash} />`,
+                // The sidebar's own, where it has it: never two lists.
+                Sessions: () =>
+                    (!sidebar || LIST_OVER.matches || listOut) &&
+                    html`<div class="home-list" data-part="home-list">
+                        ${!sidebar && html`<${Drawn} name="sessions" />`}
+                        <${SessionList} location="home" />
+                    </div>`,
+                Shortcuts: () => html`<${PinStrip} />`,
+            },
+        }),
+        (node) => html`<main class="home-view" data-part="home-view">${node}</main>`,
+    );
+}
+
+/** What a person's own workspace leaves out, so that the app gives another way to it. */
+function useLeftOut() {
+    const none = { navigation: false, sessions: false, panel: false };
+    const [out, setOut] = useState(none);
+
+    const look = () => {
+        const next = { ...none };
+
+        if (hasView("workspace")) {
+            for (const name in next) {
+                next[name] = !drawn(name);
+            }
+        }
+
+        setOut((now) => (Object.keys(next).every((name) => now[name] === next[name]) ? now : next));
+    };
+
+    useLayoutEffect(look);
+    useLayoutEffect(() => onDrawn(look), []);
+
+    return out;
 }
 
 function App() {
     const state = store.state;
+    const leftOut = useLeftOut();
     const boardOver = useRef(null);
     const jumpSlot = useRef(null);
     const openingAsk = useOpeningAsk();
@@ -913,27 +1042,33 @@ function App() {
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
     const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
 
-    return html`<div
-        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail ? "has-mobile-rail" : ""}`}
-        data-part="app"
-    >
-        <aside class="sidebar window" data-part="sidebar">
-            ${
-                sidebar &&
-                html`<div class="sidebar-clip">
-                        <${RailNav} folded=${rail} />
-                        ${
-                            sidebarNav
-                                ? html`<${SidebarNavigation} />`
-                                : html`<${SidebarList}
-                                      folded=${rail}
-                                      canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
-                                  />`
-                        }
-                    </div>
-                    ${!rail && html`<${ResizeHandle} />`}`
-            }
-        </aside>
+    // The list, or the page of a rail destination in its place.
+    const listWindow = () =>
+        sidebarNav
+            ? html`<${SidebarNavigation} />`
+            : html`<${SidebarList}
+                  folded=${rail}
+                  canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
+              />`;
+    const railWindow = () => html`<${RailNav} folded=${rail} />`;
+
+    // The workspace's parts, in the order the app draws them: a person's own workspace (`views.js`) places them.
+    const sidebarPart = () => html`<aside class="sidebar window" data-part="sidebar">
+        ${
+            sidebar &&
+            html`<div class="sidebar-clip">${railWindow()}${listWindow()}</div>
+                <${Drawn} name="sessions" />
+                ${!rail && html`<${ResizeHandle} />`}`
+        }
+    </aside>`;
+    const sessionsPart = () =>
+        sidebar &&
+        html`<aside class="sidebar window list-only" data-part="sidebar">
+            <div class="sidebar-clip">${listWindow()}</div>
+            <${Drawn} name="sessions" />
+            ${!rail && html`<${ResizeHandle} />`}
+        </aside>`;
+    const mainPart = () => html`
         <${WidgetSlot} dock="left" />
         <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
             ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
@@ -951,7 +1086,7 @@ function App() {
                             />`
                           : inConversation
                             ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
-                    <${Topbar} jumpSlot=${jumpSlot} />
+                    <${Topbar} jumpSlot=${jumpSlot} essential=${leftOut.navigation} />
                     <${Notices} />
                     <${OldWorktreesBar} />
                     ${!TOUCH.matches && html`<${LinkedSessions} />`}
@@ -980,15 +1115,12 @@ function App() {
                     }`
                             : STRAY.test(location.pathname)
                               ? html`<${NotFound} />`
-                              : sidebar && !LIST_OVER.matches
-                                ? html`<${Splash} />`
-                                : html`<div class="home-list" data-part="home-list">
-                                    ${!sidebar && html`<${PinnedRailShortcuts} compact=${true} />`}
-                                    <${SessionList} />
-                                </div>`
+                              : html`<${Home} sidebar=${sidebar} listOut=${leftOut.sessions} />`
             }
             ${(!inConversation || placed) && html`<${Notices} />`}
         </div>
+    `;
+    const panelPart = () => html`
         ${
             inConversation &&
             html`<${PeekHost}
@@ -1009,17 +1141,69 @@ function App() {
             html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
         <${WidgetSlot} dock="right" />
-        ${mobileRail && html`<${RailNav} mobile=${true} />`}
+    `;
+    const placedPanel = () => html`<${Drawn} name="panel" />${panelPart()}`;
+    const barPart = () => mobileRail && html`<${RailNav} mobile=${true} />`;
+    const listBeside = sidebar && !rail && !leftOut.sessions;
+
+    return html`<div
+        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail && !leftOut.navigation ? "has-mobile-rail" : ""}`}
+        data-part="app"
+    >
+        ${renderView(
+            "workspace",
+            () => html`${sidebarPart()}${mainPart()}${placedPanel()}${barPart()}`,
+            () => ({
+                model: {
+                    route: state.board
+                        ? "board"
+                        : page
+                          ? "page"
+                          : state.family
+                            ? "index"
+                            : inConversation
+                              ? "session"
+                              : "home",
+                    conversationId: state.conversationId,
+                    wide: sidebar,
+                    sidebar: sidebar ? (rail ? "folded" : "open") : "none",
+                    panel: panel ?? (people ? "people" : peekColumn ? "peeks" : null),
+                },
+                actions: {
+                    open: (id) =>
+                        store.state.sessions.some((session) => session.id === id) && navigate(id),
+                    home: toSessions,
+                    toggleSidebar: () =>
+                        sidebar && drawn("sessions") ? toggleList() : toggleSessions(),
+                },
+                parts: {
+                    Main: mainPart,
+                    Navigation: () => (sidebar ? railWindow() : barPart()),
+                    Sessions: sessionsPart,
+                    Sidebar: () => sidebar && sidebarPart(),
+                    Panel: placedPanel,
+                },
+                required: ["Main"],
+                exclusive: [
+                    ["Sidebar", "Sessions"],
+                    // A phone's Sidebar is empty: its Navigation is the bar.
+                    ...(sidebar ? [["Sidebar", "Navigation"]] : []),
+                ],
+            }),
+            (node) => html`<i class="workspace-view" hidden></i>${node}`,
+        )}
+        ${leftOut.panel && panelPart()}
+        ${leftOut.navigation && (!inConversation || placed) && html`<${EssentialNav} floating=${true} />`}
         <${Drawer} />
         <${PipHost} />
         <${Sheets}
             sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-            sidebarOpen=${sidebar && !rail}
+            sidebarOpen=${listBeside}
         />
         <${QuoteReplyButton} />
         <${LauncherHost}
             sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-            sidebarOpen=${sidebar && !rail}
+            sidebarOpen=${listBeside}
         />
     </div>
     <${WidgetLayer} />
@@ -1236,7 +1420,13 @@ addEventListener("keydown", (event) => {
 
     if (mod && !event.altKey && !event.shiftKey && key === "b") {
         event.preventDefault();
-        toggleList();
+
+        // Where a person's own workspace leaves the list out, the drawer has it.
+        if (WIDE.matches && !drawn("sessions")) {
+            toggleSessions();
+        } else {
+            toggleList();
+        }
 
         return;
     }
@@ -1293,13 +1483,7 @@ addEventListener("keydown", (event) => {
 
         if (event.code === "KeyN" && canSteer() && !scoped()) {
             event.preventDefault();
-            const workspace = currentWorkspace();
-
-            if (workspace) {
-                startInWorkspace(workspace, ".new-button");
-            } else {
-                openSheet({ type: "cwd", mode: "new" });
-            }
+            newSession();
 
             return;
         }
@@ -1389,7 +1573,7 @@ addEventListener("keydown", (event) => {
         !store.state.launcher &&
         !store.state.drawer &&
         document.querySelector(
-            '.layout > [aria-modal="true"]:is(.files-tile, .browser, .ext-panel):not(.leaving)',
+            '.layout [aria-modal="true"]:is(.files-tile, .browser, .ext-panel):not(.leaving)',
         );
 
     if (cover) {

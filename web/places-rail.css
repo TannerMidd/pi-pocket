@@ -237,7 +237,7 @@
         flex-direction: column;
     }
 
-    .layout.has-mobile-rail > .pane {
+    .layout.has-mobile-rail .pane {
         height: auto;
         min-height: 0;
     }
@@ -250,32 +250,28 @@
         padding-bottom: calc(12px * var(--space-y));
     }
 
-    .layout.has-mobile-rail > .pane .sessions {
+    .layout.has-mobile-rail .pane .sessions {
         padding-bottom: 10px;
     }
 
-    .layout.has-mobile-rail > .pane .ext-page-body {
+    .layout.has-mobile-rail .pane .ext-page-body {
         padding-bottom: 1rem;
     }
 
-    .layout.has-mobile-rail > .pane .board-bar {
+    .layout.has-mobile-rail .pane .board-bar {
         padding-bottom: 14px;
     }
 
     .places-rail.mobile-rail {
         order: 1;
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(var(--places, 4), minmax(0, 1fr));
         gap: 4px;
         width: 100%;
         padding: 4px calc(8px + var(--inset-r)) max(4px, env(safe-area-inset-bottom))
             calc(8px + var(--inset-l));
         border-right: 0;
         border-top: 1px solid var(--hair);
-    }
-
-    .places-rail.mobile-rail:has(> .rail-assistant) {
-        grid-template-columns: repeat(5, minmax(0, 1fr));
     }
 
     .mobile-rail .rail-place,
@@ -628,5 +624,169 @@
     .grouped-menu .rail-pin-toggle.pinned:hover {
         color: var(--accent);
         background: var(--accent-soft);
+    }
+}
+
+/* ─── A person's own views (`views.js`) ─────────────────────────────────────── */
+
+/* The session list on its own, without the rail that the saved width counts. */
+.sidebar.list-only,
+:root[data-tiling="on"] .sidebar.list-only {
+    width: calc(var(--open-width) - var(--folded-width));
+}
+
+:root[data-rail="on"] .sidebar.list-only,
+:root[data-tiling="on"][data-rail="on"] .sidebar.list-only {
+    width: 0;
+    border-width: 0;
+}
+
+/* A person's own workspace says where the sidebar stands. */
+.layout:has(> .workspace-view) > .sidebar {
+    order: 0;
+}
+
+/* Their frames keep the app's own room and scrolling, and lay out what they hold as the part itself does. */
+.sessions-view,
+.home-view {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.home-view {
+    padding: env(safe-area-inset-top) var(--inset-r) 0 var(--inset-l);
+}
+
+.home-view .home-list {
+    display: flex !important;
+}
+
+.topbar-view {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: inherit;
+    min-width: 0;
+}
+
+.topbar [data-no-room] {
+    display: none;
+}
+
+.navigation-view {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: inherit;
+    align-items: inherit;
+    gap: inherit;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.navigation-view > .rail-place.on {
+    background: transparent;
+}
+
+/* Outside the sidebar, whose width counts the rail, a person's own navigation is as wide as what it holds. */
+.layout :not(.sidebar-clip) > .desktop-rail:has(> .navigation-view) {
+    width: auto;
+}
+
+.essential-nav {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+.desktop-rail > .essential-nav {
+    flex-direction: column;
+    margin-top: auto;
+}
+
+.essential-nav.floating {
+    position: fixed;
+    z-index: 5;
+    left: calc(8px + env(safe-area-inset-left));
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    border-radius: var(--r-card);
+    background: var(--panel);
+    box-shadow: inset 0 0 0 1px var(--hair);
+}
+
+/* The rail along the top or bottom of a workspace that stacks its parts. */
+.places-rail.desktop-rail.across {
+    flex-direction: row;
+    width: 100%;
+    padding: 4px 8px;
+    border-right: 0;
+    border-block: 1px solid var(--hair);
+    overflow: auto hidden;
+}
+
+.across .rail-place {
+    width: auto;
+    min-width: 64px;
+    padding-inline: 8px;
+}
+
+.across > :is(.rail-account, .essential-nav) {
+    flex-direction: row;
+    margin: 0 0 0 auto;
+}
+
+.across > .rail-account {
+    flex-direction: column;
+}
+
+.across .rail-pins {
+    flex-direction: row;
+    width: auto;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0 0 0 8px;
+    border-top: 0;
+    border-left: 1px solid var(--hair);
+    overflow: auto hidden;
+}
+
+.across .rail-edge {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    width: var(--place-length);
+    height: 3px;
+    border-radius: var(--r-mark) var(--r-mark) 0 0;
+    background: var(--accent);
+    transform: translateX(calc(var(--center) - 50%));
+}
+
+.across .rail-pinned.on::before {
+    display: none;
+}
+
+@media (max-width: 959px) {
+    .places-rail.mobile-rail:has(> .navigation-view) {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .mobile-rail > .navigation-view {
+        display: grid;
+        grid-auto-columns: minmax(0, 1fr);
+        grid-auto-flow: column;
+        flex: 1;
+    }
+
+    /* A person's own workspace says where its bar goes. */
+    .layout:has(> .workspace-view) .mobile-rail {
+        order: 0;
     }
 }

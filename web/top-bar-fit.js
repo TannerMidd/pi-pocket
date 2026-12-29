@@ -7,9 +7,23 @@ import { store } from "./store.js";
 const TITLE_MIN = 140;
 /** The bar's own buttons go last, in this order, after what a person put back and extensions' (from the right). */
 const LAST = [".files-toggle", ".find-toggle", ".changes-button", ".people-button"];
-const KEPT = ":first-child, .title, .family-context, .jump, .navigation-trigger, .pip-close";
+const KEPT =
+    ":first-child, .title, .family-context, .jump, .navigation-trigger, .pip-close, .topbar-view, .essential-nav";
 
-function fit(bar) {
+function fit(whole) {
+    const title = whole.querySelector(".title");
+
+    // A person's own view of the bar (`views.js`) can leave the title out: its author gives the buttons their room.
+    if (!title) {
+        whole
+            .querySelectorAll("[data-no-room]")
+            .forEach((each) => each.removeAttribute("data-no-room"));
+
+        return;
+    }
+
+    // The buttons beside the title, in the bar itself or in that view.
+    const bar = title.parentElement;
     const buttons = [...bar.children].filter((each) => !each.matches(KEPT));
     const last = LAST.map((selector) => buttons.find((each) => each.matches(selector)));
     const going = [...buttons.filter((each) => !last.includes(each)).reverse(), ...last].filter(
@@ -18,7 +32,6 @@ function fit(bar) {
 
     going.forEach((each) => each.removeAttribute("data-no-room"));
 
-    const title = bar.querySelector(".title");
     const words = title.querySelector(".title-main");
     const least = Math.min(TITLE_MIN, words.scrollWidth + 28);
 
@@ -39,10 +52,10 @@ function fit(bar) {
     }
 }
 
-/** Keep the menu in the bar around `title` (a ref) at any width. It looks again when the bar's width, its buttons, or its title change. */
-export function useBarFit(title) {
+/** Keep the menu in the bar at any width. `inside` is a ref to what it always holds. It looks again when the bar's width, its buttons, or its title change. */
+export function useBarFit(inside) {
     useLayoutEffect(() => {
-        const bar = title.current.closest(".topbar");
+        const bar = inside.current.closest(".topbar");
         const look = () => fit(bar);
         const sizes = new ResizeObserver(look);
         // The buttons come, go, and change their counts. The attribute that `fit` sets is not one of these.

@@ -16,9 +16,10 @@ import { PinButton } from "./rail-pins.js";
 import { prefetchRunning } from "./running-fetch.js";
 import { subagentTotals, toggleBoard, workCounts, workWords } from "./sessions.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";
-import { slotItems } from "./slots.js";
+import { layoutItems, slotItems } from "./slots.js";
 import { closeSheet, collab, openSheet, signOut, store } from "./store.js";
 import { html } from "./ui.js";
+import { hasView } from "./views.js";
 
 // Boards and extension pages replace the conversation but leave its view in the store.
 const sessionShown = () => {
@@ -184,10 +185,21 @@ function Tools() {
         : html`<${ToolGroups} />`;
 }
 
+/** Whether a person hid one of the rail's destinations, or draws the navigation themselves: Account leads there then. */
+const offRail = (id) =>
+    hasView("navigation") ||
+    hasView("workspace") ||
+    layoutItems("rail").some(({ item, hidden }) => item.id === id && hidden);
+
 function Account() {
     const { me } = store.state;
+    const elsewhere = [
+        offRail("core:activity") && sheetRow("Activity", "pulse", "activity"),
+        offRail("core:tools") && sheetRow("Tools", "grid", "tools"),
+    ].filter(Boolean);
 
     return [
+        elsewhere.length > 0 && menuGroup("Go to", elsewhere),
         menuGroup("Your account", [
             sheetRow("Your name", "users", "name", me?.name),
             collab()

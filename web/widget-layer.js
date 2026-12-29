@@ -137,7 +137,7 @@ const OTHERS = ".sidebar, .pane, .widget-slot, .mobile-rail";
 function panelsWide(gap) {
     let wide = 0;
 
-    for (const each of document.querySelectorAll(`.layout > .window:not(${OTHERS})`)) {
+    for (const each of document.querySelectorAll(`.layout .window:not(${OTHERS})`)) {
         const style = getComputedStyle(each);
 
         if (style.position !== "fixed" && style.position !== "absolute" && each.offsetWidth > 0) {
@@ -183,7 +183,7 @@ function measureRooms() {
     const style = getComputedStyle(document.querySelector(".layout") ?? document.body);
     const pad = (side) => parseFloat(style[`padding${side}`]) || 0;
     const gap = parseFloat(style.columnGap) || 0;
-    const side = boxOf(document.querySelector(".layout > .sidebar"));
+    const side = boxOf(document.querySelector(".layout .sidebar"));
     let x = layout.x + pad("Left");
     let end = layout.x + layout.w - pad("Right");
 
@@ -195,7 +195,7 @@ function measureRooms() {
 
     const top = controlsHigh();
     // On a large touch screen the rail opens and folds the widgets, so none covers it.
-    const rail = TOUCH_WIDE.matches && boxOf(document.querySelector(".layout > .sidebar .rail"));
+    const rail = TOUCH_WIDE.matches && boxOf(document.querySelector(".layout .sidebar .rail"));
     const from = rail && rail.x < innerWidth / 2 ? rail.x + rail.w : 0;
     const list =
         document.documentElement.dataset.rail === "on"
@@ -1904,7 +1904,7 @@ export function WidgetLayer() {
     const pills = layout.widgets.filter(
         (each) => places.get(each.id) === "pill" && each.id !== dragging?.id,
     );
-    const pane = boxOf(document.querySelector(".layout > .pane")) ?? main;
+    const pane = boxOf(document.querySelector(".layout .pane")) ?? main;
     const wrap = boxOf(document.querySelector(".pane > .composer-wrap"));
     const composer = chatColumn();
     // In the room that the message box leaves above it (`data-pills`, widgets.css), so no line of the chat is under them.
