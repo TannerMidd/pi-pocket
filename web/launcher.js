@@ -423,7 +423,7 @@ function actionItems() {
                 icon: "sparkle",
                 run: () => openSheet({ type: "memory" }),
             },
-        placed("core:watch"),
+        place("core:watch"),
         conversation && {
             label: "Export as Markdown",
             detail: "the whole history",
@@ -437,7 +437,7 @@ function actionItems() {
                 link.click();
             },
         },
-        placed("core:schedules"),
+        place("core:schedules"),
         conversation && {
             label: "Copy link to this session",
             icon: "external",
@@ -513,7 +513,7 @@ function actionItems() {
             icon: "pulse",
             run: () => toggleBoard("running"),
         },
-        placed("core:background"),
+        place("core:background"),
         (store.state.board === "subagents" || subagentsAvailable()) && {
             label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
             detail: "across sessions",
@@ -526,7 +526,7 @@ function actionItems() {
             icon: "pulse",
             run: () => openSheet({ type: "notifications" }),
         },
-        placed("core:webhooks"),
+        place("core:webhooks"),
         me?.role === "owner" && {
             label: "Providers",
             keywords: "sign in api key models",
