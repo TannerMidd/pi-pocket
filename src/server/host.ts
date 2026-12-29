@@ -17,7 +17,7 @@ import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
-import type { FolderWaits } from "./folder-waits.ts";
+import type { ApprovalCall, ToolApprovals } from "./api/approvals.ts";
 import type { Customizations } from "./customizations.ts";
 import type { Memory } from "./memory.ts";
 import type { TranscriptRecall } from "./transcript-recall.ts";
@@ -656,6 +656,42 @@ export class Approvals {
         return () => this.#gates.delete(check);
     }
 
+    /** A limit on nested calls only. No extension receives the raw gate or another call's card. */
+    limit(
+        { conversationId, taskId, callId }: ApprovalCall,
+        max: number,
+        reason: string,
+    ): () => void {
+        if (
+            !Number.isSafeInteger(conversationId) ||
+            !Number.isSafeInteger(taskId) ||
+            typeof callId !== "string" ||
+            !callId ||
+            !Number.isSafeInteger(max) ||
+            max < 0 ||
+            typeof reason !== "string"
+        ) {
+            throw new Error(
+                "host.approvals.limit: give the call, a nonnegative integer and an explanation",
+            );
+        }
+
+        let count = 0;
+
+        return this.gate((request) => {
+            if (
+                request.conversationId === conversationId &&
+                request.taskId === taskId &&
+                request.callId?.startsWith(`${callId}/`) &&
+                ++count > max
+            ) {
+                return reason;
+            }
+
+            return undefined;
+        });
+    }
+
     /** Internal: the public facade filters and redacts these transitions before delivery. */
     observe(listener: (change: ApprovalTransition) => void): () => void {
         this.#observers.add(listener);
@@ -729,7 +765,7 @@ export interface WorkspaceProvider {
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
 export interface PocketHost {
     readonly guard: LancetGuard;
-    readonly approvals: Approvals;
+    readonly approvals: ToolApprovals;
     /** Read-only approval snapshots and events, with source audience checks. @experimental @since 0.30.0 */
     readonly pendingApprovals: PendingApprovalsApi;
     readonly agentDir: string;
@@ -767,8 +803,6 @@ export interface PocketHost {
         files: { path: string; content: string }[] | { error: string };
         skills: Skill[] | { error: string };
     }>;
-    /** Run a read of a session's folder that waits in the same way (`folder-waits.ts`). */
-    folderRead: FolderWaits["run"];
     /**
      * `provider/modelId` (or a bare model id) to a signed-in model whose sign-in has not expired, or an error that says
      * it is not available. The error names no other models: models are a person's to choose.
@@ -908,8 +942,8 @@ export interface PocketHost {
         answerId: number,
         answer: string,
     ): Promise<string | undefined>;
-    /** Internal: redact hidden owner values from text before sending to a classifier. */
-    redactHidden?(text: string, conversationId: ConversationId): string;
+    /** Redact hidden values from text before sending it to a classifier. */
+    redactHidden(text: string, conversationId: ConversationId): string;
     /**
      * Why work Pi would start in a conversation with nobody asking (a subagent's report, say) may not start now: the
      * spend limit its session or whoever pays there reached. Undefined when it may.
