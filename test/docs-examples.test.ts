@@ -129,6 +129,7 @@ test("the example extensions load as drop-ins, off until the owner turns them on
             ["quiet-note.ts", false],
             ["read-page.ts", false],
             ["server-status.ts", false],
+            ["session-mention.ts", false],
             ["time-gap.ts", false],
         ],
     );
@@ -141,6 +142,7 @@ test("the example extensions load as drop-ins, off until the owner turns them on
         "quiet-note.ts",
         "read-page.ts",
         "server-status.ts",
+        "session-mention.ts",
     ]) {
         await app.setExtensionEnabled(owner(app), file, true);
     }
@@ -236,6 +238,18 @@ test("the example extensions load as drop-ins, off until the owner turns them on
     const client = app.webs.clients(owner(app)).find((each) => each.module === "server-status");
 
     assert.ok(client !== undefined, "its browser module is there");
+
+    // Session mention's route finds the asker's sessions by words of a title.
+    const find = app.webs.match("session-mention", "GET", ["sessions"], owner(app));
+
+    assert.ok(find !== undefined && "route" in find, "its route is there");
+    const mine = [{ id: 7, title: "Compact rail", cwd: "/", archived: false, updatedAt: 0 }];
+    const rows = await find.route.handle({
+        query: new URLSearchParams({ q: "rail" }),
+        sessions: () => [...mine, { ...mine[0]!, id: 8, title: "Other" }],
+    } as never);
+
+    assert.deepEqual(rows, [{ id: 7, title: "Compact rail" }]);
 
     // The live row clips a long note. The model still reads every character, including past that clip.
     await say(app, id, "leave a quiet note");

@@ -29,6 +29,8 @@ import {
 } from "./quote-text.js";
 import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
 import { widgetsAvailable } from "./features.js";
+import { mentionSources } from "./extension-ui.js";
+import { chosenIndex, searchMentions } from "./mention-search.js";
 import { loadWidgets, widgetList, widgetMention } from "./widget-open.js";
 import { filesAvailable } from "./files-panel.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
@@ -1036,9 +1038,36 @@ export function Composer({ focusOnOpen = true }) {
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
     const found = mention ? suggestFiles(mention.query) : null;
-    // Saved widgets come before files: at most 3, by name.
-    const matches = [...(mention ? suggestWidgets(mention.query) : []), ...(found?.items ?? [])];
-    const chosenFile = matches[Math.min(pick, matches.length - 1)];
+    // Extensions' sources get only the words after this @, and not while ↑ shows an older message.
+    const asked = mention && browsing === null && !sending ? mention.query : "";
+    const sources = asked.trim() ? mentionSources() : [];
+    const askKey =
+        sources.length > 0
+            ? JSON.stringify([conversationId, mention.start, asked, sources.map(({ id }) => id)])
+            : "";
+    const [answers, setAnswers] = useState({ key: "", rows: [] });
+
+    useEffect(() => {
+        if (askKey) {
+            const stop = searchMentions(sources, asked, (rows) =>
+                setAnswers({ key: askKey, rows }),
+            );
+
+            return () => {
+                stop();
+                setAnswers({ key: "", rows: [] });
+            };
+        }
+    }, [askKey]);
+    // Saved widgets come before files: at most 3, by name. Sources' rows go below both, once the files are listed.
+    const matches = [
+        ...(mention ? suggestWidgets(mention.query) : []),
+        ...(found?.items ?? []),
+        ...(answers.key === askKey && !found?.loading ? answers.rows : []),
+    ];
+    const heldRow = useRef(null);
+    const fileAt = chosenIndex(matches, heldRow.current, pick);
+    const chosenFile = matches[fileAt];
     const optionCount = recalled.length || suggestions.length || matches.length;
     const optionKind = searching
         ? "history"
@@ -1047,6 +1076,15 @@ export function Composer({ focusOnOpen = true }) {
           : matches.length || found?.loading
             ? "file"
             : null;
+    const chosenAt = optionKind === "file" ? fileAt : Math.min(pick, optionCount - 1);
+
+    useLayoutEffect(() => {
+        heldRow.current = chosenFile?.source ? chosenFile : null;
+
+        if (heldRow.current && fileAt !== pick) {
+            setPick(fileAt);
+        }
+    });
 
     // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
@@ -1103,7 +1141,8 @@ export function Composer({ focusOnOpen = true }) {
      * and its own files show next.
      */
     const chooseFile = (item) => {
-        const written = item.widget ? widgetMention(item.widget) : mentionText(item.path);
+        const written =
+            item.text ?? (item.widget ? widgetMention(item.widget) : mentionText(item.path));
         const rest = text.slice(mention.end);
         const space = item.dir || /^\s/.test(rest) ? "" : " ";
         const at = mention.start + written.length + (item.dir ? 0 : 1);
@@ -1644,9 +1683,8 @@ export function Composer({ focusOnOpen = true }) {
 
             if (move !== undefined) {
                 event.preventDefault();
-                setPick(
-                    (Math.min(pick, matches.length - 1) + move + matches.length) % matches.length,
-                );
+                heldRow.current = null;
+                setPick((fileAt + move + matches.length) % matches.length);
 
                 return;
             }
@@ -2406,7 +2444,7 @@ export function Composer({ focusOnOpen = true }) {
                 >
                 <${Options}
                     kind=${optionKind}
-                    pick=${pick}
+                    pick=${chosenAt}
                     count=${optionCount}
                     onCancel=${() => {
                         if (optionKind === "slash") {
@@ -2460,6 +2498,7 @@ export function Composer({ focusOnOpen = true }) {
                                 id=${`composer-option-${index}`}
                                 class=${`command file-option ${item === chosenFile ? "on" : ""}`}
                                 data-widget=${item.widget?.id}
+                                title=${item.title}
                                 role="option"
                                 aria-selected=${item === chosenFile}
                                 onMouseDown=${(event) => event.preventDefault()}
@@ -2467,6 +2506,7 @@ export function Composer({ focusOnOpen = true }) {
                             >
                                 <${Icon}
                                     name=${item.widget ? "widget" : item.dir ? "folder" : "file"}
+                                    path=${item.iconPath}
                                     size=${14}
                                     class="file-icon"
                                 />
@@ -2851,9 +2891,7 @@ export function Composer({ focusOnOpen = true }) {
                         aria-autocomplete="list"
                         aria-controls=${optionCount ? "composer-options" : undefined}
                         aria-activedescendant=${
-                            optionCount
-                                ? `composer-option-${Math.min(pick, optionCount - 1)}`
-                                : undefined
+                            optionCount ? `composer-option-${chosenAt}` : undefined
                         }
                         placeholder=${placeholder}
                         onInput=${(event) => {
