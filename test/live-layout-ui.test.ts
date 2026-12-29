@@ -31,6 +31,12 @@ const client = `export default function setup(pocket) {
         return model.button === "core:find" ? h("b", { class: "my-search" }, "Search") : h(BuiltIn);
     }});
     contribute("pocket-home.welcome", { id: "hello", title: "Hello", component: () => "Hello" });
+    contribute("pocket-transcript.text", { id: "words", title: "Words", component: ({ BuiltIn }) =>
+        h("span", { class: "badge-words" }, h(BuiltIn)) });
+    contribute("pocket-composer.model", { id: "model", title: "Model", component: ({ BuiltIn }) =>
+        h("span", { class: "badge-model" }, h(BuiltIn)) });
+    contribute("activity", { id: "steps", title: "Steps", component: ({ BuiltIn }) =>
+        h("div", { class: "badge-steps" }, h(BuiltIn)) });
     // A second option, the slot's own default and non-selectable points must not win.
     contribute("pocket-topbar.button", { ...blank, id: "second" });
     contribute("core:session-index", { ...blank, id: "index" });
@@ -109,18 +115,18 @@ test("change controls and child drawings in this conversation, with no detour to
     await new Promise<void>((resolve) => server.listen(listen, resolve));
     const base = `http://${loopback}:${(server.address() as { port: number }).port}`;
 
-    const open = async (index: number, safe = false) => {
+    const open = async (index: number, safe = false, token = app.config.ownerToken) => {
         const page = await tabs.open(index, { viewport: VIEWPORTS.desktop });
         const next = encodeURIComponent(`/s/${id}${safe ? "?noext=1" : ""}`);
 
-        await page.navigate(
-            `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${next}`,
-        );
+        await page.navigate(`${base}/login?token=${encodeURIComponent(token)}&next=${next}`);
         await see(
             page,
             safe
                 ? `document.querySelector('${box}') && (await import('/safe-mode.js')).safeMode()`
-                : `${find} && (await import('/extension-ui.js')).browserModuleState('badge')?.status === 'ready'`,
+                : token === app.config.ownerToken
+                  ? `${find} && (await import('/extension-ui.js')).browserModuleState('badge')?.status === 'ready'`
+                  : `${find} && document.querySelector('${box}')`,
         );
         await page.evaluate(`
             window.stayed = true;
@@ -134,6 +140,7 @@ test("change controls and child drawings in this conversation, with no detour to
 
     const other = await open(1);
     const page = await open(2);
+    const guest = await open(4, false, app.config.addUser("Jo", "guest").token);
 
     const send = async (input: CustomizationInput, from = page) => {
         next = input;
@@ -246,7 +253,7 @@ test("change controls and child drawings in this conversation, with no detour to
     const use = {
         kind: "extension",
         file: "badge.ts",
-        summary: "Use the Search button and Hello",
+        summary: "Use the Search button, welcome, words, model and steps",
     } as const;
 
     assert.deepEqual(await choices(page), {});
@@ -255,15 +262,29 @@ test("change controls and child drawings in this conversation, with no detour to
     );
     await send(use);
     await see(page, `document.querySelector('.my-search')`);
+    await see(
+        page,
+        `document.querySelector('.transcript .badge-words') && document.querySelector('.transcript .badge-steps') && document.querySelector('.composer .badge-model .model-chip')`,
+    );
     assert.deepEqual(await choices(page), {
         ...before,
         "pocket-home.welcome": "ext:badge:hello",
         "pocket-topbar.button": "ext:badge:search",
+        "pocket-transcript.text": "ext:badge:words",
+        "pocket-composer.model": "ext:badge:model",
+        activity: "ext:badge:steps",
     });
-    await see(other, find);
-    assert.deepEqual(await choices(other), {});
+    const children = `document.querySelector('.badge-words, .badge-steps, .badge-model')`;
+
+    for (const tab of [other, guest]) {
+        await see(tab, find);
+        assert.deepEqual(await choices(tab), {});
+        assert.equal(await tab.evaluate(`!${children}`), "true");
+    }
+
     await undo();
     await see(page, find);
+    await see(page, `!${children}`);
     assert.deepEqual(await choices(page), before);
     assert.ok(app.loader.enabled("badge.ts"));
 
@@ -283,7 +304,7 @@ test("change controls and child drawings in this conversation, with no detour to
     assert.match(await send(hide, safe), /Only that browser knows/);
     assert.equal(await safe.evaluate(layout), "{}");
 
-    for (const tab of [page, other, safe]) {
+    for (const tab of [page, other, guest, safe]) {
         assert.equal(
             await tab.evaluate(`window.stayed && location.pathname === '/s/${id}'`),
             "true",
