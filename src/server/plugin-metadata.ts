@@ -1,6 +1,6 @@
 /**
  * What Pi Pocket's own modules declare about themselves, in `extensions/<name>/plugin.json`: the title, the place in the
- * install order, whether the module starts on, the modules it needs, its tools' names, and its row in the library.
+ * install order, whether the module starts on, the modules it needs, the tool names it keeps, and its row in the library.
  *
  * A declaration is read without running the module. It is data, not permission. What is always on (`REQUIRED` in
  * `reload.ts`), who may load a browser module, and who may call a route stay in core, and a declaration that tries to
@@ -50,6 +50,7 @@ export type PluginMetadata = {
     order: number;
     default: "on" | "on-in-old-profiles" | "off";
     needs?: string[];
+    /** Tool names that no drop-in may have, also while the module is off. The loader keeps a running module's others. */
     tools?: string[];
     library: { group: string; icon: string; line: string; order: number };
 };
@@ -224,7 +225,7 @@ export class PluginCatalog {
         return entry.default === "on" || (entry.default === "on-in-old-profiles" && !cleanSlate);
     }
 
-    /** The tool names that belong to the app's own modules, on or off. */
+    /** The tool names the app's own modules keep, on or off. */
     tools(): Set<string> {
         return new Set([...this.#entries.values()].flatMap((entry) => entry.tools ?? []));
     }
