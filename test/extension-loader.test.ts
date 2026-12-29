@@ -50,8 +50,8 @@ shared.cleaned = {};
 let folders = 0;
 
 /** A loader on fresh folders, with every drop-in on unless the test says otherwise. */
-function setUp(loadLimitMs?: number, changed?: () => void) {
-    const directory = join(root, `loader-${++folders}`);
+function setUp(loadLimitMs?: number, changed?: () => void, base = root) {
+    const directory = join(base, `loader-${++folders}`);
     const builtIn = join(directory, "built-in");
     const dropIn = join(directory, "drop-ins");
 
@@ -239,6 +239,32 @@ test("a shared helper reloads each enabled importer, not a disabled or former im
         off.delete("two.ts");
         await loader.apply("two.ts");
         assert.deepEqual(installed(), ["t-one@3", "t-two@444"]);
+    } finally {
+        await loader.close();
+    }
+});
+
+test("a drop-in under a folder alias gets a fresh helper on each load", async () => {
+    // Windows can give us a short name in TEMP. A junction gives the folder 2 names on every platform.
+    const profile = join(root, "profile");
+    const alias = join(root, "alias");
+
+    mkdirSync(profile);
+    symlinkSync(profile, alias, "junction");
+
+    const { dropIn, loader, installed } = setUp(undefined, undefined, alias);
+
+    writeFileSync(
+        join(dropIn, "read.ts"),
+        `import { v } from "./_value.ts"; export default () => ({ name: "t-read", v });`,
+    );
+
+    try {
+        for (const v of [1, 2]) {
+            writeFileSync(join(dropIn, "_value.ts"), `export const v = ${v};`);
+            await loader.reload("read.ts");
+            assert.deepEqual(installed(), [`t-read@${v}`]);
+        }
     } finally {
         await loader.close();
     }

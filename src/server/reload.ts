@@ -468,7 +468,6 @@ export class ExtensionLoader {
         this.#registry = registry;
         this.#host = host;
         this.#builtIn = folders.builtIn;
-        this.#dropIn = folders.dropIn;
         this.#choice = choice;
         this.#webs = options.webs ?? new ExtensionWebs();
         this.#notify = options.notify ?? ((level, message) => host.notice(level, message));
@@ -476,7 +475,16 @@ export class ExtensionLoader {
         this.#pipChanged = options.pipChanged ?? (() => {});
         this.#webs.clientChanged = () => this.#tellStatus();
 
-        if (this.#dropIn !== undefined) {
+        if (folders.dropIn !== undefined) {
+            // Windows can give us a short path such as C:\Users\RUNNER~1. Use the native name for imports and
+            // watches so the link checks compare only what is below this root. Never resolve a helper here.
+            try {
+                this.#dropIn = realpathSync.native(folders.dropIn);
+            } catch {
+                // The folder may not exist yet. Keep its configured path, as for a folder missing at a later load.
+                this.#dropIn = folders.dropIn;
+            }
+
             this.#stopDocumentImports = documentImports(
                 this.#dropIn,
                 (message) => this.#notify("warning", message),
