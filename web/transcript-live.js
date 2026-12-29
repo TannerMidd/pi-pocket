@@ -5,6 +5,8 @@ import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js
 import { prefs } from "./theme.js";
 import { formatDuration, html, Icon } from "./ui.js";
 import { clock, COARSE, keep, Memo, settledFor } from "./transcript-shared.js";
+import { drawThought, THOUGHT } from "./transcript-thought.js";
+import { viewKey } from "./views.js";
 
 /** When the runs this tab saw started, per conversation: the newest message then, and the time. */
 const runsSeen = new Map();
@@ -169,13 +171,13 @@ function newestThought(generation, entries) {
  * reader scrolls up; follow again for a new thought, but not when the current response is saved for the tool phase.
  * Mounted only when open, and memoized away from the live timer: no selection, text diff, or layout work while hidden.
  */
-function LiveThought({ generation, entries, id, arriving }) {
+function LiveThought({ generation, entries, id, conversationId, arriving }) {
     const [fresh] = useState(arriving);
     const box = useRef(null);
     const follow = useRef(true);
     const previous = useRef(null);
     const thought = newestThought(generation, entries);
-    const text = thought?.block.text ?? "";
+    const text = thought?.block.redacted ? "" : (thought?.block.text ?? "");
     // A coalesced update can skip whole responses. Only the same response/block keeps the reader's scroll.
     const handedOff =
         previous.current?.writing === true &&
@@ -189,7 +191,7 @@ function LiveThought({ generation, entries, id, arriving }) {
     previous.current = thought;
 
     useLayoutEffect(() => {
-        if (follow.current) {
+        if (follow.current && box.current) {
             box.current.scrollTop = box.current.scrollHeight;
         }
     }, [text, thought?.key]);
@@ -210,20 +212,33 @@ function LiveThought({ generation, entries, id, arriving }) {
             ? "Waiting for thinking text…"
             : "No thinking text shared for this response.";
 
+    const words = () => html`<div
+        class=${`live-thought-text ${empty ? "is-empty" : ""}`}
+        ref=${box}
+        onScroll=${onScroll}
+        tabindex="0"
+        role="region"
+        aria-label=${label}
+    >${shown}</div>`;
+    const original = () => html`<div class="live-thought-label">${label}</div>${words()}`;
+
     return html`<section
         class=${`live-thought ${fresh ? "arriving" : ""}`}
         id=${id}
         aria-label="Pi's thinking"
     >
-        <div class="live-thought-label">${label}</div>
-        <div
-            class=${`live-thought-text ${empty ? "is-empty" : ""}`}
-            ref=${box}
-            onScroll=${onScroll}
-            tabindex="0"
-            role="region"
-            aria-label=${label}
-        >${shown}</div>
+        ${drawThought(
+            {
+                conversationId,
+                block: thought?.block,
+                part: "Live",
+                label,
+                streaming: Boolean(thought?.writing),
+                open: true,
+                words,
+            },
+            original,
+        )}
     </section>`;
 }
 
@@ -309,8 +324,9 @@ export function LiveLine({ live, approvals, cardWaiting = "", start, entries, co
 
     return html`${
         open &&
-        html`<${Memo} deps=${[live.generation, entries, conversationId]}>
+        html`<${Memo} deps=${[live.generation, entries, conversationId, viewKey(THOUGHT)]}>
             <${LiveThought}
+                conversationId=${conversationId}
                 generation=${live.generation}
                 entries=${entries}
                 id=${thoughtId}

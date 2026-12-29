@@ -32,7 +32,7 @@ type Turns = {
     itemsOf: (
         rows: Entry[],
         partial: Entry | null,
-        options?: { prefix?: string; from?: unknown; talk?: boolean },
+        options?: { prefix?: string; from?: unknown; talk?: boolean; surfaceCalls?: Set<string> },
     ) => Items;
 };
 
@@ -227,6 +227,27 @@ test("the conversation reuses committed rows and follows a growing reply through
 
     assert.equal(show(turns.itemsOf([rows[0]!, corrected], null))[1]!.text, "two\nwords");
     assert.equal(viewRows(turns.itemsOf(rows, null), {}, () => "")[0]!.role, "assistant");
+});
+
+test("only the exact public surface call becomes a card, including in earlier history", () => {
+    const blocks = [call("shown", "poll"), call("unrelated", "poll", { inline: true })];
+    const rows = [{ id: 1, kind: "assistant", blocks }];
+
+    for (const prefix of ["", "h"]) {
+        const items = turns.itemsOf(rows, null, { prefix, surfaceCalls: new Set(["shown"]) });
+
+        assert.deepEqual(
+            items.map((item) => item.type),
+            ["inline", "activity"],
+        );
+        assert.deepEqual(items[0]!.anchors, [1]);
+        assert.equal(items[0]!.step?.block, blocks[0]);
+        assert.equal(items[1]!.steps?.[0]?.block, blocks[1]);
+        assert.deepEqual(
+            turns.itemsOf(rows, null, { prefix }).map((item) => item.type),
+            ["activity"],
+        );
+    }
 });
 
 test("activity models count distinct subjects without copying private labels or text", () => {

@@ -3701,6 +3701,8 @@ export type ViewMap = {
                 tool: string | null;
                 label: string;
                 subject: string | null;
+                /** Open, settled file steps only. Group by key within this window. Draw parts[file.label] once. */
+                file?: Readonly<{ key: string; label: string }>;
                 state: "running" | "done" | "error";
             }>[];
             /** A request for one piece of the installed group, or null for all of it. */
@@ -3742,6 +3744,89 @@ export type ViewMap = {
         "Editor" | "Footer" | "Delivery" | "Items" | "More" | "Model" | "Attach" | "Plan" | "Places"
     >;
 };
+
+type TranscriptStep<Model, Actions, Parts extends string> = {
+    readonly model: Readonly<Model>;
+    readonly actions: Readonly<Actions>;
+    readonly parts: Readonly<Partial<Record<Parts, FunctionComponent>>>;
+};
+
+type ShownTool = {
+    conversationId: number;
+    id: string;
+    tool: string;
+    state: "running" | "done" | "error";
+    open: boolean;
+};
+
+/**
+ * `pocket.contribute<TranscriptTool>("pocket-transcript.tool", ...)`. No arguments or output in the model.
+ * @since 0.38.0
+ * @experimental
+ */
+export type TranscriptTool = TranscriptStep<
+    ShownTool & {
+        opening: boolean;
+        /** The group already names a single edit. */
+        compact: boolean;
+        part: "Header" | "Body" | null;
+        tone: string;
+        changes: Readonly<{ added: number; removed: number }> | null;
+    },
+    { toggle(): void; open(): void },
+    | "Header"
+    | "Body"
+    | "Extras"
+    | "Raw"
+    | "Label"
+    | "Subject"
+    | "Outcome"
+    | "Beside"
+    | "OpenFile"
+    | "CopyInput"
+    | "CopyOutput"
+    | "Images"
+    | "Content"
+    | "Diff"
+    | "Edits"
+    | "Command"
+    | "Arguments"
+    | "Note"
+    | "Calls"
+    | "Sources"
+    | "Output"
+    | "Load"
+    | "Result"
+>;
+
+/**
+ * `pocket.contribute<TranscriptThought>("pocket-transcript.thought", ...)`. Words mount only while open.
+ * @since 0.38.0
+ * @experimental
+ */
+export type TranscriptThought = TranscriptStep<
+    {
+        conversationId: number;
+        part: "Step" | "Lone" | "Live";
+        label: string;
+        streaming: boolean;
+        open: boolean;
+        opening: boolean;
+    },
+    { toggle?(): void },
+    "Label" | "Words"
+>;
+
+/**
+ * `pocket.contribute<TranscriptExtra>("pocket-transcript.step-extra", ...)`. Optional data selects a display or panel.
+ * @since 0.38.0
+ * @experimental
+ */
+export type TranscriptExtra = TranscriptStep<
+    ShownTool & { start?: boolean },
+    { open?(): void },
+    "Agent" | "Images" | "Run" | "Artifact" | "Preview" | "Address"
+>;
 
 /**
  * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.

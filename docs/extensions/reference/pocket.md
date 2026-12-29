@@ -2027,6 +2027,24 @@ Since 0.38.0 · Experimental
 
 The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data. An action returns nothing. A part is a component with no props.
 
+### `TranscriptTool`
+
+Since 0.38.0 · Experimental
+
+A [tool card](../views.md#individual-steps) for `pocket-transcript.tool`. The model names the call and its display state. `toggle()` and `open()` change its disclosure. Parts include the header, extras, body, raw display and their smaller mounts. Use `pocket.contribute<TranscriptTool>(...)`.
+
+### `TranscriptThought`
+
+Since 0.38.0 · Experimental
+
+A visible [thought](../views.md#individual-steps) for `pocket-transcript.thought`. The model distinguishes a step, a lone thought and the live line. Only a step has `toggle()` and `Label`; only an open thought has `Words`. No thought text in the model.
+
+### `TranscriptExtra`
+
+Since 0.38.0 · Experimental
+
+An addition to one [tool step](../views.md#individual-steps), for `pocket-transcript.step-extra`. Its model carries the call identity, tool, state and disclosure. `parts` and `actions.open` depend on the display requested with `data`.
+
 ### `ViewSession`
 
 ```ts

@@ -2,6 +2,8 @@
 
 A browser module can say how the calls of its own tools show in transcripts and peek tiles, and can draw their results. Without this, a call shows as the name of the tool, and its arguments as JSON.
 
+To change an entire card, including one for a tool you do not own, use the [tool card point](points.md#tool-cards). It gives [display parts](views.md#individual-steps), not the tool's arguments or result data. A chosen card takes the place of this result renderer. `pocket.toolCall` still describes a tool and supplies its own result renderer when there is no replacement.
+
 ## Describe a tool's calls
 
 Call `pocket.toolCall({ tool, icon or iconPath, label, subject, summary })` in the browser module:
@@ -68,5 +70,5 @@ When Pi makes many calls, the app counts them in a group's summary, for example 
 - `verb`, `noun`, and `by` have a length limit too. A longer one gives the default display.
 - What it gives shows as one line of text, never as HTML.
 - When a function throws, or gives something that is not text (or not such a kind), the call shows the default way. The error is in the browser's console.
-- `tool` must be a tool that the module's own extensions install. The server lists them with the browser module. Pi Pocket refuses any other name, so no module changes how the calls of another module show.
+- `tool` must be a tool that the module's own extensions install. The server lists them with the browser module. Pi Pocket refuses any other name, so another module cannot get a copy of the call through `toolCall`.
 - A server older than that list does nothing with `toolCall`, and the calls show the default way.

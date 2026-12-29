@@ -167,7 +167,7 @@ const DID = {
 const knownTool = (name) => typeof name === "string" && Object.hasOwn(DID, name);
 
 /** For activity views use only our vocabulary. A tool's own name, label or subject can include private input. */
-export function activityStep(block, key, state) {
+export function activityStep(block, key, state, file) {
     const thought = block.type === "thinking";
     const tool = !thought && knownTool(block.name) ? block.name : null;
 
@@ -178,6 +178,7 @@ export function activityStep(block, key, state) {
         tool,
         label: thought ? (state === "running" ? "Thinking" : "Thought") : (tool ?? "Tool"),
         subject: tool ? (DID[tool].noun ?? null) : null,
+        ...(file && { file }),
         state,
     });
 }
@@ -361,7 +362,8 @@ const replacesCard = (block) => typeof block.args?.id === "string" && block.args
  * show with an `id` and A2UI messages with no `createSurface`: they change the card of an earlier call, which stays
  * where it is (its `callId` does not change).
  */
-export const isInlineCall = (block) =>
+export const isInlineCall = (block, surfaceCalls) =>
+    (Boolean(block.id) && surfaceCalls?.has(block.id)) ||
     (block.name === "widget" && ["make", "write", "edit", "open"].includes(block.args?.action)) ||
     block.name === "artifact_inline" ||
     (block.name === "artifact" && block.args?.inline === true) ||
@@ -412,7 +414,11 @@ export const says = (block) => block.type === "text" && block.text.trim() !== ""
  * do not change when the rows shown start elsewhere. The returned list's `state` is where it left off. `talk`: people
  * react to and discuss Pi's answers here (`hasEnd`).
  */
-export function itemsOf(rows, partial, { prefix = "", from = null, talk = false } = {}) {
+export function itemsOf(
+    rows,
+    partial,
+    { prefix = "", from = null, talk = false, surfaceCalls } = {},
+) {
     const items = [];
     let anchor = from?.anchor ?? "top";
     let groups = from?.groups ?? 0;
@@ -443,7 +449,7 @@ export function itemsOf(rows, partial, { prefix = "", from = null, talk = false 
             const growing = streaming && index === entry.blocks.length - 1;
 
             // A page shown in the reply sits between the words around it, not folded into a group of steps.
-            if (block.type === "toolCall" && isInlineCall(block)) {
+            if (block.type === "toolCall" && isInlineCall(block, surfaceCalls)) {
                 words = null;
                 close();
                 let key = `${prefix}i${block.id || `${anchor}:${inlines++}`}`;
@@ -580,7 +586,7 @@ export function itemsOf(rows, partial, { prefix = "", from = null, talk = false 
  * Where the rows shown from `start` take their names from (`itemsOf`): the rows before them, back to the last one that
  * is not Pi's. Null when they start at the top.
  */
-export function rowsBefore(rows, start, talk = false) {
+export function rowsBefore(rows, start, talk = false, surfaceCalls) {
     if (start === 0) {
         return null;
     }
@@ -591,7 +597,7 @@ export function rowsBefore(rows, start, talk = false) {
         begin--;
     }
 
-    return itemsOf(rows.slice(Math.max(0, begin - 1), start), null, { talk }).state;
+    return itemsOf(rows.slice(Math.max(0, begin - 1), start), null, { talk, surfaceCalls }).state;
 }
 
 /**

@@ -225,6 +225,8 @@ Each step has a text `key`, `kind` (`tool` or `thinking`), `state` (`running`, `
 
 To arrange the steps yourself, draw `parts[name]` for each of `items`, with `key`, in place of `Timeline`. Each one is the app's whole step: its line, input, output, links and controls. `items` is empty while the group is folded. `hidden` counts older steps, which `earlier()` shows. `parts.Summary` has the words of the built-in line, which can quote a path or an extension; `summary` never does. The built-in group is the `activity` view of `pocket-transcript`, and it uses only this.
 
+For an open group, `steps[index]` describes `items[index]`. A visible, settled read, write or edit can have `step.file`. Group by `file.key` within this window. Draw `parts[file.label]` once per group for its file name. These are opaque names, not paths or persistent ids. Two different files named `index.js` have different keys. See [the file shelf](../examples/by-file.js) and its [entry](../examples/by-file.ts).
+
 For example, show only the failures next to the summary. A tap opens the real step:
 
 ```javascript
@@ -252,6 +254,20 @@ pocket.view?.({
     },
 });
 ```
+
+#### Individual steps
+
+Use `pocket.contribute` with one of the following points. Each gets `{ pocket, slot, model, actions, parts, BuiltIn }`. Draw `BuiltIn` once, **or** combine the available zero-prop parts. A missing part has no display here. Never call a part as a function or keep its output. An action stays with its mounted target. The same contract works in earlier history. The app keeps reviews, answers, lesson decisions, stopped and interrupted calls, partial entries and calls still receiving arguments. No public model contains the input, result, path, URL, answer or thinking text.
+
+**`pocket-transcript.tool`** ([`TranscriptTool`](reference/pocket.md#transcripttool)). See [key choice and Undo](points.md#tool-cards). The model has `conversationId`, call `id`, `tool`, `state` (`running`, `done`, `error`), `open`, `opening`, `compact`, `tone` and `changes` (added and removed line counts, or null). `actions.toggle()` changes disclosure; `actions.open()` opens this call. `part` is null for a full card. The installed renderer also gets `"Header"` or `"Body"` when a replacement reuses just that part.
+
+- Unless `compact` (the group already names a single edit), draw `Header` or compose a line with `Label`, `Subject`, optional `Outcome` and `Beside`. Give the person a way to toggle it.
+- Draw `Extras` when present, even when folded.
+- When open, use `Body`, `Raw` (the app's input and output), or individual mounts. Toolbar: `OpenFile`, `CopyInput`, `CopyOutput`. Input: `Command`, `Arguments`, `Note`, `Content`, `Edits`. Results: `Diff`, `Images`, `Calls`, `Sources`, `Output`, `Load`. A [tool's own result](tool-calls.md) can supply `Result` instead. Include `Output` when given. A replacement cannot remove the separate **Show input and output** control.
+
+**`pocket-transcript.thought`** ([`TranscriptThought`](reference/pocket.md#transcriptthought)). The model has `conversationId`, `label`, `streaming`, `open`, `opening` and `part`. For `"Step"`, draw `Label` with a button for `actions.toggle()`. For `"Live"` and `"Lone"` the app already owns the disclosure. Mount `Words` when given. With Show thinking off or a redacted thought, this point does not run.
+
+**`pocket-transcript.step-extra`** ([`TranscriptExtra`](reference/pocket.md#transcriptextra)). A list contribution can filter with `key` as for a card or omit it. It gets `conversationId`, `id`, `tool`, `state` and `open`. To draw only when a particular part exists, give `data: { needs: "Agent" }` for the child link beside the line, `"Images"` for images below, `"Artifact"` for the title and optional `Preview`, or `"Run"` for an authorized run link (`model.start` distinguishes a new run). Artifact and run links have `actions.open()`. `data: { panel: "my-panel" }` instead gives `actions.open()` and an optional `Address` mount only to the module that installs both this tool and an available, closed panel in Places. See the [Browser example](../../src/server/extensions/browser/index.js).
 
 ### `composer`: the message box
 
