@@ -2,7 +2,9 @@
 
 A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views came in 0.38.0, and are experimental ([API versions](reference/api-versions.md)).
 
-A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**.
+A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
+
+Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person who was invited to one session loads no extensions, and sees the built-in parts.
 
 To change the look alone, make a [theme](themes.md). To hide or move single buttons, use Appearance → Layout, or [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
 
@@ -47,6 +49,7 @@ The component is an ordinary component, so hooks work in it. It gets:
 - **Keep the parts in place with a `key`** when the arrangement can change. A part that is removed and added again loses its scroll position.
 - **Leave the states in.** The built-in part knows how to load, to be empty, and to fail. Draw `BuiltIn` for the states that you do not design.
 - **Do not depend on another view.** The person can choose each one alone.
+- **Use an action only for what a person does**, such as a tap. Never call one while the component draws, or from a timer.
 - **Load the look with `pocket.style`**, with class names of your own prefix, and the app's tokens for colors.
 
 What a view cannot take away stays outside it: approvals, Stop, errors and recovery, Needs you, and Account, which leads to Appearance and Extensions. When a view throws, is off, or still loads, the built-in part shows. The person's choice stays for when the view is back.
@@ -63,15 +66,17 @@ Ids are numbers, unless the table says otherwise. The exact types are in [`ViewM
 | `actions` | `open(id)`, `home()`, `toggleSidebar()`                                                                                                                                                      |
 | `parts`   | `Main` (required), `Navigation`, `Sessions`, `Sidebar`, `Panel`                                                                                                                              |
 
-The output goes into a flex row, or a column on a phone. `Sidebar` is `Navigation` and `Sessions` in one window: use it, or the two. On a phone, `Sessions` and `Sidebar` draw nothing. A wrapper of your own needs `display: flex; flex: 1; min-width: 0; min-height: 0`.
+The output goes into a flex row, or a column on a phone. `Sidebar` is `Navigation` and `Sessions` in one window: use it, or the two. On a phone, `Sessions` and `Sidebar` draw nothing. A wrapper of your own needs `display: flex; flex: 1; min-width: 0; min-height: 0`, and `gap: inherit` for the space between windows. A wide `Navigation` in a box with `flex-direction: column` lies across, as a bar.
+
+What you leave out, the app gives in another way: without `Sessions`, the rail's Sessions button and Ctrl+B or ⌘+B open the list over the window; without `Navigation`, Account stays in a corner; without `Panel`, an open panel shows after your output.
 
 ### `navigation`: the rail, and a phone's bottom bar
 
-|           |                                                                                                                                           |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `location` (`rail`, `bar`), `folded`, `active`, `needsYou`, `working`, `waiting`, `items` (`{ id, label, badge, active }`, with text ids) |
-| `actions` | `open(itemId)`, `home()`                                                                                                                  |
-| `parts`   | `Items`, or the single ones: `Sessions`, `Activity`, `Tools`, `Assistant`, `Pins`, `Tiles`                                                |
+|           |                                                                                                                                                                        |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `location` (`rail`, `bar`), `across` (it lies in a row), `folded`, `active`, `needsYou`, `working`, `waiting`, `items` (`{ id, label, badge, active }`, with text ids) |
+| `actions` | `open(itemId)`, `home()`                                                                                                                                               |
+| `parts`   | `Items`, or the single ones: `Sessions`, `Activity`, `Tools`, `Assistant`, `Pins`, `Tiles`                                                                             |
 
 ### `sessions`: the session list
 

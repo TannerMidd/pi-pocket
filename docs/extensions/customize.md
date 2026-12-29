@@ -4,6 +4,8 @@ Ask Pi for the Pi Pocket you want: "put my sessions on the right", "a home that 
 
 **Start one** in any session, or with **Customize Pi Pocket with Pi** in the launcher (Ctrl+K or ⌘+K). It opens a session in the drop-in folder with a message begun. Only the owner can, as an extension runs with the owner's rights.
 
+What you make shows in the web app, in any browser and as an installed app. The native Pi Pocket Desktop draws its own parts: it gets an extension's tools and server parts, but not its views, pages, or buttons.
+
 The rest of this page is for the agent that makes the change: the steps, and the tools for them. How to turn a wish into a good design is in [the playbook](../../src/server/guides/transform.md).
 
 ## 1. Pick the lightest change
@@ -46,7 +48,7 @@ An agent cannot turn an extension on, and must not try to. Tell the person:
 
 1. What it does, what it reads, and which files it has.
 2. Menu → **Extensions** → **Installed** → its name → **Enable extension**.
-3. For a view: Appearance → **Layout**, and which views to choose. Turning an extension on changes no view by itself.
+3. For a view: Appearance → **Layout**, and which views to choose. Turning an extension on changes no view by itself. An extension with 2 views or more is one choice there, under **Whole layout**.
 
 ## 5. Change it while it is on
 
