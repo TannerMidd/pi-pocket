@@ -7,7 +7,7 @@
  *   node test/serve.ts [port] [host] [--fresh]     (defaults: 8899 and 127.0.0.2)
  *
  * It opens a profile as Pi Pocket made them before 0.37.0, with most features on and one session. `--fresh` opens what a
- * new install gets instead: Files, update checks and App changes on, no session, and the first-run walkthrough.
+ * new install gets instead: the shipped screens, update checks and App changes on, no session, and the walkthrough.
  *
  * The default host is its own loopback address: browsers keep cookies per host, not per port, so signing in here
  * does not sign a browser out of a Pi Pocket on 127.0.0.1 or localhost.

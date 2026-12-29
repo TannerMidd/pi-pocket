@@ -67,7 +67,7 @@ function Welcome() {
                       See everything Pi Pocket can do, and change what is on.
                   <//>`
                 : html`<${Heading} title="Welcome to Pi Pocket">
-                      Files, app changes with Pi and update checks start on. You can turn each one off.
+                      App changes with Pi, update checks and the app’s own screens start on. You can turn each one off.
                   <//>`
         }
     </div>`;
