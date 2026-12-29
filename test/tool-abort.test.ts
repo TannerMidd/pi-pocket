@@ -45,7 +45,11 @@ test("a stopped memory call saves, changes, and forgets no lesson", async () => 
             },
         },
     } as unknown as Host;
-    const web = { provide: () => {}, settings: () => {} } as unknown as Web;
+    const web = {
+        provide: () => {},
+        client: (name: string) => assert.equal(name, "memory"),
+        settings: () => {},
+    } as unknown as Web;
     const tool = createMemory(host, web).tools!.find((each) => each.name === "memory")!;
 
     for (const args of [

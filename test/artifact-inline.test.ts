@@ -239,6 +239,38 @@ test("an artifact call with inline: true makes a card; the same call without it 
     assert.equal(published[1]!.inline, undefined, "a plain call records no card");
 });
 
+test("PiP strips an explicit inline request while the same provider makes an ordinary card", async () => {
+    const user = owner(app);
+    const session = await newSession(app);
+    const pip = await app.pip.ensure(user);
+
+    await app.commands.configure(pip, user, {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+    assert.equal(app.webs.provider("cap:artifacts"), "artifacts");
+    await say(app, pip, "show a calculator");
+    await say(app, session, "show a calculator");
+    assert.deepEqual((await results(pip, false))[0]?.details, {
+        id: "loan-calc",
+        title: "Loan",
+        version: 1,
+    });
+    assert.equal((await results(session))[0]?.details?.inline, true);
+
+    await app.setExtensionEnabled(user, "artifacts.ts", false);
+    try {
+        assert.equal(app.webs.provider("cap:artifacts"), undefined);
+        for (const id of [pip, session]) {
+            const agent = await (await app.conversation(id)).agent(context);
+
+            assert.ok(!agent.callable.some((tool) => tool.name === "artifact"));
+        }
+    } finally {
+        await app.setExtensionEnabled(user, "artifacts.ts", true);
+    }
+});
+
 test("an old artifact_inline call is shown to the model as artifact with inline, and nothing stored changes", () => {
     const old = {
         role: "assistant",

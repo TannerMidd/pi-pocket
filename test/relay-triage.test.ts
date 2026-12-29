@@ -25,6 +25,7 @@ import type {
     RelayEvent,
     RelayOutbound,
     RelayOutboundEvent,
+    RelayService,
     RelayTriage,
 } from "pi-pocket/api/relay";
 import {
@@ -990,4 +991,35 @@ test("end to end: spam is dropped, a less sure spam is delivered named, and a fa
     const connectors = await call("GET", "connectors");
 
     assert.equal(connectors.data.connectors[0].status.dropped, 1, "the relay counted the drop");
+});
+
+test("triage detaches when disabled and screens once through the live Relay after reload", async () => {
+    failClassify = false;
+    const before = classifyCalls;
+    const user = owner(app);
+    const delivered = async (id: string) => {
+        mock().push([event(id, "stranger", id)]);
+        const received = async () => (await userTexts(bound)).find((line) => line.includes(id));
+
+        await until(async () => (await received()) !== undefined, `delivery of ${id}`);
+
+        return (await received())!;
+    };
+
+    await app.setExtensionEnabled(user, "relay-triage.ts", false);
+    try {
+        assert.doesNotMatch(await delivered("without-screening"), /Triage:/);
+        assert.equal(classifyCalls, before);
+    } finally {
+        await app.setExtensionEnabled(user, "relay-triage.ts", true);
+    }
+
+    const old = app.webs.serviceOf("cap:relay") as RelayService;
+
+    assert.equal(app.webs.provider("cap:relay"), "pocket-relay");
+    await app.loader.reload("pocket-relay.ts");
+    assert.notEqual(app.webs.serviceOf("cap:relay"), old);
+    assert.throws(() => old.triage(async () => "deliver"), /not active/);
+    assert.match(await delivered("screen-after-reload"), /Triage: question \(by relay-triage\)/);
+    assert.equal(classifyCalls - before, 1);
 });
