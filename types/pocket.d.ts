@@ -3926,6 +3926,245 @@ export interface KeyedPoint<P extends object = object, D = unknown, I = unknown>
 }
 
 /**
+ * Facts for launchers and commands, not authority to run one. Registration and saved work are separate.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface AutomationService {
+    get(): Readonly<{
+        conversationId: number | null;
+        background: boolean;
+        schedules: boolean;
+        count: number;
+        paused: number;
+        schedule: boolean;
+        webhooks: boolean;
+        watch: boolean;
+        watching: boolean;
+        steer: boolean;
+        driving: boolean;
+    }>;
+    open(id: number | null, sheet: "background" | "schedules" | "webhooks"): void;
+    schedule(id: number, when: string): Promise<void>;
+    watch(id: number, pr?: string): Promise<void>;
+    readonly ui: Readonly<{
+        Sheet: FunctionComponent<{
+            title: string;
+            onClose(): void;
+            wide?: boolean;
+            size?: "small" | "form" | "list" | "wide";
+            className?: string;
+            actions?: ComponentChildren;
+            children?: ComponentChildren;
+        }>;
+        Confirm: FunctionComponent<{
+            open?: boolean;
+            title: string;
+            text: string;
+            yes: string;
+            onYes(): void;
+            onNo(): void;
+        }>;
+        countdown(ms: number, now?: number): string;
+        formatWhen(ms: number): string;
+        formatClock(clock: string): string;
+        repeatText(schedule: AutomationSchedule): string | undefined;
+        serverClockOffset(): number;
+        useSecond(on?: boolean): number;
+        focusLost(): boolean;
+    }>;
+}
+
+type AutomationTiming = {
+    next?: number;
+    zone?: string;
+    every?:
+        | { at: string; days?: number[] }
+        | { minutes: number; window?: { from: string; to: string; days?: number[] } };
+    text: string;
+    compactBefore?: boolean;
+    version?: string;
+};
+type AutomationSchedule = AutomationTiming & {
+    id: string;
+    next: number;
+    zone: string;
+    version: string;
+    repeat?: string;
+    by?: string;
+    paused?: number;
+    pausedBy?: string;
+    held?: string;
+    runs: number;
+    createdAt: number;
+    skipped?: number;
+    skippedAt?: number;
+};
+type AutomationAttempt = {
+    id: string;
+    status: string;
+    outcome: string;
+    code: number | null;
+    startedAt: number;
+    endedAt: number | null;
+};
+type AutomationJob = {
+    worker: string;
+    jobId: string;
+    attemptId: string;
+    attempt: number;
+    resumedFrom?: string;
+    status: string;
+    outcome?: string;
+    code?: number;
+    endedAt?: number;
+    lastOutputAt?: number;
+    processFreshness: "fresh" | "stale" | "unknown";
+    processAlive?: boolean;
+    processObservedAt?: number;
+};
+type AutomationHook = {
+    id: string;
+    target: number;
+    targetTitle: string;
+    pip: boolean;
+    instructions: string;
+    count: number;
+    anyone?: boolean;
+};
+type AutomationRead<T> = Promise<T | undefined>;
+type AutomationModel = { conversationId: number; available: boolean };
+type AutomationPill = { conversationId: number; count: number; title: string };
+
+/**
+ * Props for the 6 independently selectable automation slots. A retired read resolves to undefined.
+ * Use pocket.contribute<AutomationViews["core:background"]>("core:background", ...).
+ * @since 0.38.0
+ * @experimental
+ */
+export type AutomationViews = {
+    "core:background-status": ViewData<AutomationPill, { open(): void }, never>;
+    "core:schedules-status": ViewData<
+        AutomationPill & {
+            schedules: Pick<AutomationSchedule, "text" | "next" | "paused" | "repeat">[];
+        },
+        { open(): void },
+        never
+    >;
+    "core:background": ViewData<
+        AutomationModel & { job?: string; task?: string; steer: boolean; viewer: boolean },
+        {
+            close(): void;
+            list(): AutomationRead<{
+                tasks: (AutomationAttempt & {
+                    taskId: string;
+                    command: string;
+                    antigravity: boolean;
+                })[];
+            }>;
+            output(
+                id: string,
+                from?: number,
+            ): AutomationRead<{
+                text: string;
+                skipped: number;
+                to: number;
+                item: AutomationAttempt;
+            }>;
+            jobs(
+                after?: string,
+            ): AutomationRead<{
+                current: AutomationJob[];
+                failures: AutomationJob[];
+                truncated: boolean;
+                next?: string;
+            }>;
+            stop(id: string): Promise<void>;
+            openRun(id: string, report?: boolean): void;
+        },
+        never
+    >;
+    "core:schedules": ViewData<
+        AutomationModel & {
+            schedules: AutomationSchedule[];
+            authors: { id: string; name: string }[];
+            repeatMinutes: number;
+            archived: boolean;
+            editable: boolean;
+        },
+        {
+            close(): void;
+            running(): void;
+            schedule(when: string): Promise<void>;
+            addSchedule(draft: AutomationTiming): Promise<void>;
+            updateSchedule(id: string, draft: AutomationTiming): Promise<void>;
+            pauseSchedule(id: string, paused: boolean): Promise<void>;
+            cancelSchedule(id: string): Promise<void>;
+        },
+        never
+    >;
+    "core:webhooks": ViewData<
+        {
+            conversationId: number | null;
+            available: boolean;
+            here: boolean;
+            pip: boolean;
+            editable: boolean;
+        },
+        {
+            close(): void;
+            visit(id: number): void;
+            list(): AutomationRead<{
+                publicAddress: boolean;
+                hooks: (AutomationHook & { name: string; signed: boolean; lastAt?: number })[];
+                repoWatches: (AutomationHook & {
+                    repo: string;
+                    label?: string;
+                    assigned?: boolean;
+                    events: string[];
+                    branch?: string;
+                    lastNewsAt?: number;
+                    note?: string;
+                    errors: number;
+                })[];
+            }>;
+            create(input: {
+                target: "here" | "pip";
+                name: string;
+                instructions: string;
+                signed: boolean;
+                anyone: boolean;
+            }): AutomationRead<string>;
+            edit(id: string, instructions: string): Promise<void>;
+            remove(id: string): Promise<void>;
+            rotate(id: string): Promise<void>;
+            unwatch(id: string): Promise<void>;
+            setAnyone(id: string, anyone: boolean): Promise<void>;
+        },
+        `copy:${string}` | `address:${string}`
+    >;
+    "core:watch-bar": ViewData<
+        AutomationModel & {
+            editable: boolean;
+            watch: {
+                url: string;
+                number: number;
+                status: string;
+                checks?: string;
+                title: string;
+                sent: number;
+                max: number;
+                unchecked?: boolean;
+                errors: number;
+                note?: string;
+            };
+        },
+        { stop(): void },
+        never
+    >;
+};
+
+/**
  * What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
  * @since 0.38.0
  * @experimental
@@ -5072,6 +5311,7 @@ export interface Pocket {
     use(service: "core:sessions"): SessionsService;
     use(service: "core:home"): HomeService;
     use(service: "core:session-list"): SessionListService;
+    use(service: "core:automations"): AutomationService;
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.

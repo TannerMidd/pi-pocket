@@ -43,15 +43,5 @@ export const workersAvailable = () =>
     featureOn("agent-teams") ||
     store.state.sessions.some((session) => session.linkedFrom || session.linkedOrigin);
 
-/** Pi can run background commands, or this session still has some. */
-export const backgroundAvailable = () => {
-    const { sessions, conversationId } = store.state;
-
-    return (
-        featureOn("background") ||
-        sessions.some((session) => session.id === conversationId && session.background > 0)
-    );
-};
-
 /** Lancet Guard has something to say: it is on, or it is ready to be turned on. */
 export const guardShown = () => Boolean(store.state.guard?.enabled || store.state.guard?.available);

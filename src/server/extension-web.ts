@@ -71,6 +71,7 @@ const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
 const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "browser",
     "diagrams",
+    "pocket-automations",
     "pocket-composer",
     "pocket-files",
     "pocket-home",

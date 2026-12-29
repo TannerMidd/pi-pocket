@@ -10,7 +10,7 @@ import { ShareSheet } from "./share.js";
 import { AppearanceSheet } from "./sheets/appearance.js";
 import { AllArtifactsSheet } from "./sheets/all-artifacts.js";
 import { WidgetSheet } from "./sheets/widgets.js";
-import { BackgroundSheet } from "./sheets/background.js";
+import { BackgroundView, HooksView, SchedulesView } from "./automation-views.js";
 import { BranchPicker } from "./sheets/branch.js";
 import { ExtensionsContent, ExtensionsSheet } from "./sheets/extensions.js";
 import { FindSheet } from "./sheets/find.js";
@@ -32,8 +32,6 @@ import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
 import { PlanSheet } from "./sheets/plan.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
-import { HooksSheet } from "./sheets/hooks.js";
-import { SchedulesSheet } from "./sheets/schedules.js";
 import { SessionSheet } from "./sheets/session.js";
 import { ShortcutsSheet } from "./sheets/shortcuts.js";
 import { SpendSheet } from "./sheets/spend.js";
@@ -654,21 +652,22 @@ function sheetBody(sheet) {
             const id = sheet.job?.conversationId ?? view.conversation?.id;
 
             body = id
-                ? html`<${BackgroundSheet}
-                      key=${`${id}:${sheet.job?.id ?? sheet.task ?? ""}`}
+                ? html`<${BackgroundView}
+                      key=${JSON.stringify([id, me?.id, me?.role, sheet.job?.id, sheet.task])}
                       conversationId=${id}
-                      job=${sheet.job}
-                      task=${sheet.task}
+                      sheet=${sheet}
                   />`
                 : null;
             break;
         }
 
         case "schedules":
-            body = view.conversation ? html`<${SchedulesSheet} />` : null;
+            body = view.conversation
+                ? html`<${SchedulesView} key=${JSON.stringify([view.conversation.id, me?.id, me?.role])} sheet=${sheet} />`
+                : null;
             break;
         case "hooks":
-            body = html`<${HooksSheet} />`;
+            body = html`<${HooksView} key=${JSON.stringify([view.conversation?.id, me?.id, me?.role])} sheet=${sheet} />`;
             break;
         case "memory":
             body =

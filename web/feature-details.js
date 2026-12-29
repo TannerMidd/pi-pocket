@@ -301,6 +301,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-automations.ts",
+        {
+            does: "Shows background logs, scheduled messages, webhooks and watches.",
+            helps: "Useful for following a command or changing when a message goes out.",
+            note: "This changes the display only. Background commands, Scheduled messages and Triggers have their own switches.",
+        },
+    ],
+    [
         "diagrams.ts",
         {
             does: "Draws diagrams and math formulas in the conversation. Without it, you see the text they are written in.",

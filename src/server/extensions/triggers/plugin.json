@@ -3,6 +3,7 @@
     "order": 210,
     "default": "on-in-old-profiles",
     "tools": ["watch_pr"],
+    "commands": ["watch"],
     "library": {
         "group": "Agents & automation",
         "icon": "pulse",

@@ -33,6 +33,42 @@ export const CORE_POINTS = Object.freeze({
         title: "Open a file",
         runs: true,
     }),
+    "core:background": Object.freeze({
+        id: "core:background",
+        mode: "slot",
+        title: "Background commands",
+        selectable: true,
+    }),
+    "core:background-status": Object.freeze({
+        id: "core:background-status",
+        mode: "slot",
+        title: "Background status",
+        selectable: true,
+    }),
+    "core:schedules": Object.freeze({
+        id: "core:schedules",
+        mode: "slot",
+        title: "Scheduled messages",
+        selectable: true,
+    }),
+    "core:schedules-status": Object.freeze({
+        id: "core:schedules-status",
+        mode: "slot",
+        title: "Scheduled messages status",
+        selectable: true,
+    }),
+    "core:webhooks": Object.freeze({
+        id: "core:webhooks",
+        mode: "slot",
+        title: "Webhooks and watches",
+        selectable: true,
+    }),
+    "core:watch-bar": Object.freeze({
+        id: "core:watch-bar",
+        mode: "slot",
+        title: "Pull request watch",
+        selectable: true,
+    }),
     "core:suggest-mentions": Object.freeze({
         id: "core:suggest-mentions",
         mode: "slot",

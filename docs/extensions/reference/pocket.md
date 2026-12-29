@@ -903,6 +903,7 @@ Offers other modules a service, one for each module. It counts from when the mod
 use(service: "core:sessions"): SessionsService;
 use(service: "core:home"): HomeService;
 use(service: "core:session-list"): SessionListService;
+use(service: "core:automations"): AutomationService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 

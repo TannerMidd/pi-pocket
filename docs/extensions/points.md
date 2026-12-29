@@ -130,6 +130,33 @@ pocket.contribute("pocket-sessions.row", {
 
 To take the place of the whole list, contribute to `sessions`. To draw the index of sessions too, contribute to the app's point `core:session-index` from the same module: a `slot` with the same two props, which goes with the list that the person chose. Without it, the app's own index stays. There, `model.scope` is `"all"`, `"work"`, `"attention"`, or the id of the session whose family shows. To leave sessions out of it, use [`pocket.sessionFilter`](reference/pocket.md#sessionfilter). While the module is off, or cannot load, the app draws a plain list.
 
+## Background commands, schedules and watches
+
+`pocket-automations` draws 6 independent `slot` points. A module can contribute to any one of them. Use `AutomationViews["core:schedules"]` from `types/pocket.d.ts` for that component's props, and likewise for the other slots. Selecting the module changes the drawings, not the engines, data or access. A failed drawing falls back to the shipped one. Undo restores the previous choices.
+
+```js
+export default function setup({ contribute, html }) {
+    contribute("core:background-status", {
+        id: "jobs",
+        title: "Short job count",
+        component: ({ model, actions }) =>
+            html`<button aria-label=${model.title} onClick=${actions.open}>
+                ${model.count} jobs
+            </button>`,
+    });
+}
+```
+
+- `core:background-status` and `core:schedules-status` receive a count, accessible title and `actions.open`. The schedules pill also gets the messages and timing for its preview. The status layout keeps the names `core:background` and `core:schedules`.
+- `core:background` receives `actions.list()`, `jobs(after?)`, `output(id, from?)`, `stop(id)` and `openRun(id, report?)`. A Running now log is restricted to that job; it has no Stop. A person who can see a session can read its output, even when starting commands is off. Only a person who can steer can stop a command.
+- `core:schedules` gets a snapshot of saved messages, their authors, editing rights and timing constraints. Use `schedule(when)`, `addSchedule(draft)`, `updateSchedule(id, draft)`, `pauseSchedule(id, paused)` or `cancelSchedule(id)` on `actions`. Send the original version on an edit. The server checks the turn and the active provider. `actions.running()` opens the board.
+- `core:watch-bar` gets the current PR watch and `actions.stop()` to stop it or dismiss its final state.
+- `core:webhooks` gets the authorized person's `actions.list()` and commands for the listed rows only. Addresses and signing secrets never occur in its data. Render `parts["copy:" + id]` for the app's credential controls and, when present, `parts["address:" + id]` for newly issued credentials. Creating a hook targets only `"here"` or `"pip"`. A PR watch provider does not grant access to webhooks.
+
+The sheets call `actions.close()` when dismissed. Async results belong to the current view, person and session. A retired read returns `undefined`. Do not keep a result or an action across sessions. The app's existing routes check every request. A saved count is not permission to create more work.
+
+Outside the views, `pocket.use("core:automations").get()` gives live facts for launchers, menu items and slash commands. Pass `pocket.conversationId()` to `open(id, sheet)`, `schedule(id, when)` or `watch(id, pr?)`. The service has no transport or log reader. Its `ui` offers the app's sheet and confirmation controls, time formatters, server clock offset and second timer. See the shipped module for complete examples.
+
 ## The Browser screen
 
 `pocket.use("browser")?.open(url)` shows the Browser panel in this session and opens an address. Omit `url` to watch the existing page. The service goes away when the Browser module stops. Its `browser.start` slot draws the start page, with a boolean `steer` prop: whether this person can drive it now.
