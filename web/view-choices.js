@@ -22,6 +22,14 @@ function saved() {
 }
 
 let everyone = saved();
+let memoryOnly = false;
+
+/** A click can come before another tab's storage event. Do not drop a choice that only this page could keep. */
+export function refreshViewChoices() {
+    if (!memoryOnly) {
+        everyone = saved();
+    }
+}
 
 /** Only what names a view: storage can hold anything. */
 const views = (choices) =>
@@ -62,8 +70,10 @@ export function setViewChoices(choices) {
 
     try {
         localStorage.setItem(KEY, JSON.stringify(everyone));
+        memoryOnly = false;
     } catch {
         // Storage is full or blocked: the choice holds until the page loads again.
+        memoryOnly = true;
     }
 
     changed();
@@ -80,6 +90,7 @@ export function setViewChoice(slot, view) {
 addEventListener("storage", ({ key }) => {
     if (key === KEY || key === null) {
         everyone = saved();
+        memoryOnly = false;
         changed();
     }
 });

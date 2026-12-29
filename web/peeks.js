@@ -583,7 +583,7 @@ function PeekApproval({ approval, me, rule, whole }) {
     const ownCall = rule === "others" && me?.role !== "owner" && approval.requestedBy === me?.id;
 
     // An extension's question (`host.ask`) is answered on its card, where its fields are: from here, open it or decline.
-    if (approval.form) {
+    if (approval.form || approval.customization) {
         return html`<span class="peek-actions">
             <button class="button small" disabled=${busy} onClick=${() => answer(false)}>
                 Decline

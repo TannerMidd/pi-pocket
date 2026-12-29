@@ -1832,7 +1832,9 @@ function NeedAsk({ session, ask, folder, meId, steers, ownCall, answering, onRev
               ? "You can deny, but not allow."
               : "";
     const tooLong =
-        ask.form || whole ? "" : `${ask.reason ? " · " : ""}too long to allow from here`;
+        ask.form || ask.customization || whole
+            ? ""
+            : `${ask.reason ? " · " : ""}too long to allow from here`;
 
     return html`<div class="need-ask" data-part="session-ask" ref=${panel}>
         ${
@@ -1897,7 +1899,7 @@ function NeedAsk({ session, ask, folder, meId, steers, ownCall, answering, onRev
                 </button>`
             }
             ${
-                steers && !ask.form && whole && !ownCall
+                steers && !ask.form && !ask.customization && whole && !ownCall
                     ? html`<button
                           class="need-button primary"
                           data-part="session-allow"

@@ -1,6 +1,8 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { applyCustomization } from "./live-apply.js";
 import { personStorage } from "./person-storage.js";
+import { safeMode } from "./safe-mode.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { settledFor } from "./transcript-shared.js";
 import { html, Icon } from "./ui.js";
@@ -443,9 +445,25 @@ export function ApprovalCard({ approval }) {
     const { me, server } = store.state;
     const [busy, setBusy] = useState(false);
 
+    const customization =
+        approval.ownerOnly && approval.tool === "apply_customization" && approval.customization;
+
     const answer = (allow) => {
         setBusy(true);
-        attempt(() => actions.approve(approval.id, allow)).finally(() => setBusy(false));
+        attempt(async () => {
+            const result = await actions.approve(approval.id, allow, undefined, {
+                customization: Boolean(customization),
+            });
+
+            if (
+                customization &&
+                allow &&
+                result?.ok &&
+                result.customization?.file === customization.file
+            ) {
+                await applyCustomization(result.customization);
+            }
+        }).finally(() => setBusy(false));
     };
 
     // With approvals that need someone else, a guest cannot allow a call their own message led to (the server checks too).
@@ -458,19 +476,23 @@ export function ApprovalCard({ approval }) {
         return null;
     }
 
+    const subject = customization ? customization.summary : approval.subject;
     const review = approval.tool === "team" && approval.ownerOnly;
+    const title = customization
+        ? `Turn on ${customization.file}?`
+        : review
+          ? "Review worker command"
+          : `Lancet Guard asks before this ${approval.tool} call`;
 
     return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
         <div class="approval-head">
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">
-                <span class="approval-ask">
-                    ${review ? "Review worker command" : `Lancet Guard asks before this ${approval.tool} call`}
-                </span>
+                <span class="approval-ask">${title}</span>
                 <span class="approval-reason">${approval.reason}</span>
             </div>
         </div>
-        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(approval.subject)}</pre>
+        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}</pre>
         ${
             !canSteer()
                 ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
@@ -482,16 +504,16 @@ export function ApprovalCard({ approval }) {
                   }
                 <div class="approval-actions">
                     <button class="button deny" disabled=${busy} onClick=${() => answer(false)}>
-                        Deny
+                        ${customization ? "Decline" : "Deny"}
                     </button>
                     ${
                         !ownCall &&
                         html`<button
                             class="button primary"
-                            disabled=${busy}
+                            disabled=${busy || (customization && safeMode())}
                             onClick=${() => answer(true)}
                         >
-                            Allow
+                            ${customization ? "Turn on" : "Allow"}
                         </button>`
                     }
                 </div>`
