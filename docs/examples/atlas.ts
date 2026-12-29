@@ -3,8 +3,8 @@
  * An example of views and personal preferences: copy it and the `atlas` folder into `~/.pi-pocket/extensions/`, turn it
  * on in Menu → Extensions, and choose each view in Appearance → Layout.
  */
-// A type import is gone when the module runs. In the drop-in folder, import these types from "pi-pocket".
-import type { Web } from "../../types/pocket.d.ts";
+// A type import is gone when the module runs. This one works in the drop-in folder as it is.
+import type { Web } from "pi-pocket";
 
 export const pocketApi = 2;
 
