@@ -570,6 +570,8 @@ Since 0.38.0 · Experimental
 
 A module that takes the place of the built-in guard module calls `web.provide(service, { capability: "guard" })`. Then core also judges the commands that people and goals run. That can only add checks.
 
+In PiP and Freehand, core keeps the Lancet check when a replacement is on and the shipped hook is absent. The capability does not select the replacement's tools or hooks in those sessions. If the shipped hook is already selected, it alone makes this check. A guard module can use `guardTool(host)` from `pi-pocket/api/approvals` as its `beforeTool` handler.
+
 ### `background`
 
 ```ts

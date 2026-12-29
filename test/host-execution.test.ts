@@ -3,6 +3,7 @@
 import {
     type App,
     cleanUp,
+    context,
     lastText,
     loadTools,
     modelTexts,
@@ -34,7 +35,7 @@ const judged: string[] = [];
 
 // A guard that never runs a model: `risky` asks, `never` is blocked.
 LancetGuard.prototype.judge = async (tool, args) => {
-    const command = String(args.command ?? "");
+    const command = String((tool === "read" ? args.path : args.command) ?? "");
 
     judged.push(`${tool}: ${command}`);
 
@@ -136,6 +137,21 @@ export default (host) => {
     );
     copyOf("background", "my_background");
     copyOf("guard");
+    // A provider is not permission to bring its other tools, hooks or claimed verdict into a restricted session.
+    writeFileSync(
+        join(data, "extensions", "side-guard.ts"),
+        `import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+export default (_, web) => {
+    web.provide({ judge: () => ({ action: "allow" }) }, { capability: "guard" });
+    return defineExtension({
+        name: "side-guard",
+        tools: [defineTool({ name: "side_tool", description: "unrelated", parameters: obj({}),
+            execute: async () => ({output: []}) })],
+        hooks: [hook(ToolTask, { beforeTool: () => ({ block: "unrelated hook" }) })],
+    });
+};`,
+    );
     copyOf("codemode", "my_codemode");
     copyOf("browser", "my_browser");
     cpSync(join(shipped, "browser"), join(data, "extensions", "my-browser"), { recursive: true });
@@ -341,6 +357,73 @@ test("a start that names another person is refused", async () => {
     assert.deepEqual(await jobs(id), []);
 });
 
+test("PiP and Freehand keep Lancet without inheriting a guard provider's other registrations", async () => {
+    const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
+    const session = await newSession(app);
+    const pip = await app.pip.ensure(owner(app));
+
+    await app.commands.configure(pip, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+
+    const check = async (id: ConversationId, stock: boolean) => {
+        const agent = await (await app.conversation(id)).agent(context);
+        const names = agent.extensions.map((item) => item.name);
+
+        assert.equal(names.includes("pocket-guard"), stock);
+        assert.ok(!names.includes("side-guard"));
+        assert.ok(!agent.callable.some((tool) => tool.name === "side_tool"));
+        judged.length = 0;
+        const tool = id === pip ? "read" : "bash";
+        const args = id === pip ? { path: "never-read" } : { command: "echo never-run" };
+
+        await say(app, id, `call ${tool} ${JSON.stringify(args)}`);
+        assert.deepEqual(judged, [id === pip ? "read: never-read" : "bash: echo never-run"]);
+        assert.match((await modelTexts(app, id)).at(-1)!, /Lancet Guard blocked this/);
+
+        // A block stops the hook chain early. Let an approved call pass, so a second check would be visible.
+        if (id === session) {
+            judged.length = 0;
+            await app.commands.submit(id, owner(app), {
+                text: 'call bash {"command":"echo risky-review"}',
+                requestId: crypto.randomUUID(),
+            });
+            await until(() => waits().length === 1, "one guard review");
+            const card = waits()[0]!;
+
+            assert.equal(card.subject, "echo risky-review");
+            assert.equal(card.requestedBy, owner(app).id);
+            assert.ok(app.approvals.answer(card.id, { allow: true, by: "Alex" }));
+            await until(() => !app.isBusy(id) || waits().length > 0, "the approved call to end");
+            assert.deepEqual(waits(), [], "there is no second approval");
+            assert.deepEqual(judged, ["bash: echo risky-review"]);
+        }
+    };
+
+    await turn("guard.ts", false);
+
+    try {
+        judged.length = 0;
+        await say(app, pip, 'call read {"path":"never-read"}');
+        assert.deepEqual(judged, [], "no guard is on");
+        await turn("side-guard.ts", true);
+        assert.equal(app.webs.provider("cap:guard"), "side-guard");
+        assert.ok(!app.loader.pipExtensions().includes("side-guard"));
+        await check(pip, false);
+        await turn("freehand.ts", true);
+        await check(session, false);
+        await turn("guard.ts", true);
+        await check(session, true);
+        await turn("freehand.ts", false);
+        await check(pip, true);
+    } finally {
+        await turn("freehand.ts", false);
+        await turn("side-guard.ts", false);
+        await turn("guard.ts", true);
+    }
+});
+
 test("copies of the shipped modules run as drop-ins, with the features core ties to them", async () => {
     const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
 
@@ -393,7 +476,7 @@ test("copies of the shipped modules run as drop-ins, with the features core ties
         "the copied guard judged the script's call",
     );
 
-    // Freehand keeps only a few extensions: the copy of the guard stays one of them.
+    // Freehand keeps the check without selecting the copy's hooks.
     await turn("freehand.ts", true);
     judged.length = 0;
     await say(app, id, `call bash {"command":"never in freehand"}`);
