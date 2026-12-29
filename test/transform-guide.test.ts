@@ -3,12 +3,21 @@
 import { cleanUp, newSession, openApp, owner, root, say, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import htm from "htm";
 import ts from "typescript";
+import { dropInDigest } from "../src/server/dropin-digest.ts";
 import { TRANSFORM_GUIDE } from "../src/server/extensions/prompt.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -48,7 +57,7 @@ test("the playbook names every slot, and only members that the public API has", 
     const views = readFileSync(join(ROOT, "web/views.js"), "utf8");
     const types = readFileSync(join(ROOT, "types/pocket.d.ts"), "utf8");
     const slots = /VIEW_SLOTS = Object\.freeze\(\{([\s\S]*?)\}\)/.exec(views)![1]!;
-    const listed = /The slots, from large to small:\n\n([\s\S]*?)\n\n/.exec(guide)![1]!;
+    const listed = /The slots, from large to small: (.*)/.exec(guide)![1]!;
     const names = (text: string, pattern: RegExp) =>
         [...text.matchAll(pattern)].map(([, name]) => name!).sort();
 
@@ -80,20 +89,156 @@ test("the playbook names every slot, and only members that the public API has", 
     }
 });
 
-test("the playbook's examples are scripts that a browser can read", () => {
-    const examples = [...guide.matchAll(/```javascript\n([\s\S]*?)```/g)].map(([, code]) => code!);
+/** The code of the playbook's one example, by language. */
+const example = (language: string) => {
+    const found = [...guide.matchAll(new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\`\`\``, "g"))];
 
-    assert.equal(examples.length, 2);
+    assert.equal(found.length, 1);
 
-    for (const code of examples) {
-        const { status, stderr } = spawnSync(
-            process.execPath,
-            ["--input-type=module", "--check", "-"],
-            { input: code, encoding: "utf8" },
+    return found[0]![1]!;
+};
+
+/** Whether a module that comes with Pi Pocket defines this point (`pocket-home.welcome`). */
+const defined = (name: string) => {
+    const [module, id] = name.split(".");
+    const folder = join(ROOT, "src/server/extensions", module!);
+
+    return readdirSync(folder)
+        .filter((file) => file.endsWith(".js"))
+        .some((file) =>
+            new RegExp(`definePoint\\(\\s*"${id}"`).test(readFileSync(join(folder, file), "utf8")),
         );
+};
 
-        assert.equal(status, 0, stderr);
+test("the playbook's example is a drop-in that the owner's tap takes", () => {
+    const folder = mkdtempSync(join(root, "playbook-"));
+    const script = example("javascript");
+    const { status, stderr } = spawnSync(
+        process.execPath,
+        ["--input-type=module", "--check", "-"],
+        { input: script, encoding: "utf8" },
+    );
+
+    assert.equal(status, 0, stderr);
+    mkdirSync(join(folder, "desk"));
+    writeFileSync(join(folder, "desk.ts"), example("typescript"));
+    writeFileSync(join(folder, "desk/index.js"), script);
+    assert.match(dropInDigest(folder, "desk.ts"), /^[0-9a-f]{64}$/);
+});
+
+test("the example fits the points as they are, and does what the playbook says", async () => {
+    type Spec = Record<string, any> & { id: string };
+    type Node = { type: unknown; props: Record<string, any> | null; children: unknown[] };
+
+    const load = (path: string) => import(new URL(`../${path}`, import.meta.url).href);
+    const { checkContribution, checkPoint } = await load("web/points.js");
+    const { checkAction } = await load("src/server/extensions/pocket-files/viewer.js");
+    const url = `data:text/javascript,${encodeURIComponent(example("javascript"))}`;
+    const { default: setup } = await import(url);
+    const points = new Map<string, Spec>();
+    const given = new Map<string, Spec[]>();
+    const words: string[] = [];
+    let service: any;
+
+    setup({
+        html: (htm as any).bind((type: unknown, props: Node["props"], ...children: unknown[]) => ({
+            type,
+            props,
+            children,
+        })),
+        style: () => {},
+        insertText: (text: string) => words.push(text),
+        provide: (offered: object) => (service = offered),
+        definePoint(id: string, spec: object) {
+            checkPoint({ ...spec, id });
+            points.set(`desk.${id}`, { ...spec, id });
+
+            return { id: `desk.${id}` };
+        },
+        contribute(name: string, spec: Spec) {
+            checkContribution(spec);
+            assert.ok(points.has(name) || defined(name), `no point ${name}`);
+            given.set(name, [...(given.get(name) ?? []), spec]);
+        },
+        usePoint: (name: string) =>
+            given.get(name)?.map(({ id, component }) => ({ id, Component: component })),
+    });
+
+    const drawn = (tree: unknown): Node[] =>
+        [tree].flat(9).flatMap((node: any) => {
+            if (typeof node?.type === "function") {
+                return [node, ...drawn(node.type(node.props ?? {}))];
+            }
+
+            return node?.type ? [node, ...drawn(node.children)] : [];
+        });
+    const BuiltIn = () => null;
+    const opened: number[] = [];
+    const [welcome] = given.get("pocket-home.welcome")!;
+    const home = (sessions: object[]) =>
+        drawn(
+            welcome!.component({
+                model: { sessions },
+                actions: { open: (id: number) => opened.push(id) },
+                BuiltIn,
+            }),
+        );
+    const count = (nodes: Node[], type: unknown) =>
+        nodes.filter((node) => node.type === type).length;
+
+    // The app's own welcome stays, once, whether or not something waits.
+    assert.equal(count(home([]), BuiltIn), 1);
+    assert.equal(count(home([]), "section"), 0);
+
+    const waiting = home([
+        { id: 1, title: "Fix the build", needsYou: "ask", archived: false },
+        { id: 2, title: "Done", needsYou: null, archived: false },
+        { id: 3, title: "Old", needsYou: "failed", archived: true },
+    ]);
+
+    assert.equal(count(waiting, BuiltIn), 1);
+    assert.equal(count(waiting, "button"), 1);
+    waiting.find(({ type }) => type === "button")!.props!.onClick();
+    assert.deepEqual(opened, [1]);
+
+    // Its own point refuses what does not draw. Files takes the button, which only puts words in the message box.
+    assert.equal(points.get("desk.card")!.validate({ draws: true }), true);
+    assert.equal(typeof points.get("desk.card")!.validate({ draws: false }), "string");
+
+    const [action] = given.get("pocket-files.action")!;
+    let left = 0;
+
+    assert.equal(checkAction({ data: action!.data, draws: false, runs: true }), true);
+    action!.run({ file: { display: "src/a.ts" }, leave: () => left++ });
+    service.review("b.md");
+    assert.equal(left, 1);
+    assert.deepEqual(
+        words.map((each) => /^Review (\S+)\. /.exec(each)?.[1]),
+        ["src/a.ts", "b.md"],
+    );
+});
+
+test("the points and the button that the playbook names are there", () => {
+    const names = [...guide.matchAll(/`(pocket-[a-z]+\.[a-z]+)`/g)].map(([, name]) => name!);
+
+    assert.ok(names.length > 3);
+
+    for (const name of names) {
+        assert.ok(defined(name), `no point ${name}`);
     }
+
+    // The app's table is where an agent reads the ids: this one is there, and a person can hide it.
+    const [, slot, id] = /kind: "layout", slot: "(\w+)", id: "([\w:]+)", action: "hide"/.exec(
+        guide,
+    )!;
+    const reference = readFileSync(join(ROOT, "docs/extensions/reference/pocket.md"), "utf8");
+    const [, , ids, fixed] = reference
+        .split("\n")
+        .find((line) => line.startsWith(`| \`${slot}\` `))!
+        .split("|");
+
+    assert.ok(ids!.includes(`\`${id}\``));
+    assert.ok(!fixed!.includes(`\`${id}\``));
 });
 
 test("a session and PiP are told of the playbook, in few words, and never get its text", async () => {
@@ -152,8 +297,11 @@ test("the playbook and the guide show a change in the open app, and leave the tr
         // Its two forms, as the tool takes them.
         assert.match(text, /kind: "extension", file: "/);
         assert.match(text, /kind: "theme", id/);
+        assert.match(text, /kind: "layout", slot/);
         // The old way: the person turns the drop-in on and chooses its views in 2 other places.
         assert.doesNotMatch(text, /Enable extension|Choose in Layout|hand it over/i);
+        // Only the tab knows whether a button moved.
+        assert.match(text, /“Layout unchanged”/);
     }
 
     const [before, after] = guide.split("**An optional check for yourself.**");
