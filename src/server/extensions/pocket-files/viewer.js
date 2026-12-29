@@ -67,7 +67,8 @@ function copyOf(file, line) {
 }
 
 export function createViewer(pocket, kit) {
-    const { html, Icon, Loader, Markdown, useEffect, useMemo, useRef, useState } = pocket;
+    const { html, Icon, Loader, Markdown, useEffect, useLayoutEffect, useMemo, useRef, useState } =
+        pocket;
     const { files, session, useSession } = kit;
 
     pocket.definePoint("viewer", { mode: "keyed", title: "File viewer", validate: checkViewer });
@@ -425,9 +426,9 @@ export function createViewer(pocket, kit) {
         }, [all]);
 
         // One open file and viewer: a saved callback must not read a file that is no longer open.
-        const reading = useMemo(() => new AbortController(), [file, id]);
+        const reading = useMemo(() => new AbortController(), [file, id, viewer?.Component]);
 
-        useEffect(() => () => reading.abort(), [reading]);
+        useLayoutEffect(() => () => reading.abort(), [reading]);
 
         const bytes = useMemo(
             () => () => files().bytes(id, file.path, { size: file.size, signal: reading.signal }),

@@ -17,6 +17,7 @@ export default function setup(pocket) {
     const state = createState({
         session: () => sessionStorage,
         device: () => localStorage,
+        person: () => pocket.me()?.id,
         older: (id) => files()?.olderTab(id),
     });
     const kit = createKit(pocket, state);
@@ -238,6 +239,7 @@ export default function setup(pocket) {
     });
 
     pocket.contribute("core:open-file", { id: "open", title: "Files", run: open });
-    pocket.provide(Object.freeze({ open, show, hide, toggle, browse }));
-    pocket.style("style.css");
+    pocket.provide(
+        Object.freeze({ available: () => available(), open, show, hide, toggle, browse }),
+    );
 }
