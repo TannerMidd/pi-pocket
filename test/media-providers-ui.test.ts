@@ -247,6 +247,8 @@ test("media providers change in chat; the frames and private state stay in core"
     await page.evaluate(`(await import('/commands.js')).parseCommand('/artifacts').command.run()`);
     await shown(page, ".small-artifacts");
     await page.evaluate(`mediaProbe.open('another-session')`);
+    // The lists above can open just after the click on Send: then the app holds the next click back (`tooSoon`).
+    await new Promise((done) => setTimeout(done, 400));
     await click(page, ".small-artifacts");
     await shown(page, ".small-artifact-viewer");
     await shown(page, ".viewer iframe");
