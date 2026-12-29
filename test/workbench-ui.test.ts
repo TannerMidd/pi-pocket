@@ -72,6 +72,9 @@ const wishes: Record<string, () => typeof pending> = {
     ],
     "Undo that.": () => [fauxToolCall("write", { path: next, content: saved })],
     "Are we done?": () => [fauxToolCall("workbench_brief", {})],
+    "Run the check.": () => [
+        fauxToolCall("bash", { command: "printf '%s cm is too wide' 61; exit 3" }),
+    ],
 };
 const model = scriptedModel((request) => {
     const last = request.messages.findLast((message) => message.role !== "system");
@@ -86,7 +89,8 @@ const model = scriptedModel((request) => {
             return fauxAssistantMessage(`echo: ${text}`);
         }
     } else if (last?.role === "toolResult") {
-        if (last.isError) {
+        // The check fails by itself: the way that a failed command shows is a part of the example.
+        if (last.isError && last.toolName !== "bash") {
             problem = `${last.toolName}: ${text}`;
         } else if (last.toolName === "read") {
             saved = text;
@@ -105,6 +109,8 @@ const drawn = `document.querySelector(".workbench")`;
 const chosen = {
     workspace: "ext:workbench:bench",
     "pocket-home.welcome": "ext:workbench:resume",
+    "pocket-transcript.tool/bash": "ext:workbench:step",
+    "pocket-transcript.tool/edit": "ext:workbench:step",
 };
 
 after(cleanUp);
@@ -298,6 +304,24 @@ test(
         await shot("wide");
         assert.equal(await read(`window.stayed && location.pathname`), `/s/${id}`);
 
+        // A command that fails, as the example draws it, live. A tap puts it in the brief, and a tap opens its output.
+        const failed = '.workbench-step[data-state="error"]';
+
+        await send("Run the check.");
+        await see(`document.querySelector('${failed}')`);
+        await rest();
+        await page.evaluate(
+            `[...document.querySelectorAll('${failed} button')].find((each) => each.innerText === "Must pass").click()`,
+        );
+        await until(async () => /that failed passes/.test(await brief()), "the check in the brief");
+
+        if (await read(`!document.querySelector('${failed}').innerText.includes("61 cm is")`)) {
+            await page.evaluate(`document.querySelector('${failed} .workbench-line').click()`);
+        }
+
+        await see(`document.querySelector('${failed}').innerText.includes("61 cm is too wide")`);
+        await shot("steps");
+
         // Other sessions beside this one: from the companion's row, then from a row of the app's list. Both are live.
         const panes = `[...document.querySelectorAll(".workbench-pane")].map((each) => each.getAttribute("aria-label")).join()`;
         const tabs = `[...document.querySelectorAll(".workbench-tab")].map((each) => each.innerText.trim() + (each.dataset.place && ":" + each.dataset.place)).join()`;
@@ -381,6 +405,14 @@ test(
         await page.evaluate(`${step}.click()`);
         await see(`document.querySelector(".transcript .workbench-brief li[data-done=true]")`);
         await shot("tool");
+        // The edit and the failed command too, in the groups of the stored session.
+        await page.evaluate(
+            `for (const each of document.querySelectorAll('.transcript [aria-expanded="false"]')) { each.click(); }`,
+        );
+        await see(`document.querySelector('${failed}')`);
+        await see(
+            `[...document.querySelectorAll('.workbench-step[data-state="done"]')].some((each) => each.innerText.includes("+1 −1"))`,
+        );
 
         // Home has the way back.
         await page.navigate(`${base}/`);

@@ -793,7 +793,7 @@ export default function setup(pocket) {
                     onClick=${actions.toggle}
                 >
                     <b aria-hidden="true">${SIGNS[tool]}</b>
-                    <span class="workbench-sr">${tool}</span>
+                    <span class="workbench-sr"><${parts.Label} /></span>
                     <span class="workbench-what"><${parts.Subject} /></span>
                     ${
                         changes
