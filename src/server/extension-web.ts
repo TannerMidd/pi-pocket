@@ -18,7 +18,8 @@ import {
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { User } from "./config.ts";
-import { describe } from "./errors.ts";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { describe, HttpError } from "./errors.ts";
 import type {
     CommandInfo,
     ConversationWebRequest,
@@ -29,6 +30,7 @@ import type {
     WebAccess,
     WebHandler,
     WebMethod,
+    WebRequest,
 } from "./host.ts";
 import {
     checkPresentation,
@@ -56,6 +58,23 @@ import { checkComponentSpec, type RegisteredComponent } from "./surfaces/compone
 export const POCKET_API = 2;
 /** The oldest version that modules can still be written for: they load (rule A9 of api-stability.md). */
 export const OLDEST_POCKET_API = 1;
+
+// Older clients show these controls by extension name. Never an authority, a tool, or a shipped identity.
+const CLIENT_FEATURES = [
+    "goals",
+    "memory",
+    "gallery",
+    "transcript-recall",
+    "agent-teams",
+    "subagents",
+    "artifacts",
+    "things",
+    "background",
+];
+const CAPABILITY = /^[a-z][a-z0-9-]{0,63}$/;
+
+type Dispose = Parameters<ExtensionWeb["onDispose"]>[0];
+type DisposeReason = Parameters<Dispose>[0];
 
 const METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const ACCESS: ReadonlySet<string> = new Set(["owner", "steer", "view"]);
@@ -267,6 +286,8 @@ export class WebPart {
     page: PublicPageHandler | undefined;
     /** What the module offers other modules (`web.provide`), and the settings it declares (`web.settings`). */
     service: object | undefined;
+    capability: string | undefined;
+    serviceOrder = 0;
     settings: SettingField[] | undefined;
     /** Who of the browser module's audience reads those settings, when the module says: else all of it. */
     settingsAccess: WebAccess | undefined;
@@ -281,7 +302,8 @@ export class WebPart {
     readonly surfaceComponents: RegisteredComponent[] = [];
     /** The tools the module installed with this version: its browser module may describe only their calls. */
     tools: readonly string[] = [];
-    readonly disposers: (() => void)[] = [];
+    readonly disposers: Dispose[] = [];
+    reason: DisposeReason = "reload";
     /** The browser module's folders that are watched, by path. */
     readonly watchers = new Map<string, FSWatcher>();
     /** Registering ends when the module's default export returns. */
@@ -340,6 +362,17 @@ interface Options {
 export class ExtensionWebs {
     /** The web part of every module that has one, by module name. */
     readonly #parts = new Map<string, WebPart>();
+    #serviceOrder = 0;
+    readonly #identities = new WeakMap<ExtensionWeb, WebPart>();
+    readonly #requests = new WeakMap<
+        WebRequest,
+        {
+            part: WebPart;
+            access: WebAccess;
+            current: () => User;
+            source: ConversationId | undefined;
+        }
+    >();
     /** The installed parts' presentations, compiled once for each change of them (`#notePresentations`). */
     #presentations: EntryPresentations | undefined;
     readonly #options: Options;
@@ -499,7 +532,7 @@ export class ExtensionWebs {
                 part.page = handle;
             },
             links: this.#links(part),
-            provide: (service) => {
+            provide: (service, options) => {
                 open("provide");
 
                 if (typeof service !== "object" || service === null) {
@@ -510,6 +543,21 @@ export class ExtensionWebs {
                     throw new Error("web.provide: a module provides one service");
                 }
 
+                const capability = options?.capability;
+
+                if (
+                    options !== undefined &&
+                    (typeof capability !== "string" || !CAPABILITY.test(capability))
+                ) {
+                    throw new Error(
+                        "web.provide: use a lowercase capability name of up to 64 letters, digits and hyphens, starting with a letter",
+                    );
+                }
+
+                if (capability !== undefined) {
+                    part.capability = `cap:${capability}`;
+                }
+
                 part.service = service;
             },
             use: (module) => {
@@ -518,7 +566,7 @@ export class ExtensionWebs {
                 }
 
                 // Only a version that is on: one still loading, or replaced, offers nothing.
-                return this.serviceOf(module);
+                return part.disposed ? undefined : this.serviceOf(module);
             },
             onService: (module, listener) => {
                 if (typeof module !== "string" || typeof listener !== "function") {
@@ -612,7 +660,73 @@ export class ExtensionWebs {
             },
         };
 
+        this.#identities.set(web, part);
+
         return { part, web: Object.freeze(web) };
+    }
+
+    /** The loader, not the caller's fields, identifies this version. Available while registering, too. */
+    identity(web: ExtensionWeb): string {
+        const part = this.#identities.get(web);
+
+        if (
+            this.#closed ||
+            !part ||
+            part.disposed ||
+            (!this.#staged.has(part) && this.#parts.get(part.module) !== part)
+        ) {
+            throw new HttpError(403, "This module is not active.");
+        }
+
+        return part.module;
+    }
+
+    /** Only the HTTP dispatcher binds an input to the checked route and the live session. */
+    bindRequest(
+        input: WebRequest,
+        part: WebPart,
+        access: WebAccess,
+        current: () => User,
+        source?: ConversationId,
+    ): void {
+        this.#requests.set(input, { part, access, current, source });
+    }
+
+    /** Get the actual actor, not the mutable request payload. Require both a sufficiently narrow route and current access. */
+    request(input: WebRequest, access: WebAccess, web?: ExtensionWeb): User {
+        const entry = this.#requests.get(input);
+
+        if (
+            this.#closed ||
+            !entry ||
+            this.#parts.get(entry.part.module) !== entry.part ||
+            entry.part.disposed ||
+            (web !== undefined && this.#identities.get(web) !== entry.part) ||
+            !ACCESS.has(access) ||
+            narrower(entry.access, access) !== entry.access
+        ) {
+            throw new HttpError(403, "This extension request is not authorized.");
+        }
+
+        const user = entry.current();
+
+        if (!mayUse(user, access)) {
+            throw new HttpError(403, "You no longer have access to this extension route.");
+        }
+
+        return user;
+    }
+
+    /** Only a live conversation route has a source. Recheck visibility, including after a wait. */
+    source(input: ConversationWebRequest): ConversationId {
+        this.request(input, "view");
+        const source = this.#requests.get(input)?.source;
+
+        if (source === undefined) {
+            throw new HttpError(403, "This request has no source conversation.");
+        }
+
+        return source;
     }
 
     /**
@@ -920,6 +1034,15 @@ export class ExtensionWebs {
         }
 
         const previous = this.#parts.get(part.module);
+        const changed = this.#trackProviders(previous?.capability, part.capability);
+
+        if (part.capability !== undefined) {
+            // Keep the place of a successful reload. Changing roles queues behind the current provider.
+            part.serviceOrder =
+                previous?.capability === part.capability
+                    ? previous.serviceOrder
+                    : ++this.#serviceOrder;
+        }
 
         // Kept even when it added nothing to the app: cleanups it adds later run when it goes.
         this.#parts.set(part.module, part);
@@ -948,6 +1071,33 @@ export class ExtensionWebs {
         if (previous?.service !== undefined || part.service !== undefined) {
             this.#serviceChanged(part.module);
         }
+
+        changed();
+    }
+
+    /** Only notify when the selected version changes. Changes to a standby provider are invisible. */
+    #trackProviders(...names: (string | undefined)[]): () => void {
+        const before = new Map<string, WebPart | undefined>();
+
+        for (const name of names) {
+            if (name !== undefined) {
+                before.set(name, this.#provider(name));
+            }
+        }
+
+        return () => {
+            for (const [name, previous] of before) {
+                const next = this.#provider(name);
+
+                if (previous !== next) {
+                    this.#serviceChanged(name);
+
+                    if ((!previous || !next) && CLIENT_FEATURES.includes(name.slice(4))) {
+                        this.#options.changed?.("all");
+                    }
+                }
+            }
+        };
     }
 
     /** Tell the modules that listen that a module's service came, changed, or went. */
@@ -1003,9 +1153,52 @@ export class ExtensionWebs {
         return part?.client && mayUse(user, part.client.access) ? part.preferences : undefined;
     }
 
+    /** Lookup never aliases module identity. Capability selection is local to service discovery. */
+    #provider(name: string): WebPart | undefined {
+        if (this.#closed) {
+            return undefined;
+        }
+
+        if (!name.startsWith("cap:")) {
+            const part = this.#parts.get(name);
+
+            return part?.service === undefined ? undefined : part;
+        }
+
+        let selected: WebPart | undefined;
+
+        for (const part of this.#parts.values()) {
+            if (
+                part.capability === name &&
+                (!selected || part.serviceOrder < selected.serviceOrder)
+            ) {
+                selected = part;
+            }
+        }
+
+        return selected;
+    }
+
+    provider(name: string): string | undefined {
+        return this.#provider(name)?.module;
+    }
+
     /** What an installed module offers, if it is on. */
     serviceOf(module: string): unknown {
-        return this.#parts.get(module)?.service;
+        return this.#provider(module)?.service;
+    }
+
+    /** For hello only. Do not use for grants, policy, ownership or extension lookups. */
+    clientExtensions(extensions: readonly string[]): string[] {
+        const names = new Set(extensions);
+
+        for (const feature of CLIENT_FEATURES) {
+            if (this.provider(`cap:${feature}`) !== undefined) {
+                names.add(`pocket-${feature}`);
+            }
+        }
+
+        return [...names];
     }
 
     /** The settings a module that is on declares, for the owner's sheet and its browser module. */
@@ -1040,9 +1233,11 @@ export class ExtensionWebs {
             return;
         }
 
+        const changed = this.#trackProviders(part.capability);
+
         this.#parts.delete(part.module);
         this.#presentations = undefined;
-        void this.#dispose(part);
+        void this.#dispose(part, "off");
 
         if (part.client !== undefined) {
             this.#changed(part);
@@ -1057,6 +1252,8 @@ export class ExtensionWebs {
         if (part.service !== undefined) {
             this.#serviceChanged(part.module);
         }
+
+        changed();
     }
 
     /**
@@ -1396,12 +1593,16 @@ export class ExtensionWebs {
     }
 
     /** A version goes: its watches stop and its cleanups run. Settles once the ones that wait finished too. */
-    #dispose(part: WebPart): Promise<void> {
+    #dispose(
+        part: WebPart,
+        reason: DisposeReason = this.#closed ? "stop" : "reload",
+    ): Promise<void> {
         if (part.disposed) {
             return Promise.resolve();
         }
 
         part.disposed = true;
+        part.reason = reason;
         part.serviceListeners.length = 0;
         part.settingsListeners.length = 0;
 
@@ -1433,7 +1634,7 @@ export class ExtensionWebs {
 
 /** Run a cleanup, which may wait: never throws, and what fails goes to the log. */
 function runDispose(
-    dispose: () => void,
+    dispose: Dispose,
     part: WebPart,
     log?: (message: string) => void,
 ): Promise<void> {
@@ -1441,7 +1642,7 @@ function runDispose(
         log?.(`${part.file}: a cleanup failed: ${safeDescribe(error)}`);
 
     try {
-        const result = dispose() as unknown;
+        const result = dispose(part.reason);
 
         if (
             typeof result === "object" &&

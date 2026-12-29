@@ -73,14 +73,12 @@ import type {
  */
 type Internal =
     | "projectPrompt"
-    | "folderRead"
     | "pip"
     | "pipCompaction"
     | "gallery"
     | "updates"
     | "watches"
     | "repoWatches"
-    | "approvals"
     | "guard"
     | "schedules"
     | "sessionCleanup"
@@ -98,7 +96,6 @@ type Internal =
     | "waitsForLimit"
     | "alertOwner"
     | "classifyRunOutcome"
-    | "redactHidden"
     | "stopGate"
     | "runtimeFacts"
     | "transcriptRecall"
@@ -117,6 +114,10 @@ export function approvalsAreReadOnly(types: Host, source: ConversationId): void 
     types.pendingApprovals.approve("id");
     // @ts-expect-error No decision methods are exposed.
     types.pendingApprovals.deny("id");
+    // @ts-expect-error A tool can ask, not decide.
+    types.approvals.answer("id", { allow: true });
+    // @ts-expect-error The global approval gate never goes to a module.
+    types.approvals.gate(() => undefined);
     // @ts-expect-error Snapshot items cannot be mutated.
     types.pendingApprovals.list(source)[0]!.state = "resolved";
 }

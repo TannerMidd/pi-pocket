@@ -1,4 +1,5 @@
 /** Errors the server reports to clients, and helpers for checking what clients send. */
+export { describe } from "./api/errors.ts";
 
 /** An error with the HTTP status the client gets. Anything else becomes a 500. */
 export class HttpError extends Error {
@@ -37,9 +38,4 @@ export function optionalFlag(value: unknown, name: string): boolean | undefined 
     }
 
     return value;
-}
-
-/** The message of anything thrown. */
-export function describe(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
 }

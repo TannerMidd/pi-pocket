@@ -6,6 +6,7 @@ import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agen
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
+import { toolApprovalsFor } from "../extension-approvals.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { mayUse } from "../extension-web.ts";
 import { defang, quoted } from "../fence.ts";
@@ -77,7 +78,7 @@ export function createPocketHost(
 ): PocketHost {
     return {
         guard: app.guard,
-        approvals: app.approvals,
+        approvals: toolApprovalsFor(app),
         pendingApprovals: pendingApprovalsFor(app),
         agentDir: getAgentDir(),
         dataDir: app.dataDir,
@@ -94,7 +95,6 @@ export function createPocketHost(
         skills: (cwd) => app.skills(cwd),
         projectPrompt: (conversationId, cwd, signal) =>
             app.projectPrompt(conversationId, cwd, signal),
-        folderRead: (...args) => app.folderWaits.run(...args),
         resolveModel: (spec) => resolveModel(app.models, spec, app.signInNeeded),
         subagentModels: () => app.config.subagentModels,
         modelProblem: (ref, fresh) => app.providers.problem(ref, fresh),

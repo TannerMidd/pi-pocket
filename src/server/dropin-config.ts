@@ -4,6 +4,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** The first line of a `tsconfig.json` Pi Pocket made: it refreshes only such a file, never the owner's own. */
 const CONFIG_MARK =
@@ -105,9 +106,16 @@ export function writeDropInConfig(
         return;
     }
 
-    const paths = Object.fromEntries(
-        Object.entries(packageModules).flatMap(([name, modules]) => pathsOf(name, modules)),
-    );
+    // Match the package's self references, including when the drop-in folder has no links at all.
+    const appPath = (path: string) =>
+        fileURLToPath(new URL(path, import.meta.url)).replaceAll("\\", "/");
+    const paths = {
+        ...Object.fromEntries(
+            Object.entries(packageModules).flatMap(([name, modules]) => pathsOf(name, modules)),
+        ),
+        "pi-pocket": [appPath("../../types/pocket.d.ts")],
+        "pi-pocket/api/*": [appPath("./api/*.ts")],
+    };
     const typeRoots = [...new Set(Object.values(packageModules))]
         .map((modules) => join(modules, "@types"))
         .filter((folder) => existsSync(join(folder, "node")))
