@@ -19,7 +19,7 @@ To change a widget, choose **⋯ → Change…** on it and say what you want: Pi
 
 An open widget belongs to you and not to a session: it stays, and goes on running, when you change sessions. Drag its bar to the left, the right, the bottom, or the session list to dock it. Let go somewhere else and it floats. Two widgets in one dock are tabs. The same places are in **⋯**.
 
-- **Fold** makes it a pill over the message box, with its short value, such as the time left. A click opens it again. On a phone, open widgets are pills and one sheet: swipe its bar sideways, or tap a name, for the next one, and swipe down to fold it.
+- **Fold** makes it a small button over the message box, with its short value, such as the time left. A click opens it again. On a phone, open widgets are these buttons and one sheet: swipe its bar sideways, or tap a name, for the next one, and swipe down to fold it.
 - **Open in its own window**, or a drag out of the app, gives it a real window. The first one stays on top in Chrome and Edge. What you typed waits there in one line, with **Put back**; when something cannot come along (a password, a file, a recording), it asks first. **Put back**, or closing the window, returns it.
 - Keys: `Alt+W` goes to the next widget. On its bar, `Enter` opens the menu, `F` folds, the arrows move a floating one (with `Shift`, its size) or go to the next tab, and `Escape` goes back.
 - Your layout is kept for each device. Ten pages run at once (4 on a phone); above that, hidden ones sleep and start again when you open them.
