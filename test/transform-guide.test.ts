@@ -26,7 +26,11 @@ test("the playbook is in the package, and its links lead to files that are there
         resolve(dirname(TRANSFORM_GUIDE), path!),
     );
 
-    targets.push(TRANSFORM_GUIDE, join(ROOT, "bin/try-extension.js"));
+    targets.push(
+        TRANSFORM_GUIDE,
+        join(ROOT, "bin/try-extension.js"),
+        join(ROOT, "bin/try-extension-browser.js"),
+    );
     assert.ok(targets.length > 5);
 
     for (const target of targets) {
