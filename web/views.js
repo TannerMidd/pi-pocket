@@ -1,4 +1,6 @@
 // A view replaces one drawing. Unlike the ordered items of slots.js, only the person's choice can replace it.
+// The app's own places are below; a module's point (`points.js`) draws the same way, by its full name. When the person
+// chose nothing, the place's named default draws, and without it what the place itself gives.
 // extension-ui.js owns registrations and their lifetimes. It supplies the lookup so that core views need not import it.
 import { createContext, h } from "preact";
 import { useContext, useLayoutEffect, useMemo, useReducer, useState } from "preact/hooks";
@@ -19,7 +21,10 @@ export const VIEW_SLOTS = Object.freeze({
 
 let source;
 const failed = new WeakSet();
+/** The views being drawn around a component, innermost first: `{ scope, spec, up }`. */
 const Drawing = createContext(null);
+/** How deep a view may draw its own place: a tree's rows do, and one that never ends must. */
+const NESTED = 32;
 
 export function setViewSource(next) {
     source = next;
@@ -40,11 +45,18 @@ function active(slot) {
     const id = viewChoice(slot);
     const view = id && source?.find(id);
 
-    return view && view.spec.slot === slot && !failed.has(view.spec) ? view : null;
+    return view && view.point === slot && !failed.has(view.spec) ? view : null;
+}
+
+/** A place's default from a module, unless it failed: the source knows which one that is. */
+function standard(slot) {
+    const view = source?.standard(slot);
+
+    return view && !failed.has(view.spec) ? view : null;
 }
 
 export const hasView = (slot) => active(slot) !== null;
-export const viewKey = (slot) => active(slot)?.key ?? "";
+export const viewKey = (slot) => (active(slot) ?? standard(slot))?.key ?? "";
 
 /**
  * Each mount gets stable, zero-prop components. They draw with the latest core callbacks, without exposing those
@@ -128,7 +140,14 @@ function composition() {
             const [, retry] = useReducer((n) => n + 1, 0);
 
             // A retained part cannot restart a core screen in another view or after this mount goes.
-            if (current?.scope !== scope) {
+            // It can be inside another place that its own view draws.
+            let around = current;
+
+            while (around && around.scope !== scope) {
+                around = around.up;
+            }
+
+            if (!around) {
                 return null;
             }
 
@@ -160,8 +179,9 @@ function composition() {
 }
 
 /** Between the extension error boundary and the provider, including the optional custom-only frame. */
-function Provided({ view, original, describe, wrap }) {
+function Provided({ view, original, describe, wrap, stands, broken }) {
     const { spec, pocket } = view;
+    const up = useContext(Drawing);
     const scope = useMemo(composition, []);
     const [problem, fail] = useState(null);
     const data = describe();
@@ -185,6 +205,21 @@ function Provided({ view, original, describe, wrap }) {
         throw problem;
     }
 
+    let nested = 0;
+
+    for (let around = up; around; around = around.up) {
+        nested += around.spec === spec ? 1 : 0;
+    }
+
+    if (nested >= NESTED) {
+        const error = new Error("It draws itself without end. Render BuiltIn for the default");
+
+        // Before the throw: what still waits to draw in this pass then draws the default.
+        broken(error);
+
+        throw error;
+    }
+
     for (const name of Object.keys(data.parts ?? {})) {
         parts[name] = scope.parts[name] ??= scope.part(name);
     }
@@ -195,47 +230,63 @@ function Provided({ view, original, describe, wrap }) {
         }
 
         actions[name] = (...args) => {
-            if (scope.mounted && scope.target === target && active(spec.slot)?.spec === spec) {
+            if (scope.mounted && scope.target === target && stands()) {
                 scope.data.actions?.[name]?.(...args);
             }
         };
     }
 
-    const node = h(spec.component, {
-        pocket,
-        slot: spec.slot,
-        BuiltIn: scope.BuiltIn,
+    // A module's point gives its props as they are; the app's places give a model, actions, and parts.
+    const given = data.props ?? {
         model: Object.freeze(model),
         actions: Object.freeze(actions),
         parts: Object.freeze(parts),
+    };
+    const node = h(view.component, {
+        ...given,
+        pocket,
+        slot: view.point,
+        BuiltIn: scope.BuiltIn,
     });
 
-    return h(Drawing.Provider, { value: { scope } }, wrap ? wrap(node) : node);
+    return h(Drawing.Provider, { value: { scope, spec, up } }, wrap ? wrap(node) : node);
 }
 
-/** No choice, not ready, or failed: no wrapper and no cost for the public model on the built-in path. */
-export function renderView(slot, original, describe, wrap) {
-    const view = active(slot);
+/** One view in its place, `original` when it fails. `find` says which view stands there now. */
+function place(Boundary, view, find, original, describe, wrap) {
+    const stands = () => find()?.spec === view.spec;
 
-    if (!view) {
-        return original();
-    }
-
-    const fail = (error) => {
-        if (active(slot)?.spec === view.spec) {
+    const broken = (error) => {
+        if (stands()) {
             failed.add(view.spec);
             source.failed(view, error);
         }
     };
 
     return h(
-        source.Guard,
+        Boundary,
         {
             key: view.key,
-            name: `pocket.view ${view.id} (${slot})`,
+            name: `pocket.contribute ${view.id} (${view.point})`,
             recover: original,
-            onError: fail,
+            onError: broken,
         },
-        h(Provided, { view, original, describe, wrap }),
+        h(Provided, { view, original, describe, wrap, stands, broken }),
     );
+}
+
+/**
+ * What shows in a place: the view this person chose, else the place's default from a module, else `original()`. A
+ * failure goes one step down. With neither, there is no wrapper and no cost for the public model.
+ */
+export function renderView(slot, original, describe, wrap) {
+    const chosen = active(slot);
+    const base = standard(slot);
+    const usual = base
+        ? () => place(source.Boundary, base, () => standard(slot), original, describe)
+        : original;
+
+    return chosen && chosen.spec !== base?.spec
+        ? place(source.Guard, chosen, () => active(slot), usual, describe, wrap)
+        : usual();
 }
