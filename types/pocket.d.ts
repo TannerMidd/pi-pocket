@@ -3870,7 +3870,7 @@ export interface PointSpec<P extends object = object, D = unknown> {
 export type PointProps<P extends object = object> = P & {
     /** The `pocket` of the module that contributed it. */
     readonly pocket: Pocket;
-    /** The point's full name. */
+    /** The point's full name. On a transcript tool card this includes `/<tool>`, even for a `*` card. */
     readonly slot: string;
     /** What would draw without this one. */
     readonly BuiltIn: FunctionComponent;
@@ -3884,7 +3884,7 @@ export type PointProps<P extends object = object> = P & {
 export interface ContributionSpec<P extends object = object, D = unknown, I = unknown> {
     id: string;
     title: string;
-    /** For a `keyed` point: the key it is for, or up to 32 of them. */
+    /** One key or up to 32. On `pocket-transcript.tool` and `pocket-transcript.step-extra`, `*` matches any tool. */
     key?: string | string[];
     /** Its place in a `list`: before this contribution (`ext:<module>:<id>`). */
     before?: string;
@@ -3918,7 +3918,7 @@ export interface PointEntry<P extends object = object, D = unknown, I = unknown>
  * @experimental
  */
 export interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
-    /** What the person chose for `key`, else what the point's own module contributes, else null. */
+    /** The choice for `key`, else the point owner's, else null. Tool cards also check `*` and the tool owner. */
     get(key: string): FunctionComponent<P & { fallback?: ComponentChildren }> | null;
     /** All contributions for `key`. */
     all(key: string): readonly PointEntry<P, D, I>[];
