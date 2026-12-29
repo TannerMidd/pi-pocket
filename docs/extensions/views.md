@@ -1,6 +1,6 @@
 # Views
 
-A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views are experimental and unreleased ([API versions](reference/api-versions.md)).
+A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views are experimental since 0.38.0 ([API versions](reference/api-versions.md)).
 
 A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
 

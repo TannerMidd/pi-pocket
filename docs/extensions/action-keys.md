@@ -1,6 +1,6 @@
 # Action keys
 
-A launcher action of your extension can have a key that works anywhere in the app. It is unreleased and experimental: it can change in a minor release ([API versions](reference/api-versions.md)).
+A launcher action of your extension can have a key that works anywhere in the app. It is experimental since 0.38.0: it can change in a minor release ([API versions](reference/api-versions.md)).
 
 Use `keys` on [`pocket.launcher`](reference/pocket.md). To add a key inside a message box, which reads or edits its text, use [`composerKey`](browser-modules.md) instead.
 

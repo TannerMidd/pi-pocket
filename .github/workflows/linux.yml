@@ -35,6 +35,8 @@ jobs:
 
             - run: npm run check
 
+            - run: npm run lint
+
             # Ubuntu 24.04 stops unprivileged user namespaces with AppArmor, and Chrome's sandbox needs them: it aborts
             # at start otherwise. Some tests start Chromium themselves, so a --no-sandbox flag would not reach all.
             - name: Let Chrome's sandbox run

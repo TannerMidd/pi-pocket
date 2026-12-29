@@ -2,6 +2,8 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
+**Latest beta: [0.38.0-beta.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.38.0-beta.1) · Your layout and shortcuts.** In the web app, open **Appearance → Layout** to rearrange buttons or choose views from extensions. Owners can use **Change with Pi** to [ask for a new layout](extensions/customize.md). Press `?` to change keyboard shortcuts. Each person can choose a different setup in each browser.
+
 **Latest release: [0.37.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.4) · Crisp corners for widgets.** Minimized widgets and the widget sheet on phones now have the same crisp corners as the rest of the app. The Pocket theme's description and the docs agree ([#677](https://github.com/TannerMidd/pi-pocket/pull/677)).
 
 **If you skipped 0.37.0, read the warning below and [back up your data](running.md#updates-and-backups) before you update.**

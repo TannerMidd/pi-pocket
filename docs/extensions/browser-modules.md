@@ -186,7 +186,7 @@ From the selection bar, `run` gets all the selected ids: this one opens the firs
 
 ## Slots and layout
 
-The top bar's buttons, the status line's items, the places' tiles, the message box's buttons on its left, the actions under Pi's answers, and the navigation rail's items (unreleased) are **slots**: lists of named items, the app's own (`core:files`, `core:spend`) and modules' (`ext:<module>:<id>`). The same rules place them all, so a module, or a person, can change how they show.
+The top bar's buttons, the status line's items, the places' tiles, the message box's buttons on its left, the actions under Pi's answers, and the navigation rail's items (since 0.38.0) are **slots**: lists of named items, the app's own (`core:files`, `core:spend`) and modules' (`ext:<module>:<id>`). The same rules place them all, so a module, or a person, can change how they show.
 
 - **Where a module's item goes:** give a status item, a top bar button, a message box button, or an action under answers `before` or `after` an id: `pocket.status({ id: "watts", text, after: "core:context" })`.
 - **Arranging a slot:** `pocket.arrange("topbar", { hide: ["core:artifacts"], order: ["core:files", "core:browser"] })` hides and reorders items, the app's own too, in the tabs that load the module. This is for an owner who wants their own layout in a drop-in.

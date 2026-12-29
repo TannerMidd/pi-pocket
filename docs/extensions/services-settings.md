@@ -110,7 +110,7 @@ web.onSettings(() => restartTimer(every()));
 
 ## Personal preferences
 
-Use `web.preferences` for choices each person makes, such as how many recent items to show. Use `web.settings` for a value the owner sets for everyone. A module can declare both. Personal preferences are experimental and unreleased.
+Use `web.preferences` for choices each person makes, such as how many recent items to show. Use `web.settings` for a value the owner sets for everyone. A module can declare both. Personal preferences are experimental since 0.38.0.
 
 ```typescript
 // In the module's default export. Declare the fields once, not in a route.

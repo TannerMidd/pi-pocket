@@ -49,15 +49,15 @@ Some members of the host are **internal**: only Pi Pocket's built-in modules use
 
 ## Older and newer Pi Pocket
 
-### In development
+### Customization since 0.38.0
 
-These experimental features are **unreleased**. Do not infer support from `pocketApi` or `package.json`. A development build can have the same version number as a release without these features.
+These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.
 
 - In the web app: [views](../views.md), the navigation rail slot, [`openHome`](pocket.md#openhome), [file viewers](../file-viewers.md), and [mention sources](../mentions.md).
 - In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).
 - On existing registrations: [action keys](../action-keys.md) and [tool results](../tool-calls.md#draw-the-result). Older apps ignore those optional fields.
 
-Check each function where you use it. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. Do not set a gallery minimum to a guessed release.
+Check each function where you use it. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `0.38.0`.
 
 ### Members that are new
 
