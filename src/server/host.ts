@@ -43,7 +43,7 @@ import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { CardsApi } from "./api/cards.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
-import type { SurfacesRelayApi } from "./surfaces/relay.ts";
+import type { RelayApi } from "./api/relay.ts";
 import type { Widgets } from "./api/widgets.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
@@ -981,13 +981,7 @@ export interface PocketHost {
         "enabled" | "compactionCitationsEnabled" | "crossProviderEnabled" | "search" | "read"
     >;
     readonly cards: CardsApi;
-    /**
-     * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
-     * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the
-     * `ownerIds` its caller gives it, as `inbox.deliver` trusts a `trusted` sender: every module runs in the server with
-     * the owner's own rights, and the owner turns drop-ins on, so a module that lies here could do more by other ways.
-     */
-    readonly surfaces?: SurfacesRelayApi;
+    readonly relay: RelayApi;
     /**
      * Text from elsewhere made safe for Pi to read (`fence.ts`): `quoted` gives one line, cut to `max`, without
      * invisible characters or any tag, in quotes it cannot close; `defang` keeps the lines, but no closing tag survives,

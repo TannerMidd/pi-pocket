@@ -23,7 +23,7 @@ import { createProvider } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ConfigStore } from "../src/server/config.ts";
 import { createHandler } from "../src/server/http.ts";
-import type { RelayContext, RelayService } from "../src/server/extensions/pocket-relay/types.ts";
+import type { RelayContext, RelayService } from "pi-pocket/api/relay";
 
 const workflows = ["agent-teams.ts", "pocket-relay.ts", "relay-triage.ts", "run-outcomes.ts"];
 const alreadyOn = ["background.ts", "subagents.ts", "schedules.ts", "triggers.ts", "pip.ts"];

@@ -59,6 +59,7 @@ function tool(id: ConversationId) {
                 commit: (change, ctx) =>
                     app.harness.commit((tx) => {
                         const fixture = { doc: tx.doc.bind(tx), signal: tx.signal.bind(tx) } as Tx;
+
                         Object.defineProperty(fixture, "task", {
                             value: async () => ({
                                 conversationId: id,
@@ -70,6 +71,7 @@ function tool(id: ConversationId) {
                                 input: { kind: "model", callId: call.call },
                             }),
                         });
+
                         return change(fixture);
                     }, ctx),
             },
@@ -77,6 +79,7 @@ function tool(id: ConversationId) {
         const ui = createSurfaces({ cards } as never).tools![0]! as unknown as {
             execute(args: unknown, api: unknown, context: unknown): Promise<Output>;
         };
+
         return ui.execute(
             args,
             {

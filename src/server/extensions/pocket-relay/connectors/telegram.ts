@@ -5,7 +5,7 @@ import {
     type RelayContext,
     type RelayEvent,
     type RelayFile,
-} from "../types.ts";
+} from "pi-pocket/api/relay";
 
 const API = "https://api.telegram.org";
 /** The Bot API's own limits: a bot uploads 50 MB, a photo 10 MB, and downloads 20 MB at most. */

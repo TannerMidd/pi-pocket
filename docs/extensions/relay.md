@@ -257,12 +257,32 @@ Use the class from the service (`service.RelayError`). The relay also reads `ret
 | `http`     | poll   | An address that answers with JSON, headers, the fields of an item, an optional cursor, and an optional reply address. | Yes     | Items must come oldest first. Without a cursor, it watches the newest 500 items and remembers 2,000 ids. It does not follow a redirect to another origin. |
 | `rss`      | poll   | A feed address (RSS or Atom). Default every 15 minutes.                                                               | No      | The first poll records the feed and delivers nothing.                                                                                                     |
 
-## Your own connector
+## Your own relay provider
 
-A drop-in registers its connector with the relay's service:
+`host.relay` is an experimental API 2 contract. A drop-in can supply a different editor, connectors, poll and reconnect rules, tools, and instructions. It does not need the built-in Relay. Import the types from `pi-pocket/api/relay`. See [the built-in provider](../../src/server/extensions/pocket-relay.ts) and [its scheduler](../../src/server/extensions/pocket-relay/policy.ts).
 
 ```typescript
-const service = web.use("pocket-relay");
+import { RelayError, type RelayPolicy } from "pi-pocket/api/relay";
+
+// Inside the module's default export, with your own RelayPolicy named policy:
+const relay = host.relay.open(web, policy, (id, status) => web.send("status", { id, status }));
+const { register, triage, outbound } = relay;
+web.provide({ api: 3, register, triage, outbound, RelayError }, { capability: "relay" });
+web.route("GET", "connections", async (request) => ({ connections: await relay.list(request) }));
+```
+
+Call `open` once with your actual `web`. Core uses the module's identity, **not** its service name, to choose protected storage (`x.<module>`). Reloading the same provider waits for its previous version to stop. A different provider starts with its own data, never a copy of another provider's credentials. The stock provider still uses `x.pocket-relay`. Turning a provider off stops its connections and invalidates its handles. Turning it back on recovers its own queue and routes.
+
+- `list(request)`, `create(request, draft)`, `update(request, id, draft)`, and `remove(request, id)` require a live owner route on the same module. A `RelayDraft` contains the editor values, not a requester or revision. For a secret field, omit it to keep the saved value, send `null` to clear it, or send new text. A `RelayView` reports only whether each secret is set. Do not publish the management handle to peers.
+- `policy.run(connection)` gets one abortable connection with `connect()`, `sleep(ms)`, and `waiting(ms)` for backoff. It sees no credentials, cursors, or message bodies. The connector itself gets only its configured context. `policy.instructions(name, instructions, canReply)` supplies the guide, not sender identity or message framing.
+- `boundTo(conversationId)` gives the guide names and labels. Inside a tool, `await relay.forTool(api, context, event?)` gives this conversation's routes. Pick one by name or `heard`. Use `reply({ text, files?, surface? })` or `fetch(attachmentNumber)`. The server verifies the live call, current requester, route revision, and file boundaries. It resolves the event reference, destination, replay key, and card action records itself. No method takes a channel or an authenticated sender from the tool.
+
+## Your own connector
+
+A drop-in registers its connector with the active relay service. Use the same service name in `web.onService`. The built-in provider still answers to `pocket-relay` for older modules:
+
+```typescript
+const service = web.use("cap:relay") ?? web.use("pocket-relay");
 ```
 
 The service is an object: `{ api: 3, register, triage, outbound, RelayError }` (`triage` since 0.31.0, `outbound` since 0.31.0's api 3; an older relay has `api: 2` and no `outbound`, or `api: 1` and no `triage`). `register(connector)` returns a function that removes the connector. A connector that is removed stops, and the owner's connectors of that kind show as not available until the kind comes back. They keep their settings and their state.

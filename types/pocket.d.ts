@@ -16,6 +16,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { AgentRuns, LinkedSupervision } from "pi-pocket/api/agents";
 import type { CardsApi } from "pi-pocket/api/cards";
+import type { RelayApi } from "pi-pocket/api/relay";
 import type {
     Api,
     ClassifierAnswer,
@@ -452,6 +453,12 @@ export interface Host {
      * @experimental
      */
     readonly cards: CardsApi;
+    /**
+     * A module-scoped relay. Core retains private connector configuration, route proofs and delivery permissions.
+     * @since unreleased
+     * @experimental
+     */
+    readonly relay: RelayApi;
     /**
      * Sessions that a session starts and sends messages to, as Agent Teams does.
      * @since 0.14.0

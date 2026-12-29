@@ -1,5 +1,5 @@
 /**
- * The relay's runtime. Its files are 0600, in `x.pocket-relay`, which Lancet Guard keeps Pi out of. Nothing here throws
+ * Private relay state. Files are 0600, under `x.<module>` (`x.pocket-relay` for the stock provider). Nothing here throws
  * into the server: a connector's error is its status.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -8,8 +8,8 @@ import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { InboxApi } from "../../host.ts";
-import type { SurfacesRelayApi } from "../../surfaces/relay.ts";
+import type { InboxApi } from "../host.ts";
+import type { SurfacesRelayApi } from "../surfaces/relay.ts";
 import { MAX_REPLY_BYTES } from "./files.ts";
 import { recoverRelay } from "./recovery.ts";
 import {
@@ -27,7 +27,9 @@ import {
     authenticatedAccount,
     isOwnerAccount,
     relayErrorOf,
-} from "./types.ts";
+    type RelayPolicy,
+    type RelayStatus as Status,
+} from "../api/relay.ts";
 
 /** A connector the owner added. `values` holds its fields, secrets too: it never leaves the server as it is. */
 export interface ConnectorConfig {
@@ -87,19 +89,7 @@ interface ConnectorState {
     fatal?: string;
 }
 
-type StatusState =
-    "off" | "starting" | "running" | "waiting" | "failed" | "stopped" | "no-connector";
-
-interface Status {
-    state: StatusState;
-    text?: string;
-    lastError?: string;
-    lastErrorAt?: number;
-    lastEventAt?: number;
-    delivered: number;
-    dropped: number;
-    pending: number;
-}
+type StatusState = Status["state"];
 
 export const LIMITS = {
     name: 60,
@@ -152,19 +142,11 @@ function cleanVerdict(verdict: unknown): RelayTriageVerdict {
     return line === "" ? "deliver" : { label: line };
 }
 
-const RETRY_AFTER_MAX = 24 * HOUR;
 const REPLY_LIFETIME = 7 * 24 * HOUR;
-const BACKOFF_MIN = 5_000;
-const BACKOFF_MAX = 15 * 60_000;
-/** A stream that ran this long before it ended was well: its backoff starts again. */
-const STABLE = 60_000;
 const DELIVERY_RETRY_MIN = 15_000;
 const DELIVERY_RETRY_MAX = 10 * 60_000;
 const KIND = /^[a-z][a-z0-9-]{0,39}$/;
 const FIELD = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
-
-const RELAY_INSTRUCTIONS =
-    "A message came through the relay. Read it. Answer it when it asks something of you, or when the owner's instructions say so.";
 
 const fresh = (): ConnectorState => ({
     own: {},
@@ -430,6 +412,7 @@ const backoff = (failures: number, min: number, max: number): number =>
     Math.min(max, min * 2 ** Math.max(0, failures - 1)) * (1 + Math.random() * 0.2);
 
 interface RelayOptions {
+    policy: RelayPolicy;
     folder: string;
     inbox: () => { deliver: NonNullable<InboxApi["deliverCurrent"]> } | undefined;
     /** Cards Pi shows in a chat (`surfaces/relay.ts`): a message that acts on one is answered here and not sent to Pi. */
@@ -450,12 +433,17 @@ class Runner {
     readonly config: ConnectorConfig;
     readonly connector: RelayConnector;
 
-    constructor(relay: Relay, config: ConnectorConfig, connector: RelayConnector) {
+    constructor(
+        relay: Relay,
+        config: ConnectorConfig,
+        connector: RelayConnector,
+        policy: RelayPolicy,
+    ) {
         this.relay = relay;
         this.config = config;
         this.connector = connector;
         this.done = Promise.resolve().then(async () => {
-            await Promise.all([this.#loop(), this.#deliver()]);
+            await Promise.all([this.#loop(policy), this.#deliver()]);
         });
     }
 
@@ -518,79 +506,72 @@ class Runner {
         };
     }
 
-    async #loop(): Promise<void> {
+    async #loop(policy: RelayPolicy): Promise<void> {
         const connector = this.connector;
         const context = this.#context();
-        let failures = 0;
+        const every = Number(context.values.interval ?? connector.interval ?? 60);
+        const interval = Math.max(10, Number.isFinite(every) ? every : 60);
+        let busy = false;
+        let nextPoll = 0;
 
-        while (!this.signal.aborted) {
-            const started = Date.now();
-
-            try {
-                if (connector.shape === "poll") {
-                    if (this.state !== "running") {
-                        this.#set("running", "polling");
+        try {
+            await policy.run({
+                shape: connector.shape,
+                interval,
+                signal: this.signal,
+                sleep: context.sleep,
+                waiting: (ms) => this.#set("waiting", `retrying in ${Math.ceil(ms / 1000)} s`),
+                connect: async () => {
+                    if (busy || this.signal.aborted) {
+                        return "stopped";
                     }
 
-                    await connector.poll!(context);
-                    failures = 0;
-                    const every = Number(context.values.interval ?? connector.interval ?? 60);
+                    busy = true;
 
-                    await sleep(
-                        Math.max(10, Number.isFinite(every) ? every : 60) * 1000,
-                        this.signal,
-                    );
-                } else {
-                    this.#set("running", "connecting");
-                    await connector.run!(context);
+                    try {
+                        if (connector.shape === "poll") {
+                            if (nextPoll > Date.now()) {
+                                await context.sleep(nextPoll - Date.now());
+                                this.signal.throwIfAborted();
+                            }
 
-                    // A stream that ends by itself connects again soon; one that keeps ending backs off. One that ran
-                    // a while was well: its next drop starts the backoff again.
-                    if (Date.now() - started > STABLE) {
-                        failures = 0;
+                            if (this.state !== "running") {
+                                this.#set("running", "polling");
+                            }
+
+                            await connector.poll!(context);
+                            nextPoll = Date.now() + interval * 1000;
+                        } else {
+                            this.#set("running", "connecting");
+                            await connector.run!(context);
+                        }
+
+                        return "ok";
+                    } catch (error) {
+                        if (this.signal.aborted) {
+                            return "stopped";
+                        }
+
+                        const { fatal, retryAfter } = relayErrorOf(error);
+                        const text = this.relay.scrub(this.config, message(error));
+
+                        this.relay.failed(this.config.id, text, fatal);
+
+                        if (fatal) {
+                            this.#set("stopped", "stopped: edit the connector to try again");
+                            this.abort.abort();
+
+                            return "stopped";
+                        }
+
+                        return { retryAfter };
+                    } finally {
+                        busy = false;
                     }
-
-                    failures += 1;
-                    await sleep(backoff(failures, 1000, BACKOFF_MAX), this.signal);
-                }
-            } catch (error) {
-                if (this.signal.aborted) {
-                    break;
-                }
-
-                const { fatal, retryAfter } = relayErrorOf(error);
-                const text = this.relay.scrub(this.config, message(error));
-
-                this.relay.failed(this.config.id, text, fatal);
-
-                if (fatal) {
-                    this.#set("stopped", "stopped: edit the connector to try again");
-                    this.abort.abort();
-
-                    return;
-                }
-
-                if (Date.now() - started > STABLE) {
-                    failures = 0;
-                }
-
-                failures += 1;
-                // A service's retry-after is a floor, not the wait: one of 0, or 1 s each time, still backs off.
-                const wait = Math.min(
-                    RETRY_AFTER_MAX,
-                    Math.max(
-                        retryAfter ?? 0,
-                        backoff(
-                            failures,
-                            retryAfter === undefined ? BACKOFF_MIN : 1000,
-                            BACKOFF_MAX,
-                        ),
-                    ),
-                );
-
-                this.#set("waiting", `retrying in ${Math.ceil(wait / 1000)} s`);
-                await sleep(wait, this.signal);
-            }
+                },
+            });
+        } finally {
+            this.abort.abort();
         }
     }
 
@@ -1465,11 +1446,12 @@ export class Relay {
 
     instructions(config: ConnectorConfig): string {
         const kind = this.#kinds.get(config.kind);
-        const own = config.instructions.trim() || RELAY_INSTRUCTIONS;
 
-        return typeof kind?.reply === "function"
-            ? `${own}\n\nTo answer, call relay_reply with connector "${config.name}" and reply_to set to the event id. Your answer goes to the people there: never put secrets or private data in it.`
-            : `${own}\n\nThis connector only listens: there is no way to answer there.`;
+        return this.#options.policy.instructions(
+            config.name,
+            config.instructions,
+            typeof kind?.reply === "function",
+        );
     }
 
     boundTo(target: number): ConnectorConfig[] {
@@ -1485,6 +1467,8 @@ export class Relay {
             replyTo?: string;
             key: string;
             files?: RelayOutFile[];
+            /** Check the originating tool and requester again after async screening and file writes. */
+            checkCurrent?: () => void;
             /** Called once a new send went out, with where and the service's id for it. */
             onSent?: (sent: RelayReceipt, isCurrent: () => boolean) => Promise<void>;
         },
@@ -1643,6 +1627,8 @@ export class Relay {
 
         signal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
         signal.throwIfAborted();
+
+        request.checkCurrent?.();
 
         try {
             answer = await connector.reply(
@@ -1877,8 +1863,9 @@ export class Relay {
         };
     }
 
-    async put(config: ConnectorConfig): Promise<ConnectorConfig> {
+    async put(config: ConnectorConfig, check?: () => void): Promise<ConnectorConfig> {
         await this.ready;
+        check?.();
 
         if (this.#stopped) {
             throw new Error("The relay stopped.");
@@ -1942,8 +1929,9 @@ export class Relay {
         return next;
     }
 
-    async remove(id: string): Promise<boolean> {
+    async remove(id: string, check?: () => void): Promise<boolean> {
         await this.ready;
+        check?.();
 
         if (this.#stopped) {
             throw new Error("The relay stopped.");
@@ -2002,7 +1990,7 @@ export class Relay {
             return;
         }
 
-        const runner = new Runner(this, config, connector);
+        const runner = new Runner(this, config, connector, this.#options.policy);
 
         this.#runners.set(id, runner);
         void runner.done

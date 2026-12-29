@@ -139,6 +139,7 @@ export default function createSurfaces(host: Host) {
                                 ),
                                 details: wake.details,
                             };
+
                         case "action": {
                             const { action, a2ui } = wake;
 
@@ -177,6 +178,7 @@ export default function createSurfaces(host: Host) {
                     }
 
                     const plan = result.plan;
+
                     if (plan.remove) {
                         if (old === undefined) {
                             throw new SurfaceError(`No card for A2UI surface ${plan.surface}`);

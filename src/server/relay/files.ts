@@ -2,11 +2,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { folders } from "../../folders.ts";
-import { openNoFollow } from "../../no-follow.ts";
-import { workspaceScheme } from "../../paths.ts";
-import { isEnvFile } from "../../secrets.ts";
-import type { RelayOutFile } from "./types.ts";
+import { folders } from "../folders.ts";
+import { openNoFollow } from "../no-follow.ts";
+import { workspaceScheme } from "../paths.ts";
+import { isEnvFile } from "../secrets.ts";
+import type { RelayOutFile } from "../api/relay.ts";
 
 /** What one reply sends in all, whatever the connector's caps: the relay holds it in memory while it sends. */
 export const MAX_REPLY_BYTES = 100 * 1024 * 1024;

@@ -11,7 +11,7 @@ import {
     type RelayError,
     type RelayEvent,
     type RelayValues,
-} from "../src/server/extensions/pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
 import { mockServer } from "./relay-ws-mock.ts";
 
 type Handle = Parameters<typeof mockServer>[0];

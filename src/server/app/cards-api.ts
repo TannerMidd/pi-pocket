@@ -118,6 +118,7 @@ export function cardsApi(access: CardAccess): CardsApi {
         const commit = <T>(change: (tx: Tx) => Promise<T>, cancel = false) =>
             toolTransaction(access.harness, call, context, (tx) => change(tx), cancel);
         const canSteer = (by: string | undefined) => access.canSteer(cid, by);
+
         const authorize = (surface?: Surface) => {
             access.assertCanShowCard(cid);
             const by = access.requesterOf(cid);
@@ -133,6 +134,7 @@ export function cardsApi(access: CardAccess): CardsApi {
 
             return by;
         };
+
         const current = (doc: SurfacesState, id: string) => {
             const surface = Object.hasOwn(doc.items, id) ? doc.items[id] : undefined;
 
@@ -144,6 +146,7 @@ export function cardsApi(access: CardAccess): CardsApi {
 
             return surface;
         };
+
         const shown = (surface: Surface) => {
             const wait = surface.wait;
 

@@ -16,6 +16,7 @@ import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
+import { relayApi } from "./relay-api.ts";
 import { cardsApi } from "./cards-api.ts";
 import { assertCanShowCard } from "../team-tool-policy.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
@@ -210,7 +211,7 @@ export function createPocketHost(
             canSteer: (id, by) => app.steeringUser(id, by) !== undefined,
             assertCanShowCard: (id) => assertCanShowCard(app, id),
         }),
-        surfaces: Object.freeze({
+        relay: relayApi(app, {
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),
             confirm: (
