@@ -212,6 +212,14 @@ export const featureDetails = new Map([
 
     // Creation & display
     [
+        "pocket-sessions.ts",
+        {
+            does: "Shows your sessions in groups, with search, tabs, and what needs you first.",
+            helps: "Useful for finding a session, and answering a call without opening it.",
+            note: "Without it, the app shows a plain list with search and New session.",
+        },
+    ],
+    [
         "artifacts.ts",
         {
             does: "Pi can make web pages, documents, and images that open inside the app. Each change is kept as a new version.",

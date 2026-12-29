@@ -80,11 +80,13 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 
 ### `sessions`: the session list
 
-|           |                                                                                                                                                                                                 |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `sessions` (all that the person can see, archived too, newest first: [`ViewSession`](reference/pocket.md#viewsession)), `activeId`, `loaded`, `location` (`sidebar`, `drawer`, `home`), `query` |
-| `actions` | `open(id)`, `openMenu(id)`, `search(text)`, `newSession?()`                                                                                                                                     |
-| `parts`   | `Header`, `Search`, `Tabs`, `List`                                                                                                                                                              |
+|           |                                                                                                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `sessions` (all that the person can see, archived too, newest first: [`ViewSession`](reference/pocket.md#viewsession)), `activeId`, `loaded`, `location` (`sidebar`, `drawer`, `home`), `query`, `tab`, `kept` |
+| `actions` | `open(id)`, `openMenu(id)`, `search(text)`, `newSession?()`, `show(tab)`, `keep(patch)`, `find?()`                                                                                                             |
+| `parts`   | `Header`, `Search`, `Tabs`, `List`                                                                                                                                                                             |
+
+`tab`, `kept`, `show`, `keep`, and `find` are unreleased. `keep` keeps plain data of yours, up to 20 kB, while the list is closed, and gives it back in `kept`. What each row shows, and what the list does with sessions, is in the service [`core:session-list`](reference/pocket.md#sessionlistservice). The app's own list has [points of its own](points.md#the-session-lists-points).
 
 ### `home`: no session open
 

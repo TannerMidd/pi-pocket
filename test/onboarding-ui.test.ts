@@ -640,6 +640,6 @@ test("skipping at the start keeps just updates and app changes with Pi", real, a
             .filter((module) => module.enabled && !module.required)
             .map((module) => module.file)
             .sort(),
-        ["customization.ts", "updates.ts"],
+        ["customization.ts", "pocket-sessions.ts", "updates.ts"],
     );
 });

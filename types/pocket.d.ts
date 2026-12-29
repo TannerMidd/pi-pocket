@@ -3196,12 +3196,21 @@ export type ViewMap = {
             loaded: boolean;
             location: "sidebar" | "drawer" | "home";
             query: string;
+            /** The part of the list that shows, as `show` set it. Null until then. */
+            tab: string | null;
+            /** What `keep` kept, also after another module, or a new version, takes the list over. */
+            kept: Readonly<Record<string, unknown>>;
         },
         {
             open(id: number): void;
             openMenu(id: number): void;
             search(text: string): void;
             newSession?(): void;
+            show(tab: string | null): void;
+            /** Keeps plain data, up to 20 kB, while the list is closed. */
+            keep(patch: Record<string, unknown>): void;
+            /** Finds the search's words in the open session. */
+            find?(): void;
         },
         "Header" | "Search" | "Tabs" | "List"
     >;
@@ -3594,6 +3603,203 @@ export interface HomeService {
     providers(): void;
     /** An index of all sessions. Back gives the focus to `from`. */
     index(scope: "all" | "work" | "attention", from?: Element): void;
+}
+
+/**
+ * A session as `core:session-list` gives it. Frozen, and the same object until a fact of it changes.
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionFacts extends ViewSession {
+    /** How many linked sessions are under it, at any distance. Null for none. */
+    readonly kids: number | null;
+    /** How many of those wait or failed. */
+    readonly trouble: number;
+    /** It has no title of its own yet. */
+    readonly untitled: boolean;
+    readonly folder: string;
+    /** The folder that it counts in: its project, or its own. */
+    readonly root: string;
+    /** The id of its workspace, while the person groups by workspace. */
+    readonly workspace: string | null;
+    readonly color: string;
+    /** The branch of its worktree. */
+    readonly branch: string | null;
+    /** Its worktree was released: read-only. */
+    readonly released: boolean;
+    readonly model: string | null;
+    /** Its square: `waiting`, `limited`, `working`, `failed`, `fresh`, or `seen`, and what that says. */
+    readonly mark: Readonly<{ shape: string; label: string }>;
+    /** What the row says in place of its age. */
+    readonly status: Readonly<{
+        text: string;
+        label: string;
+        alert: boolean;
+        indicated: boolean;
+        showsUnread: boolean;
+    }> | null;
+    /** What its age counts from, on this device's clock. */
+    readonly at: number;
+    readonly endedAt: number | null;
+    readonly limitedUntil: number | null;
+    /** It, its subagents, or its commands work. */
+    readonly active: boolean;
+    readonly failed: boolean;
+    /** The person marked it unread. */
+    readonly marked: boolean;
+    /** It finished, and the person has not seen that. */
+    readonly finished: boolean;
+    /** It has unread messages between people. */
+    readonly chat: boolean;
+    /** It is on its way to or from the archive. */
+    readonly moving: boolean;
+    /** Since when it waits, on how many calls, and whether a card waits. `Ask` has what the calls say. */
+    readonly waits: Readonly<{ since: number; calls: number; card: boolean }> | null;
+    /** Its only call was answered here, and the server has not said so yet. */
+    readonly answered: boolean;
+    /** Why it needs the person, in words, when it does not wait on a call. */
+    readonly why: string | null;
+    /** This person can dismiss what failed. */
+    readonly dismissible: boolean;
+    readonly agents: Readonly<{ working: number; waiting: number; failed: number }>;
+    /** How many commands run. */
+    readonly background: number;
+    /** Someone else is in it: `Person` draws them. */
+    readonly person: boolean;
+}
+
+/**
+ * A workspace of the session list.
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionWorkspace {
+    readonly id: string;
+    readonly name: string;
+    /** Null for one that is only a folder. */
+    readonly letter: string | null;
+    readonly color: string;
+    readonly folders: readonly string[];
+}
+
+/**
+ * What a session list shows. Frozen, and the same object until a fact changes.
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionListFacts {
+    readonly loaded: boolean;
+    readonly sessions: readonly SessionFacts[];
+    readonly pinned: readonly number[];
+    /** The session that the tab marks open. */
+    readonly openId: number | null;
+    /** The person groups sessions by workspace. */
+    readonly grouped: boolean;
+    /** The workspace that shows, or null for all sessions. */
+    readonly workspace: SessionWorkspace | null;
+    readonly workspaces: readonly SessionWorkspace[];
+    /** How the person groups the list. */
+    readonly group: "recent" | "folder" | "priority";
+    /** The person wants folders and tags on rows. */
+    readonly details: boolean;
+    readonly canSteer: boolean;
+    /** The index of sessions is open over the list. */
+    readonly indexOpen: boolean;
+    /** The keys for a new session, to put after a button's title. */
+    readonly startHint: string;
+}
+
+/**
+ * What a module added to the session list: a chip, an action (`run(ids)`), or a filter (`run()`).
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionListAdd {
+    readonly key: string;
+    readonly title: string;
+    readonly label?: string;
+    readonly iconPath?: string | null;
+    readonly badge?: string;
+    /** An action that is a button on each row too. */
+    readonly row?: boolean;
+    /** A filter that narrows the list now. */
+    readonly on?: boolean;
+    readonly tag?: string;
+    readonly run?: (ids?: readonly number[]) => void;
+}
+
+/**
+ * The list's own selection, for the Select of a session's menu.
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionSelection {
+    select(id: number): void;
+    clear(): void;
+    count(): number;
+}
+
+/**
+ * The app's service `core:session-list`: what a session list shows, and what it can do.
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionListService {
+    get(): SessionListFacts;
+    /** Calls `run` when a fact changes, or the connection. Returns how to stop. */
+    subscribe(run: () => void): () => void;
+    /** `"open"`, `"connecting"`, or `"closed"`. */
+    connection(): string;
+    /** The sessions that Alt+1 to Alt+9 open, in that order, then the rest. Ids. */
+    order(): readonly number[];
+    ago(at: number): string;
+    when(at: number): string;
+    /** No sheet or launcher is open, so a plain key can be the list's. */
+    keysFree(): boolean;
+    /** What modules add: chips and search words of a session, and the actions and filters of the list. */
+    chips(id: number): readonly SessionListAdd[];
+    words(id: number): readonly string[];
+    actions(): readonly SessionListAdd[];
+    filters(): readonly SessionListAdd[];
+    /** Whether the filters that are on keep a session. Null when none is on. */
+    filter(): ((id: number) => boolean) | null;
+    /** Says that a session has an unsent message here. The module never gets the text. */
+    readonly Draft: FunctionComponent<{ id: number; labelId?: string }>;
+    /** The picture of someone else in a session. */
+    readonly Person: FunctionComponent<{ id: number; size?: number }>;
+    /** The call that a session waits on, with its answers for who can give them. The app draws it: the module gets neither. */
+    readonly Ask: FunctionComponent<{
+        id: number;
+        open?: boolean;
+        showFolder?: boolean;
+        onToggle?(): void;
+        onAnswered?(answer: { more: boolean }): void;
+    }>;
+    /** Opens a session's menu, at a point for a pointer. `selection`: what its Select starts. */
+    menu(
+        id: number,
+        options?: { at?: { x: number; y: number }; selection?: SessionSelection },
+    ): void;
+    /** Each action leaves out ids that are not in the person's list, and does nothing for who may not do it. */
+    archive(ids: number | readonly number[], archived: boolean): void;
+    pin(ids: number | readonly number[], pinned: boolean): void;
+    markRead(ids: number | readonly number[]): void;
+    dismiss(ids: number | readonly number[]): void;
+    openCard(id: number): void;
+    /** Opens an index: all, at work, needing attention, or one session's family. Back gives the focus to `from`. */
+    index(
+        scope: "all" | "work" | "attention" | number | string,
+        options?: {
+            query?: string;
+            filter?: "all" | "attention" | "working" | "pinned" | "archived";
+            from?: Element;
+        },
+    ): void;
+    launcher(): void;
+    chooseWorkspace(): void;
+    /** Null shows all sessions. */
+    showWorkspace(id: string | null): void;
+    setGroup(group: "recent" | "folder" | "priority"): void;
 }
 
 /**
@@ -4388,12 +4594,13 @@ export interface Pocket {
      */
     provide(service: object): void;
     /**
-     * What a module offers now, or the app (`core:sessions`, `core:home`). Undefined when it does not run. Do not keep it.
+     * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it.
      * @since unreleased
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
     use(service: "core:home"): HomeService;
+    use(service: "core:session-list"): SessionListService;
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.

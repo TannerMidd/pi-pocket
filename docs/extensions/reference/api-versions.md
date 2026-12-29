@@ -55,6 +55,7 @@ These features are experimental. The extension API version stays at 2. Check eac
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
 - On the server: [`host.canSteer`](host.md#cansteer), and `access` in [`web.settings`](web.md#settings).
+- For the session list: the service [`core:session-list`](pocket.md#sessionlistservice), [its points](../points.md#the-session-lists-points), and `tab`, `kept`, `show`, `keep`, and `find` in the view `sessions`.
 - For home: the part `List`, and the service [`core:home`](pocket.md#homeservice).
 - [`pocket.style`](pocket.md#style) gives a promise of whether the stylesheet applies.
 - Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.

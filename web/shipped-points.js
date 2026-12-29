@@ -3,7 +3,9 @@
 // a row in the commit that ships its module. No imports, so Node tests it.
 
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
-export const DEFAULTS = Object.freeze({});
+export const DEFAULTS = Object.freeze({
+    sessions: "ext:pocket-sessions:list",
+});
 
 /** The points that draw the parts of the session list that views had before they were points, and its index. */
 export const SESSION_PARTS = Object.freeze({

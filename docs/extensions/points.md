@@ -78,6 +78,33 @@ The app offers `core:sessions`, the facts of the session that the tab shows. `ge
 
 It also offers `core:home`, for a home screen of your own: facts, how a session's row looks, and what the buttons open. Each action checks the person's role again. See [`HomeService`](reference/pocket.md#homeservice).
 
+For a session list of your own, it offers `core:session-list`: each session's facts, and what the list does with sessions, such as archive or pin. The app draws a call that waits, and answers it: `Ask` is a place for that. See [`SessionListService`](reference/pocket.md#sessionlistservice).
+
+## The session list's points
+
+The app's session list is a module, `pocket-sessions`. These are its points:
+
+| Point                    | Mode   | Draws                                            | Props              |
+| ------------------------ | ------ | ------------------------------------------------ | ------------------ |
+| `pocket-sessions.header` | `slot` | the list's name, and New                         | `model`, `actions` |
+| `pocket-sessions.search` | `slot` | the search, and modules' filters                 | `model`, `actions` |
+| `pocket-sessions.tabs`   | `slot` | the tabs                                         | `model`, `actions` |
+| `pocket-sessions.rows`   | `slot` | the groups, the rows, and the bar of a selection | `model`, `actions` |
+| `pocket-sessions.index`  | `slot` | the index of sessions                            | `model`, `actions` |
+| `pocket-sessions.row`    | `list` | something on each row, beside its title          | `session`          |
+
+`model` and `actions` are those of the [view `sessions`](views.md#sessions-the-session-list), and `session` is a [`SessionFacts`](reference/pocket.md#sessionfacts). A row is a button, so put nothing to press in `pocket-sessions.row`:
+
+```js
+pocket.contribute("pocket-sessions.row", {
+    id: "branch",
+    title: "Branch",
+    component: ({ session }) => session.branch && html`<small>${session.branch}</small>`,
+});
+```
+
+To take the place of the whole list, contribute to `sessions`. To leave sessions out of it, use [`pocket.sessionFilter`](reference/pocket.md#sessionfilter). While the module is off, or cannot load, the app draws a plain list.
+
 ## When one fails
 
 What you get from `usePoint` is guarded. When a contribution throws, the app says so in a notice, and only that one is left out:

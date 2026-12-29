@@ -68,7 +68,7 @@ const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
  * too. Core says which, never a module or its declaration: a new one goes here once it is known that those people see
  * its screen already. It gives them the files alone, no route of the module; core's own routes check each request.
  */
-const SHIPPED_SCREENS: ReadonlySet<string> = new Set(["diagrams"]);
+const SHIPPED_SCREENS: ReadonlySet<string> = new Set(["diagrams", "pocket-sessions"]);
 const SEGMENT = /^(?::[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9._~-]+)$/;
 /** A browser module's file or folder: a name that is one part of an address as it is. */
 const ENTRY = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
