@@ -12,7 +12,10 @@ import { createViewer } from "./viewer.js";
 
 export const pocketApi = 2;
 
-export default function setup(pocket) {
+export default async function setup(pocket) {
+    // The panel, the buttons, and the sheet come once their look is there, so none draws without it.
+    await pocket.style("style.css");
+
     const { html, Icon, PlaceTile } = pocket;
     const files = () => pocket.use("core:files");
     const state = createState({
