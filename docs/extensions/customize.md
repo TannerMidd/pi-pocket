@@ -31,6 +31,7 @@ Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.
 
 - Use only `host`, `web`, and `pocket`. Never import the app's own files, read its page's DOM, or select its class names: the next release changes them.
 - Use the app's tokens (`var(--text)`, `var(--accent)`, …) for every color, so each theme works ([theme-surface.md](reference/theme-surface.md)).
+- Leave the browser module's `access` at `"owner"`, its default. With a wider one, its code also loads for other people: only when the owner asks for that.
 - Lay it out for 390 px first, then wide. A touch control is at least 44 px.
 - A choice that each person makes: `web.preferences` and `pocket.preferences`. A choice for everyone, or a key: `web.settings` ([services-settings.md](services-settings.md)). Do not write a settings screen: the app draws both.
 - Put server helpers in `<name>/` and import them by relative `.ts` paths. [Which helpers reload](modules.md#loading-it-again).
@@ -39,16 +40,19 @@ Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.
 
 1. Run `node --check` on each browser file. It cannot read the `.ts` file: the app says if that one loads.
 2. Say in 1 or 2 sentences what will change. For a server part, say also what it reads, runs, and calls.
-3. Call the tool `apply_customization`. For a new drop-in, the app asks the owner in the conversation. The tap turns on this drop-in, and chooses its views in the browser where the person tapped. An agent cannot give this answer, and must not look for another way to turn a drop-in on.
-4. When the owner says no, nothing changed. Do not ask again.
+3. Call the tool `apply_customization` with `{ kind: "extension", file: "<name>.ts", summary }`. `summary` is 1 line, 120 characters at most. For a drop-in that is off, the app asks the owner in the conversation. The tap turns on this drop-in, and chooses its first view for each part, in the browser where the owner tapped. An agent cannot give this answer, and must not look for another way to turn a drop-in on.
+4. Do not edit the files while the question waits: the tap is for the files as they were, so you must ask again.
+5. When the owner says no, nothing changed. Do not ask again.
 
-A theme has no code to turn on. `apply_customization` chooses it in the same browser ([themes.md](themes.md)).
+The tool works only when the owner wrote last, in an ordinary session of their own. It refuses a guest's request, a subagent, a linked worker, PiP, and an extension from the gallery.
+
+A theme has no code to turn on: `{ kind: "theme", id, summary }` chooses it in the browser where the owner asked ([themes.md](themes.md)). A new view of an extension that is on works the same way. The result says when it is ready but not shown.
 
 To check a large change by yourself first, there is [a throwaway copy](testing.md#try-it-on-a-throwaway-copy). It is optional, and never a step for the person.
 
 ## 4. Undo it
 
-- **Undo** in the app's notice brings back the views that this browser showed before. It changes no code.
+- **Undo** in the app's notice brings back the views or the theme that this browser had. When that change also turned on the extension, Undo turns it off again. It never turns off an extension that was on before, takes back a newer choice, or changes a file.
 - **"Undo that"** after an edit is for you: put back the files from before the edit. So copy them before each wish that changes them, to a new numbered folder: `.before/<name>/1/`, then `2/`, in the drop-in folder. Nothing in a folder that starts with a dot loads. The app keeps no older versions of a drop-in.
 
 ## 5. Change it while it is on
@@ -87,7 +91,7 @@ Each save loads at once, with no question, in every open tab that has the extens
 ```
 
 - No `browser`: no tab of the owner's said anything about this version yet. It is not a sign that the module works. Each save of a browser file takes it away, until a tab loads the new version. A `reportedAt` from before your save is about the version before.
-- `browser.state` is `loaded` when the module started. A view, page, or result that throws is only known once a tab draws it.
+- `browser.state` is `loaded` when the module started. It does not say that a browser chose the view, or drew it. A view, page, or result that throws is only known once a tab draws it.
 - `problem` is one of `import`, `api`, `default-export`, `registration`, `setup`, `stopped`, `session-list`, `view`, `file-viewer`, `tool-result`, `page`, `sheet`, `panel`. `part` is the view's slot, or the member of `pocket` that refused. `at` is a place in the module's own files, when the browser gave one. At most 5 failures are kept.
 - The words of the error are not there, since they can quote what a person wrote. They show in the tab's console.
 

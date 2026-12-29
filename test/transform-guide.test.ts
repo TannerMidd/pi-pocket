@@ -144,6 +144,9 @@ test("the playbook and the guide show a change in the open app, and leave the tr
     for (const text of [guide, steps]) {
         assert.match(text, /`apply_customization`/);
         assert.match(text, /\.before\//);
+        // Its two forms, as the tool takes them.
+        assert.match(text, /kind: "extension", file: "/);
+        assert.match(text, /kind: "theme", id/);
         // The old way: the person turns the drop-in on and chooses its views in 2 other places.
         assert.doesNotMatch(text, /Enable extension|Choose in Layout|hand it over/i);
     }
@@ -153,4 +156,7 @@ test("the playbook and the guide show a change in the open app, and leave the tr
     assert.ok(after!.includes("try-extension.js"));
     assert.ok(!before!.includes("try-extension.js"), "no step needs the trial");
     assert.doesNotMatch(steps, /try-extension\.js/);
+
+    // An example that an agent copies loads for the owner alone.
+    assert.doesNotMatch(guide, /access: "(?:view|steer)"/);
 });
