@@ -3368,6 +3368,8 @@ export type ViewMap = {
             tiles: boolean;
             peekWide: boolean;
             panelsBeside: boolean;
+            /** With contribution data `{ panes: true }`: listed sessions, including the active one, or [] outside a wide session. */
+            panes?: readonly ViewSession[];
         },
         { open(id: number): void; home(): void; toggleSidebar(): void },
         | "Main"
@@ -3397,6 +3399,7 @@ export type ViewMap = {
         | "PeekColumn"
         | "People"
         | "Dock"
+        | `pane:${number}`
     >;
     sessions: ViewData<
         {
@@ -3742,6 +3745,25 @@ export type ViewMap = {
         "Editor" | "Footer" | "Delivery" | "Items" | "More" | "Model" | "Attach" | "Plan" | "Places"
     >;
 };
+
+/**
+ * The read-only conversation of another visible session. Use `pocket.contribute<WorkspacePane>("pocket-workspace.pane", …)`.
+ * `open()` makes it the active route. Only that route owns the editor, reviews and Stop.
+ * @since 0.38.0
+ * @experimental
+ */
+export type WorkspacePane = ViewData<
+    {
+        conversationId: number;
+        session: ViewSession;
+        rows: ViewMap["conversation"]["model"]["rows"];
+        status: "loading" | "ready" | "missing" | "earlier" | "retry";
+        busy: boolean;
+        hasEarlier: boolean;
+    },
+    { open(): void; earlier(): void },
+    never
+>;
 
 /**
  * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.

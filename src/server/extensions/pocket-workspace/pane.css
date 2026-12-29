@@ -1,0 +1,60 @@
+/* Only a visible secondary session. No rules for the default layout. */
+.workspace-reader {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg);
+    color: var(--body);
+}
+
+.workspace-reader > header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.workspace-reader > header strong {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-reader > header span {
+    color: var(--muted);
+}
+
+.workspace-reader .link {
+    min-height: 40px;
+}
+
+.workspace-reader-scroll {
+    flex: 1;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
+}
+
+.workspace-reader-scroll > div {
+    padding: 16px;
+}
+
+.workspace-reader-scroll p {
+    margin: 0 0 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+}
+
+.workspace-reader-scroll p.user {
+    padding-left: 12px;
+    border-left: 2px solid var(--accent);
+    color: var(--text);
+}

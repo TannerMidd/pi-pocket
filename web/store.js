@@ -32,6 +32,7 @@ import {
     worktreeReleasedOf,
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
+import { applyPane, paneVisit } from "./pane-views.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
 import {
     isLoaded,
@@ -478,6 +479,10 @@ const handlers = {
 
         tidyDevice(data.user, data.server);
 
+        if (data.connection !== undefined) {
+            paneVisit(data.connection, state.conversationId);
+        }
+
         setChanged({
             me: kept(state.me, data.user),
             users: keptEach(state.users, data.users),
@@ -532,8 +537,10 @@ const handlers = {
     switched: (data) => {
         if (data.seq === switchSeq) {
             switching = null;
+            paneVisit(store.state.streamId, data.conversationId, data.seq);
         }
     },
+    pane: applyPane,
     // This person's PiP: its conversation, whether it works, and when it last answered (`pip.js`); null for none.
     // Sent again on each connect, mostly as it was.
     pip: (pip) => setChanged({ ...pipLayout(pip), pip: kept(store.state.pip, pip) }),

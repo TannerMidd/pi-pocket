@@ -105,7 +105,8 @@ import {
     toggleThinking,
 } from "./theme.js";
 import { PARTS } from "./shipped-points.js";
-import { hasView, renderView, viewKey } from "./views.js";
+import { hasView, renderView, viewData, viewKey } from "./views.js";
+import { WorkspacePane } from "./workspace-pane.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn, useWorkspaceFocus, workspaceView } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
@@ -850,6 +851,30 @@ function App() {
     mounts.PeekColumn = side("peeks");
     mounts.People = side("people");
     mounts.Dock = side("dock");
+
+    // Opt-in: older layouts expect a flat model, and listing a pane never starts a subscription.
+    if (viewData("workspace")?.panes === true) {
+        const available =
+            me &&
+            !scoped() &&
+            sidebar &&
+            session &&
+            !missing &&
+            state.server?.panes &&
+            state.sessions.some((item) => item.id === conversationId);
+
+        model.panes = available ? viewSessions() : Object.freeze([]);
+
+        for (const item of model.panes) {
+            if (item.id !== conversationId) {
+                mounts[`pane:${item.id}`] = () => html`<${WorkspacePane}
+                    key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
+                    session=${item}
+                    open=${actions.open}
+                />`;
+            }
+        }
+    }
 
     const layout = [
         "layout",

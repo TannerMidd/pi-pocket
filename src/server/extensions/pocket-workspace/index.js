@@ -117,5 +117,107 @@ export default function setup(pocket) {
         `;
     }
 
+    // Only a layout that mounts another session shows this point. Keep each reader's place, not its words.
+    const places = new Map();
+
+    function Pane({ model, actions }) {
+        const { session, status, rows, busy, hasEarlier } = model;
+        const scroller = pocket.useRef(null);
+        const prepend = pocket.useRef(null);
+        const loading = status === "loading";
+        const missing = status === "missing";
+        const first = rows[0]?.key;
+
+        const follow = () => {
+            const node = scroller.current;
+
+            if (node && !places.has(session.id)) {
+                node.scrollTop = node.scrollHeight;
+            }
+        };
+
+        pocket.useLayoutEffect(() => {
+            if (loading || missing) {
+                return;
+            }
+
+            const node = scroller.current;
+            const resize = new ResizeObserver(follow);
+
+            resize.observe(node);
+            resize.observe(node.firstElementChild);
+            node.scrollTop = places.get(session.id) ?? node.scrollHeight;
+
+            return () => resize.disconnect();
+        }, [session.id, loading, missing]);
+        pocket.useLayoutEffect(() => {
+            const node = scroller.current;
+            const saved = prepend.current;
+
+            if (saved && (saved.key !== first || status === "retry")) {
+                node.scrollTop = node.scrollHeight - saved.distance;
+                prepend.current = null;
+            } else {
+                follow();
+            }
+        }, [rows, status]);
+
+        function remember() {
+            const node = scroller.current;
+
+            if (node.scrollHeight - node.scrollTop - node.clientHeight < 2) {
+                places.delete(session.id);
+            } else {
+                places.set(session.id, node.scrollTop);
+            }
+        }
+
+        function earlier() {
+            const node = scroller.current;
+
+            prepend.current = { key: first, distance: node.scrollHeight - node.scrollTop };
+            actions.earlier();
+        }
+
+        return html`<section class="workspace-reader" aria-label=${session.title}>
+            <header>
+                <strong title=${session.title}>${session.title}</strong>
+                ${busy && html`<span>Working</span>`}
+                <button class="link" disabled=${missing} onClick=${actions.open}>Open</button>
+            </header>
+            <div class="workspace-reader-scroll" ref=${scroller} tabindex="0" onScroll=${remember}>
+                <div>
+                    ${
+                        hasEarlier &&
+                        html`<button
+                            class="link"
+                            disabled=${status === "earlier"}
+                            onClick=${earlier}
+                        >
+                            ${status === "retry" ? "Retry earlier messages" : "Show earlier messages"}
+                        </button>`
+                    }
+                    ${rows.map((row) => html`<p key=${row.key} class=${row.role}>${row.text}</p>`)}
+                    ${
+                        !rows.length &&
+                        html`<span class="muted"
+                            >${
+                                loading
+                                    ? "Loading…"
+                                    : missing
+                                      ? "Session unavailable"
+                                      : busy
+                                        ? "Working…"
+                                        : "No messages yet."
+                            }</span
+                        >`
+                    }
+                </div>
+            </div>
+        </section>`;
+    }
+
+    pocket.style("pane.css");
+    pocket.definePoint("pane", { mode: "slot", title: "Workspace session pane", default: Pane });
     pocket.contribute("workspace", { id: "windows", title: "Workspace", component: Workspace });
 }
