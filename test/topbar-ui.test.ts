@@ -80,6 +80,10 @@ const open = async (id: ConversationId, title: string) => {
     );
 };
 
+// The pane opens at 87% scale. Even distances within the bar scale with it.
+const paneAtRest = () =>
+    see('getComputedStyle(document.querySelector(".pane")).transform === "none"');
+
 type Bar = { height: number; items: string[]; boxed: string[]; folder: boolean };
 
 const bar = () =>
@@ -180,6 +184,7 @@ test("the bar is one slim line of plain icons, in each theme", real, async () =>
         await page.evaluate(`(await import("/theme.js")).setPrefs({ look: "${theme}" })`);
         await open(short, "Fix the login loop");
         await see('document.querySelector(".topbar .changes-button")');
+        await paneAtRest();
         const { height, items, boxed, folder } = await bar();
 
         assert.equal(height, 40, theme);
@@ -232,7 +237,7 @@ test("a touch screen has a thumb's height for each button", real, async () => {
 
 test("people and the state show only when they tell something", real, async () => {
     await open(short, "Fix the login loop");
-    // Within the bar: the window can still move a little as it opens.
+    await paneAtRest();
     const left = `Math.round(document.querySelector(".title-main").getBoundingClientRect().left - document.querySelector(".topbar").getBoundingClientRect().left)`;
     const at = await read<number>(`return JSON.stringify(${left})`);
 

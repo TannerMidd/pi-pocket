@@ -66,6 +66,13 @@ async function exercise(name, session) {
         navigate(null);
         drawn.clear();
         setViewChoices(choices);
+
+        // A drop-in can be ready while Boot still waits for shipped views. Wait for Home's
+        // outer frame, also present in plain recovery, not for any particular view to draw.
+        if (!(await until(() => document.querySelector('[data-part="app"].home')))) {
+            return { problem: "Home did not open or module stopped" };
+        }
+
         await frame();
         await frame();
         navigate(session);
