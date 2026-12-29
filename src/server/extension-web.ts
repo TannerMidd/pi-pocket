@@ -1136,6 +1136,7 @@ export class ExtensionWebs {
               publicPage: boolean;
               service: boolean;
               settings: boolean;
+              preferences: boolean;
           }
         | undefined {
         const part = this.#parts.get(moduleName(file));
@@ -1159,6 +1160,7 @@ export class ExtensionWebs {
             publicPage: part.page !== undefined,
             service: part.service !== undefined,
             settings: part.settings !== undefined,
+            preferences: part.preferences !== undefined,
         };
     }
 
