@@ -268,7 +268,7 @@ test("back to the built-in views, nothing of it is left", real, async () => {
 test(
     "Customize Pi Pocket with Pi begins a message in the extensions' folder, and sends nothing",
     real,
-    async () => {
+    async (t) => {
         await page.setViewport({ width: 1280, height: 820, scale: 1, mobile: false });
         await page.navigate(`${base}/`);
         await see(`document.querySelector('[data-part~="session-row"]')`);
@@ -285,6 +285,14 @@ test(
             `[...document.querySelectorAll(".launcher [role=option], .launcher button")].find((each) => each.textContent.includes("Customize Pi Pocket with Pi")).click(); return ""`,
         );
         await see(`document.querySelector(".composer textarea")?.value.endsWith("What I want: ")`);
+        // The draft's folder is not one of the 2 projects on the Atlas board.
+        const id = await read<typeof first>(
+            `return (await import("/store.js")).store.state.conversationId`,
+        );
+
+        t.after(async () => {
+            await app.commands.updateSession(id, owner(app), { archived: true });
+        });
         await noErrors();
         assert.deepEqual(
             await read(
