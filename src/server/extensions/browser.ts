@@ -138,6 +138,7 @@ function formatLog(entry: LogEntry): string {
 export default function createBrowser(host: PocketHost, web?: ExtensionWeb) {
     // With a web part, the owner can turn screenshot triage on and name its classifier model.
     if (web !== undefined) {
+        web.client("browser", { access: "view" });
         // What it costs and which provider sees a screenshot is the owner's, also when others load its screen.
         web.settings(
             [

@@ -205,7 +205,7 @@ export const store = {
         filesLoaded: 0,
         /** `!` commands this tab started that have no entry yet: `{ taskId, command, conversationId, at }`. */
         pendingShells: [],
-        /** The session's browser page as the server last told: address, title, loading, size (`browser.js`). */
+        /** The session's browser page as the server last told: address, title, loading, size (`browser-service.js`). */
         browser: null,
         /** The Browser panel shows. Kept for each session, like the other panels' (`panel-layout.js`). */
         browserOpen: false,
