@@ -288,6 +288,7 @@ test("the desktop app's launcher: a ready file, a window that signs in once, no 
                 "pocket-transcript.ts",
                 "pocket-composer.ts",
                 "pocket-files.ts",
+                "pocket-automations.ts",
                 "claude-code.ts",
                 "customization.ts",
                 "updates.ts",

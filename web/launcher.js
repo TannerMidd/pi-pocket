@@ -3,18 +3,11 @@
 // themes.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
-import {
-    planAvailable,
-    schedulesAvailable,
-    triggersOn,
-    watchAvailable,
-    watchPr,
-} from "./commands.js";
+import { planAvailable } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
 import {
     allArtifactsAvailable,
     artifactsAvailable,
-    backgroundAvailable,
     subagentsAvailable,
     widgetsAvailable,
     workersAvailable,
@@ -441,15 +434,7 @@ function actionItems() {
                 icon: "sparkle",
                 run: () => openSheet({ type: "memory" }),
             },
-        watchAvailable() &&
-            steer &&
-            view.watch?.status !== "watching" && {
-                label: "Watch pull request",
-                detail: "fix CI, answer reviews",
-                keywords: "github pr",
-                icon: "fork",
-                run: () => attempt(() => watchPr()),
-            },
+        place("core:watch"),
         conversation && {
             label: "Export as Markdown",
             detail: "the whole history",
@@ -463,11 +448,7 @@ function actionItems() {
                 link.click();
             },
         },
-        schedulesAvailable() && {
-            label: "Scheduled messages",
-            icon: "pulse",
-            run: () => openSheet({ type: "schedules" }),
-        },
+        place("core:schedules"),
         conversation && {
             label: "Copy link to this session",
             icon: "external",
@@ -543,13 +524,7 @@ function actionItems() {
             icon: "pulse",
             run: () => toggleBoard("running"),
         },
-        session &&
-            backgroundAvailable() && {
-                label: "Background",
-                detail: "running commands",
-                icon: "terminal",
-                run: () => openSheet({ type: "background" }),
-            },
+        place("core:background"),
         (store.state.board === "subagents" || subagentsAvailable()) && {
             label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
             detail: "across sessions",
@@ -562,13 +537,7 @@ function actionItems() {
             icon: "pulse",
             run: () => openSheet({ type: "notifications" }),
         },
-        triggersOn() &&
-            me?.role !== "viewer" && {
-                label: "Webhooks and watches",
-                keywords: "github hooks triggers watch pull request",
-                icon: "external",
-                run: () => openSheet({ type: "hooks" }),
-            },
+        place("core:webhooks"),
         me?.role === "owner" && {
             label: "Providers",
             keywords: "sign in api key models",

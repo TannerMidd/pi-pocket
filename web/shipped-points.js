@@ -18,6 +18,12 @@ export const DEFAULTS = Object.freeze({
     turn: "ext:pocket-transcript:answer",
     activity: "ext:pocket-transcript:activity",
     composer: "ext:pocket-composer:box",
+    "core:background": "ext:pocket-automations:background",
+    "core:background-status": "ext:pocket-automations:background-status",
+    "core:schedules": "ext:pocket-automations:schedules",
+    "core:schedules-status": "ext:pocket-automations:schedules-status",
+    "core:webhooks": "ext:pocket-automations:webhooks",
+    "core:watch-bar": "ext:pocket-automations:watch-bar",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
@@ -46,6 +52,12 @@ export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
 /** Items whose name people saved (orders, pins, keys) before a module had them: `<module>:<id>`, and that name. */
 const ITEMS = Object.freeze({
     "browser:browser": "core:browser",
+    "pocket-automations:background": "core:background",
+    "pocket-automations:schedules": "core:schedules",
+    "pocket-automations:schedule": "core:schedule",
+    "pocket-automations:watch": "core:watch",
+    "pocket-automations:watch-command": "core:watch-command",
+    "pocket-automations:webhooks": "core:webhooks",
     "pocket-files:changes": "core:changes",
     "pocket-files:files": "core:files",
 });

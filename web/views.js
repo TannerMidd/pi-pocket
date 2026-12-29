@@ -300,6 +300,28 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
         };
     }
 
+    // Only opt-in readers and editors return data. A normal action can return a private value accidentally.
+    // The adapter checks permissions again before it resolves. Also retire a result if the mount or view changed.
+    for (const name of Object.keys(data.results ?? {})) {
+        const current = () => scope.mounted && scope.target === target && stands();
+
+        actions[name] = async (...args) => {
+            if (!current()) {
+                return;
+            }
+
+            try {
+                const value = await scope.data.results?.[name]?.(...args);
+
+                return current() ? value : undefined;
+            } catch (error) {
+                if (current()) {
+                    throw new Error(error.message);
+                }
+            }
+        };
+    }
+
     // A module's point gives its props as they are; the app's places give a model, actions, and parts.
     const given = data.props ?? {
         model: Object.freeze(model),

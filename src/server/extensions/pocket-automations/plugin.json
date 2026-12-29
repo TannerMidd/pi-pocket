@@ -1,0 +1,11 @@
+{
+    "title": "Automation views",
+    "order": 71,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "clock",
+        "line": "See background commands, schedules, webhooks and watches.",
+        "order": 271
+    }
+}

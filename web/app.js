@@ -16,6 +16,7 @@ import { assistantShortcut } from "./assistant-shortcut.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { browserService } from "./browser-service.js";
 import { provideCore } from "./points.js";
+import { automationService } from "./automations.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
@@ -121,6 +122,8 @@ provideCore(
     "browser",
     browserService(() => store.state),
 );
+
+provideCore("automations", automationService);
 
 const NOTICE_SIGNS = {
     error: { word: "Error", path: "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18zM12 8v5M12 16.5v.01" },

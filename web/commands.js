@@ -28,39 +28,17 @@ import {
 } from "./theme.js";
 import { featureOn } from "./store-state.js";
 import { trustAvailable } from "./trust.js";
-import { copyText, formatTokens, formatWhen, modelLabel, replyText, shortPath } from "./ui.js";
+import { copyText, formatTokens, modelLabel, replyText, shortPath } from "./ui.js";
 
 const agent = () => store.state.view.agent;
 const isSession = () => store.state.view.conversation?.kind === "session";
 
 /** Plan mode needs its extension, which the owner can turn off. */
 export const planAvailable = () => store.state.server?.extensions?.includes("pocket-plan") === true;
-/** Scheduled messages need theirs, and a session; so do goals. */
-export const schedulesAvailable = () =>
-    isSession() && store.state.server?.extensions?.includes("pocket-schedules") === true;
 export const freehandOn = () =>
     store.state.server?.extensions?.includes("pocket-freehand") === true;
 const goalsAvailable = () =>
     isSession() && store.state.server?.extensions?.includes("pocket-goals") === true;
-
-/** Webhooks need the triggers extension; so does watching a PR, which is for sessions other than PiP. */
-export const triggersOn = () =>
-    store.state.server?.extensions?.includes("pocket-triggers") === true;
-export const watchAvailable = () =>
-    isSession() &&
-    !store.state.view.conversation?.pip &&
-    !worktreeReleasedOf(store.state.conversationId) &&
-    triggersOn();
-
-/** Watch this session's pull request (its branch's, or `pr`), and say what that means. */
-export async function watchPr(pr) {
-    const { number } = await actions.watchPr(pr);
-
-    notify(
-        "info",
-        `Watching PR #${number}: Pi hears when its checks fail, it has conflicts, or reviewers comment, until it is merged.`,
-    );
-}
 
 /** How long a list of prompt templates is used before it is fetched again: someone may be writing one. */
 const TEMPLATES_FOR_MS = 30_000;
@@ -317,23 +295,7 @@ const COMMANDS = [
             );
         },
     },
-    {
-        name: "schedule",
-        feature: ["schedules", "Scheduled messages"],
-        args: "<when> <message>",
-        description:
-            "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …",
-        available: schedulesAvailable,
-        run: async (arg) => {
-            if (arg === "") {
-                return openSheet({ type: "schedules" });
-            }
-
-            const added = await actions.schedule(arg);
-
-            notify("info", `Scheduled for ${formatWhen(added.next)}.`);
-        },
-    },
+    { item: "core:schedule" },
     {
         name: "remember",
         feature: ["memory", "Memory"],
@@ -370,15 +332,7 @@ const COMMANDS = [
             notify("info", `Pi keeps going until ${arg} passes, checked after each answer.`);
         },
     },
-    {
-        name: "watch",
-        feature: ["triggers", "Triggers"],
-        args: "[PR number or URL]",
-        description:
-            "Watch this session's pull request: Pi fixes failed checks and answers reviews until it is merged",
-        available: watchAvailable,
-        run: (arg) => watchPr(arg),
-    },
+    { item: "core:watch-command" },
     { name: "stop", description: "Stop the current run", run: () => actions.abort() },
     { name: "copy", description: "Copy Pi’s last reply", run: copyLast },
     {

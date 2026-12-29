@@ -1,6 +1,7 @@
 // The message box: send, steer or queue while busy, attach files, mention files and more with @, run commands with !,
 // recall what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { WatchBar } from "./automation-views.js";
 import { boxKey, keyBox } from "./box-keys.js";
 import { TypingLine } from "./chat.js";
 import {
@@ -71,7 +72,6 @@ import {
     ParentSessionButton,
     PlanBar,
     SEND_MODES,
-    WatchBar,
 } from "./composer-bars.js";
 import {
     backKey,

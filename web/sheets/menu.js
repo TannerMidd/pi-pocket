@@ -3,7 +3,6 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { assistantEnabled, openAssistant } from "../assistant-mode.js";
 import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
 import { chatUnread } from "../chat.js";
-import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
@@ -51,20 +50,6 @@ import {
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
-
-/** The menu's word on the session's schedules: how many go out, and how many are paused. */
-function schedulesHint(schedules) {
-    const paused = schedules.filter((each) => each.paused !== undefined).length;
-    const coming = schedules.length - paused;
-
-    if (schedules.length === 0) {
-        return "none";
-    }
-
-    return [coming > 0 && `${coming} coming`, paused > 0 && `${paused} paused`]
-        .filter(Boolean)
-        .join(" · ");
-}
 
 function extensionsHint() {
     const { guard } = store.state;
@@ -643,26 +628,14 @@ function contextGroups(memory) {
             conversation &&
                 memoryAvailable() &&
                 item("Memory", () => openSheet({ type: "memory" }), memoryHint(memory)),
+            ...(conversation ? extensionMenuItems("agent") : []).map((each) =>
+                item(each.label, each.run, each.hint),
+            ),
         ]),
-        menuGroup("Automation", [
-            schedulesAvailable() &&
-                item(
-                    "Scheduled messages",
-                    () => openSheet({ type: "schedules" }),
-                    schedulesHint(view.schedules),
-                ),
-            watchAvailable() &&
-                steer &&
-                view.watch?.status !== "watching" &&
-                item(
-                    "Watch pull request",
-                    () => {
-                        closeSheet();
-                        attempt(() => watchPr());
-                    },
-                    "fix CI, answer reviews",
-                ),
-        ]),
+        menuGroup(
+            "Automation",
+            extensionMenuItems("automation").map((each) => item(each.label, each.run, each.hint)),
+        ),
     ];
 }
 
@@ -961,9 +934,6 @@ function settings() {
 function extensionGroup() {
     return menuGroup("Application", [
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
-        triggersOn() &&
-            store.state.me?.role !== "viewer" &&
-            item("Webhooks and watches", () => openSheet({ type: "hooks" })),
         extensionMenuItems().map((each) => item(each.label, each.run, each.hint)),
     ]);
 }

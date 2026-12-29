@@ -3,10 +3,15 @@
 // spend, background tasks, scheduled messages, and Lancet Guard. The message box (composer.js) draws it.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { schedulesAvailable } from "./commands.js";
-import { fromServer } from "./seen.js";
+import {
+    backgroundAvailable,
+    backgroundCount,
+    schedulesOn,
+    schedulesAvailable,
+} from "./automations.js";
+import { renderView } from "./views.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
-import { backgroundAvailable, featureOn, guardShown } from "./features.js";
+import { guardShown } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
@@ -25,7 +30,6 @@ import { hoursMinutes, percent, summary, usedShare, USAGE_ICONS } from "./usage.
 import {
     anchorStyle,
     contextLevel,
-    countdown,
     formatTokens,
     formatWhen,
     html,
@@ -33,7 +37,6 @@ import {
     popAnchor,
     useMinute,
     usePresence,
-    useSecond,
 } from "./ui.js";
 
 const coarse = matchMedia("(pointer: coarse)").matches;
@@ -704,11 +707,21 @@ defineItem("status", {
     },
 });
 
-/** How many commands the open session runs in the background now (the server's session list counts them). */
-function backgroundNow() {
-    const { sessions, conversationId } = store.state;
+// These items keep their layout names and their accessible detail even without a selected provider.
+function automationPill(type, model) {
+    const { conversationId } = store.state;
 
-    return sessions.find((session) => session.id === conversationId)?.background ?? 0;
+    const open = () => {
+        if (conversationId === store.state.conversationId) {
+            openSheet({ type });
+        }
+    };
+
+    return renderView(
+        `core:${type}-status`,
+        () => html`<button onClick=${open} aria-label=${model.title}>${model.count}</button>`,
+        () => ({ model: { ...model, conversationId }, actions: { open } }),
+    );
 }
 
 const backgroundTitle = (count) =>
@@ -720,25 +733,12 @@ defineItem("status", {
     label: "Background tasks",
     order: 650,
     render() {
-        const count = backgroundNow();
+        const count = backgroundCount();
 
-        return (
-            count > 0 &&
-            html`<button
-                class="background-now"
-                aria-label=${backgroundTitle(count)}
-                title=${backgroundTitle(count)}
-                onClick=${() => openSheet({ type: "background" })}
-            >
-                <span class="dot" aria-hidden="true"></span>
-                <span class="num">${count}</span>
-                <span class="word long">${" "}in background</span>
-                <span class="word short">${count === 1 ? "job" : "jobs"}</span>
-            </button>`
-        );
+        return count > 0 && automationPill("background", { count, title: backgroundTitle(count) });
     },
     detail() {
-        const count = backgroundNow();
+        const count = backgroundCount();
 
         return count > 0 && backgroundTitle(count);
     },
@@ -760,62 +760,27 @@ function schedulesTitle(schedules) {
         : `${active.length} scheduled · next ${formatWhen(active[0].next)}${paused > 0 ? ` · ${pausedText}` : ""}`;
 }
 
-/**
- * The session's scheduled messages: a pill on the left of the status line, across from the background one. Hovered, it
- * counts down to the next; clicked, it opens the Schedules sheet.
- */
-function SchedulesPill({ schedules }) {
-    const [hover, setHover] = useState(false);
-    const active = schedules.filter((each) => each.paused === undefined);
-    const paused = schedules.length - active.length;
-    // All paused: it says so, and has nothing to count down to.
-    const idle = active.length === 0;
-    const now = useSecond(hover && !idle);
-    const next = active[0];
-    const repeats = active.filter((each) => each.repeat !== undefined).length;
-
-    return html`<button
-        class=${`schedules-now ${idle ? "paused" : ""}`}
-        data-part="schedules-now"
-        aria-label=${schedulesTitle(schedules)}
-        onPointerEnter=${(event) => event.pointerType === "mouse" && setHover(true)}
-        onPointerLeave=${() => setHover(false)}
-        onFocus=${(event) => event.currentTarget.matches(":focus-visible") && setHover(true)}
-        onBlur=${() => setHover(false)}
-        onClick=${() => {
-            setHover(false);
-            openSheet({ type: "schedules" });
-        }}
-    >
-        <${Icon} name=${idle ? "pause" : "clock"} size=${11} />
-        <span class="num">${idle ? paused : active.length}</span>
-        <span class="word">${idle ? " paused" : " scheduled"}</span>
-        ${
-            hover &&
-            !idle &&
-            html`<span class="schedules-tip" role="tooltip">
-                <span class="row">
-                    <span>Next in</span>
-                    <span class="countdown">${countdown(fromServer(next.next), now)}</span>
-                </span>
-                <span class="what">${next.text}</span>
-                <span class="muted">
-                    ${formatWhen(next.next)} · ${active.length} scheduled${repeats > 0 ? ` · ${repeats} repeating` : ""}${paused > 0 ? ` · ${paused} paused` : ""}
-                </span>
-            </span>`
-        }
-    </button>`;
-}
-
 defineItem("status", {
     id: "core:schedules",
     label: "Scheduled messages",
-    available: () => featureOn("schedules"),
+    available: () => schedulesOn() || schedulesAvailable(),
     order: 50,
     render() {
         const schedules = schedulesNow();
 
-        return schedules.length > 0 && html`<${SchedulesPill} schedules=${schedules} />`;
+        return (
+            schedules.length > 0 &&
+            automationPill("schedules", {
+                count: schedules.length,
+                title: schedulesTitle(schedules),
+                schedules: schedules.map(({ text, next, paused, repeat }) => ({
+                    text,
+                    next,
+                    paused,
+                    repeat,
+                })),
+            })
+        );
     },
     detail() {
         const schedules = schedulesNow();
