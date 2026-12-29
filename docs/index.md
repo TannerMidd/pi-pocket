@@ -21,7 +21,7 @@ When a person asks for a different app in their own words ("make it calmer", "pu
 
 Each step goes further than the step before it, and needs more care. Use the first one that does the job.
 
-What the app can already do comes first: Appearance has the theme, colors, text size, width, density, and, under Layout, what shows where. A person changes these with a tap, in each browser.
+What the app can already do comes first: Appearance has the theme, colors, text size, width, density, and, under Layout, what shows where, in each browser. For the owner, Pi can choose a theme, and hide, show, or move a button, in the conversation ([extensions/customize.md](extensions/customize.md#3-show-it-in-the-app)).
 
 | To change                                                          | Use                                                                              | Read                                         |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------- | -------------------------------------------- |
@@ -30,6 +30,7 @@ What the app can already do comes first: Appearance has the theme, colors, text 
 | A procedure that Pi follows on request                             | A skill, or a prompt template: both become slash commands                        | [customizing.md](customizing.md)             |
 | What Pi can do: a new tool, a rule in its prompt, a check on calls | A drop-in extension in `~/.pi-pocket/extensions/`, which the owner turns on      | [extensions.md](extensions.md)               |
 | What the app shows: a page, a rail button, a route of your own     | The same drop-in, with a web part                                                | [extensions/app.md](extensions/app.md)       |
+| One piece of a screen: the welcome, a title, a button over a file  | The same drop-in, with a contribution to that piece's point                      | [extensions/points.md](extensions/points.md) |
 | A part of the app, or the whole window, in another form            | The same drop-in, with a view that each person can choose in Appearance → Layout | [extensions/views.md](extensions/views.md)   |
 | How the app looks and is laid out                                  | A theme: a folder of CSS in `~/.pi-pocket/themes/`, from Appearance → Duplicate  | [extensions/themes.md](extensions/themes.md) |
 | Pi Pocket itself: its screens, its server, a built-in extension    | Its code, while it runs                                                          | [self-editing.md](self-editing.md)           |
