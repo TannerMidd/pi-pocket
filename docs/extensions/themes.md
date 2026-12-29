@@ -23,7 +23,7 @@ Ask Pi for the look you want, in any session: "make it calmer", "a warmer accent
 
 1. Open Appearance: Menu → **Appearance**, or **Appearance** in the launcher (Ctrl/⌘+K).
 2. Choose the theme to start from, and tap **Duplicate**. Give it a name. Pi Pocket copies it into a folder of its own and chooses it. **Duplicate colors** does the same for the colors in use.
-3. Tap **Edit with Pi**. A session starts in the theme's folder, with a message ready that tells Pi where this guide is. Say what you want: "make my messages bubbles on the right", "a warmer accent", "a square message box".
+3. Tap **Edit with Pi**. It begins a message that names the theme, in the session that is open, or in a new one when none fits. Say what you want: "make my messages bubbles on the right", "a warmer accent", "a square message box".
 
 Each save shows at once in every tab that uses the theme. The page does not reload, so nothing you typed is lost.
 

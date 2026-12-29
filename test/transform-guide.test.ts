@@ -131,6 +131,11 @@ test("a session and PiP are told of the playbook, in few words, and never get it
         assert.ok(!prompt.includes("Pick the lightest layer"), "and not its text");
     }
 
+    // PiP cannot show or turn on what a session made: it leads its person there, and claims nothing.
+    assert.match(prompts[1]!, /Only their own message in that session can show/);
+    assert.match(prompts[1]!, /send "Show it"/);
+    assert.match(guide, /send “Show it”/);
+
     // The change goes to the app that the person has open, not to a copy that they must try.
     const [line] = prompts[0]!.split("\n").filter((each) => each.includes(TRANSFORM_GUIDE));
 
