@@ -1,8 +1,8 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { planAvailable } from "../commands.js";
 import { planProposed } from "../composer-bars.js";
+import { featureOn } from "../store-state.js";
 import {
     actions,
     api,
@@ -15,6 +15,7 @@ import {
     store,
 } from "../store.js";
 import { copyText, escapeHtml, html, Sheet, taskCheckbox } from "../ui.js";
+import { renderView } from "../views.js";
 
 // Keep drafts out of the transcript's image, file, link and extension handlers.
 const literal = ({ raw }) => escapeHtml(raw);
@@ -124,9 +125,13 @@ function editable(sheet) {
 function ready() {
     const { view } = store.state;
 
-    return planAvailable() && view.plan?.on && !view.live.busy && planProposed(view);
+    return featureOn("plan") && view.plan?.on && !view.live.busy && planProposed(view);
 }
 
+/**
+ * A plan that Pi wrote, to read and decide on. A view arranges it (`core:plan-draft`): the plan's words and Approve are
+ * the app's own, so what a person approves is what they read.
+ */
 export function PlanSheet({ sheet }) {
     const { id, draft, on, at } = sheet;
     const { rev } = draft;
@@ -195,9 +200,33 @@ export function PlanSheet({ sheet }) {
             }
         });
     const loaded = fresh && text !== null;
-    const message = !fresh
-        ? "The plan changed. Close this sheet and reopen the plan."
-        : error || "Loading plan…";
+    const canEdit = loaded && editable(sheet);
+    const parts = {};
+
+    if (loaded) {
+        parts.Text = () => html`<${PlanText} text=${text} />`;
+    }
+
+    if (canEdit && on && featureOn("plan")) {
+        parts.Approve = () =>
+            html`<button
+                class="button primary"
+                disabled=${saving || !ready()}
+                onClick=${approve}
+            >
+                Approve v${rev}
+            </button>`;
+    }
+
+    const message = loaded
+        ? null
+        : !fresh
+          ? "The plan changed. Close this sheet and reopen the plan."
+          : error || "Loading plan…";
+    const plain = () => html`
+        ${message === null ? parts.Text() : html`<p role="status">${message}</p>`}
+        ${parts.Approve && html`<div class="sheet-actions plan-actions">${parts.Approve()}</div>`}
+    `;
 
     return html`<${Sheet}
         title=${`Plan · v${rev}`}
@@ -205,26 +234,11 @@ export function PlanSheet({ sheet }) {
         onClose=${closeSheet}
         actions=${loaded && html`<button class="button" onClick=${copy}>Copy</button>`}
     >
-        ${loaded ? html`<${PlanText} text=${text} />` : html`<p role="status">${message}</p>`}
-        ${
-            loaded &&
-            editable(sheet) &&
-            html`<div class="sheet-actions plan-actions">
-                <button class="button" disabled=${saving} onClick=${request}>
-                    Request changes
-                </button>
-                ${
-                    on &&
-                    planAvailable() &&
-                    html`<button
-                        class="button primary"
-                        disabled=${saving || !ready()}
-                        onClick=${approve}
-                    >
-                        Approve v${rev}
-                    </button>`
-                }
-            </div>`
-        }
+        ${renderView("core:plan-draft", plain, () => ({
+            model: { conversationId: id, rev, message, canEdit, saving },
+            actions: { request },
+            parts,
+            required: Object.keys(parts),
+        }))}
     <//>`;
 }

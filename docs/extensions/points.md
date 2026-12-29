@@ -96,6 +96,33 @@ PiP's panel and its voice screen are [views](views.md#pip-inside-pips-panel). Th
 
 The service `core:pip` opens and closes PiP and says how it is: [`PipService`](reference/pocket.md#pipservice). It never sends a module's own text: that is `pocket.pip.ask`.
 
+## Plans, checks, summaries and lessons
+
+These are `slot`s of the app that the person can choose another view for. Pi Pocket's own are in `pocket-progress`, and for lessons in `memory`. The app keeps what they show, checks each action, and draws a plain version without them.
+
+| Point                  | Draws                                        | Props                                                  | Mount                       |
+| ---------------------- | -------------------------------------------- | ------------------------------------------------------ | --------------------------- |
+| `core:plan-bar`        | plan mode, over the message box              | [`PlanBar`](reference/pocket.md#planbar)               | `Approve`, when it is there |
+| `core:plan-draft`      | the sheet of a plan that Pi wrote            | [`PlanDraft`](reference/pocket.md#plandraft)           | `Text` and `Approve`        |
+| `core:goal-bar`        | the check of Done when                       | [`GoalBar`](reference/pocket.md#goalbar)               | nothing                     |
+| `core:context-summary` | the summary that stands for earlier messages | [`ContextSummary`](reference/pocket.md#contextsummary) | `Text`, while it is open    |
+| `core:memory`          | the sheet of lessons, and what waits in it   | [`MemorySheet`](reference/pocket.md#memorysheet)       | each `lesson:<id>`          |
+
+A view that leaves out one of the parts to mount does not show: the app's plain one does. Their data outlives the feature: a plan, a check or a summary from before still shows with the feature off.
+
+The buttons, menu rows and commands that start this work are not in these views. They belong to the module that does the work, and go when it is off. A module of yours that does the work instead adds its own, with the services `core:plan`, `core:goals` and `core:memory`:
+
+```js
+const goals = () => pocket.use("core:goals");
+
+pocket.launcher({
+    id: "check",
+    label: "Check with npm test",
+    available: () => goals().available(),
+    run: () => goals().set("npm test"),
+});
+```
+
 ## Add to Files
 
 Files is a module of Pi Pocket's own, `pocket-files`. It has 2 points:
@@ -182,6 +209,8 @@ refresh();
 Render an HTML version with `pocket.h(artifacts.Frame, { conversationId, id, version })`. Use `mode: "interactive"` and `onReady` for inspection or slide controls. The app keeps the sandbox, checks the current session and handles saved state and follow-ups itself. The controls stop working when the frame goes. A share action only opens the app's sheet for review.
 
 It also offers `core:home`, for a home screen of your own: facts, how a session's row looks, and what the buttons open. Each action checks the person's role again. See [`HomeService`](reference/pocket.md#homeservice).
+
+`core:plan`, `core:goals` and `core:memory` start and stop plan mode, set a check, and save lessons: see [Plans, checks, summaries and lessons](#plans-checks-summaries-and-lessons).
 
 For a session list of your own, it offers `core:session-list`: each session's facts, and what the list does with sessions, such as archive or pin. The app draws a call that waits, and answers it: `Ask` is a place for that. See [`SessionListService`](reference/pocket.md#sessionlistservice).
 

@@ -31,6 +31,7 @@ const CUT_OFF = {
 export default function createGoals(host: Host, web: Web) {
     // The app takes a goal only while a module provides this.
     web.provide({}, { capability: "goals" });
+    web.client("goals", { access: "steer" });
 
     /** Whether Pi may take another round toward the goal: not past a spend limit. When not, the session is told why. */
     const mayContinue = (id: ConversationId): boolean => {

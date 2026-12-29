@@ -3,10 +3,13 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar } from "./avatar.js";
 import { useBack } from "./back.js";
-import { freehandOn, planAvailable } from "./commands.js";
+import { freehandOn } from "./commands.js";
 import { actions, attempt, canSteer, navigateUp, openSheet, store } from "./store.js";
+import { featureOn } from "./store-state.js";
+import { inSession } from "./transcript-shared.js";
 import { says } from "./turns.js";
 import { html, Icon, shortPath, usePresence } from "./ui.js";
+import { renderView } from "./views.js";
 
 /**
  * The explicit route to the parent on every layout, outside the dock and the scrolling conversation. Up, not forward:
@@ -375,96 +378,96 @@ export function planProposed(view) {
     );
 }
 
-/** A subagent follows its session's plan mode; it is approved there. */
+/**
+ * Plan mode, and the plan that Pi wrote. A subagent follows its session's plan mode; it is approved there. A view draws
+ * it (`core:plan-bar`), and Approve plan is the app's own.
+ */
 export function PlanBar({ blocked }) {
     const { view, conversationId: id } = store.state;
-    const { draft, on, at } = view.plan ?? {};
-    const active = on && planAvailable();
+    const { draft, on: mode, at } = view.plan ?? {};
+    const on = mode === true && featureOn("plan");
 
-    if (!active && !draft) {
+    if (!on && !draft) {
         return null;
     }
 
-    const review =
-        draft &&
-        html`<button
-            class="button small plan-review"
-            aria-haspopup="dialog"
-            onClick=${() => openSheet({ type: "plan-draft", id, draft, on, at })}
-        >
-            <${Icon} name="plan" size=${16} /> Plan · v${draft.rev}
-        </button>`;
-
-    if (!active) {
-        return review;
-    }
-
     const subagent = view.conversation?.kind === "subagent";
+    const decides = on && !blocked && !subagent;
     const proposed = planProposed(view);
+    const off = inSession(id, () => attempt(() => actions.setPlan(false)));
+    const review = inSession(
+        id,
+        () => draft && openSheet({ type: "plan-draft", id, draft, on: mode, at }),
+    );
+    const Approve = () =>
+        html`<button
+            class="button small primary"
+            disabled=${view.live.busy || !proposed}
+            title=${proposed ? undefined : "Pi has not proposed a plan yet."}
+            onClick=${() => attempt(() => actions.approvePlan(id))}
+        >
+            Approve plan
+        </button>`;
+    // A saved draft is approved where it is read, in its sheet.
+    const parts = decides && !draft ? { Approve } : {};
+    const model = {
+        conversationId: id,
+        on,
+        subagent,
+        blocked: Boolean(blocked),
+        proposed,
+        draft: draft?.rev ?? null,
+        canTurnOff: decides,
+    };
 
-    return html`<div class="plan-bar">
-        <span class="grow">
-            <strong>Plan mode.</strong> ${
-                subagent
-                    ? "Read-only — follows parent session."
-                    : blocked
-                      ? "Read-only until a plan is approved."
-                      : proposed
-                        ? "Read-only until you approve a plan."
-                        : "Read-only. Ask Pi for a plan: you approve it here."
+    const plain = () =>
+        html`<div class="plan-bar">
+            <span class="grow">${on ? "Plan mode is on: Pi changes nothing." : "Plan"}</span>
+            ${decides && html`<button class="link small" onClick=${off}>Turn off</button>`}
+            ${
+                draft &&
+                html`<button class="button small" onClick=${review}>Plan · v${draft.rev}</button>`
             }
-        </span>
-        ${
-            !blocked &&
-            !subagent &&
-            html`<button class="link small" onClick=${() => attempt(() => actions.setPlan(false))}>
-                Turn off
-            </button>`
-        }
-        ${review}
-        ${
-            !draft &&
-            !blocked &&
-            !subagent &&
-            html`<button
-                class="button small primary"
-                disabled=${view.live.busy || !proposed}
-                title=${proposed ? undefined : "Pi has not proposed a plan yet."}
-                onClick=${() => attempt(() => actions.approvePlan(id))}
-            >
-                Approve plan
-            </button>`
-        }
-    </div>`;
+            ${parts.Approve?.()}
+        </div>`;
+
+    return renderView("core:plan-bar", plain, () => ({
+        model,
+        actions: { off: () => decides && off(), review },
+        parts,
+        required: Object.keys(parts),
+    }));
 }
 
-/** Done when: the check Pi works toward, how many checks it took, and a way to drop it. */
+/** Done when: the check Pi works toward, how many checks it took, and a way to drop it. A view draws it. */
 export function GoalBar() {
-    const { goal } = store.state.view;
+    const { view, conversationId } = store.state;
+    const { goal } = view;
 
     if (!goal) {
         return null;
     }
 
-    const command = html`<span class="mono">${goal.command}</span>`;
-    const text =
-        goal.status === "met"
-            ? html`<strong>Done:</strong> ${command} passes (check ${goal.tries} of ${goal.max}).`
-            : goal.status === "gave-up"
-              ? html`<strong>Stopped:</strong> ${command} still fails after ${goal.max} checks.`
-              : freehandOn()
-                ? html`<strong>Paused:</strong> ${command} waits while Freehand (experimental) is on.`
-                : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
+    const clear = inSession(conversationId, () => canSteer() && attempt(actions.clearGoal));
+    const model = {
+        conversationId,
+        command: goal.command,
+        status: goal.status,
+        tries: goal.tries,
+        max: goal.max,
+        paused: goal.status === "working" && freehandOn(),
+        canClear: canSteer(),
+    };
 
-    return html`<div class=${`goal-bar ${goal.status}`}>
-        <span class="grow">${text}</span>
-        ${
-            canSteer() &&
-            html`<button class="link small" onClick=${() => attempt(actions.clearGoal)}>
-                ${goal.status === "working" ? "Drop" : "Dismiss"}
-            </button>`
-        }
-    </div>`;
+    const plain = () =>
+        html`<div class=${`goal-bar ${goal.status}`}>
+            <span class="grow">
+                Done when: <span class="mono">${goal.command}</span>${" "}(check ${goal.tries} of ${goal.max})
+            </span>
+            ${model.canClear && html`<button class="link small" onClick=${clear}>Drop</button>`}
+        </div>`;
+
+    return renderView("core:goal-bar", plain, () => ({ model, actions: { clear } }));
 }
 
 /** The session's folder does not answer: Pi waits for its instructions, and goes on by itself when they come. */

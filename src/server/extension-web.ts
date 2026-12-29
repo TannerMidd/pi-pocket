@@ -61,6 +61,7 @@ export const OLDEST_POCKET_API = 1;
 
 // Older clients show these controls by extension name. Never an authority, a tool, or a shipped identity.
 const CLIENT_FEATURES = [
+    "plan",
     "goals",
     "memory",
     "gallery",
@@ -90,12 +91,16 @@ const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
 const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "browser",
     "diagrams",
+    "goals",
+    "memory",
+    "plan",
     "pocket-artifact-views",
     "pocket-automations",
     "pocket-composer",
     "pocket-files",
     "pocket-home",
     "pocket-navigation",
+    "pocket-progress",
     "pocket-sessions",
     "pocket-topbar",
     "pocket-transcript",

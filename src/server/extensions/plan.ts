@@ -337,6 +337,7 @@ type Teams = { strictDelegation?(conversationId: number): boolean };
 export default function createPlan(host: Host, web: Web) {
     // The app turns the mode on only while a module provides this: the hook below is what holds Pi to it.
     web.provide({}, { capability: "plan" });
+    web.client("plan", { access: "steer" });
 
     const guard = defineExtension({
         name: "pocket-plan",

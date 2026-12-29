@@ -593,110 +593,98 @@ function unwrapSummary(summary) {
         : summary;
 }
 
+/** A session continued from Pi in the terminal, or a new context: a line between the messages. */
 function Divider({ entry }) {
-    const [, redraw] = useState(0);
-    const open = summaryOpen(entry.id);
-    const bodyRef = useRef(null);
-    const cited = useMemo(
-        () =>
-            entry.kind === "compaction"
-                ? linkCompactionCitations(unwrapSummary(entry.summary))
-                : { text: "", sources: [] },
-        [entry.kind, entry.summary],
-    );
-
-    useEffect(() => {
-        if (!open || cited.sources.length === 0 || !bodyRef.current) {
-            return;
-        }
-
-        for (const link of bodyRef.current.querySelectorAll('a[href^="#pocket-entry-"]')) {
-            link.removeAttribute("target");
-            link.removeAttribute("rel");
-            link.setAttribute("role", "button");
-        }
-    }, [open, cited.text, cited.sources.length]);
-
-    // A session continued from Pi in the terminal: what is above is Pi's, from that session's file.
     if (entry.kind === "fromPi") {
+        // What is above is Pi's, from that session's file.
         return html`<div class="divider" id=${`entry-${entry.id}`}>
             <span>Continued from Pi in the terminal</span>
             <div class="muted small mono">${entry.file}</div>
         </div>`;
     }
 
-    if (entry.kind === "reset") {
-        return html`<div class="divider" id=${`entry-${entry.id}`}>
-            <span>New context</span>
-            ${entry.text && html`<div class="divider-body"><${Markdown} text=${entry.text} /></div>`}
-        </div>`;
-    }
+    return html`<div class="divider" id=${`entry-${entry.id}`}>
+        <span>New context</span>
+        ${entry.text && html`<div class="divider-body"><${Markdown} text=${entry.text} /></div>`}
+    </div>`;
+}
 
-    const activateCitation = (event) => {
+/** A summary's words. Each message that it cites is a link to it. */
+function SummaryText({ cited, jump }) {
+    const root = useRef(null);
+
+    useEffect(() => {
+        for (const link of root.current.querySelectorAll('a[href^="#pocket-entry-"]')) {
+            link.removeAttribute("target");
+            link.removeAttribute("rel");
+            link.setAttribute("role", "button");
+        }
+    }, [cited.text]);
+
+    const activate = (event) => {
         const link = event.target?.closest?.('a[href^="#pocket-entry-"]');
 
-        if (!link) {
-            return;
+        if (link) {
+            event.preventDefault();
+            event.stopPropagation();
+            jump(Number(link.getAttribute("href").slice("#pocket-entry-".length)));
         }
+    };
 
-        event.preventDefault();
-        event.stopPropagation();
-        const id = Number(link.getAttribute("href").slice("#pocket-entry-".length));
+    return html`<div
+        ref=${root}
+        class="summary-text"
+        onClick=${activate}
+        onKeyDown=${(event) => event.key === " " && activate(event)}
+    >
+        <${Markdown} text=${cited.text} />
+    </div>`;
+}
 
-        if (Number.isInteger(id) && id > 0) {
+/**
+ * The summary that stands for earlier messages, with the messages it cites (`transcript-recall.ts` checks them). A view
+ * draws it (`core:context-summary`). It stays readable, and its citations work, with the feature off.
+ */
+function ContextSummary({ entry }) {
+    const [, redraw] = useState(0);
+    const open = summaryOpen(entry.id);
+    const cited = useMemo(
+        () => linkCompactionCitations(unwrapSummary(entry.summary)),
+        [entry.summary],
+    );
+    const { conversationId } = store.state;
+
+    const toggle = inSession(conversationId, () => {
+        setSummaryOpen(entry.id, !summaryOpen(entry.id));
+        redraw((count) => count + 1);
+    });
+
+    const jump = inSession(conversationId, (id) => {
+        if (cited.sources.some((source) => source.id === id)) {
             void jumpToHistoricalEntry(id);
         }
-    };
+    });
 
-    const onBodyKeyDown = (event) => {
-        if (event.key !== " ") {
-            return;
-        }
-
-        activateCitation(event);
-    };
-
-    return html`<div class="divider" id=${`entry-${entry.id}`}>
-        <button
-            class="link"
-            onClick=${() => {
-                setSummaryOpen(entry.id, !open);
-                redraw((count) => count + 1);
-            }}
-        >
+    const Text = () => html`<${SummaryText} cited=${cited} jump=${jump} />`;
+    const plain = () => html`
+        <button class="link" aria-expanded=${open} onClick=${toggle}>
             Context compacted ${open ? "▾" : "▸"}
         </button>
-        ${
-            open &&
-            html`<div
-                class="divider-body"
-                ref=${bodyRef}
-                onClick=${activateCitation}
-                onKeyDown=${onBodyKeyDown}
-            >
-                <${Markdown} text=${cited.text} />
-                ${
-                    cited.sources.length > 0 &&
-                    html`<div class="evidence-footer">
-                        <div class="evidence-hint">
-                            Cited sources (${cited.sources.length}) — tap any e#id to jump to the original turn
-                        </div>
-                        <div class="recall-sources">
-                            ${cited.sources.map(
-                                ({ id, clipped }) => html`<button
-                                    type="button"
-                                    class="evidence-chip"
-                                    onClick=${() => void jumpToHistoricalEntry(id)}
-                                >
-                                    <span class="mono">e#${id}</span>
-                                    ${clipped && html`<span class="evidence-badge">clipped</span>`}
-                                </button>`,
-                            )}
-                        </div>
-                    </div>`
-                }
-            </div>`
-        }
+        ${open && html`<div class="divider-body">${Text()}</div>`}
+    `;
+
+    return html`<div class="divider" id=${`entry-${entry.id}`}>
+        ${renderView("core:context-summary", plain, () => ({
+            model: {
+                conversationId,
+                id: String(entry.id),
+                open,
+                sources: Object.freeze(cited.sources.map((source) => Object.freeze({ ...source }))),
+            },
+            actions: { toggle, jump },
+            parts: open ? { Text } : {},
+            required: open ? ["Text"] : [],
+        }))}
     </div>`;
 }
 
@@ -900,7 +888,11 @@ export function EntryView({ entry }) {
         return html`<${UserEntry} entry=${entry} view=${view} users=${users} />`;
     }
 
-    if (entry.kind === "compaction" || entry.kind === "reset" || entry.kind === "fromPi") {
+    if (entry.kind === "compaction") {
+        return html`<${ContextSummary} entry=${entry} />`;
+    }
+
+    if (entry.kind === "reset" || entry.kind === "fromPi") {
         return html`<${Divider} entry=${entry} />`;
     }
 

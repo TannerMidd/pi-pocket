@@ -2,7 +2,6 @@
 import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
 import { safeMode } from "./safe-mode.js";
 import {
@@ -31,12 +30,8 @@ import { copyText, formatTokens, modelLabel, replyText, shortPath } from "./ui.j
 const agent = () => store.state.view.agent;
 const isSession = () => store.state.view.conversation?.kind === "session";
 
-/** Plan mode needs its extension, which the owner can turn off. */
-export const planAvailable = () => store.state.server?.extensions?.includes("pocket-plan") === true;
 export const freehandOn = () =>
     store.state.server?.extensions?.includes("pocket-freehand") === true;
-const goalsAvailable = () =>
-    isSession() && store.state.server?.extensions?.includes("pocket-goals") === true;
 
 /** How long a list of prompt templates is used before it is fetched again: someone may be writing one. */
 const TEMPLATES_FOR_MS = 30_000;
@@ -276,60 +271,11 @@ const COMMANDS = [
                 ? openSheet({ type: "cwd", mode: "change" })
                 : actions.configure({ cwd: pathFrom(arg) }),
     },
-    {
-        name: "plan",
-        feature: ["plan", "Plan mode"],
-        description: "Plan mode on or off: Pi reads and proposes, and changes nothing",
-        available: () => planAvailable() && isSession(),
-        run: async () => {
-            const on = !store.state.view.plan?.on;
-
-            await actions.setPlan(on);
-            notify(
-                "info",
-                on
-                    ? "Plan mode is on: Pi proposes a plan and changes nothing until you approve it."
-                    : "Plan mode is off.",
-            );
-        },
-    },
+    // Commands of shipped modules, placed here by the IDs of their own launcher actions.
+    { item: "core:plan" },
     { item: "core:schedule" },
-    {
-        name: "remember",
-        feature: ["memory", "Memory"],
-        args: "<lesson>",
-        description: "Keep a lesson for Pi in every session of this project",
-        available: () => memoryAvailable() && store.state.me?.role !== "viewer",
-        run: async (arg) => {
-            if (arg === "") {
-                return openSheet({ type: "memory" });
-            }
-
-            const lesson = await remember(arg);
-
-            notify(
-                "info",
-                lesson.pending
-                    ? "Remembered. Pi uses it once the owner approves it."
-                    : "Remembered. Pi gets it from its next message.",
-            );
-        },
-    },
-    {
-        name: "until",
-        feature: ["goals", "Done when"],
-        args: "<command>",
-        description: "Pi keeps going until a check passes, such as npm test (5 checks at most)",
-        available: goalsAvailable,
-        run: async (arg) => {
-            if (arg === "") {
-                throw new Error("Say which command has to pass, such as /until npm test.");
-            }
-
-            await actions.setGoal(arg);
-            notify("info", `Pi keeps going until ${arg} passes, checked after each answer.`);
-        },
-    },
+    { item: "core:memory" },
+    { item: "core:until" },
     { item: "core:watch-command" },
     { name: "stop", description: "Stop the current run", run: () => actions.abort() },
     { name: "copy", description: "Copy Pi’s last reply", run: copyLast },

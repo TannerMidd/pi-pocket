@@ -47,6 +47,7 @@ const GROUPS = {
         "pocket-artifact-views": ["artifact", "Show artifact lists, cards and viewer controls."],
         "pocket-widget-views": ["widget", "Show the widget library, cards and panel controls."],
         things: ["widget", "Make small tools you can reopen anywhere."],
+        "pocket-progress": ["check", "Show plans, Done when, and summaries of earlier messages."],
         design: ["palette", "Design and check screens in the canvas."],
         "pocket-automations": [
             "clock",

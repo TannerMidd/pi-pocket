@@ -41,6 +41,7 @@ import {
 } from "./points.js";
 import "./artifact-frame.js";
 import "./session-service.js";
+import "./work-service.js";
 import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder, TOOL_POINT } from "./shipped-points.js";
 import { keyHint, reservedKey } from "./keys.js";
 import {

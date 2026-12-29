@@ -70,6 +70,38 @@ export const CORE_POINTS = Object.freeze({
         mode: "list",
         title: "PiP strips",
     }),
+    // Drawings of saved work and of what waits: they stay when the feature that made it is off. A person can choose
+    // another one for each (`selectable`). What decides (Approve) is a part that each must show.
+    "core:plan-bar": Object.freeze({
+        id: "core:plan-bar",
+        mode: "slot",
+        title: "Plan mode bar",
+        selectable: true,
+    }),
+    "core:plan-draft": Object.freeze({
+        id: "core:plan-draft",
+        mode: "slot",
+        title: "Plan review",
+        selectable: true,
+    }),
+    "core:goal-bar": Object.freeze({
+        id: "core:goal-bar",
+        mode: "slot",
+        title: "Done when bar",
+        selectable: true,
+    }),
+    "core:context-summary": Object.freeze({
+        id: "core:context-summary",
+        mode: "slot",
+        title: "Context summary",
+        selectable: true,
+    }),
+    "core:memory": Object.freeze({
+        id: "core:memory",
+        mode: "slot",
+        title: "Memory",
+        selectable: true,
+    }),
 });
 
 export const pointName = (module, id) => `${module}.${id}`;

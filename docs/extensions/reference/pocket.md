@@ -937,12 +937,15 @@ use(service: "core:session-list"): SessionListService;
 use(service: "core:automations"): AutomationService;
 use(service: "core:media"): MediaService;
 use(service: "core:pip"): PipService;
+use(service: "core:plan"): PlanService;
+use(service: "core:goals"): GoalsService;
+use(service: "core:memory"): MemoryService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 
 Since 0.38.0 · Experimental
 
-What a module offers now, or the app (`core:sessions`, `core:artifacts`, `core:home`, `core:session-list`, `core:automations`, `core:media`, `core:pip`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
+What a module offers now, or the app through a `core:` service. Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
 
 ### `onService`
 
@@ -1859,6 +1862,252 @@ interface ArtifactsService {
 Since 0.38.0 · Experimental
 
 `pocket.use("core:artifacts")` gives this service. `get` returns null until this tab shows the requested session and can read its list. `subscribe` calls `run` on a list or person change and returns how to stop. `Frame`, `url` and `share` take an existing version of an HTML artifact only. Otherwise they render nothing, return null or return false, respectively. `share` opens the app's review sheet; it never publishes a link. See [Points and services](../points.md).
+
+### `PlanService`
+
+```ts
+interface PlanService {
+    get(): Readonly<{ on: boolean; available: boolean }>;
+    set(on: boolean): Promise<void>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+Plan mode in the session that this tab shows: the app's service `core:plan`.
+
+- `get`: `available`: this person can turn it on or off here.
+
+### `GoalsService`
+
+```ts
+interface GoalsService {
+    available(): boolean;
+    set(command: string): Promise<void>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+Done when, in the session that this tab shows: the app's service `core:goals`. It says what is on now, also when another module than Pi Pocket's own does the work.
+
+- `available`: this person can set a check here.
+- `set`: Pi keeps going until `command` passes.
+
+### `MemoryService`
+
+```ts
+interface MemoryService {
+    available(): boolean;
+    hint(): string;
+    open(): void;
+    queue(id?: number): Readonly<{ count: number; restart: boolean }> | null;
+    review(id?: number): void;
+    remember(text: string): Promise<{ pending: boolean }>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The lessons that Pi keeps: the app's service `core:memory`.
+
+- `available`: memory is on, and a session is open.
+- `hint`: how many lessons apply here, in words. "" until they are known.
+- `open`: opens the sheet of lessons, which the point `core:memory` draws.
+- `queue`: what waits for the owner, across every project and session. `restart`: the server must restart to list it. Null for everyone else, and until it is known. `id`: the session to ask from, else the one this tab shows.
+- `review`: opens the sheet of what waits for the owner.
+- `remember`: saves a lesson for this project. `pending`: it waits for the owner.
+
+### `PlanBar`
+
+```ts
+type PlanBar = ViewData<
+    {
+        conversationId: number;
+        on: boolean;
+        subagent: boolean;
+        blocked: boolean;
+        proposed: boolean;
+        draft: number | null;
+        canTurnOff: boolean;
+    },
+    {
+        off(): void;
+        review(): void;
+    },
+    never
+> & { readonly parts: { readonly Approve?: FunctionComponent } };
+```
+
+Since 0.38.0 · Experimental
+
+What the point `core:plan-bar` gives, over the message box: `pocket.contribute<PlanBar>("core:plan-bar", …)`. It also shows with plan mode off, for a plan that Pi wrote before. Mount `Approve` when `parts` has it.
+
+- `subagent`: a subagent follows its session's plan mode.
+- `blocked`: it is someone else's turn.
+- `proposed`: Pi has answered since plan mode went on.
+- `draft`: the number of the plan that Pi wrote, or null.
+- `review`: opens the plan that Pi wrote.
+
+### `PlanDraft`
+
+```ts
+type PlanDraft = ViewData<
+    {
+        conversationId: number;
+        rev: number;
+        message: string | null;
+        canEdit: boolean;
+        saving: boolean;
+    },
+    {
+        request(): void;
+    },
+    never
+> & {
+    readonly parts: { readonly Text?: FunctionComponent; readonly Approve?: FunctionComponent };
+};
+```
+
+Since 0.38.0 · Experimental
+
+What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts` has them: a person approves what they read.
+
+- `message`: why there is no plan to read (yet), or null.
+- `request`: puts words that ask for a change in the message box.
+
+### `GoalBar`
+
+```ts
+type GoalBar = ViewData<
+    {
+        conversationId: number;
+        command: string;
+        status: "working" | "met" | "gave-up";
+        tries: number;
+        max: number;
+        paused: boolean;
+        canClear: boolean;
+    },
+    { clear(): void },
+    never
+>;
+```
+
+Since 0.38.0 · Experimental
+
+What the point `core:goal-bar` gives, over the message box, while a session has a check.
+
+- `tries`: the checks so far, of `max`.
+
+### `ContextSummary`
+
+```ts
+type ContextSummary = ViewData<
+    {
+        conversationId: number;
+        id: string;
+        open: boolean;
+        sources: readonly Readonly<{ id: number; clipped: boolean }>[];
+    },
+    {
+        toggle(): void;
+        jump(id: number): void;
+    },
+    never
+> & { readonly parts: { readonly Text?: FunctionComponent } };
+```
+
+Since 0.38.0 · Experimental
+
+What the point `core:context-summary` gives, for the summary that stands for earlier messages. Mount `Text` while it is open.
+
+- `id`: the entry's id.
+- `sources`: the messages that it cites.
+- `jump`: goes to a message that it cites.
+
+### `Lesson`
+
+```ts
+interface Lesson {
+    readonly id: string;
+    readonly text: string;
+    readonly by: string;
+    readonly forWhom: string | null;
+    readonly from: Readonly<{ id: number; title: string }> | null;
+    readonly when: string;
+    readonly reach: string;
+    readonly waiting: boolean;
+    readonly proposal: Readonly<{ says: string; text: string | null }> | null;
+    readonly canEdit: boolean;
+    readonly canForget: boolean;
+    readonly canWithdraw: boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A lesson, with what this person may do with it.
+
+- `by`: "Pi", "you", or a name.
+- `forWhom`: whom Pi saved it for, when that is someone else.
+- `from`: the session it came from.
+- `when`: how long ago, in words.
+- `reach`: where it applies, in words.
+- `waiting`: it is new, or a change to it waits for the owner.
+
+### `MemorySheet`
+
+```ts
+type MemorySheet = ViewData<
+    {
+        conversationId: number;
+        pendingOnly: boolean;
+        project: string | null;
+        scope: "project" | "everywhere" | "session" | null;
+        scopes: readonly Readonly<{
+            id: "project" | "everywhere" | "session";
+            label: string;
+            short: string;
+            count: number;
+            waiting: number;
+        }>[];
+        waiting: readonly Lesson[];
+        lessons: readonly Lesson[];
+        kept: number;
+        room: number | null;
+        full: boolean;
+        maxLength: number;
+        canAdd: boolean;
+        draft: string;
+        saving: boolean;
+        saved: number;
+        error: string | null;
+    },
+    {
+        choose(scope: "project" | "everywhere" | "session"): void;
+        retry(): void;
+        add(text: string): void;
+        edit(id: string, text: string): void;
+        forget(id: string): void;
+        withdraw(id: string): void;
+        open(id: string): void;
+    },
+    `lesson:${string}`
+>;
+```
+
+Since 0.38.0 · Experimental
+
+What the point `core:memory` gives, in the sheet of lessons. For the owner, `parts` has `lesson:<id>` for each lesson in `waiting`, with its words, Approve and Discard: mount them all.
+
+- `pendingOnly`: it is the queue of what waits, across every project and session.
+- `scope`: the scope that shows. Null in the queue.
+- `kept`: the lessons in this scope, of `room`.
+- `draft`: words to begin a new lesson with.
+- `saved`: goes up each time something was saved. A refusal leaves it.
+- `withdraw`: takes back this person's own proposal.
+- `open`: opens the session that a lesson came from.
 
 ### `HomeFacts`
 

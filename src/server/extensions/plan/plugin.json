@@ -3,6 +3,7 @@
     "order": 130,
     "default": "on-in-old-profiles",
     "tools": ["read_plan", "write_plan"],
+    "commands": ["plan"],
     "library": {
         "group": "Work & safety",
         "icon": "eye",

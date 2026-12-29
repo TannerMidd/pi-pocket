@@ -1,0 +1,11 @@
+{
+    "title": "Progress",
+    "order": 65,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "check",
+        "line": "Show plans, Done when, and summaries of earlier messages.",
+        "order": 265
+    }
+}

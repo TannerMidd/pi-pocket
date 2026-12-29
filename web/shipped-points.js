@@ -34,6 +34,11 @@ export const DEFAULTS = Object.freeze({
     "core:pip-box": "ext:pip:box",
     "core:pip-mark": "ext:pip:mark",
     assistant: "ext:pip:voice",
+    "core:plan-bar": "ext:pocket-progress:plan",
+    "core:plan-draft": "ext:pocket-progress:draft",
+    "core:goal-bar": "ext:pocket-progress:goal",
+    "core:context-summary": "ext:pocket-progress:summary",
+    "core:memory": "ext:memory:lessons",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
@@ -62,6 +67,9 @@ export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
 /** Items whose name people saved (orders, pins, keys) before a module had them: `<module>:<id>`, and that name. */
 const ITEMS = Object.freeze({
     "browser:browser": "core:browser",
+    "goals:until": "core:until",
+    "memory:memory": "core:memory",
+    "plan:plan": "core:plan",
     "pip:pip": "core:pip",
     "pocket-artifact-views:artifacts": "core:artifacts",
     "pocket-artifact-views:all-artifacts": "core:all-artifacts",
@@ -85,6 +93,7 @@ export function itemName({ module, shipped }, id) {
 
 /** Where those items stand in a slot before the person moves them. */
 const ORDERS = Object.freeze({
+    composer: Object.freeze({ "core:plan": 400 }),
     topbar: Object.freeze({ "core:changes": 200, "core:files": 400, "core:browser": 500 }),
     places: Object.freeze({ "core:files": 10, "core:changes": 20, "core:browser": 30 }),
 });

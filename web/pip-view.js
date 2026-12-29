@@ -30,7 +30,6 @@ import {
 import { pipRows, waitingRows } from "./pip-rows.js";
 import { usePipResize } from "./pip-window.js";
 import { withQuote } from "./quote-text.js";
-import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import {
     api,
     attempt,
@@ -358,12 +357,6 @@ function Composer({ id, busy, field, board = false, model, children }) {
     const parts = {
         Strips: () => html`<div class="pip-extras">
             ${children}
-            ${
-                id !== undefined &&
-                store.state.me?.role === "owner" &&
-                memoryAvailable(id) &&
-                html`<${PendingMemories} id=${id} before=${board ? undefined : closePip} />`
-            }
             ${
                 id !== undefined &&
                 store.state.me?.role === "owner" &&

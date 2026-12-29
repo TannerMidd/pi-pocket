@@ -300,6 +300,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-progress.ts",
+        {
+            does: "Shows plan mode and its plans, the Done when check, and the summaries that stand for earlier messages.",
+            helps: "Useful for seeing what waits for you, or replacing how a plan or a summary looks.",
+            note: "Without it, plainer bars and sheets show the same words, and you can still approve a plan.",
+        },
+    ],
+    [
         "things.ts",
         {
             does: "Pi can make small tools that you reopen from any session. Each one keeps its data.",

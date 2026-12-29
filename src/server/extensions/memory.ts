@@ -107,23 +107,28 @@ export default function createMemory(host: Host, web: Web) {
 
     // Lesson suggestions, off by default: a classifier call reads each person's message, and one that states a rule, a
     // preference, or a correction gets a note that points at the memory tool's add. The note saves nothing itself.
-    web.settings([
-        {
-            name: "suggestLessons",
-            label: "Suggest lessons",
-            description:
-                "Suggests saving standing rules or preferences (owner still approves). Sends every message (up to 6,000 chars) and sender to the classifier provider.",
-            type: "boolean",
-            default: false,
-        },
-        {
-            name: "classifyModel",
-            label: "Classify model",
-            description: "provider/modelId. Empty uses the Providers classifier.",
-            type: "text",
-            default: "",
-        },
-    ]);
+    web.client("memory", { access: "view" });
+    web.settings(
+        [
+            {
+                name: "suggestLessons",
+                label: "Suggest lessons",
+                description:
+                    "Suggests saving standing rules or preferences (owner still approves). Sends every message (up to 6,000 chars) and sender to the classifier provider.",
+                type: "boolean",
+                default: false,
+            },
+            {
+                name: "classifyModel",
+                label: "Classify model",
+                description: "provider/modelId. Empty uses the Providers classifier.",
+                type: "text",
+                default: "",
+            },
+        ],
+        // Its screen is for everyone in a session; how suggestions are made is the owner's to know.
+        { access: "owner" },
+    );
 
     // A server older than the turn-note hook (this module reloaded into it) keeps the tool and the section: no
     // annotator until it restarts.

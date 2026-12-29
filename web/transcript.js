@@ -257,6 +257,10 @@ function rowDeps(entry, messageView) {
         markdownRevision(),
     ];
 
+    if (entry.kind === "compaction") {
+        deps.push(viewKey("core:context-summary"));
+    }
+
     if (entry.kind === "user") {
         deps.push(view.authors?.[entry.id], messageView);
 
