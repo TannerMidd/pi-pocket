@@ -39,6 +39,7 @@ import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
+import type { CardsApi } from "./api/cards.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
 import type { Things } from "./things.ts";
@@ -1078,6 +1079,7 @@ export interface PocketHost {
         TranscriptRecall,
         "enabled" | "compactionCitationsEnabled" | "crossProviderEnabled" | "search" | "read"
     >;
+    readonly cards: CardsApi;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
      * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the

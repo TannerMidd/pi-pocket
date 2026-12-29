@@ -9,16 +9,14 @@ import { checkExpr, isExpr, pointer } from "../../../web/surfaces-expr.js";
 import { extensionComponent, propsOf } from "./components.ts";
 import { type Component, type JsonObject, LIMITS, type Surface, WHO, type Who } from "./types.ts";
 
-/** A problem in what Pi sent: its message goes back to Pi as it is, so it says where and what to change. */
-export class SurfaceError extends Error {}
+import { cleanString, isObject, SurfaceError } from "../api/cards.ts";
+
+export { cleanString, isObject, SurfaceError };
 
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 const EVENT_NAME = /^[A-Za-z0-9_.-]{1,40}$/;
 const KEY = /^[A-Za-z0-9_.-]{1,40}$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-/** Control characters (not line breaks or tabs), zero-width and bidi characters, the byte order mark. */
-const UNSEEN =
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const RASTER = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 const GAPS = ["s", "m", "l"];
@@ -48,15 +46,6 @@ const PARENTS = new Set(["Column", "Row", "Card"]);
 
 /** The component types, for the tool's description. */
 export const TYPES = Object.keys(PROPS);
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** A string without control, zero-width, and bidi characters. */
-export function cleanString(text: string): string {
-    return text.replace(UNSEEN, "");
-}
 
 /** Every string (and key) of a value cleaned; keys that would reach a prototype are refused. */
 export function clean(value: unknown, where: string, depth = 0): JsonValue {

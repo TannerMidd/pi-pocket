@@ -5,10 +5,12 @@ import {
     LiveDoc,
     type Storage,
     type TaskId,
+    ToolTask,
 } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
 import { Attribution } from "../src/server/attribution.ts";
 import { HttpError } from "../src/server/errors.ts";
+import { cardsApi } from "../src/server/app/cards-api.ts";
 import createSurfaces from "../src/server/extensions/surfaces.ts";
 import { actAs } from "../src/server/surfaces/act.ts";
 import { deliverPending, PendingActions } from "../src/server/surfaces/pending.ts";
@@ -176,8 +178,34 @@ test("a parked tool checks its captured requester again before returning signal 
     startWait(surface, "wait-task", 1000, "guest");
     const checkpoint = { id: surface.id, ...surface.wait };
     const tool = createSurfaces({
-        requesterOf: () => "owner",
-        canSteer: (id: ConversationId, by: string) => pocket.steeringUser(id, by) !== undefined,
+        cards: cardsApi({
+            requesterOf: () => "owner",
+            now: () => 1,
+            harness: {
+                commit: (change, ctx) =>
+                    pocket.harness.commit(
+                        (tx) =>
+                            change({
+                                ...tx,
+                                task: async () =>
+                                    ({
+                                        conversationId: session,
+                                        kind: ToolTask.definition.name,
+                                        state: {
+                                            status: "running",
+                                            checkpoint: { phase: "execute", checkpoint },
+                                        },
+                                        input: { kind: "model", callId: "wait" },
+                                    }) as never,
+                            }),
+                        ctx,
+                    ),
+            },
+            canSteer: (id, by) => pocket.steeringUser(id, by) !== undefined,
+            assertCanShowCard() {
+                assert.fail("a parked call can resume");
+            },
+        }),
     } as never).tools![0]! as unknown as {
         execute(
             given: unknown,

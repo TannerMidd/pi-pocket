@@ -11,8 +11,10 @@ import {
     wrapSection,
 } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
-import { attribute, defang } from "../fence.ts";
-import type { PocketHost } from "../host.ts";
+import { attribute, defang } from "pi-pocket/api/fence";
+import type { Host } from "pi-pocket";
+
+export const pocketApi = 2;
 
 const PLAN =
     "Plan mode is on. Only simple read-only commands are allowed. Propose your plan and wait for approval before making changes.";
@@ -67,7 +69,7 @@ You choose how to solve the task, what decisions you can make, and when you need
 A reply without a tool call ends this run. Use it to give the result or ask for what you need to continue.`;
 }
 
-export default function createFreehand(host: PocketHost) {
+export default function createFreehand(host: Host) {
     return defineExtension({
         name: "pocket-freehand",
         tools: [createBashTool()],
