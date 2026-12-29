@@ -89,6 +89,12 @@ const still = (selector: string) =>
                 each.playState !== "running" || each.effect.getTiming().iterations === Infinity);
     })()`);
 
+/** What the app was told to show is drawn: two frames, as the first may already be on its way. */
+const drawn = () =>
+    page.evaluate(
+        `await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))`,
+    );
+
 /** A scripted recognizer: \`say\` gives it words. Clearly not a microphone. */
 const scriptSpeech = () =>
     page.evaluate(`
@@ -255,8 +261,11 @@ test(
             `document.querySelector(".pip-reply")?.textContent.includes("reply: half a thought to PiP")`,
         );
         // An action kept from the view that left does nothing.
-        await page.evaluate(`globalThis.pipActions.close()`);
-        await new Promise((done) => setTimeout(done, 300));
+        assert.equal(
+            await read(`(globalThis.pipActions.close(), (await import("/pip.js")).pipShown())`),
+            true,
+        );
+        await drawn();
         assert.equal(await read(`document.querySelectorAll(".pip-panel:not(.leaving)").length`), 1);
     },
 );
@@ -326,6 +335,7 @@ test("a hold on the mic goes on while another provider takes the voice screen", 
         globalThis.pressAt = { pointerId: 7, pointerType: "mouse", isPrimary: true, bubbles: true, button: 0,
             clientX: at.left + 8, clientY: at.top + 8 };
         mic.dispatchEvent(new PointerEvent("pointerdown", globalThis.pressAt));
+        globalThis.pressedAt = performance.now();
     }`);
     await see(`document.querySelector('.assistant-overlay[data-state="listening"]')`);
     await page.evaluate(`globalThis.scriptedSpeech.now.say("what needs", false)`);
@@ -338,7 +348,9 @@ test("a hold on the mic goes on while another provider takes the voice screen", 
     assert.equal(await read(`globalThis.scriptedSpeech.starts`), 1, "it never started again");
     await page.evaluate(`globalThis.scriptedSpeech.now.say("what needs me", true)`);
     // Past the time that tells a hold from a tap, let go: over the new button, as a finger that never moved.
-    await new Promise((done) => setTimeout(done, 350));
+    await see(
+        `performance.now() - globalThis.pressedAt > (await import("/assistant-mic-gesture.js")).TOUCH_HOLD_MS`,
+    );
     await page.evaluate(`
         document.querySelector("#my-voice .assistant-hold")
             .dispatchEvent(new PointerEvent("pointerup", globalThis.pressAt))
@@ -505,15 +517,17 @@ test(
         await see(
             `document.querySelector(".pip-plain-body").textContent.includes("reply: plain words")`,
         );
-        await page.click({ label: "Close PiP" });
+        // With a key: a tap here would hold back the click on the voice screen's Close, as a double tap (`back.js`).
+        await page.evaluate(
+            `document.querySelector('.pip-panel [aria-label="Close PiP"]').focus()`,
+        );
+        await page.press("Enter");
         await gone(".pip-panel");
         await scriptSpeech();
         await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
         await has(".assistant-plain .assistant-hold");
         await has(".assistant-plain .assistant-close");
         await still(".assistant-overlay");
-        // The app lets go a click that follows the last tap (Close PiP) too soon after a layer opened (`back.js`).
-        await new Promise((done) => setTimeout(done, 300));
         await page.click({ selector: ".assistant-close" });
         await gone(".assistant-overlay");
         await page.evaluate(`(await import("/safe-mode.js")).leaveSafeMode()`);
@@ -530,7 +544,7 @@ test(
         await see(`(await import("/store.js")).store.state.server?.pip !== true`);
         await openPanel();
         await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
-        await new Promise((done) => setTimeout(done, 300));
+        await drawn();
         assert.equal(
             await read(
                 `document.querySelectorAll(".pip-panel, .pip-corner, .assistant-overlay, .rail-pip").length`,
