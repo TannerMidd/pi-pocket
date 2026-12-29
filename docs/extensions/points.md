@@ -61,6 +61,24 @@ pocket.contribute("tasks.action", {
 
 `contribute` returns `{ update, remove }`. When the module goes, all that it added goes.
 
+## Add to Files
+
+Files is a module of Pi Pocket's own, `pocket-files`. It has 2 points:
+
+- **`pocket-files.viewer`** (`keyed`) shows a type of file. `key` is 1 to 32 extensions with no dot, and `data.reads` is `"text"` or `"bytes"`. The component gets `file`, `bytes()`, and `fallback`, the app's own view. Until the person picks yours over a text file or an image, the app's own shows. [`pocket.fileViewer`](reference/pocket.md) adds to the same point.
+- **`pocket-files.action`** (`list`) puts a button over a file: a `run`, or a `component` that draws its own. Each gets `{ file, leave }`, where `leave()` hides the viewer when it covers the message box. `data` can have `extensions`, and an `icon` or `iconPath` for a `run`.
+
+```js
+pocket.contribute("pocket-files.action", {
+    id: "count",
+    title: "Count lines",
+    data: { icon: "search", extensions: ["log"] },
+    run: ({ file }) => pocket.notify("info", `${file.text.split("\n").length} lines`),
+});
+```
+
+`file` is frozen: `name`, `path`, `display` (its path from the session's folder), `kind` (`text`, `image`, `binary`, `folder`, or `other`), `size`, `line`, `text`, and `truncated`. Its service, `pocket.use("pocket-files")`, has `open({ path, line })`, `show(tab)`, `hide()`, `toggle(tab)`, and `browse(path)`; a tab is `"files"` or `"changes"`.
+
 ## Offer a service
 
 ```js

@@ -9,6 +9,7 @@ import { useDragToClose } from "./gestures.js";
 import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
+import { runPoint } from "./points.js";
 import { actions, closeSheet, filesShown, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
@@ -939,28 +940,30 @@ function fromBase(path) {
     return parts.join("/");
 }
 
-let fileRequests = 0;
-
 /**
- * Open a file (or folder) of the session in the viewer: in the Files tile while it is open, otherwise in a sheet.
- * `path:42`, or `line`, opens it at that line. The path can be as Pi wrote it: the server finds the file it means.
+ * Open a file (or folder) of the session: the module that shows files does it (`core:open-file`), in its panel or in a
+ * sheet. `path:42`, or `line`, opens it at that line. The path can be as Pi wrote it: the server finds the file it means.
  */
 export function openFile(path, line) {
     const target = line === undefined ? splitLine(path) : { path, line };
+    const home = store.state.server?.home;
 
-    if (filesShown()) {
-        // From the tile's Changes tab, back from the file goes back there (files-panel.js).
-        store.set((state) => ({
-            sheet: null,
-            filesTab: "files",
-            filesTarget: { ...target, from: state.filesTab, n: (state.filesTarget?.n ?? 0) + 1 },
-        }));
-
-        return;
+    // The home folder is the app's to know: a module gets the path it stands for.
+    if (home && target.path.startsWith("~/")) {
+        target.path = `${home}${target.path.slice(1)}`;
     }
 
-    // `n` differs for each request, so asking again for the open file reads it again (`FileView`'s `refresh`).
-    openSheet({ type: "file", id: target.path, line: target.line, n: ++fileRequests });
+    const { sheet } = store.state;
+
+    if (!runPoint("core:open-file", target)) {
+        notify(
+            "info",
+            "Nothing opens files here now: the Files extension is off, or still starting.",
+        );
+    } else if (sheet !== null && filesShown() && store.state.sheet === sheet) {
+        // The path was in a sheet, over the panel that shows the file now.
+        store.set({ sheet: null });
+    }
 }
 
 /**

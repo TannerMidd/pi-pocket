@@ -3,7 +3,6 @@ import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
 import { artifactsAvailable, featureOn } from "./features.js";
 import { extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
-import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
@@ -411,18 +410,6 @@ const COMMANDS = [
         description: "Open the browser Pi uses, or an address in it, such as localhost:5173",
         available: browserAvailable,
         run: (arg) => (arg === "" ? toggleBrowser() : openInBrowser(arg)),
-    },
-    {
-        name: "files",
-        description: "Show or hide the Files tile: the folder's files, and what changed",
-        available: filesAvailable,
-        run: () => toggleFiles("files"),
-    },
-    {
-        name: "changes",
-        description: "Review the folder's uncommitted changes, file by file",
-        available: filesAvailable,
-        run: () => toggleFiles("changes"),
     },
     {
         name: "branch",

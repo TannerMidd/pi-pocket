@@ -1,6 +1,5 @@
 // Destinations of the labeled rail. The place slot supplies the same actions as All places.
 import { schedulesAvailable } from "./commands.js";
-import { useChanges } from "./diff.js";
 import { extensionRailItems } from "./extension-ui.js";
 import {
     allArtifactsAvailable,
@@ -8,7 +7,6 @@ import {
     subagentsAvailable,
     widgetsAvailable,
 } from "./features.js";
-import { filesAvailable } from "./files-panel.js";
 import { openWalkthrough } from "./onboarding.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";
@@ -113,9 +111,9 @@ function Activity() {
 
 const quick = new Set(["core:files", "core:browser", "core:artifacts"]);
 
-function ToolGroups({ changes = null }) {
+function Tools() {
     const conversation = sessionShown();
-    const places = conversation ? slotItems("places", { changes }) : [];
+    const places = conversation ? slotItems("places") : [];
     const rail = extensionRailItems();
     const visible = new Set(places.map(({ id }) => id));
     const rows = (show) =>
@@ -170,19 +168,6 @@ function ToolGroups({ changes = null }) {
                 .map((button) => pinnable(button.id, button.title, button.node)),
         ]),
     ];
-}
-
-// No changes request goes out for a viewer or a remote workspace.
-function ToolsWithChanges() {
-    const { changes } = useChanges();
-
-    return html`<${ToolGroups} changes=${changes} />`;
-}
-
-function Tools() {
-    return sessionShown() && filesAvailable()
-        ? html`<${ToolsWithChanges} />`
-        : html`<${ToolGroups} />`;
 }
 
 /** Whether a person hid one of the rail's destinations, or draws the navigation themselves: Account leads there then. */

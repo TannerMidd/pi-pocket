@@ -846,9 +846,13 @@ test(
         // A reload keeps it, and one panel shows at a time.
         await page.navigate(`${base}/s/${session}`);
         await until(() => has(".ext-panel .dial"), "the panel after a reload");
-        await inPage(`(await import("/files-panel.js")).setFilesOpen(true); return "null";`);
+        await inPage(
+            `(await import("/points.js")).serviceOf("pocket-files").show(); return "null";`,
+        );
         await until(async () => !(await has(".ext-panel")), "the Files panel in its place");
-        await inPage(`(await import("/files-panel.js")).setFilesOpen(false); return "null";`);
+        await inPage(
+            `(await import("/points.js")).serviceOf("pocket-files").hide(); return "null";`,
+        );
     },
 );
 

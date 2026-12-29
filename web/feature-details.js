@@ -169,6 +169,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-files.ts",
+        {
+            does: "Shows the session's folder as a tree beside a file viewer, and Changes, a review of its uncommitted changes.",
+            helps: "Useful for looking at what Pi wrote without leaving the conversation.",
+            note: "Without it, tapping a file's path opens nothing. Viewers can follow a session, but not read its files here.",
+        },
+    ],
+    [
         "browser.ts",
         {
             does: "Pi can open web pages in a real browser on this machine, click, type, and take screenshots. You can watch and use the same page.",
