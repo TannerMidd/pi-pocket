@@ -25,10 +25,17 @@ import {
     watch,
     writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { basename, dirname, join, normalize, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
-import { type DropInStatus, statusOf, writeStatus } from "./dropin-status.ts";
+import {
+    type BrowserFailure,
+    browserReport,
+    type DropInStatus,
+    MAX_FAILURES,
+    statusOf,
+    writeStatus,
+} from "./dropin-status.ts";
 import { describe } from "./errors.ts";
 import { documentImports, dropInEntry } from "./extension-document-imports.ts";
 import { ExtensionWebs, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
@@ -432,6 +439,8 @@ export class ExtensionLoader {
     readonly #pipChanged: () => void;
     /** When each module's latest load began, for the drop-ins' status file. */
     readonly #tried = new Map<string, number>();
+    /** What the owner's tabs said of each drop-in's browser module, at the address of the version they loaded. */
+    readonly #browser = new Map<string, { url: string; failures: BrowserFailure[]; at: number }>();
     #statusTimer: NodeJS.Timeout | undefined;
     #closed = false;
 
@@ -464,6 +473,7 @@ export class ExtensionLoader {
         this.#notify = options.notify ?? ((level, message) => host.notice(level, message));
         this.#loadLimitMs = options.loadLimitMs ?? LOAD_LIMIT_MS;
         this.#pipChanged = options.pipChanged ?? (() => {});
+        this.#webs.clientChanged = () => this.#tellStatus();
 
         if (this.#dropIn !== undefined) {
             this.#stopDocumentImports = documentImports(
@@ -559,12 +569,78 @@ export class ExtensionLoader {
                     running: this.#installed.has(module.file),
                     error: this.#errors.get(module.file),
                     triedAt: this.#tried.get(module.file),
+                    browser: this.#browserOf(module.file),
                 });
             }
 
             writeStatus(folder, status);
         }, 20);
         this.#statusTimer.unref();
+    }
+
+    /** The address of a module's browser module as it is now: another version has another one. */
+    #clientUrl(file: string): string | undefined {
+        const name = file.replace(/\.ts$/, "");
+
+        return this.#webs.clients({ role: "owner" }).find((each) => each.module === name)?.url;
+    }
+
+    /** What tabs said of a drop-in's browser module, if that is still the version there is. */
+    #browserOf(file: string) {
+        const said = this.#browser.get(file);
+
+        return said !== undefined && said.url === this.#clientUrl(file) ? said : undefined;
+    }
+
+    /**
+     * One of the owner's tabs says how a drop-in's browser module did there. False when that is not the version there is
+     * now, or not a drop-in that runs: then it changes nothing. A tab that failed before with this version, and loads it
+     * now, takes the failures back (`recovered`).
+     */
+    browserSays(file: string, body: Record<string, unknown>): boolean {
+        const report = browserReport(body);
+        const module = this.#module(file);
+
+        if (
+            module?.source !== "drop-in" ||
+            !this.#installed.has(file) ||
+            report.url !== this.#clientUrl(file)
+        ) {
+            return false;
+        }
+
+        const said = this.#browserOf(file);
+        const at = Date.now();
+
+        if ("loaded" in report) {
+            if (said === undefined || report.recovered) {
+                this.#browser.set(file, { url: report.url, failures: [], at });
+                this.#tellStatus();
+            }
+
+            return true;
+        }
+
+        const { failure, place } = report;
+        const failures = said?.failures ?? [];
+        // Only a file that the module serves: its place in the drop-in folder is then no news to whoever reads that.
+        const found =
+            place && this.#webs.file(basename(file, ".ts"), place.path, { role: "owner" });
+
+        if (found) {
+            const path = relative(realpathSync(module.directory), found.file);
+
+            failure.at = `${path.split(sep).join("/")}:${place!.line}`;
+        }
+
+        const same = (each: BrowserFailure) => JSON.stringify(each) === JSON.stringify(failure);
+
+        if (failures.length < MAX_FAILURES && !failures.some(same)) {
+            this.#browser.set(file, { url: report.url, failures: [...failures, failure], at });
+            this.#tellStatus();
+        }
+
+        return true;
     }
 
     enabled(file: string): boolean {
@@ -658,6 +734,7 @@ export class ExtensionLoader {
         this.#errors.delete(file);
         this.#stamps.delete(file);
         this.#tried.delete(file);
+        this.#browser.delete(file);
         this.#tellStatus();
 
         if (this.#pip.delete(file)) {

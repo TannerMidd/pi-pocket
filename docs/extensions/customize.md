@@ -64,7 +64,31 @@ Each save loads at once in every open tab. When it does not load, the version be
 
 - `off`: the owner has not turned it on. `loaded`: the latest version runs. `kept`: the latest did not load, and the one before still runs. `failed`: nothing of it runs.
 - A `triedAt` from before your save means that it was not loaded again yet.
-- It tells about the server part only. An error in a browser file shows in the tab, and in the copy's console: check there first.
+- `state`, `error`, and `triedAt` tell about the server part. `browser` tells about the browser module, in the owner's tabs:
+
+```json
+{
+    "state": "loaded",
+    "browser": {
+        "state": "failed",
+        "failures": [
+            {
+                "problem": "view",
+                "part": "composer",
+                "error": "TypeError",
+                "at": "atlas/index.js:12",
+                "message": "A view threw while it drew. The built-in one shows."
+            }
+        ],
+        "reportedAt": "2026-12-28T22:40:02.000Z"
+    }
+}
+```
+
+- No `browser`: no tab of the owner's said anything about this version yet. It is not a sign that the module works. Each save of a browser file takes it away, until a tab loads the new version. A `reportedAt` from before your save is about the version before.
+- `browser.state` is `loaded` when the module started. A view, page, or result that throws is only known once a tab draws it.
+- `problem` is one of `import`, `api`, `default-export`, `registration`, `setup`, `stopped`, `session-list`, `view`, `file-viewer`, `tool-result`, `page`, `sheet`, `panel`. `part` is the view's slot, or the member of `pocket` that refused. `at` is a place in the module's own files, when the browser gave one. At most 5 failures are kept.
+- The words of the error are not there, since they can quote what a person wrote. They show in the tab, and in the copy's console.
 
 ## When it goes wrong
 

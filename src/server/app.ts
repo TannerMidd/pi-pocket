@@ -4090,18 +4090,20 @@ export class PocketApp {
     }
 
     #browserModules(user: User) {
-        const tools = new Map(
-            this.loader
-                .list()
-                .map((each) => [
-                    each.file.replace(/\.ts$/, ""),
-                    each.extensions.flatMap((extension) => extension.tools),
-                ]),
+        const infos = new Map(
+            this.loader.list().map((each) => [each.file.replace(/\.ts$/, ""), each]),
         );
 
-        return this.webs
-            .clients(user)
-            .map((each) => ({ ...each, tools: tools.get(each.module) ?? [] }));
+        return this.webs.clients(user).map((each) => {
+            const info = infos.get(each.module);
+
+            return {
+                ...each,
+                tools: info?.extensions.flatMap((extension) => extension.tools) ?? [],
+                // The owner's tabs say how the owner's drop-ins do in them (`browserSays`), for the agent that writes one.
+                ...(user.role === "owner" && info?.source === "drop-in" ? { reports: true } : {}),
+            };
+        });
     }
 
     /** A tab's hello: what everyone gets, and the id of its own connection, which its peek lists name. */

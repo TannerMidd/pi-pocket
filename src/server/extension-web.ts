@@ -312,6 +312,8 @@ export class ExtensionWebs {
     /** The installed parts' presentations, compiled once for each change of them (`#notePresentations`). */
     #presentations: EntryPresentations | undefined;
     readonly #options: Options;
+    /** Set by the loader: a browser module's files changed, so what tabs said of the version before is over. */
+    clientChanged: () => void = () => {};
     #watching = false;
     #closed = false;
     readonly #timers = new Map<WebPart, NodeJS.Timeout>();
@@ -1290,6 +1292,7 @@ export class ExtensionWebs {
 
                 if (rev !== client.rev) {
                     client.rev = rev;
+                    this.clientChanged();
                     this.#changed(part);
                 }
             }, 150),
