@@ -39,6 +39,11 @@ export const DEFAULTS = Object.freeze({
     "core:goal-bar": "ext:pocket-progress:goal",
     "core:context-summary": "ext:pocket-progress:summary",
     "core:memory": "ext:memory:lessons",
+    work: "ext:pocket-running:work",
+    links: "ext:pocket-running:links",
+    running: "ext:pocket-running:board",
+    subagents: "ext:pocket-running:subagents",
+    peeks: "ext:pocket-peeks:tiles",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */

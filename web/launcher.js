@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
-import { subagentsAvailable, workersAvailable } from "./features.js";
+import { subagentsAvailable, workersAvailable } from "./delegation.js";
 import { widgetsAvailable } from "./media.js";
 import { canCustomize, startCustomizing } from "./customize.js";
 import { useDragToClose } from "./gestures.js";

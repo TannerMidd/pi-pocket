@@ -4761,6 +4761,144 @@ export type ViewMap = {
         },
         "Close" | "Setup" | "Retry" | "Approval" | "Mic" | "Stop"
     >;
+    /** The bar over the message box, while this session's workers or subagents run or need a person. */
+    work: ViewData<
+        {
+            open: boolean;
+            /** This person can stop and answer. */
+            steer: boolean;
+            owner: boolean;
+            /** Why the reports of this session's subagents or workers wait, or null. */
+            held: string | null;
+            /** What the workers spent, in dollars. */
+            spend: number;
+            items: readonly WorkItem[];
+            /** The row whose Stop is asked about: draw `parts.Question` there. */
+            asking: Readonly<{ key: string; closing: boolean }> | null;
+        },
+        {
+            toggle(): void;
+            open(key: string): void;
+            /** The session of the card that a worker waits on. */
+            card(key: string): void;
+            /** Ask before it stops. */
+            stop(key: string): void;
+            dismiss(key: string): void;
+            board(): void;
+            raise(): void;
+            clear(): void;
+        },
+        /** `call:<key>` has the words of a call that waits, `answer:<key>` its Deny and Allow. */
+        "Question" | `call:${string}` | `answer:${string}`
+    >;
+    /** A session's lead, and the sessions it leads, over its transcript. */
+    links: ViewData<
+        {
+            conversationId: number;
+            lead: Readonly<{ id: number; title: string; unread: boolean }> | null;
+            /** How many it leads; 0 when all are in the archive, null when it leads none. */
+            linked: number | null;
+            waiting: number;
+            failed: number;
+        },
+        { lead(): void; browse(event?: Event): void },
+        never
+    >;
+    /** The board of what runs in every session, and the schedules. */
+    running: ViewData<
+        {
+            phone: boolean;
+            /** Nothing lies over the board, so its keys are its own. */
+            active: boolean;
+            steer: boolean;
+            loaded: boolean;
+            /** What to tell the person when it did not load or update. */
+            problem: string | null;
+            error: string | null;
+            /** When the last answer came, on this device's clock. */
+            answeredAt: number | null;
+            /** The server's clock less this device's, in milliseconds. */
+            offset: number;
+            summary: string;
+            tasks: number;
+            rows: readonly RunningRow[];
+            /** Every schedule, the soonest first. */
+            schedules: readonly RunningSchedule[];
+            /** What is asked about: draw `parts.Question` there. */
+            asking: Readonly<{
+                kind: "run" | "task" | "schedule";
+                session: number;
+                task: string | null;
+                schedule: string | null;
+                closing: boolean;
+            }> | null;
+        },
+        {
+            close(): void;
+            refresh(): void;
+            open(id: number): void;
+            /** The call or question that a session waits on. Give the tap, so the focus can come back. */
+            review(id: number, event?: Event): void;
+            card(id: number): void;
+            log(id: number, taskId: string): void;
+            /** `stop`, `stopTask` and `remove` ask first. */
+            stop(id: number): void;
+            stopTask(id: number, taskId: string): void;
+            pause(key: string): void;
+            remove(key: string): void;
+        },
+        "Question"
+    >;
+    /** The board of the subagents in every session. */
+    subagents: ViewData<
+        {
+            phone: boolean;
+            active: boolean;
+            steer: boolean;
+            loaded: boolean;
+            /** The subagent to begin at. */
+            focus: number | null;
+            sessions: readonly Readonly<{
+                id: number;
+                title: string;
+                color: string;
+                /** Also those that the board leaves out. */
+                counts: Readonly<
+                    Record<"waiting" | "failed" | "working" | "stopped" | "done", number>
+                >;
+                agents: readonly (SubagentFacts & Readonly<{ session: number }>)[];
+            }>[];
+        },
+        {
+            close(): void;
+            open(id: number): void;
+            openSession(id: number): void;
+            stop(id: number): void;
+            dismiss(id: number): void;
+        },
+        never
+    >;
+    /** Other sessions beside the open one: a column, or a strip under the top bar. */
+    peeks: ViewData<
+        {
+            form: "column" | "strip";
+            steer: boolean;
+            /** The keys that hide the tiles. */
+            hideKey: string | null;
+            tiles: readonly PeekFacts[];
+        },
+        {
+            /** A tile's session, or a subagent in one. */
+            open(id: number): void;
+            /** Mark a finished session as seen. */
+            seen(id: number): void;
+            /** The subagents board, at this one. */
+            board(id: number): void;
+            hide(): void;
+        },
+        /** `call:<id>` has the words of a call that waits, `answer:<id>` its Deny and Allow. */
+        `call:${string}` | `answer:${string}`
+    >;
 };
 
 type TranscriptStep<Model, Actions, Parts extends string> = {
@@ -4907,6 +5045,204 @@ export interface PipStrip {
     readonly id: number;
     /** Closes the panel, before a sheet opens. It does nothing where PiP is in the session's place. */
     before(): void;
+}
+
+/**
+ * A subagent, on the board and on a peek tile. Times are milliseconds on this device's clock. Frozen, and the same
+ * object until something of it changes.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface SubagentFacts {
+    readonly id: number;
+    readonly name: string;
+    readonly state: "waiting" | "working" | "failed" | "stopped" | "done";
+    /** The call it waits on, in a few words. */
+    readonly call: string | null;
+    /** What it does at this moment. Null until that is known. */
+    readonly now: string | null;
+    readonly needsYou: boolean;
+    /** Its failure was dealt with. */
+    readonly dealt: boolean;
+    readonly dismissing: boolean;
+    readonly asked: string | null;
+    readonly error: string | null;
+    /** Its report is on the way. */
+    readonly reporting: boolean;
+    readonly model: string;
+    readonly shortModel: string;
+    readonly askedAt: number | null;
+    readonly answeredAt: number | null;
+}
+
+/**
+ * A worker or a subagent in the work bar. Times are milliseconds on this device's clock. Frozen, and the same object
+ * until something of it changes.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface WorkItem {
+    readonly key: string;
+    readonly id: number;
+    readonly kind: "session" | "subagent";
+    readonly title: string;
+    readonly state: "waiting" | "working" | "queued" | "failed" | "stopped" | "done";
+    /** It runs or needs a person. The others are finished work. */
+    readonly listed: boolean;
+    /** It failed, and nobody has dealt with that. */
+    readonly trouble: boolean;
+    readonly runsJobs: boolean;
+    readonly stoppable: boolean;
+    readonly busy: boolean;
+    /** The step that a worker said, and when it expects to end. */
+    readonly step: Readonly<{ text: string; eta: number | null }> | null;
+    readonly started: number | null;
+    readonly changed: number;
+    readonly waitsSince: number | null;
+    readonly endedAt: number | null;
+    readonly now: string | null;
+    readonly waits: string | null;
+    /** A call waits: `parts["call:<key>"]` and `parts["answer:<key>"]` draw it. */
+    readonly call: boolean;
+    readonly card: boolean;
+    readonly error: string | null;
+    readonly stoppedBy: string | null;
+    readonly stoppedWho: string | null;
+    readonly stoppedNote: string | null;
+    readonly stoppedAt: number | null;
+    readonly asked: string | null;
+    readonly model: string;
+    readonly dismissing: boolean;
+    readonly messages: number;
+    readonly jobs: number;
+    readonly heavyJobs: number;
+    readonly spend: number;
+    readonly branch: string | null;
+}
+
+/**
+ * A session on the Running now board: its run, its schedules, or both. Times are milliseconds on the server's clock.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface RunningRow {
+    readonly id: number;
+    readonly title: string;
+    /** Its folder, short, and whole. */
+    readonly path: string | null;
+    readonly fullPath: string | null;
+    readonly color: string;
+    /** The session that leads it. */
+    readonly lead: number | null;
+    readonly work: string | null;
+    /** What it waits for, in words, and the question itself. */
+    readonly request: string;
+    readonly question: string | null;
+    readonly step: Readonly<{ text: string; eta: number | null }> | null;
+    readonly run: Readonly<{
+        busy: boolean;
+        runAt: number | null;
+        approvals: number;
+        call: Readonly<{
+            tool: string;
+            subject: string;
+            agent: string | null;
+            since: number;
+        }> | null;
+        /** The title of the card it waits on. */
+        card: string | null;
+        /** The message that began it. */
+        sent: Readonly<{ text: string; by: string | null; at: number | null }> | null;
+        model: string | null;
+        spent: number;
+        tasks: readonly Readonly<{
+            id: string;
+            conversationId: number;
+            label: string;
+            status: string;
+            since: number | null;
+            agent: string | null;
+            /** `actions.log` opens its log. */
+            log: string | null;
+            heavy: boolean;
+            stalled: string | null;
+            waitsFor: string | null;
+            stoppable: boolean;
+        }>[];
+    }> | null;
+    readonly schedules: readonly RunningSchedule[];
+}
+
+/**
+ * A schedule on the Running now board. Times are milliseconds on the server's clock.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface RunningSchedule {
+    readonly key: string;
+    readonly id: string;
+    readonly session: number;
+    readonly sessionTitle: string;
+    readonly color: string;
+    readonly text: string;
+    readonly next: number;
+    readonly upcoming: readonly number[];
+    readonly zone: string;
+    /** How it repeats, in words. */
+    readonly repeat: string | null;
+    readonly by: string;
+    readonly createdAt: number;
+    readonly runs: number;
+    readonly skipped: number;
+    /** Why it does not go out now. */
+    readonly held: string | null;
+    readonly paused: number | null;
+}
+
+/**
+ * A session as a peek tile. Frozen, and the same object until something of it changes.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PeekFacts {
+    readonly id: number;
+    readonly title: string;
+    readonly folder: string;
+    readonly color: string;
+    readonly status: "waiting" | "limited" | "working" | "failed" | "done" | "idle";
+    /** It ended, and this browser has not looked since. */
+    readonly unseen: boolean;
+    readonly busy: boolean;
+    /** It waits itself, not only its subagents. */
+    readonly waitsItself: boolean;
+    readonly agentsWaiting: number;
+    readonly agentsWorking: number;
+    readonly justLeft: boolean;
+    /** Its key, 1 to 9. */
+    readonly number: number | null;
+    /** Its last lines, or null until they arrive. */
+    readonly lines:
+        | readonly Readonly<{
+              kind:
+                  | "user"
+                  | "text"
+                  | "tool"
+                  | "shell"
+                  | "ask"
+                  | "presented"
+                  | "note"
+                  | "error"
+                  | "other";
+              text: string;
+              from?: string | null;
+              icon?: string | null;
+              iconPath?: string | null;
+              status?: string;
+          }>[]
+        | null;
+    readonly agents: readonly SubagentFacts[];
+    /** A call waits: `parts["call:<id>"]` and `parts["answer:<id>"]` draw it. */
+    readonly call: boolean;
 }
 
 /**

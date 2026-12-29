@@ -244,6 +244,22 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-running.ts",
+        {
+            does: "Shows what runs now on a board, your subagents, the work bar over the message box, and linked sessions.",
+            helps: "Useful for following work in more than one session.",
+            note: "Without it, plain lists still show the work, and you can open, answer and stop it.",
+        },
+    ],
+    [
+        "pocket-peeks.ts",
+        {
+            does: "Shows other sessions as live tiles beside the open one, or as a strip on a phone.",
+            helps: "Useful for watching and answering other sessions without leaving this one.",
+            note: "Without it, the tiles are a plain list that you can open and answer from.",
+        },
+    ],
+    [
         "pocket-workspace.ts",
         {
             does: "Arranges the session list, conversation, and panels as windows on a large screen and pages on a phone.",

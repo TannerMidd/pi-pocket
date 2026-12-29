@@ -19,6 +19,11 @@ export const VIEW_SLOTS = Object.freeze({
     composer: "Message box",
     pip: "PiP",
     assistant: "Assistant mode",
+    work: "Work bar",
+    links: "Linked sessions",
+    running: "Running now",
+    subagents: "Subagents board",
+    peeks: "Peek tiles",
 });
 
 let source;

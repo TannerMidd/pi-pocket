@@ -47,6 +47,8 @@ const GROUPS = {
         "pocket-artifact-views": ["artifact", "Show artifact lists, cards and viewer controls."],
         "pocket-widget-views": ["widget", "Show the widget library, cards and panel controls."],
         things: ["widget", "Make small tools you can reopen anywhere."],
+        "pocket-running": ["pulse", "See what runs now, your subagents and linked sessions."],
+        "pocket-peeks": ["tiles", "Watch other sessions beside the open one."],
         "pocket-progress": ["check", "Show plans, Done when, and summaries of earlier messages."],
         design: ["palette", "Design and check screens in the canvas."],
         "pocket-automations": [

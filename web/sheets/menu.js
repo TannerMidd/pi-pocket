@@ -5,7 +5,7 @@ import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js"
 import { chatUnread } from "../chat.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
-import { workersAvailable } from "../features.js";
+import { workersAvailable } from "../delegation.js";
 import { artifactsAvailable, openMedia, widgetsAvailable } from "../media.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";

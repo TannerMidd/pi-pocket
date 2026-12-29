@@ -8,7 +8,7 @@ import {
     store,
     worktreeReleasedOf,
 } from "../store.js";
-import { workersAvailable } from "../features.js";
+import { workersAvailable } from "../delegation.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;

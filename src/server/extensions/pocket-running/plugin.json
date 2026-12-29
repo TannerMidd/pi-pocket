@@ -1,0 +1,11 @@
+{
+    "title": "Running now",
+    "order": 61,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "pulse",
+        "line": "See what runs now, your subagents and linked sessions.",
+        "order": 261
+    }
+}

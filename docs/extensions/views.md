@@ -348,6 +348,72 @@ Only the owner has a PiP. The app keeps the window: its size, focus, Back, and t
 
 Draw all 6 parts in every phase. Each one shows only when there is something to do with it. The app keeps the microphone, its gestures, the shortcut, and sending: a view can neither start listening nor hear. `model.levels` has only numbers for a drawing: `read()` gives `{ voice, speech }` from 0 to 1, and `subscribe(run)` tells of a change. A press on `Mic` goes on when another view takes over.
 
+### `work`: the bar over the message box
+
+What this session's linked sessions and subagents do now. It shows while one runs or needs a person, or while a spend limit holds reports back.
+
+|           |                                                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `open`, `steer`, `owner`, `held`, `spend`, `items` ([`WorkItem`](reference/pocket.md#workitem)), `asking` (`key`, `closing`) |
+| `actions` | `toggle()`, `open(key)`, `card(key)`, `stop(key)`, `dismiss(key)`, `board()`, `raise()`, `clear()`                           |
+| `parts`   | `Question`; for an item with `call`, `parts["call:" + key]` (the call) and `parts["answer:" + key]` (Deny and Allow)         |
+
+### `links`: a session's lead and linked sessions
+
+|           |                                                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `lead` (`id`, `title`, `unread`) or null, `linked` (how many; null for none, 0 when all are archived), `waiting`, `failed` |
+| `actions` | `lead()`, `browse(event)`                                                                                                                    |
+
+### `running`: the Running now board
+
+|           |                                                                                                                                                                                                                                                                                                    |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `phone`, `active`, `steer`, `loaded`, `problem`, `error`, `answeredAt`, `offset`, `summary`, `tasks`, `rows` ([`RunningRow`](reference/pocket.md#runningrow)), `schedules` ([`RunningSchedule`](reference/pocket.md#runningschedule)), `asking` (`kind`, `session`, `task`, `schedule`, `closing`) |
+| `actions` | `close()`, `refresh()`, `open(id)`, `review(id, event)`, `card(id)`, `log(id, taskId)`, `stop(id)`, `stopTask(id, taskId)`, `pause(key)`, `remove(key)`                                                                                                                                            |
+| `parts`   | `Question`                                                                                                                                                                                                                                                                                         |
+
+### `subagents`: the subagents board
+
+|           |                                                                                                                                                                         |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `phone`, `active`, `steer`, `loaded`, `focus`, `sessions` (`id`, `title`, `color`, `counts`, and `agents`, each a [`SubagentFacts`](reference/pocket.md#subagentfacts)) |
+| `actions` | `close()`, `open(id)`, `openSession(id)`, `stop(id)`, `dismiss(id)`                                                                                                     |
+
+### `peeks`: other sessions beside the open one
+
+`model.form` says where the tiles are: a `column` on a wide window, or a `strip` under the top bar.
+
+|           |                                                                                                       |
+| --------- | ----------------------------------------------------------------------------------------------------- |
+| `model`   | `form`, `steer`, `hideKey`, `tiles` ([`PeekFacts`](reference/pocket.md#peekfacts))                    |
+| `actions` | `open(id)`, `seen(id)`, `board(id)`, `hide()`                                                         |
+| `parts`   | for a tile with `call`, `parts["call:" + id]` (the call) and `parts["answer:" + id]` (Deny and Allow) |
+
+#### What stays the app's in these five
+
+- **The question before a stop.** `stop`, `stopTask` and `remove` ask first. Draw `parts.Question` at the place that `asking` names. If you draw it nowhere, the app shows it under your view.
+- **The answer to a call.** Allow works only while the whole call can be read in the same `data-peek` element. Otherwise the button opens the call's card.
+- **Live words.** Put `data-peek=${id}` on each tile or row. Only those on the screen get new words. For a subagent, add `data-peek-kind="agent"`.
+- **The way out.** Back and Esc close a board, whoever draws it.
+
+A row or tile can change alone. `pocket-running.row` gets `row`, `pocket-running.work-row` gets `item`, and `pocket-peeks.tile` gets `tile`, each with the view's `actions` and the `parts` for that row:
+
+```javascript
+pocket.contribute("pocket-peeks.tile", {
+    id: "one-line",
+    title: "One line for each session",
+    component: ({ tile, steer, actions, parts }) =>
+        html`<div data-peek=${tile.id}>
+            <button onClick=${() => actions.open(tile.id)}>${tile.title}: ${tile.status}</button>
+            ${tile.call && html`<${parts.Call} />`}
+            ${tile.call && steer && html`<${parts.Answer} />`}
+        </div>`,
+});
+```
+
+Pi Pocket's own are 2 modules, `pocket-running` and `pocket-peeks`. When one is off or fails, a plain list still shows the same work, with the ways to open, answer and stop it.
+
 ## A complete example
 
 [atlas.ts](../examples/atlas.ts) puts projects first in 3 views: the [workspace, the session list, and home](../examples/atlas/index.js). They share one person's preferences, and work alone too. The workspace adds its top bar button in an effect, only while the button does something, and removes it in the effect's cleanup. What they show comes from [projects.js](../examples/atlas/projects.js), which draws nothing, so a test can call it.
