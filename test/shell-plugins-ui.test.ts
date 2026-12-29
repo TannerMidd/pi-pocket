@@ -1,5 +1,5 @@
 // The installed shell parts in one session. A switch in one part must not strand the user in another.
-import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -32,6 +32,10 @@ test(
                     model.wide ? [h(parts.Main), h(parts.Sidebar), h(parts.Panel)] : h(BuiltIn) });
                 pocket.contribute('topbar', { id: 'header', title: 'My header', component: ({ parts }) =>
                     [h(parts.Title), h(parts.Items)] });
+                pocket.contribute('pocket-transcript.text', { id: 'words', title: 'My words', component: ({ BuiltIn }) =>
+                    h('span', { class: 'my-words' }, h(BuiltIn)) });
+                pocket.contribute('pocket-composer.model', { id: 'model', title: 'My model', component: ({ actions, model }) =>
+                    h('button', { class: 'my-model', onClick: actions.chooseModel }, model.shortModel) });
             }`,
         );
         const app = await openApp(scriptedModel(), undefined, undefined, undefined, {
@@ -92,11 +96,30 @@ test(
 
         const editor = ".pane .composer textarea";
         const draft = "Not sent when the windows change";
+        const history = "Keep these words from the earlier turn";
+        const nested = {
+            topbar: "ext:arrange:header",
+            "pocket-transcript.text": "ext:arrange:words",
+            "pocket-composer.model": "ext:arrange:model",
+        };
 
         const protectedInput = async () => {
             await one(editor);
             await one('.composer [data-part="send-button"]');
+            await one(".pane main.scroller");
             await one('[data-part="transcript"]');
+            await one(".transcript .user-row .prompt");
+            await one(".transcript .reply .md");
+
+            for (const row of [".user-row .prompt", ".reply .md"]) {
+                assert.equal(
+                    await page.evaluate(
+                        `document.querySelector('.transcript ${row}').textContent.includes(${JSON.stringify(history)})`,
+                    ),
+                    "true",
+                );
+            }
+
             await one(".topbar .navigation-trigger");
             assert.equal(await page.evaluate(`document.querySelector('${editor}').value`), draft);
         };
@@ -127,12 +150,18 @@ test(
         await one(".topbar .navigation-trigger");
         await one(".layout > .sidebar > .resize-handle");
         await one(".pane > .topbar .title-sub");
+        await one(".composer-row .model-caret");
+        await say(app, id, history);
+        await one(".transcript .user-row .prompt[title]");
+        await one(".transcript .reply .answer-actions");
         await one(editor);
         await page.type({ selector: editor }, draft);
         await page.evaluate(
             `document.querySelector('${editor}').setSelectionRange(2, 9, 'backward')`,
         );
-        await choose({ workspace: "ext:arrange:windows", topbar: "ext:arrange:header" });
+        await choose({ workspace: "ext:arrange:windows", ...nested });
+        await one(".composer-row .my-model");
+        await one(".transcript .my-words");
         await one(".layout > .pane + .sidebar > .resize-handle");
         await one(".pane .topbar-view .title-sub");
         await one(".sidebar .session-tabs");
@@ -155,10 +184,12 @@ test(
         );
         await protectedInput();
         // Restore the installed workspace under the chosen header, without closing the dock.
-        await choose({ topbar: "ext:arrange:header" });
+        await choose(nested);
         await one(".layout > .sidebar + .pane .topbar-view .title-sub");
         await one(".files-tile");
         await protectedInput();
+        await one(".composer-row .my-model");
+        await one(".transcript .my-words");
         await click(".rail-brand");
         await one(".splash-row");
         await until(
@@ -193,6 +224,29 @@ test(
         await one(".sessions");
         await protectedInput();
 
+        // The same selected children survive a reload. Each parent can leave and return independently.
+        await page.navigate(`${base}/s/${id}`);
+        await one(".composer-row .my-model");
+        await one(".transcript .my-words");
+        await protectedInput();
+        await toggle("pocket-transcript.ts", false);
+        await until(
+            async () => (await count(".transcript .my-words, .transcript .prompt[title]")) === 0,
+            "plain transcript",
+        );
+        await one(".composer-row .my-model");
+        await protectedInput();
+        await toggle("pocket-transcript.ts", true);
+        await one(".transcript .my-words");
+        await toggle("pocket-composer.ts", false);
+        await one(".composer-row .model-chip");
+        assert.equal(await count(".composer .model-caret, .my-model"), 0);
+        await one(".transcript .my-words");
+        await protectedInput();
+        await toggle("pocket-composer.ts", true);
+        await one(".composer-row .my-model");
+        await protectedInput();
+
         // A fresh document must not evaluate even the selected drop-in. Core keeps the exits and input.
         await page.navigate(`${base}/s/${id}?noext=1`);
         await one(".sidebar .sessions .new-button");
@@ -221,6 +275,8 @@ test(
         await page.evaluate(`(await import('/safe-mode.js')).leaveSafeMode()`);
         await one(".layout > .sidebar > .resize-handle");
         await one(".pane .topbar-view .title-sub");
+        await one(".composer-row .my-model");
+        await one(".transcript .my-words");
         await one(editor);
     },
 );
