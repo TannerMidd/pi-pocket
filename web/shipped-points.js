@@ -9,18 +9,18 @@ export const DEFAULTS = Object.freeze({
     "core:open-file": "ext:pocket-files:open",
     home: "ext:pocket-home:page",
     sessions: "ext:pocket-sessions:list",
+    "core:session-index": "ext:pocket-sessions:index",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
 export const PARTS = Object.freeze({ Welcome: "pocket-home.welcome" });
 
-/** The points that draw the parts of the session list that views had before they were points, and its index. */
+/** The points that draw the parts of the session list that views had before they were points. */
 export const SESSION_PARTS = Object.freeze({
     Header: "pocket-sessions.header",
     Search: "pocket-sessions.search",
     Tabs: "pocket-sessions.tabs",
     List: "pocket-sessions.rows",
-    index: "pocket-sessions.index",
 });
 
 /** The point that takes what an older member of `pocket` adds, from every module. */
