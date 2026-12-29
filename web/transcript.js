@@ -572,6 +572,7 @@ function plainPage({ model, actions: act, parts }) {
             ? html`<div
                   key=${key}
                   class=${kind === "message" ? "user-row" : "reply"}
+                  data-part=${kind === "message" ? "prompt-row" : "reply"}
                   id=${anchor ?? undefined}
               >
                   ${parts[key]()}
