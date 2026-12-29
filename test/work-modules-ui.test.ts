@@ -117,7 +117,8 @@ const closeSheets = (tab = page) =>
 async function tabOf(at: number, token: string, address = `/s/${id}`) {
     const tab = await browsers.open(at);
 
-    await tab.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+    // Wide enough for the Plan button beside the box: on a phone it is in the box's ⋯ menu.
+    await tab.setViewport({ width: 1280, height: 860, scale: 1, mobile: false });
     await tab.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
     await tab.navigate(`${base}${address}`);
 

@@ -251,6 +251,62 @@ test("a person's key comes first, then the app's, then an extension's in the ser
     assert.equal(run(press("Alt+N")), "core:new-session");
 });
 
+test("the key a person gives Done when starts its command, and is free while it is off", async () => {
+    const { dockAvailable, launcherAction } = (await web("panel-dock.js")) as {
+        dockAvailable(spec: Record<string, unknown>): boolean;
+        launcherAction(...given: unknown[]): Record<string, unknown>;
+    };
+    const { default: setup } = (await import(
+        new URL("../src/server/extensions/goals/index.js", import.meta.url).href
+    )) as { default(pocket: Record<string, unknown>): void };
+    const inserted: unknown[] = [];
+    const adds = new Map<string, Record<string, unknown>>();
+    let on = true;
+
+    setup({
+        use: (service: string) => service === "core:goals" && { available: () => on },
+        insertText: (text: string, options: unknown) => inserted.push([text, options]),
+        launcher: (spec: Record<string, unknown>) => adds.set(String(spec.id), spec),
+    });
+
+    const spec = adds.get("until")!;
+    const record = { title: "Done when", gone: false, adds: { launcher: adds } };
+    // As `extension-ui.js` gives the module's action, with the name that people's choices are saved under.
+    const offered = () => {
+        extensions = [
+            ...(dockAvailable(spec)
+                ? [
+                      launcherAction(record, spec, "core:until", (_: unknown, it: typeof spec) =>
+                          (it.run as () => void)(),
+                      ),
+                  ]
+                : []),
+            extension("a", "Alt+U"),
+        ];
+    };
+
+    // It asks for no key: another module's stays where it was.
+    offered();
+    assert.equal(row("core:until").key, null);
+    assert.equal(run(press("Alt+U")), "ext:a");
+    assert.deepEqual(inserted, []);
+
+    choices = { "core:until": "Alt+U" };
+    assert.equal(runKey(press("Alt+U"), { apple: false }), true);
+    assert.deepEqual(inserted, [["/until ", { inline: true }]]);
+    assert.equal(row("ext:a").taken, "Done when");
+
+    // Off, it has no row and holds no key. The choice stays for when it is on again.
+    on = false;
+    offered();
+    assert.equal(row("core:until"), undefined);
+    assert.equal(run(press("Alt+U")), "ext:a");
+    on = true;
+    offered();
+    assert.equal(run(press("Alt+U")), null, "not the other module's");
+    assert.equal(inserted.length, 2);
+});
+
 test("a changed key stops working where it was, and none is none", () => {
     choices = { "core:new-session": "Alt+J", "core:files": null };
     assert.equal(run(press("Alt+J")), "core:new-session");
