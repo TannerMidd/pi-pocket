@@ -16,6 +16,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { JsonObject } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -116,7 +117,7 @@ test("group current and old steps by file from chat, undo, and recover without t
     await new Promise<void>((resolve) => server.listen(listen, resolve));
     const base = `http://${loopback}:${(server.address() as { port: number }).port}`;
     const id = await newSession(app);
-    const call = (id: string, name: string, args: Record<string, unknown>) =>
+    const call = (id: string, name: string, args: JsonObject) =>
         assistantTurn([{ type: "toolCall", id, name, arguments: args }]);
     const group = (tag: string) => [
         userTurn(tag),
