@@ -46,7 +46,7 @@ Mix layers when the wish has layers: a theme for the look, 1 drop-in for the par
 Do not promise from memory. This server can be older or newer than what you know.
 
 - **What the API has:** `types/pocket.d.ts` in Pi Pocket's folder is what this version offers. Look for the member before you design on it. The version is in `package.json` there. An experimental member can change in a minor release.
-- **What is installed:** list `extensions/` and `themes/` in the data folder. `extensions/.status.json` gives each drop-in's `state`: `off`, `loaded`, `kept` (the last edit failed, and the version before runs), or `failed`, with the `error`. Compare `triedAt` with the time of your save. Without that file, ask the owner to look in Menu → Extensions → Installed.
+- **What is installed:** list `extensions/` and `themes/` in the data folder. `extensions/.status.json` gives each drop-in's `state`: `off`, `loaded`, `kept` (the last edit failed, and the version before runs), or `failed`, with the `error`. Compare `triedAt` with the time of your save. Without that file, ask the owner to look in Tools → Extensions → Installed.
 - **What a drop-in does:** read its code. Change the one that already does most of it. Do not add a second one that fights it. One that came from the gallery has `<name>.gallery.json` beside it: an update replaces your edits, so make your own under a new name.
 - **What another person chose:** you cannot see it. Ask.
 
@@ -73,6 +73,7 @@ A drop-in offers a view with `pocket.view({ slot, id, title, component })`. A pe
 - `workspace`: how the whole window is put together
 - `navigation` (the rail, and the bar on a phone), `sessions`, `topbar`, `home`
 - `conversation` (the transcript as a whole), `turn` (Pi's words), `message` (a person's words)
+- `activity`: a group of Pi's steps between its words, also in older turns
 - `composer`: the message box: where its field, its controls, and Send are
 
 A component gets `{ pocket, slot, model, actions, BuiltIn, parts }`. Work in this order, and stop at the first that is enough:
@@ -80,6 +81,8 @@ A component gets `{ pocket, slot, model, actions, BuiltIn, parts }`. Work in thi
 1. **Wrap:** draw `<${BuiltIn} />` with something around it.
 2. **Rearrange:** draw the named `parts` in another order.
 3. **Replace:** draw your own from `model`, and act through `actions`.
+
+`actions` belong to the view while it shows. Do not keep one for a page, a button, or a timer. There, use `pocket.openHome()` to go home and `pocket.openConversation(id)` to open a session, and only when the person asks for it. A page that fills the window needs such a way back.
 
 Draw each part 1 time at most, and `BuiltIn` or parts, not both: else the app draws the built-in part instead. `model` is a read-only summary, not all the data. [views.md](../../../docs/extensions/views.md) has the exact model, actions, and parts of each slot.
 
@@ -113,7 +116,7 @@ export default function setup(pocket) {
     }
 
     if (typeof pocket.view !== "function") {
-        pocket.notify("Calm desk needs a newer Pi Pocket.");
+        pocket.notify("warning", "Calm desk needs a newer Pi Pocket.");
 
         return;
     }
@@ -153,13 +156,20 @@ function Desk({ actions, parts }) {
 - `model` says that there is text (`filled`), never which text. To give the person words, use `actions.insert(text)`: they read it, and they send it.
 - Do not make a `textarea` or a Send button of your own, and do not reach for the field in the page.
 
-**What core keeps.** Approvals, sign-in, spend limits, Account, errors, and recovery stay outside of all views. A `conversation` view gets the words of people and of Pi that are loaded in this window. It gets no tool calls, thinking, or older history: draw `parts.Transcript` when the person needs those. Do not hide a core control with CSS, and do not draw something that looks like an approval.
+For `activity`, arrange how a group of steps shows:
+
+- `model` is a safe summary: the group's words, and for each step its label and state. It never has arguments, paths, results, or the text of a thought. Do not look for them in the page, and do not guess what a step did.
+- Keep the real timeline: wrap `BuiltIn`, or draw `parts.Timeline` under `parts.Header` or a summary of your own. Draw `Skills` and `Lessons` too, or the group loses them. The person reads the steps, output, and diffs there, and Find leads there. `actions.toggle()` folds and unfolds it, and `actions.open(step.id)` opens 1 call of this group in it. Without the timeline, no dialog opens in its place.
+- Say what the status says. A group that failed or waits must not look done.
+- Approvals, lessons that wait for a person, and denied or stopped steps stay in the app's own place, as do Stop and recovery. Draw no Allow, Deny, or retry of your own.
+
+**What core keeps.** Approvals, sign-in, spend limits, Account, errors, and recovery stay outside of all views. A `conversation` view gets the words of people and of Pi that are loaded in this window. It gets no tool calls, thinking, or older history: draw `parts.Transcript` when the person needs those. An `activity` view arranges the steps in it. Do not hide a core control with CSS, and do not draw something that looks like an approval.
 
 ## 6. Build it, try it, and only then put it live
 
 1. **Keep what was there.** Before you change a file of the person's, copy it to a folder outside `extensions/` and `themes/`, and say where the copy is. The app keeps the last version that loaded, but it has no undo for an edit that loads and is wrong.
 2. **Build outside the live folder** when the drop-in is on: each save there goes to everyone at once.
-3. **Check it:** `node --check` on each browser file. Then, in Pi Pocket's folder, `node bin/try-extension.js <path of the module .ts> --check`: it loads the drop-in in a throwaway Pi Pocket with its own data, and says what it adds or why it fails. Without `--check` it stays open and prints sign-in links: start that in the background, and stop it when you are done. It is no sandbox: the module runs with your rights. Never try it on the live server.
+3. **Check it:** `node --check` on each browser file. Then, in Pi Pocket's folder, `node bin/try-extension.js <path of the module .ts> --check`: it loads the drop-in in a throwaway Pi Pocket with its own data, and says what it adds or why it fails. This is quick, and draws nothing. If the tool's usage names `--browser`, add it to `--check` for a smoke test: the browser part then loads in an isolated browser. It does not try each view, size, or state, so step 4 stays. Without `--check` it stays open and prints sign-in links: start that in the background, and stop it when you are done. It is no sandbox: the module runs with your rights. Never try it on the live server.
    A theme needs no copy of the app: nobody has a new one until they choose it. For a theme in use, change a duplicate.
 4. **Look at it** when you have a browser tool: 390 px and 1280 px, light and dark, by keyboard, with an empty list, and with a session open. Read the console. Do what the person will do, not only a screenshot.
 5. **Put it in place:** a drop-in in `extensions/`, a theme in `themes/<id>/`. Then read `.status.json` again. A new drop-in is off there: that is right.
@@ -172,8 +182,8 @@ You cannot turn on a drop-in or choose a view for a person. Do not try another w
 
 > **Calm desk** is ready. It puts your sessions on the right, on wide windows only. Your phone stays the same.
 >
-> 1. Menu → Extensions → Installed → **Calm desk**: turn it on. It only adds this view: it reads no files and calls no other site.
-> 2. Appearance → Layout → Workspace: choose **Calm desk**, in each browser where you want it.
+> 1. Tools → Extensions → Installed → **calm-desk** → **Enable extension**. It only adds this view: it reads no files and calls no other site.
+> 2. On the same page, tap **Choose in Layout** (or open Appearance → Layout → Workspace). Choose **Calm desk**, in each browser where you want it.
 >
 > To go back, choose **Built-in** in the same place.
 >
@@ -183,16 +193,16 @@ For a drop-in with a server part, name what it reads, runs, and calls, and give 
 
 ## 8. When it goes wrong
 
-| What they see                                 | Do                                                                                                                                  |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| The view is wrong, or they do not like it     | Appearance → Layout: **Undo**, **Reset**, or **Built-in** for the part or the whole layout                                          |
-| The view is not in the list                   | Is the drop-in on? What does `.status.json` say? Does its `access` let this person in? Is `pocket.view` in this version?            |
-| The built-in part shows and a notice says why | The view threw, or left out or repeated a part. The app went back by itself. Mend the file                                          |
-| The drop-in failed to load                    | The version before still runs, if there was one. Read the error, mend it, and check it again                                        |
-| They cannot reach the menu, or the tab hangs  | Open the app with `?noext=1` at the end of its address: no drop-in's browser part and no theme loads in that tab. Turn it off there |
-| A theme hides something                       | The same address, then Appearance → **Pocket**                                                                                      |
-| An edit loads but is wrong                    | Put back the copy from section 6                                                                                                    |
-| A helper file changed and nothing happens     | Check `.status.json` and [which helpers reload](../../../docs/extensions/modules.md#loading-it-again). Only the owner restarts      |
+| What they see                                 | Do                                                                                                                                                         |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The view is wrong, or they do not like it     | Appearance → Layout: **Undo**, **Reset**, or **Built-in** for the part or the whole layout                                                                 |
+| The view is not in the list                   | Is the drop-in on in Tools → Extensions → Installed? What does `.status.json` say? Does its `access` let this person in? Is `pocket.view` in this version? |
+| The built-in part shows and a notice says why | The view threw, or left out or repeated a part. The app went back by itself. Mend the file                                                                 |
+| The drop-in failed to load                    | The version before still runs, if there was one. Read the error, mend it, and check it again                                                               |
+| They cannot reach the menu, or the tab hangs  | Open the app with `?noext=1` at the end of its address: no drop-in's browser part and no theme loads in that tab. Turn it off there                        |
+| A theme hides something                       | The same address, then Appearance → **Pocket**                                                                                                             |
+| An edit loads but is wrong                    | Put back the copy from section 6                                                                                                                           |
+| A helper file changed and nothing happens     | Check `.status.json` and [which helpers reload](../../../docs/extensions/modules.md#loading-it-again). Only the owner restarts                             |
 
 First get the person back to a working app. Then find the cause.
 
