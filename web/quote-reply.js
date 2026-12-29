@@ -1,24 +1,19 @@
-import { useEffect, useState } from "preact/hooks";
-import { pipAvailable, quotePip } from "./pip.js";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { passageAction } from "./pip.js";
 import { rangeText } from "./quote-text.js";
-import { quoteReply, showsPip, store } from "./store.js";
+import { safeMode } from "./safe-mode.js";
+import { quoteReply, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { html, Icon, usePresence } from "./ui.js";
+import { listViews, renderContribution } from "./views.js";
 
-/** Which of the pill's buttons show: each has its own switch in Appearance, and PiP's orb needs PiP on. */
-const buttons = () => ({
-    // Whoever cannot write to Pi has no message box to put the quote in.
-    reply:
-        prefs().quoteReply !== false &&
-        Boolean(document.querySelector('[data-part="composer"] textarea')),
-    // Never in PiP's own conversation (as a board, or opened as one): Reply already goes to PiP there.
-    pip: prefs().askPipQuote !== false && pipAvailable() && !showsPip(),
-});
+// Whoever cannot write to Pi has no message box to put the quote in.
+const canReply = () =>
+    prefs().quoteReply !== false && Boolean(document.querySelector('[data-part="composer"] textarea'));
 
 const coarse = matchMedia("(pointer: coarse)").matches;
-const REPLY_WIDTH = 84;
-const PIP_WIDTH = 98;
 const HEIGHT = 32;
+let sequence = 0;
 
 const QUOTE_ROOT = ".reply, .step-body, .shell-card, .prompt-body";
 
@@ -39,9 +34,7 @@ function selected() {
     const from = within(range.startContainer);
     const to = within(end) ?? (within(range.commonAncestorContainer) ? from : null);
 
-    const shown = buttons();
-
-    if (!from || from !== to || (!shown.reply && !shown.pip)) {
+    if (!from || from !== to) {
         return null;
     }
 
@@ -94,15 +87,38 @@ function selected() {
     }
 
     const anchor = below ? last.right : first.left;
-    const width = (shown.reply ? REPLY_WIDTH : 0) + (shown.pip ? PIP_WIDTH : 0);
-    const left = Math.max(8, Math.min(anchor - (below ? width : 0), innerWidth - width - 8));
+    const { me, conversationId } = store.state;
 
-    return { text, top, left, below, shown };
+    return { text, top, anchor, below, conversationId, person: me?.id, key: ++sequence };
 }
 
 export function QuoteReplyButton() {
     const [at, setAt] = useState(null);
     const [shownAt, leaving] = usePresence(at, 150);
+    const pill = useRef(null);
+
+    // Measure what actually drew: a contribution can change size, draw nothing, or go away under a live selection.
+    useLayoutEffect(() => {
+        const node = pill.current;
+
+        if (!node || leaving) {
+            return;
+        }
+
+        const fit = () => {
+            const { anchor, below } = shownAt;
+            const width = node.offsetWidth;
+            const left = Math.max(8, Math.min(anchor - (below ? width : 0), innerWidth - width - 8));
+
+            node.style.left = `${left}px`;
+        };
+        const watch = new ResizeObserver(fit);
+
+        fit();
+        watch.observe(node);
+
+        return () => watch.disconnect();
+    }, [shownAt, leaving]);
 
     useEffect(() => {
         let timer = 0;
@@ -113,46 +129,41 @@ export function QuoteReplyButton() {
             timer = setTimeout(() => setAt(selected()), 160);
         };
 
-        // Appearance's switches and PiP turned on or off change which buttons show: measured again, at once.
-        let was = buttons();
-        const unsubscribe = store.subscribe(() => {
-            const now = buttons();
-
-            if (now.reply !== was.reply || now.pip !== was.pip) {
-                was = now;
-                setAt(selected());
-            }
-        });
-
         document.addEventListener("selectionchange", look);
         addEventListener("scroll", look, true);
         addEventListener("resize", look);
 
         return () => {
             clearTimeout(timer);
-            unsubscribe();
             document.removeEventListener("selectionchange", look);
             removeEventListener("scroll", look, true);
             removeEventListener("resize", look);
         };
     }, []);
 
-    if (!shownAt) {
+    if (!shownAt || shownAt.person !== store.state.me?.id ||
+        shownAt.conversationId !== store.state.conversationId) {
         return null;
     }
 
     const done = () => {
+        // Never act on a previous selection while the new one is still settling or the pill is leaving.
+        if (leaving || selected()?.text !== shownAt.text) {
+            return false;
+        }
+
         getSelection()?.removeAllRanges();
         setAt(null);
+
+        return true;
     };
 
     const reply = () => {
-        if (!buttons().reply) {
-            return done();
+        if (!canReply() || !done()) {
+            return;
         }
 
         quoteReply(shownAt.text);
-        done();
 
         if (!coarse) {
             requestAnimationFrame(() =>
@@ -161,22 +172,15 @@ export function QuoteReplyButton() {
         }
     };
 
-    // The passage goes over PiP's box as a quote instead, with the session it came from (unless that is PiP's own).
-    const askPip = () => {
-        if (!buttons().pip) {
-            return done();
-        }
-
-        const text = shownAt.text;
-        const { conversationId, sessions } = store.state;
-        // Only a session of the list (never a subagent's conversation, nor PiP's own) is named: PiP can read it.
-        const session = sessions.some((each) => each.id === conversationId)
-            ? conversationId
-            : undefined;
-
-        done();
-        quotePip(text, session);
-    };
+    const askPip = passageAction(shownAt, done);
+    const additions = safeMode()
+        ? askPip && html`<button type="button" class="quote-reply-action" onClick=${askPip}>Ask PiP</button>`
+        : listViews("core:passage").map((entry) =>
+              renderContribution(entry, () => null, () => ({
+                  model: { conversationId: shownAt.conversationId, key: shownAt.key },
+                  actions: { askPip, dismiss: done },
+              })),
+          );
 
     // Pressing a button must not take the selection away before the click reads it.
     const keep = (event) => event.preventDefault();
@@ -187,28 +191,18 @@ export function QuoteReplyButton() {
         data-placement=${shownAt.below ? "below" : "above"}
         data-state=${leaving ? "closing" : undefined}
         inert=${leaving}
-        style=${`top:${shownAt.top}px;left:${shownAt.left}px`}
+        ref=${pill}
+        style=${`top:${shownAt.top}px`}
         onPointerDown=${keep}
         onMouseDown=${keep}
     >
         ${
-            shownAt.shown.reply &&
+            canReply() &&
             html`<button type="button" class="quote-reply-action" onClick=${reply}>
                 <${Icon} name="reply" size=${14} stroke=${2} />
                 <span>Reply</span>
             </button>`
         }
-        ${
-            shownAt.shown.pip &&
-            html`<button
-                type="button"
-                class="quote-reply-action quote-reply-pip"
-                title="Ask PiP about this passage"
-                onClick=${askPip}
-            >
-                <${Icon} name="pip" size=${16} />
-                <span>Ask PiP</span>
-            </button>`
-        }
+        ${additions}
     </div>`;
 }

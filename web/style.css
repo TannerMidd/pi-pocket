@@ -27753,6 +27753,12 @@ pre.gallery-code {
     user-select: none;
     transform-origin: 50% 100%;
     animation: pop 0.18s var(--ease-out);
+    width: max-content;
+    max-width: calc(100vw - 16px);
+}
+
+.quote-reply-button:empty {
+    display: none;
 }
 
 .quote-reply-button[data-placement="below"] {

@@ -65,6 +65,11 @@ export const CORE_POINTS = Object.freeze({
         title: "PiP mark in the corner",
         selectable: true,
     }),
+    "core:passage": Object.freeze({
+        id: "core:passage",
+        mode: "list",
+        title: "Passage actions",
+    }),
     "core:settings": Object.freeze({
         id: "core:settings",
         mode: "list",

@@ -21,6 +21,24 @@ export default function setup(pocket) {
 
     addSettings(pocket);
 
+    pocket.contribute("core:passage", {
+        id: "ask",
+        title: "Ask PiP about a passage",
+        component({ actions }) {
+            const { html, Icon } = pocket;
+
+            return actions.askPip && html`<button
+                type="button"
+                class="quote-reply-action quote-reply-pip"
+                title="Ask PiP about this passage"
+                onClick=${actions.askPip}
+            >
+                <${Icon} name="pip" size=${16} />
+                <span>Ask PiP</span>
+            </button>`;
+        },
+    });
+
     const pip = () => pocket.use("core:pip");
 
     // The app never runs an extension's key under a sheet, where PiP would open unseen.
