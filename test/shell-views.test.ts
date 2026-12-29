@@ -298,10 +298,10 @@ test(
         assert.ok(pane.x >= list.w - 1 && pane.y >= rail.h - 1, JSON.stringify(pane));
         assert.ok(pane.y + pane.h <= WIDE.height + 1, "the message box stays on the screen");
         await shot("workspace-stacked");
-        await page.evaluate('(await import("/files-panel.js")).setFilesOpen(true)');
+        await page.evaluate('(await import("/points.js")).serviceOf("pocket-files").show()');
         await see('document.querySelector(".files-tile")');
         assert.equal(await read('return document.querySelectorAll(".files-tile").length'), 1);
-        await page.evaluate('(await import("/files-panel.js")).setFilesOpen(false)');
+        await page.evaluate('(await import("/points.js")).serviceOf("pocket-files").hide()');
         // The list folds to nothing, as the rail is elsewhere.
         await page.evaluate('(await import("/theme.js")).toggleList()');
         await see('document.querySelector(".sidebar").getBoundingClientRect().width < 2');

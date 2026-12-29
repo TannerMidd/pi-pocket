@@ -320,9 +320,17 @@ test("a browser module loads for the people it is for, and its folder serves onl
     );
     const sidUi = await uiFor("Sid");
 
-    assert.deepEqual(sidUi.map((each) => each.module).sort(), ["browser", "diagrams"]);
+    assert.deepEqual(sidUi.map((each) => each.module).sort(), [
+        "browser",
+        "diagrams",
+        "pocket-files",
+    ]);
     assert.equal(sidUi.find((each) => each.module === "diagrams")!.url, diagramsUrl);
     assert.equal(sidUi.find((each) => each.module === "browser")!.url, browserUrl);
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-files")!.url,
+        ownerUi.find((each) => each.module === "pocket-files")!.url,
+    );
 
     const folder = panelUrl.replace(/index\.js$/, "");
 

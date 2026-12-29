@@ -209,14 +209,13 @@ export const store = {
         browser: null,
         /** The Browser panel shows. Kept for each session, like the other panels' (`panel-layout.js`). */
         browserOpen: false,
-        /** The Files tile shows (`files-panel.js`); kept for each session, like the browser's. */
+        /** The Files panel shows (the `pocket-files` module); kept for each session, like the browser's. */
         filesOpen: false,
-        /** The Files tile's tab: `files` or `changes`. */
+        /**
+         * The Files panel's tab, `files` or `changes`, as a layout from before 0.38.0 has it. Nothing here changes it: the
+         * module keeps the tab now, and reads this for a session where it kept none (`olderTab`, `files-service.js`).
+         */
         filesTab: "files",
-        /** The last file asked to open in the Files tile: `{ path, line, n }`, `n` telling requests apart. */
-        filesTarget: null,
-        /** When someone last asked for the Files tile, and for which tab: `{ tab, at }`. */
-        filesAsk: null,
         /** The People panel shows beside the conversation on wide screens; kept for each session, like the browser's. */
         peopleOpen: false,
         /** The last request to show the People panel: which tab and chat message, and a count that tells requests apart. */

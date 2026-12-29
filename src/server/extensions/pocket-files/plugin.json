@@ -1,0 +1,11 @@
+{
+    "title": "Files",
+    "order": 55,
+    "default": "on",
+    "library": {
+        "group": "Work & safety",
+        "icon": "folder",
+        "line": "Browse the session's folder, open files, and review changes.",
+        "order": 195
+    }
+}

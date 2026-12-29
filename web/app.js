@@ -29,14 +29,7 @@ import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
-import { useChanges } from "./diff.js";
-import {
-    FilesButton,
-    FilesPanel,
-    filesAvailable,
-    setFilesOpen,
-    toggleFilesByKey,
-} from "./files-panel.js";
+import "./files-service.js";
 import {
     closeExtPanel,
     ExtensionPage,
@@ -158,35 +151,6 @@ provideCore(
     browserService(() => store.state),
 );
 
-/** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
-function ChangesButton() {
-    const { changes } = useChanges();
-    // Outside a repository Pi's edits are all there is to review (in one, they are what was committed since).
-    const files = [...(changes?.files ?? []), ...(changes?.repo ? [] : (changes?.piOnly ?? []))];
-
-    if (files.length === 0) {
-        return null;
-    }
-
-    // Git counts the lines of changed files, not of new or binary ones: each side shows when it has some.
-    const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
-    const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
-    const lines = added > 0 || removed > 0;
-    const count = files.length + (changes.more ?? 0);
-    const counted = `${count} ${count === 1 ? "file" : "files"}`;
-
-    return html`<button
-        class="changes-button"
-        title=${`Uncommitted changes in this session's folder: ${counted}`}
-        aria-label=${`Changes: ${counted}${lines ? `, ${added} lines added and ${removed} removed` : ""}`}
-        onClick=${() => setFilesOpen(true, "changes")}
-    >
-        ${added > 0 && html`<span class="added">+${added}</span>`}
-        ${removed > 0 && html`<span class="removed">−${removed}</span>`}
-        ${!lines && html`<span>${counted}</span>`}
-    </button>`;
-}
-
 // The top bar's buttons after the title: the app's own items of the `topbar` slot (slots.js), which a person can hide
 // and reorder in Appearance, with extensions' between them. The menu stays last. It is quiet: find, files and changes,
 // people while others are here, and the menu. The rest is in the menu (`IN_MENU`), and shows here for who turns it on.
@@ -240,23 +204,11 @@ defineItem("topbar", {
         </button>`,
 });
 defineItem("topbar", {
-    id: "core:changes",
-    label: "Changes",
-    order: 200,
-    render: () => filesAvailable() && html`<${ChangesButton} key=${store.state.conversationId} />`,
-});
-defineItem("topbar", {
     id: "core:peeks",
     ...IN_MENU,
     label: "Peek tiles",
     order: 300,
     render: () => html`<${PeeksButton} />`,
-});
-defineItem("topbar", {
-    id: "core:files",
-    label: "Files",
-    order: 400,
-    render: () => html`<${FilesButton} />`,
 });
 defineItem("topbar", {
     id: "core:artifacts",
@@ -1363,7 +1315,6 @@ bindActions({
                 }
             },
         },
-        "core:files": { available: filesAvailable, when: besideSession, run: toggleFilesByKey },
         // PiP, the assistant over every screen; not under a sheet, where it would open unseen.
         "core:pip": {
             overPage: true,
@@ -1676,13 +1627,12 @@ function viewOnlyChanged(before, after) {
     return true;
 }
 
-// Coalesce view-only paints into a macrotask while streaming in Changes so buffered SSE deltas
+// Coalesce view-only paints into a macrotask while streaming beside Files so buffered SSE deltas
 // yield to input, paint, and diff fetches without altering store updates or event ordering.
 function canCoalesceStreamPaint(before, after) {
     return (
         viewOnlyChanged(before, after) &&
         filesShown(after) &&
-        after.filesTab === "changes" &&
         !after.board &&
         after.page === null &&
         !after.family &&

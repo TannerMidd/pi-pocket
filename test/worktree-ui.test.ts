@@ -574,7 +574,7 @@ const navigateIn = (page: BrowserPage, id: number) =>
     page.evaluate(`(await import("/store.js")).navigate(${id});`);
 
 const openFilesIn = (page: BrowserPage) =>
-    page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "files");`);
+    page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("files");`);
 
 const draftOf = (page: BrowserPage, id: number) =>
     inPage<string>(page, `return JSON.stringify((await import("/store.js")).drafts.get(${id}))`);
@@ -1052,7 +1052,7 @@ test(
         }>(
             ownerPage,
             `const { store } = await import("/store.js");
-             const { filesAvailable } = await import("/files-panel.js");
+             const filesAvailable = (await import("/points.js")).serviceOf("pocket-files").available;
              const { branchAvailable } = await import("/sheets/branch.js");
              const { trustAvailable } = await import("/trust.js");
              const { watchAvailable } = await import("/commands.js");
@@ -1199,7 +1199,7 @@ test(
         }>(
             ownerPage,
             `const { closeSheet, filesShown, navigate, store } = await import("/store.js");
-             const { filesAvailable } = await import("/files-panel.js");
+             const filesAvailable = (await import("/points.js")).serviceOf("pocket-files").available;
              const { branchAvailable } = await import("/sheets/branch.js");
              const { trustAvailable } = await import("/trust.js");
              const { watchAvailable } = await import("/commands.js");

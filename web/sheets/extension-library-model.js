@@ -25,6 +25,7 @@ const GROUPS = {
         plan: ["eye", "Explore a plan without changing files."],
         memory: ["pin", "Keep lessons across sessions."],
         "transcript-recall": ["search", "Look up earlier messages in a long session."],
+        "pocket-files": ["folder", "Browse the session's folder, open files, and review changes."],
         browser: ["globe", "Open and inspect pages with Pi."],
         "session-tags": ["star", "Organize sessions with shared labels."],
         "session-cleanup": ["archive", "Clean up archived sessions and their worktrees."],

@@ -2,7 +2,6 @@
 import { artifactsAvailable, featureOn } from "./features.js";
 import { extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
-import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
@@ -402,18 +401,6 @@ const COMMANDS = [
         description: "Open the people chat",
         available: collab,
         run: () => openSheet({ type: "chat" }),
-    },
-    {
-        name: "files",
-        description: "Show or hide the Files tile: the folder's files, and what changed",
-        available: filesAvailable,
-        run: () => toggleFiles("files"),
-    },
-    {
-        name: "changes",
-        description: "Review the folder's uncommitted changes, file by file",
-        available: filesAvailable,
-        run: () => toggleFiles("changes"),
     },
     {
         name: "branch",

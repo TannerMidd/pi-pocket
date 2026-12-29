@@ -627,7 +627,7 @@ test(
     },
 );
 
-test("skipping at the start keeps just updates and app changes with Pi", real, async () => {
+test("skipping at the start keeps just updates, Files, and app changes with Pi", real, async () => {
     const bare = await start("bare", true);
     const tab = await signIn(bare, bare.app.config.ownerToken);
 
@@ -640,6 +640,6 @@ test("skipping at the start keeps just updates and app changes with Pi", real, a
             .filter((module) => module.enabled && !module.required)
             .map((module) => module.file)
             .sort(),
-        ["customization.ts", "updates.ts"],
+        ["customization.ts", "pocket-files.ts", "updates.ts"],
     );
 });

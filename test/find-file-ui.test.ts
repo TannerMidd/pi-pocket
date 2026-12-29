@@ -199,14 +199,14 @@ test(
         );
         await press(".sheet .file-absent button");
         await has('.files-tile .ft-row[data-path$="/docs/guide.md"]');
-        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+        await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
         await closed();
     },
 );
 
 test("the Files tile opens the same file, and marks it in the tree", real, async () => {
     await page.setViewport(DESKTOP);
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "files")`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("files")`);
     await has(".files-tile .ft-tree .ft-row[data-path]");
     await tap("hptnet/AGENTS.md");
     await has('.files-tile .ft-row.on[data-path$="/hptnet/AGENTS.md"]');
@@ -225,7 +225,7 @@ test("the Files tile opens the same file, and marks it in the tree", real, async
     await has(".files-tile .file-absent button");
     await press(".files-tile .file-absent button");
     await has('.files-tile .ft-row[aria-expanded="true"][data-path$="/docs"]');
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
 });
 
 const picker = '.file-tools select[aria-label="File viewer"]';

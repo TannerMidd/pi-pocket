@@ -528,7 +528,7 @@ test("clearing a Changes filter restores the file and its reading offset", real,
     await fresh();
     await tap(row(id));
     await reach({ path: `/s/${id}` }, "the review session");
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("changes")`);
     assert.ok(await page.waitFor({ selector: `${second} .dv-row` }));
     const before = await page.evaluate(`
         ${read}
@@ -577,7 +577,7 @@ test("Changes keeps the reading line on wrap, split and rotation", real, async (
     await fresh();
     await goTo(id);
     await reach({ path: `/s/${id}` }, "the review session");
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show("changes")`);
     assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
     await page.evaluate(`${read}
         await document.fonts.ready;
@@ -722,7 +722,7 @@ test(
 
             if (!closed) {
                 await page
-                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`)
                     .catch(() => undefined);
             }
         }
@@ -796,11 +796,13 @@ test(
         t.after(async () => {
             if (!closed) {
                 await page
-                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`)
                     .catch(() => undefined);
             }
         });
-        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+        await page.evaluate(
+            `(await import("/points.js")).serviceOf("pocket-files").show("changes")`,
+        );
         assert.ok(await page.waitFor({ selector: '.dr.wide .dr-row[title="apple.txt"]' }));
         assert.ok(await page.waitFor({ selector: '.dr-file[data-path="berry.txt"] .dv-row' }));
 
@@ -974,7 +976,7 @@ test("a docked menu does not become a closing modal when Files replaces it", rea
     `);
 
     assert.equal(replaced, true);
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
 });
 
 test(
@@ -1106,7 +1108,8 @@ test("the Files dock releases its space and reverses in place", real, async () =
     await page.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 560 });
     assert.ok(await page.waitFor({ selector: ".composer textarea" }));
     const checks = await inPage(`
-        const { setFilesOpen } = await import("/files-panel.js");
+        const files = (await import("/points.js")).serviceOf("pocket-files");
+        const setFilesOpen = (open, tab) => (open ? files.show(tab) : files.hide());
         const { setPrefs, prefs } = await import("/theme.js");
         const { motion } = prefs();
         const frame = () => new Promise(requestAnimationFrame);
@@ -1161,7 +1164,8 @@ test("Files keeps the reading line in a paragraph taller than the screen", real,
     await goTo(id);
     assert.ok(await page.waitFor({ selector: ".reply .md p" }));
     const positions = await inPage<number[]>(`
-        const { setFilesOpen } = await import("/files-panel.js");
+        const files = (await import("/points.js")).serviceOf("pocket-files");
+        const setFilesOpen = (open, tab) => (open ? files.show(tab) : files.hide());
         const frame = () => new Promise(requestAnimationFrame);
         const pane = document.querySelector(".scroller");
         const paragraph = pane.querySelector(".reply .md p");

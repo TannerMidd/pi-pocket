@@ -13,7 +13,6 @@ import { WidgetSheet } from "./sheets/widgets.js";
 import { BackgroundSheet } from "./sheets/background.js";
 import { BranchPicker } from "./sheets/branch.js";
 import { ExtensionsContent, ExtensionsSheet } from "./sheets/extensions.js";
-import { FileSheet } from "./sheets/file.js";
 import { FindSheet } from "./sheets/find.js";
 import {
     galleryAvailable,
@@ -640,16 +639,6 @@ function sheetBody(sheet) {
         case "pi-session":
             body = piSessionsAvailable()
                 ? html`<${PiSessionSheet} key=${sheet.id} path=${sheet.id} />`
-                : null;
-            break;
-        case "file":
-            body = view.conversation
-                ? html`<${FileSheet}
-                      key=${sheet.id}
-                      path=${sheet.id}
-                      line=${sheet.line}
-                      refresh=${sheet.n}
-                  />`
                 : null;
             break;
         case "find":

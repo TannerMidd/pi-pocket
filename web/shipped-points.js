@@ -3,7 +3,9 @@
 // a row in the commit that ships its module. No imports, so Node tests it.
 
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
-export const DEFAULTS = Object.freeze({});
+export const DEFAULTS = Object.freeze({
+    "core:open-file": "ext:pocket-files:open",
+});
 
 /** The point that takes what an older member of `pocket` adds, from every module. */
 export const ADAPTERS = Object.freeze({ fileViewer: "pocket-files.viewer" });

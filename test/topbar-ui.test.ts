@@ -477,9 +477,9 @@ test("the docked menu's and panels' bars meet the conversation's", real, async (
         `${bottom('.sheet-host[data-navigation="beside"] .sheet-head')} === ${bottom(".topbar")}`,
     );
     await inStore("closeSheet();");
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true)`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").show()`);
     await see(`${bottom(".files-bar")} === ${bottom(".topbar")}`);
-    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+    await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
     // It closes with a step back, which must not meet the next page's address.
     await see('document.querySelector(".files-bar") === null && !history.state?.pocket?.layers');
 });
