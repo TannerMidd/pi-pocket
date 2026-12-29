@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { agentRunsFor } from "../src/server/app/agents-api.ts";
 import { ScheduleDoc, SessionsDoc } from "../src/server/docs.ts";
 import createSubagents from "../src/server/extensions/subagents.ts";
 import { Schedules } from "../src/server/schedules.ts";
@@ -154,8 +155,15 @@ test("a resumed shell task checks the stored requester before preparing its comm
 });
 
 test("a resumed subagent courier separates requesters and excludes revoked and legacy reports", async () => {
+    const canSteer = (_id: unknown, by: string | undefined) => by === "a" || by === "b";
     const extension = createSubagents({
-        canSteer: (_id: unknown, by: string) => by === "a" || by === "b",
+        canSteer,
+        // The server's own checks of the task, its batch and its requester, not a stand-in for them.
+        agentRuns: agentRunsFor({
+            steeringUser: (id: unknown, by: string) => (canSteer(id, by) ? { id: by } : undefined),
+        } as never),
+        // The courier says what stopped it, then waits to try again: fail with that instead.
+        notice: (_kind: string, text: string) => assert.fail(text),
     } as never);
     const courier = extension.tasks!.find(
         (task) => task.definition.name === "pocket.subagent-courier",
@@ -165,11 +173,23 @@ test("a resumed subagent courier separates requesters and excludes revoked and l
         text: String(i),
         requestedBy,
     }));
-    const state: { outbox: typeof outbox; sending?: { request: string; reports: typeof outbox } } =
-        { outbox };
+    const state: {
+        courier: number;
+        outbox: typeof outbox;
+        sending?: { request: string; reports: typeof outbox };
+    } = { courier: 7, outbox };
     const runtime = {
+        taskId: 7,
         conversationId: 2,
-        commit: (run: (tx: unknown) => unknown) => run({ doc: () => state }),
+        signal: new AbortController().signal,
+        commit: (run: (tx: unknown) => unknown) =>
+            run({
+                doc: () => state,
+                task: (id: number) =>
+                    id === 7
+                        ? { conversationId: 2, background: true, state: { status: "running" } }
+                        : undefined,
+            }),
     };
 
     const next = courier.definition.phases.next as (
