@@ -143,7 +143,10 @@ export async function extensionRoute(
             ...bound,
         };
 
-        result = await route.handle(input as ConversationWebRequest);
+        const submitted = input as ConversationWebRequest;
+
+        app.webs.bindRequest(submitted, part, route.access, () => scope.current(), id);
+        result = await route.handle(submitted);
     } catch (error) {
         // The browser went away: nobody waits for an answer, and the handler stopping is no failure.
         if (clientCancelled.signal.aborted) {

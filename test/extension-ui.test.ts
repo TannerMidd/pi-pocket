@@ -12,6 +12,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import {
     appendTurns,
@@ -377,7 +378,10 @@ test(
     async () => {
         await visit(`${base}/s/${session}`);
         await meterReady();
-        await page.click({ selector: '.desktop-rail [data-nav="tools"]' });
+        const tools = '.desktop-rail [data-nav="tools"]';
+
+        await until(() => has(tools), "the Tools button");
+        await page.click({ selector: tools });
         await until(() => has(rail("Meter")), "the meter tool");
         assert.deepEqual(
             await withMeter<string[]>(`return JSON.stringify(Object.keys(pocket).sort())`),
@@ -852,6 +856,7 @@ test(
         // A reload keeps it, and one panel shows at a time.
         await page.navigate(`${base}/s/${session}`);
         await until(() => has(".ext-panel .dial"), "the panel after a reload");
+        await waitForModules(page, "pocket-files");
         await inPage(
             `(await import("/points.js")).serviceOf("pocket-files").show(); return "null";`,
         );
@@ -872,7 +877,7 @@ test(
             `try { pocket.menu({ id: "invalid-group", label: "Invalid", group: "other", run() {} }); return JSON.stringify("accepted"); } catch (error) { return JSON.stringify(error.message); }`,
         );
 
-        assert.match(invalid, /group is "app" or "session"/);
+        assert.match(invalid, /group is "app", "session", "agent" or "automation"/);
         await withMeter(
             `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", icon: "pulse", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
         );

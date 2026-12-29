@@ -1185,7 +1185,8 @@ type MenuSpec = Action & {
     id: string;
     label: string;
     hint?: string;
-    group?: "app" | "session";
+    group?: "app" | "session" | "agent" | "automation";
+    keepMenu?: boolean;
 };
 ```
 
@@ -1199,7 +1200,8 @@ A row in the menu. It goes in the App group by default.
 - `id`: the row's id in the module.
 - `label`: the row's words.
 - `hint`: short words on the right of the row.
-- `group` (since 0.21.0 · experimental): `"app"` (the default) shows the row in the App group, including without a session. `"session"` shows it in the Session group only when a session is open. Older apps ignore the field and use the App group.
+- `group` (since 0.21.0 · experimental): `"app"` (the default) shows the row in the App group, including without a session. `"session"` shows it in the Session group only when a session is open. Since 0.38.0, `"agent"` and `"automation"` show it in those groups of the session menu's Context page. Older apps ignore the field and use the App group.
+- `keepMenu` (since 0.38.0 · experimental): with `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets, so that back from the sheet is the menu again. A row with `sheet` does this already.
 
 ### `LauncherSpec`
 
@@ -1210,6 +1212,7 @@ type LauncherSpec = Action & {
     keyLabel?: string;
     runKey?: () => void;
     overPage?: boolean;
+    listed?: boolean;
     slash?: {
         name: string;
         description: string;
@@ -1232,6 +1235,7 @@ An action in the launcher.
 
 - `available`, `getLabel` (since 0.38.0 · experimental): whether to offer the action now, and its current label.
 - `keyLabel`, `runKey`, `overPage` (since 0.38.0 · experimental): the label in Keyboard shortcuts, a different keyboard action and whether the key stays with the app over a remote page.
+- `listed` (since 0.38.0 · experimental): with `false`, the launcher shows no row for it. Its `slash` command and its key work.
 - `slash` (since 0.38.0 · experimental): a local command, without a leading slash. It cannot replace app commands, server commands or prompt templates. Removing the action removes its command.
 - `id`: the action's id in the module.
 - `label`: the action's words.
@@ -1425,12 +1429,21 @@ The full [message box](../views.md#composer-the-message-box), as opposed to a la
 ### `ComposerButtonSpec`
 
 ```ts
-type ComposerButtonSpec = Action & Omit<TopbarSpec, keyof DockControls | keyof Action>;
+type ComposerButtonSpec = Action &
+    Omit<TopbarSpec, "place" | "news" | "available" | "button" | keyof Action> & {
+        available?: () => boolean;
+        button?: ComponentType<DockControlProps>;
+        pressed?: () => boolean;
+    };
 ```
 
 Since 0.19.0 · Experimental
 
-A button in the message box's row, with the same fields as a top bar button except its dock controls.
+A button in the message box's row, with the same fields as a top bar button except its dock controls, and these, all since 0.38.0:
+
+- `available`: whether the button is in the row now. A failed check hides it. Layout still lists it.
+- `button`: draws the button, for example with words. `open` runs the action. In a box up to 480 px wide, the row's **⋯** sheet lists the button by its `title` and icon instead. When your component fails, the app draws its own button.
+- `pressed`: whether the button is on now, for one that turns something on and off.
 
 ### `Reply`
 

@@ -35,6 +35,7 @@ export function checkDock(kind, spec) {
         topbar: ["button", "place", "available", "news"],
         launcher: ["available", "getLabel", "runKey"],
         menu: ["available", "getHint"],
+        composerButton: ["button", "available", "pressed"],
     };
     const name = `pocket.${kind} ${spec.id}`;
 
@@ -48,6 +49,10 @@ export function checkDock(kind, spec) {
         throw new Error(`${name}: use frame: "own" to draw the panel's frame`);
     }
 
+    if (kind === "menu" && spec.keepMenu !== undefined && typeof spec.keepMenu !== "boolean") {
+        throw new Error(`${name}: keepMenu is true or false`);
+    }
+
     if (kind !== "launcher") {
         return;
     }
@@ -58,6 +63,10 @@ export function checkDock(kind, spec) {
 
     if (spec.keyLabel !== undefined && typeof spec.keyLabel !== "string") {
         throw new Error(`${name}: keyLabel is text`);
+    }
+
+    if (spec.listed !== undefined && typeof spec.listed !== "boolean") {
+        throw new Error(`${name}: listed is true or false`);
     }
 
     if (spec.slash !== undefined) {
@@ -120,6 +129,7 @@ export function launcherAction(record, spec, name, activate) {
         label: dockValue(spec.getLabel, spec.label),
         keyLabel: spec.keyLabel,
         overPage: spec.overPage === true,
+        listed: spec.listed !== false,
         run: () => current() && activate(record, spec),
         runKey:
             spec.runKey && (() => current() && activate(record, { id: spec.id, run: spec.runKey })),

@@ -20,6 +20,8 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ConfigStore } from "./config.ts";
 import type { SettingField } from "./extension-settings.ts";
 import { folders } from "./folders.ts";
+import { isEnvFile } from "./api/secrets.ts";
+export { isEnvFile } from "./api/secrets.ts";
 import { type HiddenValues, MAX_HIDDEN, MIN_HIDDEN } from "./hidden.ts";
 
 /** One secret found: its value, and what shows in its place. */
@@ -55,21 +57,6 @@ function label(text: string): string {
     const clean = text.replace(/[^A-Za-z0-9 _.:-]+/g, "-").slice(0, 60);
 
     return clean === "" ? "secret" : clean;
-}
-
-/** `.env`, `.env.local`, `.plane.env`, `prod.env`: a file of variables. Templates (`.env.example`) are not. */
-export function isEnvFile(name: string): boolean {
-    const lower = name.toLowerCase();
-
-    if (lower === ".env") {
-        return true;
-    }
-
-    if (lower.startsWith(".env.")) {
-        return !/^\.env\.(example|sample|template|dist|defaults)$/.test(lower);
-    }
-
-    return lower.length > 4 && lower.endsWith(".env");
 }
 
 /** The same in a command's words: there `process.env` is code, not a file, so only names that start with a dot count. */

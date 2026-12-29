@@ -1076,7 +1076,8 @@ button.ft-row:active {
     gap: 0.45rem;
 }
 
-@media (min-width: 960px) and (pointer: fine) {
+/* A wide desktop can have no pointer (keyboard only). Keep the touch layout for coarse pointers. */
+@media (min-width: 960px) and (not (pointer: coarse)) {
     /* In a sheet, the buttons stay in sight as the file scrolls. */
     .sheet.dialog .file-viewer > .file-tools {
         position: sticky;

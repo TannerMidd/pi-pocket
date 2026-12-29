@@ -263,6 +263,13 @@ export const store = {
     },
 };
 
+/**
+ * Whether a feature runs on the server: `featureOn("plan")` for `pocket-plan`, or another module that does its work
+ * (`cap:plan`). `hello` says so again when that changes. It is for controls and words only: the server checks each call.
+ */
+export const featureOn = (name) =>
+    store.state.server?.extensions?.includes(`pocket-${name}`) === true;
+
 /** The marked-unread ids as a set, made again only when the list changes: rows ask for each session as they draw. */
 let unreadSet = { list: null, set: new Set() };
 

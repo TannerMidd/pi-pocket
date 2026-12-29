@@ -1,10 +1,11 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
-import { artifactsAvailable, featureOn } from "./features.js";
-import { extensionLauncherItems } from "./extension-ui.js";
+import { artifactsAvailable } from "./features.js";
+import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
+import { safeMode } from "./safe-mode.js";
 import { askPip, openPip, pipAvailable } from "./pip.js";
 import {
     actions,
@@ -25,6 +26,7 @@ import {
     paletteOf,
     THEMES,
 } from "./theme.js";
+import { featureOn } from "./store-state.js";
 import { trustAvailable } from "./trust.js";
 import { copyText, formatTokens, formatWhen, modelLabel, replyText, shortPath } from "./ui.js";
 
@@ -531,15 +533,65 @@ function extensionCommands() {
         }));
 }
 
+/**
+ * What a person can run now: the app's own commands, the server's, then those of modules here. A command of one of the
+ * app's own modules that has a place in `COMMANDS` (`item`) shows there, and wins over a template of the same name.
+ */
 function available() {
     const server = extensionCommands();
-    const taken = new Set([...COMMANDS, ...server, ...templates()].map((command) => command.name));
+    const items = extensionLauncherItems();
+    const placed = new Set(COMMANDS.map((command) => command.item).filter(Boolean));
+    const own = COMMANDS.flatMap((command) => {
+        if (command.item === undefined) {
+            return (command.available?.() ?? true) ? [command] : [];
+        }
+
+        const slash = items.find((item) => item.id === command.item)?.slash;
+
+        return slash ? [slash] : [];
+    });
+    const taken = new Set(
+        [...COMMANDS, ...own, ...server, ...templates()].map((command) => command.name),
+    );
 
     return [
-        ...COMMANDS.filter((command) => command.available?.() ?? true),
+        ...own,
         ...server,
-        ...launcherCommands(extensionLauncherItems(), taken),
+        ...launcherCommands(
+            items.filter(({ id }) => !placed.has(id)),
+            taken,
+        ),
     ];
+}
+
+/** What a module of the app's own says of its command `name` (`plugin.json`): words, never a command. */
+const declared = (name) =>
+    store.state.server?.declaredCommands?.find((command) => command.name === name);
+
+/**
+ * A command whose module runs, but whose browser module is not here: it loads, it failed, or safe mode keeps it out. It
+ * must not go to Pi as words, so sending it says why it cannot run.
+ */
+function waitingCommand(name) {
+    const command = declared(name);
+    const entry =
+        command?.on && store.state.server.ui?.find(({ module }) => module === command.module);
+
+    if (!entry || browserModuleState(entry.module, entry.url)?.status === "ready") {
+        return undefined;
+    }
+
+    return {
+        name,
+        description: `${command.title} is not loaded in this tab`,
+        run() {
+            throw new Error(
+                safeMode()
+                    ? `${command.title} is not loaded in safe mode, so /${name} did not run.`
+                    : `${command.title} is not loaded in this tab yet, so /${name} did not run.`,
+            );
+        },
+    };
 }
 
 /** The command a message runs, or null for a message to Pi (such as one starting with a path like /etc/hosts). */
@@ -550,21 +602,28 @@ export function parseCommand(text) {
         return null;
     }
 
-    const command = available().find((each) => each.name === match[1].toLowerCase());
+    const name = match[1].toLowerCase();
+    const command = available().find((each) => each.name === name) ?? waitingCommand(name);
 
     return command ? { command, arg: (match[2] ?? "").trim() } : null;
 }
 
-// A shipped command goes with the module that provides it. Keep its disabled hint, not a second registration.
-const shippedCommands = new Map([["browser", ["browser", "Browser"]]]);
-
-/** The feature that the command `name` needs, when that feature is off: its name for people. */
+/** The feature that the command `name` needs, when that feature is off: its name for people. A live command wins. */
 export function offFeature(name) {
     const key = name.toLowerCase();
-    const [extension, title] =
-        COMMANDS.find((command) => command.name === key)?.feature ?? shippedCommands.get(key) ?? [];
+    const command = COMMANDS.find((each) => each.name === key);
 
-    return extension !== undefined && !featureOn(extension) ? title : undefined;
+    if (command?.feature !== undefined) {
+        const [extension, title] = command.feature;
+
+        return featureOn(extension) ? undefined : title;
+    }
+
+    const said = declared(key);
+
+    return said === undefined || said.on || featureOn(said.module) || parseCommand(`/${key}`)
+        ? undefined
+        : said.title;
 }
 
 export function templatesKnown() {

@@ -39,31 +39,11 @@ export function resetSharedOnnxRuntimeForTest(): void {
 }
 
 /** Pinned ONNX runtime package versions. */
-export const ONNX_RUNTIME_NODE_VERSION = "1.31.1";
+export { ONNX_RUNTIME_NODE_VERSION, onnxPlatformUnsupportedReason } from "./api/onnx-runtime.ts";
 export const HF_TOKENIZERS_VERSION = "0.1.3";
 
 /** Timeout for one staged `npm install`. */
 const NPM_INSTALL_TIMEOUT_MS = 10 * 60_000;
-
-export function onnxPlatformUnsupportedReason(
-    feature: string,
-    platform: NodeJS.Platform = process.platform,
-    arch: string = process.arch,
-): string | undefined {
-    if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
-        return undefined;
-    }
-
-    if (platform === "darwin" && arch === "arm64") {
-        return undefined;
-    }
-
-    if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
-        return undefined;
-    }
-
-    return `${feature}'s local ONNX runtime has prebuilt CPU binaries for Linux (x64/arm64), macOS Apple Silicon (arm64), and Windows (x64/arm64), not ${platform}/${arch}.`;
-}
 
 export interface StagedNpmInstall {
     target: string;

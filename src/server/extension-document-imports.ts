@@ -140,6 +140,11 @@ export function documentImports(
                 const parent =
                     context.parentURL === undefined ? undefined : ownerOf(context.parentURL);
 
+                // Resolve the public API against the running package, never a second copy near the drop-in.
+                if (parent !== undefined && specifier.startsWith("pi-pocket/api/")) {
+                    return nextResolve(specifier, { ...context, parentURL: appUrl });
+                }
+
                 if (specifier === "@earendil-works/pi-durable" && parent !== undefined) {
                     const target = new URL(compatUrl);
 

@@ -35,6 +35,11 @@ const validator = compile(
         needs: opt(arr(str({ pattern: NAME }), { maxItems: 20 })),
         /** Tool names that are its own, on or off: a drop-in cannot take them. */
         tools: opt(arr(str({ pattern: "^[a-z][a-z0-9_]{0,63}$" }), { maxItems: 50 })),
+        /**
+         * The message box commands its browser module adds, by name. Only words: while none of them is there, the
+         * message box can say which module is off, or still loading. They add no command, and keep no name.
+         */
+        commands: opt(arr(str({ pattern: "^[a-z][a-z0-9_-]{0,63}$" }), { maxItems: 20 })),
         /** Its row in the extension library. */
         library: obj({
             group: line(60),
@@ -52,6 +57,8 @@ export type PluginMetadata = {
     needs?: string[];
     /** Tool names that no drop-in may have, also while the module is off. The loader keeps a running module's others. */
     tools?: string[];
+    /** Commands that its browser module adds to the message box: words for people, never a claim. */
+    commands?: string[];
     library: { group: string; icon: string; line: string; order: number };
 };
 

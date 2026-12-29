@@ -3,6 +3,7 @@
     "order": 50,
     "default": "on-in-old-profiles",
     "tools": ["browser"],
+    "commands": ["browser"],
     "library": {
         "group": "Work & safety",
         "icon": "globe",
