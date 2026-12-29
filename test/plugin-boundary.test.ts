@@ -16,6 +16,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { ExtensionWebs } from "../src/server/extension-web.ts";
 import { createHandler } from "../src/server/http.ts";
 
 after(cleanUp);
@@ -81,6 +82,17 @@ test("a copy of Session tags works as a drop-in: same routes, same people, same 
             .map((each) => each.module)
             .filter((module) => module.endsWith("-tags"));
 
+    /** What the owner's tabs hear in `hello` of the two, and whether each is the app's own. */
+    const origins = async () => {
+        const { ui } = (await app.hello(owner(app))).server as unknown as {
+            ui: { module: string; shipped?: unknown }[];
+        };
+
+        return ui
+            .filter((each) => each.module.endsWith("-tags"))
+            .map(({ module, shipped }) => [module, shipped]);
+    };
+
     // The copy is off until the owner turns it on, and the name on disk that is taken stays the shipped module.
     const listed = app.loader.list();
 
@@ -93,6 +105,7 @@ test("a copy of Session tags works as a drop-in: same routes, same people, same 
 
     await turn("session-tags.ts", true);
     assert.equal((await call("owner", "session-tags", { ids: [session], add: ["a"] })).status, 200);
+    assert.deepEqual(await origins(), [["session-tags", true]]);
 
     // From the shipped module to the copy: the tags stay.
     await turn("session-tags.ts", false);
@@ -105,6 +118,7 @@ test("a copy of Session tags works as a drop-in: same routes, same people, same 
     assert.deepEqual((await call("viewer", "my-tags")).tags, { [session]: ["a", "b"] });
     assert.equal((await call("viewer", "my-tags", { ids: [session], add: ["c"] })).status, 405);
     assert.equal((await call("invited", "my-tags")).status, 404);
+    assert.deepEqual(await origins(), [["my-tags", undefined]]);
     assert.deepEqual(loads("owner"), ["my-tags"]);
     assert.deepEqual(loads("viewer"), ["my-tags"]);
     assert.deepEqual(loads("guest", [String(session)]), []);
@@ -114,6 +128,33 @@ test("a copy of Session tags works as a drop-in: same routes, same people, same 
     await turn("session-tags.ts", true);
     assert.deepEqual((await call("owner", "session-tags")).tags, { [session]: ["a", "b"] });
     assert.deepEqual(loads("guest", [String(session)]), [], "shipped is not enough by itself");
+});
+
+test("a module is the app's own by the folder it runs from, not by its name or what it declares", () => {
+    const folder = join(root, "same-name");
+
+    mkdirSync(join(folder, "session-tags"), { recursive: true });
+
+    for (const name of ["index.js", "plugin.json"]) {
+        copyFileSync(join(directory, "session-tags", name), join(folder, "session-tags", name));
+    }
+
+    const shipped = (from: string) => {
+        const webs = new ExtensionWebs();
+        const { part, web } = webs.stage("session-tags.ts", from, "Session tags");
+
+        web.client("session-tags", { access: "view" });
+        webs.commit(part, []);
+
+        const [client] = webs.clients({ role: "owner" });
+
+        webs.remove("session-tags.ts");
+
+        return client?.shipped;
+    };
+
+    assert.equal(shipped(directory), true);
+    assert.equal(shipped(folder), undefined);
 });
 
 // ─── What shipped modules still take from outside the contract ───────────────

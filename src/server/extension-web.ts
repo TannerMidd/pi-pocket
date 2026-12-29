@@ -180,6 +180,11 @@ export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess)
     return access === "view" || (access === "steer" && user.role === "guest");
 }
 
+/** Whether the version that runs came from the app's own folder: where its file is says so, never its name or itself. */
+function isShipped(part: WebPart): boolean {
+    return join(part.directory, part.file) === join(SHIPPED, part.file);
+}
+
 /** Whether a browser module is one of the app's own screens (`SHIPPED_SCREENS`), from the app's own folder. */
 function isShippedScreen(part: WebPart): boolean {
     const client = part.client;
@@ -187,7 +192,7 @@ function isShippedScreen(part: WebPart): boolean {
     return (
         client !== undefined &&
         SHIPPED_SCREENS.has(part.module) &&
-        join(part.directory, part.file) === join(SHIPPED, `${part.module}.ts`) &&
+        isShipped(part) &&
         client.name === part.module &&
         client.folder &&
         client.access === "view"
@@ -1055,16 +1060,24 @@ export class ExtensionWebs {
             : { route: best.route, part, params: best.params };
     }
 
-    /** The browser modules someone's tabs load: each module's name, title, and address. */
-    clients(
-        user: Pick<User, "role" | "sessions">,
-    ): { module: string; title: string; url: string; preferences?: boolean }[] {
+    /**
+     * The browser modules someone's tabs load: each module's name, title, and address, and whether it is the app's own.
+     * Only one that is `shipped` may be a default of the app, or stand in for one of its `core:` items.
+     */
+    clients(user: Pick<User, "role" | "sessions">): {
+        module: string;
+        title: string;
+        url: string;
+        shipped?: true;
+        preferences?: boolean;
+    }[] {
         return [...this.#parts.values()]
             .filter((part) => part.client !== undefined && mayUseClient(part, user))
             .map((part) => ({
                 module: part.module,
                 title: part.title,
                 url: `/x/${part.module}/${part.client!.rev}/${part.client!.entry}`,
+                ...(isShipped(part) ? { shipped: true as const } : {}),
                 ...(part.preferences && mayUse(user, part.client!.access)
                     ? { preferences: true }
                     : {}),
