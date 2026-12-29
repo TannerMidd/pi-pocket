@@ -134,6 +134,13 @@ export interface ToolOptions {
      * @experimental
      */
     readonly subagents?: "always";
+    /**
+     * Ask Codemode to call this tool through Durable's `executeTool` with its own persisted task and hooks.
+     * Only for tools already callable from scripts. Does not grant access or make a tool replay-safe.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly codemode?: "durable";
 }
 
 // ─── The host ────────────────────────────────────────────────────────────────

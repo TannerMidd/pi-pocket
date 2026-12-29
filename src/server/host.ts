@@ -480,7 +480,9 @@ export class Approvals {
     >();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
-    readonly #gates = new Set<(request: ApprovalRequest) => string | undefined>();
+    readonly #gates = new Set<
+        (request: ApprovalRequest, parent?: ApprovalCall) => string | undefined
+    >();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
@@ -493,7 +495,7 @@ export class Approvals {
         this.#canSteer = canSteer;
     }
 
-    request(asked: ApprovalRequest, context: Context): Promise<ApprovalAnswer> {
+    request(asked: ApprovalRequest, context: Context, parent?: ApprovalCall): Promise<ApprovalAnswer> {
         // Who asked is fixed now: someone writing to Pi while the call waits does not become its requester.
         const { requestedBy: _ignored, ...rest } = asked;
         const requestedBy = this.#requesterOf(asked.conversationId);
@@ -501,7 +503,7 @@ export class Approvals {
             requestedBy === undefined ? rest : { ...rest, requestedBy };
 
         for (const gate of this.#gates) {
-            const refused = gate(request);
+            const refused = gate(request, parent);
 
             if (refused !== undefined) {
                 return Promise.reject(new Error(refused));
@@ -575,7 +577,7 @@ export class Approvals {
      * Internal: `gate` sees each request before its card is made. A text refuses the request with that error, and no
      * card shows; undefined lets it ask. Gates run at once, so a gate can count requests made in parallel.
      */
-    gate(check: (request: ApprovalRequest) => string | undefined): () => void {
+    gate(check: (request: ApprovalRequest, parent?: ApprovalCall) => string | undefined): () => void {
         this.#gates.add(check);
 
         return () => this.#gates.delete(check);
@@ -603,10 +605,11 @@ export class Approvals {
 
         let count = 0;
 
-        return this.gate((request) => {
+        return this.gate((request, parent) => {
             if (
                 request.conversationId === conversationId &&
-                request.taskId === taskId &&
+                (request.taskId === taskId ||
+                    (parent?.taskId === taskId && parent.callId === callId)) &&
                 request.callId?.startsWith(`${callId}/`) &&
                 ++count > max
             ) {

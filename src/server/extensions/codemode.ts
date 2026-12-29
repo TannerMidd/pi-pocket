@@ -26,6 +26,7 @@ import {
     type Extension,
     type HookApi,
     type JsonObject,
+    type NestedToolExecutionResult,
     section,
     type ToolDiagnostic,
     type ToolExecutionApi,
@@ -37,7 +38,7 @@ import {
     wrapTool,
 } from "@earendil-works/pi-durable";
 import { TOOL_SEARCH_TOOL_NAME } from "@earendil-works/pi-durable/tool-search";
-import type { Host, Web } from "pi-pocket";
+import type { Host, ToolOptions, Web } from "pi-pocket";
 import { describe } from "pi-pocket/api/errors";
 
 export const CODEMODE_TOOL = "codemode";
@@ -188,6 +189,33 @@ function formatError(
 type OutputItem =
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
+/** Durable returns a program's value, or the bounded text/image parts for a tool without an output schema. */
+function nestedOutput({
+    structured,
+    structuredOutput: value,
+}: NestedToolExecutionResult): OutputItem[] {
+    if (value === undefined) {
+        return [];
+    }
+
+    if (structured || typeof value === "string") {
+        return [{ type: "text", text: valueText(value) }];
+    }
+
+    const parts: JsonValue[] = Array.isArray(value) ? value : [value];
+
+    return parts.filter(
+        (part): part is OutputItem =>
+            part !== null &&
+            typeof part === "object" &&
+            !Array.isArray(part) &&
+            ((part.type === "text" && typeof part.text === "string") ||
+                (part.type === "image" &&
+                    typeof part.data === "string" &&
+                    typeof part.mimeType === "string")),
+    );
+}
+
 /** Keep the start and end of text over the budget; the whole text goes to a temporary file the agent can read. */
 async function budget(
     items: OutputItem[],
@@ -330,12 +358,12 @@ export default function createCodemode(host: Host, web?: Web) {
                 }
 
                 const n = ++next;
-                const call: ToolCall = {
+                const call = {
                     type: "toolCall",
                     id: `${api.callId}/${n}`,
                     name: tool.name,
                     arguments: (input ?? {}) as JsonObject,
-                };
+                } satisfies ToolCall;
                 const record: CallRecord = { name: tool.name, status: "running" };
 
                 calls.push(record);
@@ -365,7 +393,52 @@ export default function createCodemode(host: Host, web?: Web) {
                         arguments: value as JsonObject,
                     }) as JsonObject;
 
+                const finish = (
+                    result: ToolExecutionResult,
+                    diagnostics: readonly ToolDiagnostic[],
+                ) => {
+                    const text = bound(
+                        resultText(result, diagnostics),
+                        tool.outputLimits?.retain ?? "head",
+                    );
+
+                    if (result.isError === true) {
+                        throw new Error(text || `Tool ${tool.name} failed`);
+                    }
+
+                    if (!offered.has(tool.name)) {
+                        for (const part of result.output ?? []) {
+                            if (part.type === "image" && images.length < MAX_NESTED_IMAGES) {
+                                images.push(part);
+                            }
+                        }
+                    }
+
+                    record.status = "ok";
+
+                    return text;
+                };
+
                 try {
+                    if ((tool as ToolRegistration & ToolOptions).codemode === "durable") {
+                        // Durable owns the child's task, hooks and cancellation. Never run the manual hooks too.
+                        scope.abortSignal?.throwIfAborted();
+                        const child = await api.executeTool(tool.name, call.arguments, scope, {
+                            key: `script-${n}`,
+                            progress: false,
+                        });
+
+                        scope.abortSignal?.throwIfAborted();
+                        if (typeof child.subject?.path === "string") {
+                            record.path = child.subject.path;
+                        }
+
+                        return finish(
+                            { output: nestedOutput(child), isError: child.isError },
+                            child.diagnostics,
+                        );
+                    }
+
                     let callArgs = check(
                         tool.prepareArguments === undefined
                             ? call.arguments
@@ -471,26 +544,7 @@ export default function createCodemode(host: Host, web?: Web) {
                             )) ?? result;
                     }
 
-                    const text = bound(
-                        resultText(result, diagnostics),
-                        tool.outputLimits?.retain ?? "head",
-                    );
-
-                    if (result.isError === true) {
-                        throw new Error(text || `Tool ${tool.name} failed`);
-                    }
-
-                    if (!offered.has(tool.name)) {
-                        for (const part of result.output ?? []) {
-                            if (part.type === "image" && images.length < MAX_NESTED_IMAGES) {
-                                images.push(part);
-                            }
-                        }
-                    }
-
-                    record.status = "ok";
-
-                    return text;
+                    return finish(result, diagnostics);
                 } catch (error) {
                     record.status = signal.aborted ? "cancelled" : "error";
                     record.error = describe(error).slice(0, 500);

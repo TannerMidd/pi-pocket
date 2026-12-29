@@ -134,6 +134,7 @@ Since 0.33.0 · Experimental
 ```ts
 interface ToolOptions {
     readonly subagents?: "always";
+    readonly codemode?: "durable";
 }
 ```
 
@@ -143,7 +144,9 @@ Pi Pocket's options on a tool definition, beside Pi Durable's own. Add them with
 
 - `subagents: "always"`: give the tool to every subagent whose extensions include it, when the session enables it, even when its `tools` list leaves it out. It is added once. A deferred tool is offered at once with a tool list; a tool that only scripts call brings codemode. Without a list, or on send, nothing changes. It does not add its extension. The tool's prompt and spawn result do not mention the marker or the tools it adds.
 
-Older Pi Pocket ignores the field. The API version stays 2: this is an addition, not a break.
+- `codemode: "durable"` (since 0.38.0): [run script calls in their own Durable tasks](../tools.md#persisted-script-calls). Use this when a checked action needs a persisted tool invocation. It does not add a tool to the session or grant permission.
+
+Older Pi Pocket ignores these fields. The API version stays 2: these are additions, not a break.
 
 ## Shared types
 
