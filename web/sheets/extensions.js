@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState } from "../extension-ui.js";
-import { api, closeSheet, store } from "../store.js";
+import { canCustomize, startCustomizing } from "../customize.js";
+import { api, attempt, closeSheet, store } from "../store.js";
 import { motionLevel } from "../theme.js";
 import { focusLost, html, Icon, Loader, Sheet, shortPath } from "../ui.js";
 import { ModuleInspector, SafeMode } from "./extension-inspector.js";
@@ -378,7 +379,13 @@ export function ExtensionsContent({
                     data?.dropIns &&
                     html`<details class="library-guide">
                     <summary>Add your own extension</summary>
-                    <p>Put a <code>.ts</code> module in <code>${shortPath(data.dropIns, store.state.server?.home)}</code>. It stays off until you enable it.</p>
+                    ${
+                        canCustomize() &&
+                        html`<button class="button" onClick=${() => attempt(() => startCustomizing())}>
+                            <${Icon} name="sparkle" size=${14} /> Make one with Pi
+                        </button>`
+                    }
+                    <p>Or put a <code>.ts</code> module in <code>${shortPath(data.dropIns, store.state.server?.home)}</code>. It stays off until you enable it.</p>
                     <a
                         class="link"
                         href=${GUIDE}

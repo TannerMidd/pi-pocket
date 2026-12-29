@@ -23,6 +23,7 @@ import {
     SIGN_IN_LINK_MS,
 } from "../auth.ts";
 import type { User } from "../config.ts";
+import { customizeDraft } from "../customize.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
 import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
@@ -1427,6 +1428,20 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (first === "extensions" && second === undefined && method === "GET") {
             return json(response, 200, await app.extensions(user));
+        }
+
+        // Where a session that makes or changes a drop-in works, and what its message box starts with.
+        if (first === "customize" && second === undefined && method === "GET") {
+            requireOwner(user);
+
+            return json(
+                response,
+                200,
+                customizeDraft(app, {
+                    file: url.searchParams.get("file"),
+                    slot: url.searchParams.get("slot"),
+                }),
+            );
         }
 
         if (

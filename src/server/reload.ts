@@ -28,6 +28,7 @@ import {
 import { basename, dirname, join, normalize } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
+import { type DropInStatus, statusOf, writeStatus } from "./dropin-status.ts";
 import { describe } from "./errors.ts";
 import { documentImports } from "./extension-document-imports.ts";
 import { ExtensionWebs, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
@@ -423,6 +424,9 @@ export class ExtensionLoader {
     /** The files whose installed extensions also go to PiP (`export const pip = true`). */
     readonly #pip = new Set<string>();
     readonly #pipChanged: () => void;
+    /** When each module's latest load began, for the drop-ins' status file. */
+    readonly #tried = new Map<string, number>();
+    #statusTimer: NodeJS.Timeout | undefined;
     #closed = false;
 
     /**
@@ -514,6 +518,32 @@ export class ExtensionLoader {
         );
     }
 
+    /** Say how each drop-in stands in the drop-in folder, once for a burst of changes (`dropin-status.ts`). */
+    #tellStatus(): void {
+        const folder = this.#dropIn;
+
+        if (folder === undefined || this.#closed) {
+            return;
+        }
+
+        clearTimeout(this.#statusTimer);
+        this.#statusTimer = setTimeout(() => {
+            const status: Record<string, DropInStatus> = {};
+
+            for (const module of this.#modules().filter((each) => each.source === "drop-in")) {
+                status[module.file] = statusOf({
+                    enabled: this.#isOn(module),
+                    running: this.#installed.has(module.file),
+                    error: this.#errors.get(module.file),
+                    triedAt: this.#tried.get(module.file),
+                });
+            }
+
+            writeStatus(folder, status);
+        }, 20);
+        this.#statusTimer.unref();
+    }
+
     enabled(file: string): boolean {
         const module = this.#module(file);
 
@@ -559,6 +589,8 @@ export class ExtensionLoader {
                 );
             }
         }
+
+        this.#tellStatus();
     }
 
     /**
@@ -600,6 +632,8 @@ export class ExtensionLoader {
         this.#installed.delete(file);
         this.#errors.delete(file);
         this.#stamps.delete(file);
+        this.#tried.delete(file);
+        this.#tellStatus();
 
         if (this.#pip.delete(file)) {
             this.#pipChanged();
@@ -626,6 +660,8 @@ export class ExtensionLoader {
             this.#errors.set(file, describe(error));
 
             throw error;
+        } finally {
+            this.#tellStatus();
         }
     }
 
@@ -704,6 +740,7 @@ export class ExtensionLoader {
         const deadline = Math.min(Date.now() + this.#loadLimitMs, until ?? Infinity);
 
         this.#sources.set(file, module.directory);
+        this.#tried.set(file, Date.now());
         this.#stamps.set(file, stampOf(join(module.directory, file)));
 
         try {
@@ -1125,6 +1162,8 @@ export class ExtensionLoader {
         }
 
         // A module that is off stays off when its file is edited; turning it on loads the new code.
+        this.#tellStatus();
+
         if (module?.directory !== directory || !this.enabled(file)) {
             return;
         }
@@ -1160,6 +1199,7 @@ export class ExtensionLoader {
         // Loads still running install nothing, and those waiting for their module end now.
         this.#closed = true;
         this.#stopDocumentImports();
+        clearTimeout(this.#statusTimer);
 
         for (const stop of this.#waiting) {
             stop();

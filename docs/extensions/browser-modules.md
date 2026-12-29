@@ -195,6 +195,8 @@ The top bar's buttons, the status line's items, the places' tiles, the message b
 
 [The pocket reference](reference/pocket.md#slots) lists the ids of each slot.
 
+To replace one of these places, or arrange the whole window, use a [view](views.md).
+
 To show data from a service on your network, read it in a route on the server ([Other sites](#other-sites)), and send it to the tabs with `web.send`, or let the browser module poll the route. One reading on the server can serve every tab.
 
 ## Ids and updates

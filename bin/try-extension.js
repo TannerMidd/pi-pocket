@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+// Try a drop-in extension on a throwaway Pi Pocket: the code of this folder, with a data folder, a home folder, and a
+// Pi folder of its own (temporary, deleted at the end), and a scripted model that costs nothing. The real Pi Pocket, its
+// sessions, and Pi's sign-ins are not read or changed by it. The module itself still runs as you: this is no sandbox.
+//
+//   node bin/try-extension.js <module.ts> --check     load it, say what it adds or why it fails, and end (0 or 1)
+//   node bin/try-extension.js <module.ts>             open it: prints sign-in links; a saved file loads again
+//
+// Options: --port <n> (default: any free one), --host <address> (default: 127.0.0.1).
+import { spawnSync } from "node:child_process";
+import {
+    cpSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    watch,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+const USAGE =
+    "Usage: node bin/try-extension.js <module.ts> [--check] [--port <n>] [--host <address>]";
+let options;
+
+try {
+    options = parseArgs({
+        allowPositionals: true,
+        options: {
+            check: { type: "boolean", default: false },
+            port: { type: "string", default: "0" },
+            host: { type: "string", default: "127.0.0.1" },
+        },
+    });
+} catch (error) {
+    console.error(`${error.message}\n${USAGE}`);
+    process.exit(2);
+}
+
+const { values, positionals } = options;
+const module = resolve(positionals[0] ?? "");
+const file = basename(module);
+
+if (positionals.length !== 1 || !/^[A-Za-z0-9][\w-]*\.ts$/.test(file) || !existsSync(module)) {
+    console.error(`${positionals.length === 1 ? `No such module: ${module}\n` : ""}${USAGE}`);
+    process.exit(2);
+}
+
+const from = dirname(module);
+const name = file.slice(0, -3);
+const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-try-")));
+const data = join(root, "data");
+const dropIns = join(data, "extensions");
+const home = join(root, "home");
+const work = join(home, "Projects");
+
+const cleanUp = () =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+/** The module's own files: the module, its browser module or folder, and helpers that start with `_`. */
+const own = (entry) =>
+    [file, `${name}.js`, `${name}.mjs`, name].includes(entry) ||
+    (entry.startsWith("_") && !entry.startsWith("_pocket."));
+
+/** Copy them into the throwaway drop-in folder. Links stay out, as Pi Pocket serves none. */
+function copy() {
+    for (const entry of new Set([...readdirSync(from), ...readdirSync(dropIns)].filter(own))) {
+        const source = join(from, entry);
+        const target = join(dropIns, entry);
+
+        if (existsSync(source)) {
+            cpSync(source, target, {
+                recursive: true,
+                // What a file holds is what counts: an unchanged one is not written, so nothing loads again for it.
+                filter: (path, to) => {
+                    const stat = lstatSync(path);
+
+                    return (
+                        stat.isDirectory() ||
+                        (stat.isFile() &&
+                            !(existsSync(to) && readFileSync(path).equals(readFileSync(to))))
+                    );
+                },
+            });
+        } else {
+            rmSync(target, { recursive: true, force: true });
+        }
+    }
+}
+
+/** The syntax errors of its browser files: a browser finds them only when it loads them. */
+function browserErrors() {
+    const files = [`${name}.js`, `${name}.mjs`];
+
+    if (existsSync(join(dropIns, name))) {
+        for (const each of readdirSync(join(dropIns, name), { recursive: true })) {
+            files.push(join(name, each));
+        }
+    }
+
+    return files
+        .filter((each) => /\.m?js$/.test(each) && existsSync(join(dropIns, each)))
+        .flatMap((each) => {
+            const { status, stderr } = spawnSync(
+                process.execPath,
+                ["--check", "--input-type=module", "-"],
+                { input: readFileSync(join(dropIns, each)), encoding: "utf8" },
+            );
+
+            return status === 0
+                ? []
+                : [`${each}: ${stderr.trim().split("\n").slice(0, 5).join("\n")}`];
+        });
+}
+
+// Before anything of Pi Pocket's loads: where its data, Pi's folder, and the home folder are.
+for (const each of Object.keys(process.env)) {
+    if (/^(PI_|.*(_API_KEY|_TOKEN|_SECRET)$)/.test(each)) {
+        delete process.env[each];
+    }
+}
+
+Object.assign(process.env, {
+    HOME: home,
+    USERPROFILE: home,
+    PI_POCKET_DIR: data,
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    PI_POCKET_GUARD: "off",
+    PI_POCKET_CLAUDE: join(root, "no-claude"),
+});
+
+for (const each of [
+    dropIns,
+    process.env.PI_CODING_AGENT_DIR,
+    join(work, "garden"),
+    join(work, "atlas"),
+]) {
+    mkdirSync(each, { recursive: true });
+}
+
+await import("./strip-types.js");
+
+const [
+    { PocketApp },
+    { createHandler },
+    { fauxAssistantMessage, fauxProvider, fauxText },
+    context,
+] = await Promise.all([
+    import("../src/server/app.ts"),
+    import("../src/server/http.ts"),
+    import("@earendil-works/pi-ai/providers/faux"),
+    import("@earendil-works/chord/context").then((loaded) => loaded.BACKGROUND_CONTEXT),
+]);
+const ANSWER =
+    "Here is a plan:\n\n1. **Measure** the beds and note the light.\n2. Pick plants for each one.\n3. Water on a schedule.\n\n```js\nconst beds = 4;\n```\n\nSay which part you want first.";
+const model = fauxProvider({ tokensPerSecond: 400, models: [{ id: "scripted" }] });
+
+model.setResponses(
+    Array.from({ length: 1000 }, () => () => fauxAssistantMessage([fauxText(ANSWER)])),
+);
+copy();
+
+const app = await PocketApp.open({
+    dataDir: data,
+    defaultCwd: work,
+    home,
+    supervised: false,
+    log: () => {},
+    configureModels: (models) => models.registerNativeProvider(model.provider),
+});
+const owner = app.config.users.find((user) => user.role === "owner");
+let server;
+let watchers = [];
+
+async function end(code) {
+    for (const watcher of watchers) {
+        watcher.close();
+    }
+
+    server?.closeAllConnections();
+    server?.close();
+    await app.close().catch(() => {});
+    cleanUp();
+    process.exit(code);
+}
+
+process.on("SIGINT", () => void end(0));
+process.on("SIGTERM", () => void end(0));
+app.config.onboarding = "done";
+await app.setExtensionEnabled(owner, file, true).catch(() => {});
+
+/** What the module is now, in lines a person or an agent reads; false when something is wrong. */
+function report() {
+    const found = app.loader.list().find((each) => each.file === file);
+    const problems = [...(found?.error ? [found.error] : []), ...browserErrors()];
+    const web = found?.web ?? {};
+    const adds = [
+        ...found.extensions.flatMap((each) =>
+            ["tools", "hooks", "sections", "wraps"].flatMap((kind) =>
+                each[kind].length > 0 ? [`${kind}: ${each[kind].join(", ")}`] : [],
+            ),
+        ),
+        ...(web.routes?.length > 0 ? [`routes: ${web.routes.join(", ")}`] : []),
+        ...(web.commands?.length > 0 ? [`commands: ${web.commands.join(", ")}`] : []),
+        ...(web.client ? [`browser module: for ${web.client}`] : []),
+        ...(web.settings ? ["settings: for the owner"] : []),
+    ];
+
+    console.log(
+        problems.length === 0
+            ? [`${file} loaded.`, ...adds.map((each) => `  ${each}`)].join("\n")
+            : [`${file} has a problem:`, ...problems.map((each) => `  ${each}`)].join("\n"),
+    );
+
+    return problems.length === 0;
+}
+
+const good = report();
+
+if (values.check) {
+    await end(good ? 0 : 1);
+}
+
+// Something to look at: a few sessions in 2 folders, the last one with an answer.
+app.config.lastModel = { provider: model.provider.id, modelId: "scripted", thinkingLevel: "off" };
+
+for (const [title, folder] of [
+    ["Water schedule", "garden"],
+    ["Seed order for spring", "garden"],
+    ["Map tiles load twice", "atlas"],
+    ["Plan the raised beds", "garden"],
+]) {
+    const { id } = await app.commands.createSession(owner, { cwd: join(work, folder) });
+
+    await app.commands.updateSession(id, owner, { title });
+    const { submissionId } = await app.commands.submit(id, owner, {
+        text: `${title}: where do I start?`,
+        requestId: crypto.randomUUID(),
+    });
+
+    await (await app.harness.submission(submissionId, context))?.wait(context);
+}
+
+server = createServer(
+    createHandler({
+        app,
+        listen: { host: values.host, port: Number(values.port) },
+        restart: () => {},
+    }),
+);
+await new Promise((done, failed) => {
+    server.once("error", failed);
+    server.listen(Number(values.port), values.host, done);
+}).catch(async (error) => {
+    console.error(error.message);
+    await end(1);
+});
+app.watchLiveFiles();
+
+// A saved file goes into the copy a moment later, which loads it as the real app does.
+let later;
+
+const saved = () => {
+    clearTimeout(later);
+    later = setTimeout(() => {
+        copy();
+        later = setTimeout(report, 800);
+    }, 150);
+};
+
+watchers = [
+    watch(from, (_event, each) => each !== null && own(each.toString()) && saved()),
+    ...(existsSync(join(from, name)) ? [watch(join(from, name), { recursive: true }, saved)] : []),
+];
+
+const { port } = server.address();
+const guest = app.config.addUser("Guest", "guest");
+const link = (user) =>
+    `http://${values.host}:${port}/login?token=${encodeURIComponent(user === owner ? app.config.ownerToken : user.token)}`;
+
+console.log(`\nOpen it as the owner: ${link(owner)}`);
+console.log(`As a guest:           ${link(guest)}`);
+console.log(`It is a throwaway copy, with a scripted model. Stop it with: kill ${process.pid}`);

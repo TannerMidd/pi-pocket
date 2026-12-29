@@ -1,0 +1,213 @@
+/* Atlas. The app's own tokens only, so it follows every theme, palette, and density. */
+.atlas-list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.atlas-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 8px 24px;
+    overscroll-behavior: contain;
+}
+
+.atlas-project + .atlas-project {
+    margin-top: calc(12px * var(--space-y, 1));
+}
+
+:is(.atlas-head, .atlas-row, .atlas-more, .atlas-now button) {
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+:is(.atlas-head, .atlas-row, .atlas-more, .atlas-now button):focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: -2px;
+}
+
+.atlas-head,
+.atlas-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 30px;
+    padding: 0 8px;
+    border-radius: var(--r-row, 2px);
+}
+
+.atlas-head {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.atlas-count,
+.atlas-row time {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--muted);
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+}
+
+.atlas-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.atlas-row[aria-current="page"] {
+    background: var(--accent-soft, var(--card));
+    color: var(--text);
+}
+
+.atlas-more {
+    min-height: 30px;
+    padding: 0 8px;
+    color: var(--muted);
+}
+
+@media (hover: hover) {
+    :is(.atlas-head, .atlas-row, .atlas-more):hover {
+        background: var(--hover, var(--card));
+        color: var(--text);
+    }
+}
+
+/* A state is a shape first, then a color. */
+.atlas-mark {
+    flex: none;
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--r-mark, 1.5px);
+}
+
+.atlas-mark[data-state="waiting"] {
+    background: var(--warn);
+}
+
+.atlas-mark[data-state="failed"] {
+    background: var(--err);
+    transform: rotate(45deg);
+}
+
+.atlas-mark[data-state="done"] {
+    border-radius: 50%;
+    background: var(--ok);
+}
+
+.atlas-mark:is([data-state="working"], [data-state="limited"]) {
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+}
+
+.atlas-mark[data-state="working"] {
+    animation: atlas-breathe 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes atlas-breathe {
+    to {
+        opacity: 0.35;
+    }
+}
+
+/* ─── The board ─────────────────────────────────────────────────────────── */
+
+.atlas-home {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    box-sizing: border-box;
+    width: 100%;
+    padding: clamp(24px, 6vh, 72px) clamp(16px, 5vw, 64px) 48px;
+}
+
+.atlas-now {
+    max-width: 34ch;
+    margin-bottom: clamp(32px, 6vh, 64px);
+    color: var(--muted);
+    font-size: clamp(22px, 2.6vw, 32px);
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+}
+
+.atlas-now :is(p, button) {
+    display: block;
+    margin: 0;
+    padding: 6px 0;
+    text-wrap: balance;
+}
+
+.atlas-now strong {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.atlas-now [data-rank="0"] {
+    color: var(--warn);
+}
+
+@media (hover: hover) {
+    .atlas-now button:hover strong {
+        text-decoration: underline;
+        text-decoration-thickness: 1px;
+        text-underline-offset: 0.16em;
+    }
+}
+
+.atlas-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 20px;
+    letter-spacing: 0;
+}
+
+.atlas-board {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+    gap: 40px 32px;
+    align-items: start;
+}
+
+.atlas-card h2 {
+    overflow: hidden;
+    margin: 0 0 6px;
+    padding: 0 8px;
+    color: var(--text);
+    font-size: 1em;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.atlas-sr {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+    .atlas-head,
+    .atlas-row,
+    .atlas-more {
+        min-height: 44px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .atlas-mark {
+        animation: none;
+    }
+}
