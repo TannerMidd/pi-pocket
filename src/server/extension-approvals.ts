@@ -57,8 +57,15 @@ export function toolApprovalsFor(app: PocketApp): ToolApprovals {
                 const input = task.input as ToolTaskInput;
                 const root = input.kind === "model" ? input.callId : input.call.id;
 
-                // Nested calls by the same task use the enclosing call's id followed by / and a local key.
-                return callId === root || callId.startsWith(`${root}/`);
+                // Manual calls share the enclosing task. A Durable child has its own task and a persisted parent.
+                // Only core supplies this parent to the card limits, never the caller or a field on its request.
+                if (callId !== root && !callId.startsWith(`${root}/`)) {
+                    return false;
+                }
+
+                return input.kind === "nested"
+                    ? { conversationId, taskId: input.parent, callId: input.parentCallId }
+                    : true;
             }, context);
 
             context.abortSignal?.throwIfAborted();
@@ -90,6 +97,7 @@ export function toolApprovalsFor(app: PocketApp): ToolApprovals {
                     ...(score === undefined ? {} : { score }),
                 },
                 context,
+                active === true ? undefined : active,
             );
 
             return {

@@ -2408,7 +2408,8 @@ export default function createSubagents(host: Host, web?: Web) {
     const SubagentTools: Extension = defineExtension({
         name: registration.extension,
         tasks: [Anchor, Reporter, Courier, StallWatch],
-        tools: [subagent],
+        // Child creation requires this invocation's own persisted execute intent, also inside a script.
+        tools: [Object.assign(subagent, { codemode: "durable" } satisfies ToolOptions)],
         sections: [
             section("subagents", ({ agent }) => guide(host, agent.model, registration.tool)),
         ],

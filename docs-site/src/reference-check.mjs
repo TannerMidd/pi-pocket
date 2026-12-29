@@ -151,7 +151,7 @@ export const PAGES = {
         "PlanDraft",
         "GoalBar",
         "ContextSummary",
-        "Lesson",
+        "MemorySheetLesson",
         "MemorySheet",
         "HomeFacts",
         "HomeRow",

@@ -216,6 +216,12 @@ test("subagent loads with its guide: a section with tool changes in the messages
 
     // Through codemode, as the result says: the subagent starts.
     await say(app, id, "spawn from a script");
+    const script = (await app.transcripts.allEntries(id, false)).findLast(
+        (entry) => entry.kind === "toolResult" && entry.name === "codemode",
+    );
+
+    assert.ok(script?.kind === "toolResult");
+    assert.ok(!script.isError, script.text);
     await until(
         async () =>
             (await app.harness.snapshot(SubagentsDoc, id, context))?.agents.scripted !== undefined,

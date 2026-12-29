@@ -194,6 +194,7 @@ test("strict leads skip memory suggestions without disabling lessons elsewhere",
         } as never,
         {
             provide: () => {},
+            client: (name: string) => assert.equal(name, "memory"),
             settings: () => {},
             setting: (name: string) => (name === "suggestLessons" ? true : "test/model"),
             onDispose: () => {},

@@ -134,6 +134,13 @@ export interface ToolOptions {
      * @experimental
      */
     readonly subagents?: "always";
+    /**
+     * Ask Codemode to call this tool through Durable's `executeTool` with its own persisted task and hooks.
+     * Only for tools already callable from scripts. Does not grant access or make a tool replay-safe.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly codemode?: "durable";
 }
 
 // ─── The host ────────────────────────────────────────────────────────────────
@@ -391,9 +398,23 @@ export interface Host {
      * @experimental
      */
     cwdOf(conversationId: ConversationId): string;
-    /** Checked tool calls, sections and provider-local recovery. @experimental */
+    /**
+     * Schedule messages for the caller's session and recover this provider's tasks.
+     * @since 0.38.0
+     * @experimental
+     */
     readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+    /**
+     * Manage checked pull request and repository watches with provider-local recovery.
+     * @since 0.38.0
+     * @experimental
+     */
     readonly watches: import("pi-pocket/api/messages").WatchActions;
+    /**
+     * Actions for the owner's active PiP and recovery of this provider's tasks.
+     * @since 0.38.0
+     * @experimental
+     */
     readonly pip: import("pi-pocket/api/messages").PipActions;
     /**
      * The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefined` for an id that is not a person here.
@@ -6710,7 +6731,7 @@ export type ContextSummary = ViewData<
  * @since 0.38.0
  * @experimental
  */
-export interface Lesson {
+export interface MemorySheetLesson {
     readonly id: string;
     readonly text: string;
     /** "Pi", "you", or a name. */
@@ -6752,8 +6773,8 @@ export type MemorySheet = ViewData<
             count: number;
             waiting: number;
         }>[];
-        waiting: readonly Lesson[];
-        lessons: readonly Lesson[];
+        waiting: readonly MemorySheetLesson[];
+        lessons: readonly MemorySheetLesson[];
         /** The lessons in this scope, of `room`. */
         kept: number;
         room: number | null;

@@ -729,6 +729,18 @@ Asks the person Pi works for, on a card in the session, as an approval asks. The
 
 What they type comes back in the answer's `values`, and nowhere else: not to Pi, into the transcript, or to the other people in the session. A plain Allow, such as from a notification, is refused: each field must be filled in. Do not keep the values in a memo or a document, where a restart would find them. Without a memo, a call that a restart cut off comes back as interrupted, and asks again when Pi tries again. See [`AskRequest`](#askrequest) and [`AskAnswer`](#askanswer).
 
+### `cards`
+
+```ts
+readonly cards: CardsApi;
+```
+
+Unreleased · Experimental
+
+Import `CardsApi` and `CardInput` from `pi-pocket/api/cards`. In a tool, pass the current invocation's `api` and `context` to `host.cards.forTool(api, context)`. The result can `show`, `patch`, `wait` for or `close` a card. `source(name)` returns a copy for an A2UI update. Core checks the session, the requester, who may act, and the complete card on each write. An update does not transfer ownership.
+
+If `show`, `wait` or `resume` returns a sleep, return it unchanged to Durable. On wake, use `resume()` for this call's wait. In the tool's cancellation handler, use `cancel()` to release it. `host.cards.types` and `host.cards.functions` list supported names, not additional permissions.
+
 ### `hide`
 
 ```ts
@@ -1046,6 +1058,18 @@ Sends one message to `target`, as `[via <via>]`. Pi reads the person's `instruct
 - `limit`: a cap of messages in an hour for one `bucket`, kept in memory. A restart resets it. The cap is 600 at most.
 
 It throws an error with a `status`: 400 for a delivery that cannot be right, 410 when the session is gone or its person cannot see it, 503 when PiP is off, 429 when the bucket's limit is reached, and 409 when the session does not take messages now. Try again later after a 409 or a 503, with the same key.
+
+### `relay`
+
+```ts
+readonly relay: RelayApi;
+```
+
+Unreleased · Experimental
+
+Import `RelayApi`, `RelayPolicy` and `RelaySession` from `pi-pocket/api/relay`. Call `host.relay.open(web, policy, status)` once with this module's `web`. The policy controls connection timing and instructions. Core binds the session to the module, keeps credentials and delivery permissions, and stops connections on disposal. Do not publish this handle to peers.
+
+Pass the original owner request to `list`, `create`, `update` or `remove`. `boundTo(target)` lists names and labels for the guide. For a reply or attachment, pass the live tool invocation to `forTool(api, context, event?)`. Each returned route can `reply` or `fetch` only for that session. Neither a connector name nor a capability grants access.
 
 ## Agent supervision
 
