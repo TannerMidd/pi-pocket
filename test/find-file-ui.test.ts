@@ -325,11 +325,12 @@ test(
             await evaluate(`return JSON.stringify([...new Uint8Array(await window.probeBytes())])`),
             [0, 1, 2],
         );
+        // In the browser's REPL a top-level `const fetch` would hide the replacement from the file reader.
         await page.evaluate(`
-            const fetch = window.fetch;
+            const originalFetch = window.fetch;
             window.fetch = (url, init) => {
                 if (!String(url).includes("/download?")) {
-                    return fetch(url, init);
+                    return originalFetch(url, init);
                 }
 
                 window.download = init.signal;
@@ -337,9 +338,13 @@ test(
                     init.signal.addEventListener("abort", () => reject(init.signal.reason));
                 });
             };
-            window.probeBytes().catch(() => {});
-            window.fetch = fetch;
+            try {
+                window.probeBytes().catch(() => {});
+            } finally {
+                window.fetch = originalFetch;
+            }
         `);
+        assert.equal(await evaluate("return JSON.stringify(window.download.aborted)"), false);
         await close();
         assert.equal(await evaluate("return JSON.stringify(window.download.aborted)"), true);
         const stale = () =>
