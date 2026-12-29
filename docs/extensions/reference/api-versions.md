@@ -58,6 +58,7 @@ These features are experimental. The extension API version stays at 2. Check eac
 - For the session list: the service [`core:session-list`](pocket.md#sessionlistservice), [its points](../points.md#the-session-lists-points), and `tab`, `kept`, `show`, `keep`, and `find` in the view `sessions`.
 - For home: the part `List`, and the service [`core:home`](pocket.md#homeservice).
 - [`pocket.style`](pocket.md#style) gives a promise of whether the stylesheet applies.
+- [Navigation](../views.md#navigation-the-rail-and-a-phones-bottom-bar) has ordered entries and session shortcuts. [`useScrollMore`](pocket.md#usescrollmore) tracks vertical scrolling.
 - Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
 
 ### Customization since 0.38.0

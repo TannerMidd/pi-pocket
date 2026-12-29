@@ -4,8 +4,15 @@
 
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
 export const DEFAULTS = Object.freeze({
+    navigation: "ext:pocket-navigation:rail",
+    "core:navigation-menu": "ext:pocket-navigation:menus",
+    "core:open-file": "ext:pocket-files:open",
+    home: "ext:pocket-home:page",
     sessions: "ext:pocket-sessions:list",
 });
+
+/** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
+export const PARTS = Object.freeze({ Welcome: "pocket-home.welcome" });
 
 /** The points that draw the parts of the session list that views had before they were points, and its index. */
 export const SESSION_PARTS = Object.freeze({

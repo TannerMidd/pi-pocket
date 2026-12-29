@@ -22,8 +22,7 @@
     transform: none !important;
 }
 
-.workspace-title .workspace-mark > .icon,
-.splash-heading .workspace-mark > .icon {
+.workspace-title .workspace-mark > .icon {
     width: 13px !important;
     height: 13px !important;
 }
@@ -462,50 +461,7 @@
     flex: 1;
 }
 
-/* Home, and a session with nothing in it yet. */
-.splash-none {
-    margin: 18px 0;
-    color: var(--muted);
-}
-
-.splash-heading h2:has(.workspace-mark) {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-}
-
-.splash-heading h2 .workspace-mark {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    font-size: 13px;
-}
-
-.splash-heading h2 .workspace-heading-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.splash-start.of-workspace {
-    max-width: 18ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.splash-row.no-folder {
-    grid-template-columns: 52px 10px minmax(0, 1fr) 136px;
-}
-
-@container splash (max-width: 639px) {
-    .splash-row.no-folder {
-        grid-template-columns: 52px 10px minmax(0, 1fr) auto;
-    }
-}
-
+/* A session with nothing in it yet. */
 .workspace-where {
     max-width: 100%;
     overflow: hidden;

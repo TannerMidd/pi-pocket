@@ -308,6 +308,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
     const panelUrl = ownerUi.find((each) => each.module === "panel")!.url;
     const soloUrl = ownerUi.find((each) => each.module === "solo")!.url;
     const diagramsUrl = ownerUi.find((each) => each.module === "diagrams")!.url;
+    const browserUrl = ownerUi.find((each) => each.module === "browser")!.url;
 
     // Panel's is for everyone with every session; Solo's for the owner alone.
     // Built-in modules with browser modules of their own may be on by default: only the drop-ins count.
@@ -319,8 +320,25 @@ test("a browser module loads for the people it is for, and its folder serves onl
     );
     const sidUi = await uiFor("Sid");
 
-    assert.deepEqual(sidUi.map((each) => each.module).sort(), ["diagrams", "pocket-sessions"]);
+    assert.deepEqual(sidUi.map((each) => each.module).sort(), [
+        "browser",
+        "diagrams",
+        "pocket-files",
+        "pocket-home",
+        "pocket-navigation",
+        "pocket-sessions",
+    ]);
     assert.equal(sidUi.find((each) => each.module === "diagrams")!.url, diagramsUrl);
+    assert.equal(sidUi.find((each) => each.module === "browser")!.url, browserUrl);
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-files")!.url,
+        ownerUi.find((each) => each.module === "pocket-files")!.url,
+    );
+
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-navigation")!.url,
+        ownerUi.find((each) => each.module === "pocket-navigation")!.url,
+    );
 
     const folder = panelUrl.replace(/index\.js$/, "");
 
@@ -337,10 +355,17 @@ test("a browser module loads for the people it is for, and its folder serves onl
         assert.equal((await call("owner", `${folder}${path}`)).status, 404, path);
     }
 
-    // A session invitation grants the built-in diagrams file, but not another module.
+    // A session invitation grants the shipped screens, but not another module.
     assert.equal((await call(null, panelUrl)).status, 401);
     assert.equal((await call("Sid", panelUrl)).status, 404);
     assert.equal((await call("Sid", diagramsUrl)).status, 200);
+    assert.equal((await call(null, browserUrl)).status, 401);
+
+    for (const who of ["Sid", "Gale", "Vic", "owner"] as const) {
+        assert.equal((await call(who, browserUrl)).status, 200);
+        assert.equal((await call(who, browserUrl.replace(/index\.js$/, "panel.js"))).status, 200);
+    }
+
     assert.equal((await call("Gale", soloUrl)).status, 404);
     // One file is all a file serves.
     assert.equal((await call("owner", soloUrl)).status, 200);

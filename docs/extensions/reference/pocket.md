@@ -289,6 +289,16 @@ Unreleased · Experimental
 
 A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
 
+### `useScrollMore`
+
+```ts
+useScrollMore(): (element: HTMLElement | null) => void;
+```
+
+Unreleased · Experimental
+
+A hook: a ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits. The ref watches scrolling, size and content changes and stops when the element goes.
+
 ### `useSlide`
 
 ```ts
@@ -1031,6 +1041,36 @@ Since 0.19.0 · Experimental
 
 Closes the module's panel that shows, whichever panel it is.
 
+### `isPanelOpen`
+
+```ts
+isPanelOpen(id: string): boolean;
+```
+
+Since 0.38.0 · Experimental
+
+Whether this module's panel is selected. A stale handle returns `false`.
+
+### `keyHint`
+
+```ts
+keyHint(id: string): string;
+```
+
+Since 0.38.0 · Experimental
+
+A tooltip suffix for this module's launcher action, such as ` (Alt+J)`. Give its local id. Without a key the suffix is empty.
+
+### `reservedKey`
+
+```ts
+reservedKey(event: KeyboardEvent): boolean;
+```
+
+Since 0.38.0 · Experimental
+
+Whether to leave the key to the app instead of forwarding it to a remote page. This includes the launcher, session numbers and global shortcuts.
+
 ## Notices, styles, and cleanups
 
 ### `notify`
@@ -1118,6 +1158,10 @@ The Tools drawer scrolls to show all the buttons.
 
 ```ts
 type MenuSpec = Action & {
+    available?: () => boolean;
+    getHint?: () => string;
+    icon?: string;
+    iconPath?: string;
     id: string;
     label: string;
     hint?: string;
@@ -1129,6 +1173,9 @@ Since 0.14.0 · Stable
 
 A row in the menu. It goes in the App group by default.
 
+- `available`, `getHint` (since 0.38.0 · experimental): whether to show this row now, and its current hint instead of a fixed hint.
+- `icon`, `iconPath`: the row's icon, as for a rail button.
+
 - `id`: the row's id in the module.
 - `label`: the row's words.
 - `hint`: short words on the right of the row.
@@ -1138,6 +1185,17 @@ A row in the menu. It goes in the App group by default.
 
 ```ts
 type LauncherSpec = Action & {
+    available?: () => boolean;
+    getLabel?: () => string;
+    keyLabel?: string;
+    runKey?: () => void;
+    overPage?: boolean;
+    slash?: {
+        name: string;
+        description: string;
+        args?: string;
+        run(arg: string): void | Promise<void>;
+    };
     id: string;
     label: string;
     detail?: string;
@@ -1152,6 +1210,9 @@ Since 0.14.0 · Stable
 
 An action in the launcher.
 
+- `available`, `getLabel` (since 0.38.0 · experimental): whether to offer the action now, and its current label.
+- `keyLabel`, `runKey`, `overPage` (since 0.38.0 · experimental): the label in Keyboard shortcuts, a different keyboard action and whether the key stays with the app over a remote page.
+- `slash` (since 0.38.0 · experimental): a local command, without a leading slash. It cannot replace app commands, server commands or prompt templates. Removing the action removes its command.
 - `id`: the action's id in the module.
 - `label`: the action's words.
 - `detail`: a line under the label. The default is the module's title.
@@ -1212,10 +1273,11 @@ A page or sheet can open with an id that the module never added. Then it says th
 ### `PanelSpec`
 
 ```ts
-interface PanelSpec {
+interface PanelSpec extends DockControls {
+    frame?: "own";
     id: string;
     title: string;
-    component: ComponentType<PageProps>;
+    component: ComponentType<PanelProps>;
     icon?: string;
     iconPath?: string;
     badge?: number | string | null | false;
@@ -1229,12 +1291,55 @@ A panel beside the conversation.
 
 - `id`: the panel's id in the module.
 - `title`: the panel's title, and the label of its buttons.
-- `component`: what the panel shows. It gets [`PageProps`](#pageprops). The panel's body scrolls.
+- `component`: what the panel shows. It gets [`PanelProps`](#panelprops). The panel's body scrolls unless it supplies its own frame.
+- `frame` (since 0.38.0 · experimental): `"own"` draws the whole panel. Give the root `data-dock`, `tabindex="-1"` and a close button. When it covers the session, give it `role="dialog"`, `aria-modal="true"` and an accessible name. Call `pocket.useBack(!beside && !leaving, close)`. During exit set `inert` and the `leaving` class. The host supplies a way to close a failed frame.
+- See [DockControls](#dockcontrols) for custom controls.
 - `icon`, `iconPath`: the icon of its buttons, as for a rail button.
 - `badge`: a short count or word on its buttons, as for a rail button.
 - `wide`: with `true`, the panel takes more of the width beside the conversation.
 
 The panel shows only in a session. The app keeps it open in the tab across a reload, and closes it when its module goes.
+
+### `PanelProps`
+
+```ts
+interface PanelProps extends PageProps {
+    beside: boolean;
+    leaving: boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+In addition to `pocket` and `close`, a panel gets `beside` (beside the session, not covering it) and `leaving` (closing, no longer interactive).
+
+### `DockControlProps`
+
+```ts
+interface DockControlProps extends PageProps {
+    active: boolean;
+    open(): void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A custom button or tile gets `pocket`, `open` to activate its target, `active` while the target is selected, and `close` to close its own page or panel.
+
+### `DockControls`
+
+```ts
+interface DockControls {
+    available?: () => boolean;
+    button?: ComponentType<DockControlProps>;
+    place?: ComponentType<DockControlProps>;
+    news?: () => boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A panel or a top bar action can supply a top bar `button` and a `place` tile. Both use the existing layout and visibility settings. `available` controls whether the item is available now. `news` shows a dot on the phone's Places button.
 
 ### `StatusSpec`
 
@@ -1277,6 +1382,7 @@ Where a status item, a top bar button, a message box button, or an action under 
 
 ```ts
 type TopbarSpec = Action &
+    DockControls &
     Placement & {
         id: string;
         title: string;
@@ -1293,12 +1399,12 @@ A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a r
 ### `ComposerButtonSpec`
 
 ```ts
-type ComposerButtonSpec = TopbarSpec;
+type ComposerButtonSpec = Action & Omit<TopbarSpec, keyof DockControls | keyof Action>;
 ```
 
 Since 0.19.0 · Experimental
 
-A button in the message box's row, with the same fields as a top bar button.
+A button in the message box's row, with the same fields as a top bar button except its dock controls.
 
 ### `Reply`
 
@@ -2570,6 +2676,8 @@ What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, `fileViewer`, `mentio
 
 ```ts
 interface IconProps {
+    class?: string;
+    stroke?: number;
     name?: string;
     path?: string;
     size?: number;
@@ -2578,6 +2686,7 @@ interface IconProps {
 
 Since 0.14.0 · Stable
 
+- `class`, `stroke` (unreleased): an extra CSS class and the stroke width in the 24 × 24 icon.
 - `name`: the name of one of the app's icons.
 - `path`: an icon of your own, as for `iconPath`.
 - `size`: its width and height, in pixels.

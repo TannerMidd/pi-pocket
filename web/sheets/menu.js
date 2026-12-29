@@ -2,14 +2,11 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { assistantEnabled, openAssistant } from "../assistant-mode.js";
 import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
-import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
-import { useChanges } from "../diff.js";
 import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
-import { filesAvailable, setFilesOpen } from "../files-panel.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
 import { openWalkthrough } from "../onboarding.js";
@@ -90,73 +87,14 @@ function Places({ common = false }) {
         return null;
     }
 
-    return filesAvailable()
-        ? html`<${PlacesWithChanges} common=${common} />`
-        : html`<${PlacesGrid} common=${common} />`;
-}
-
-/** Only people who can open Files request its shared changes data, just as the top bar does. */
-function PlacesWithChanges({ common }) {
-    const { changes } = useChanges();
-
-    return html`<${PlacesGrid} changes=${changes} common=${common} />`;
+    return html`<${PlacesGrid} common=${common} />`;
 }
 
 /**
  * The app's own places, items of the `places` slot (slots.js), which a person can hide and reorder in Appearance, with
- * extensions' panels after them. Each gets `{ changes }`: the folder's changes, for the count on Changes.
+ * extensions' panels after them.
  */
 const PLACES = [
-    {
-        id: "core:files",
-        label: "Files",
-        place: () =>
-            filesAvailable() && {
-                icon: "folder",
-                on: store.state.filesOpen && store.state.filesTab === "files",
-                run: () => setFilesOpen(true, "files"),
-            },
-    },
-    {
-        id: "core:changes",
-        label: "Changes",
-        place({ changes }) {
-            // Match the top bar: uncommitted files in a repository, Pi's edits elsewhere, plus any unlisted files.
-            const count = changes
-                ? changes.files.length +
-                  (changes.repo ? 0 : changes.piOnly.length) +
-                  (changes.more ?? 0)
-                : 0;
-
-            return (
-                filesAvailable() && {
-                    icon: "diff",
-                    count,
-                    counted: count === 1 ? "changed file" : "changed files",
-                    on: store.state.filesOpen && store.state.filesTab === "changes",
-                    run: () => setFilesOpen(true, "changes"),
-                }
-            );
-        },
-    },
-    {
-        id: "core:browser",
-        label: "Browser",
-        available: browserAvailable,
-        place() {
-            const { browser, browserOpen } = store.state;
-
-            return {
-                icon: "globe",
-                on: browserOpen,
-                dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
-                run: () => {
-                    setBrowserOpen(true);
-                    closeSheet();
-                },
-            };
-        },
-    },
     {
         id: "core:artifacts",
         label: "Artifacts",
@@ -269,8 +207,8 @@ const COMMON = new Set([
     "core:peeks",
 ]);
 
-function PlacesGrid({ changes = null, common }) {
-    const places = slotItems("places", { changes });
+function PlacesGrid({ common }) {
+    const places = slotItems("places");
     const shown = common ? places.filter(({ id }) => COMMON.has(id)) : places;
 
     return shown.length > 0
@@ -644,17 +582,6 @@ function workspaceGroups() {
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),
-            conversation &&
-                browserAvailable() &&
-                store.state.browserOpen &&
-                item(
-                    "Close the browser",
-                    () => {
-                        setBrowserOpen(false);
-                        closeSheet();
-                    },
-                    store.state.browser?.open && displayUrl(store.state.browser.url),
-                ),
         ]),
         menuGroup("Collaboration", [
             conversation &&

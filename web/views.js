@@ -62,7 +62,12 @@ function standard(slot) {
     return view && !failed.has(view.spec) ? view : null;
 }
 
-export const hasView = (slot) => active(slot) !== null;
+export const hasView = (slot) => {
+    const choice = active(slot);
+
+    return choice !== null && choice.spec !== standard(slot)?.spec;
+};
+
 export const viewKey = (slot) => (active(slot) ?? standard(slot))?.key ?? "";
 
 /**
@@ -282,18 +287,24 @@ function place(Boundary, view, find, original, describe, wrap) {
     );
 }
 
+/** The same guarded default as BuiltIn for an individual part, never the surrounding override. */
+export function renderDefault(slot, original, describe) {
+    const base = standard(slot);
+
+    return base
+        ? place(source.Boundary, base, () => standard(slot), original, describe)
+        : original();
+}
+
 /**
  * What shows in a place: the view this person chose, else the place's default from a module, else `original()`. A
  * failure goes one step down. With neither, there is no wrapper and no cost for the public model.
  */
 export function renderView(slot, original, describe, wrap) {
     const chosen = active(slot);
-    const base = standard(slot);
-    const usual = base
-        ? () => place(source.Boundary, base, () => standard(slot), original, describe)
-        : original;
+    const usual = () => renderDefault(slot, original, describe);
 
-    return chosen && chosen.spec !== base?.spec
+    return chosen && chosen.spec !== standard(slot)?.spec
         ? place(source.Guard, chosen, () => active(slot), usual, describe, wrap)
         : usual();
 }

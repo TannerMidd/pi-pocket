@@ -37,7 +37,16 @@ import {
     withdraw,
 } from "./points.js";
 import "./session-service.js";
-import { ADAPTERS, CHOICES, DEFAULTS, itemName } from "./shipped-points.js";
+import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder } from "./shipped-points.js";
+import { keyHint, reservedKey } from "./keys.js";
+import {
+    checkDock,
+    dockAvailable,
+    dockValue,
+    launcherAction,
+    panelPatch,
+    panelTarget,
+} from "./panel-dock.js";
 import { setSurfaceComponents, surfaceComponentsChanged } from "./surface-registry.js";
 import { leaveSafeMode, onSafeModeEnd, safeMode } from "./safe-mode.js";
 import {
@@ -79,6 +88,7 @@ import {
     Spinner,
     Switch,
     usePresence,
+    useScrollMore,
     useSlide,
     writtenText,
 } from "./ui.js";
@@ -941,6 +951,7 @@ function specOf(kind, spec, module) {
     const copy = { ...spec };
 
     check(kind, copy, module);
+    checkDock(kind, copy);
 
     return copy;
 }
@@ -1492,7 +1503,11 @@ function pocketFor(record) {
         PlaceTile,
         Slide,
         useBack,
+        reservedKey,
+        keyHint: (id) => keyHint(itemId(record, { id })),
+        isPanelOpen: (id) => live() && opened(record, { panel: id }),
         usePresence,
+        useScrollMore,
         useSlide,
         dragWidth,
         panelsBeside,
@@ -1976,7 +1991,7 @@ function pocketFor(record) {
         closePanel() {
             tick(record);
 
-            if (live() && store.state.extPanel?.module === record.module && change()) {
+            if (live() && selectedPanel()?.module === record.module && change()) {
                 closeExtPanel();
             }
         },
@@ -2354,11 +2369,16 @@ export function openExtPanel(module, id) {
         return;
     }
 
+    const record = modules.get(module);
+    const spec = record?.adds.panel.get(id);
+
+    if (!dockAvailable(spec)) {
+        return;
+    }
+
     closePeople();
     store.set({
-        extPanel: { module, id },
-        browserOpen: false,
-        filesOpen: false,
+        ...panelPatch(module, id, spec && itemId(record, spec)),
         page: null,
         board: false,
         boardAgents: null,
@@ -2370,24 +2390,35 @@ export function openExtPanel(module, id) {
 
 export function closeExtPanel() {
     // Its active border goes to the conversation, not nowhere.
-    if (document.documentElement.dataset.focus === "extension-panel") {
+    if (
+        ["extension-panel", "browser-panel", "files-panel"].includes(
+            document.documentElement.dataset.focus,
+        )
+    ) {
         document.documentElement.dataset.focus = "pane";
     }
 
-    store.set({ extPanel: null });
+    store.set({ extPanel: null, browserOpen: false, filesOpen: false });
 }
 
 const canShowPanel = (state) => state.conversationId !== null && !state.missing;
+const selectedPanel = (state = store.state) => panelTarget(state, modules, itemId);
 
 /** The extension panel shows now: one asked for, in a conversation that is there. `App` draws it by this. */
 export function extPanelShown(state = store.state) {
-    return state.extPanel !== null && canShowPanel(state);
+    const target = selectedPanel(state);
+
+    return (
+        target != null &&
+        canShowPanel(state) &&
+        dockAvailable(modules.get(target.module)?.adds.panel.get(target.id))
+    );
 }
 
 /** The `close` a panel's component gets: it closes that panel of that version while it shows, and no other panel. */
 function panelCloser(record, id) {
     return () => {
-        const { extPanel } = store.state;
+        const extPanel = selectedPanel();
 
         if (liveRecord(record) && extPanel?.module === record.module && extPanel.id === id) {
             closeExtPanel();
@@ -2397,7 +2428,8 @@ function panelCloser(record, id) {
 
 /** Whether what a button opens shows now: its page or its panel. A second tap then closes it. */
 function opened(record, spec) {
-    const { page, extPanel } = store.state;
+    const { page } = store.state;
+    const extPanel = selectedPanel();
 
     if (spec.page !== undefined) {
         return page?.module === record.module && page.id === spec.page;
@@ -2824,40 +2856,48 @@ export function moduleEntryPoints(moduleName) {
  * Rail buttons appear in Tools. A panel target names its place so Tools can show the button there only once.
  */
 export function extensionRailItems() {
-    const available = added("rail").filter(
-        ({ spec }) => spec.panel === undefined || canShowPanel(store.state),
-    );
+    return added("rail").filter(railAvailable).map(railItem);
+}
 
-    return available.map(({ record, spec }) => {
-        const id = `ext:${record.module}:${spec.id}`;
-        const open = opened(record, spec);
-        const toggles = spec.page !== undefined || spec.panel !== undefined;
-        const badge = badgeFor(spec);
-        const iconPath = pathOf(spec);
+const railAvailable = ({ record, spec }) =>
+    liveRecord(record) &&
+    record.adds.rail.get(spec.id) === spec &&
+    (spec.panel === undefined || canShowPanel(store.state));
 
-        const onClick = () => {
-            if (spec.sheet === undefined) {
-                closeSheet();
-            }
+function railItem({ record, spec }) {
+    const id = itemId(record, spec);
+    const open = opened(record, spec);
+    const toggles = spec.page !== undefined || spec.panel !== undefined;
+    const badge = badgeFor(spec);
+    const iconPath = pathOf(spec);
 
-            if (open) {
-                closeOf(spec);
-            } else {
-                activate(record, spec);
-            }
-        };
+    const onClick = () => {
+        if (!railAvailable({ record, spec })) {
+            return;
+        }
 
-        return {
-            id,
-            title: spec.title,
-            module: record.title,
-            iconPath,
-            badge,
-            open,
-            toggles,
-            onClick,
-            panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
-            node: html`<button
+        if (spec.sheet === undefined) {
+            closeSheet();
+        }
+
+        if (opened(record, spec)) {
+            closeOf(spec);
+        } else {
+            activate(record, spec);
+        }
+    };
+
+    return {
+        id,
+        title: spec.title,
+        module: record.title,
+        iconPath,
+        badge,
+        open,
+        toggles,
+        onClick,
+        panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
+        node: html`<button
                 key=${`${record.module}:${spec.id}`}
                 class=${`list-item menu-row tool-row rail-button rail-ext ${open ? "open" : ""}`}
                 data-part="rail-button"
@@ -2871,8 +2911,7 @@ export function extensionRailItems() {
                 <span class="tool-label">${spec.title}</span>
                 ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
             </button>`,
-        };
-    });
+    };
 }
 
 /** Close what a button opened: its page or its panel. */
@@ -2881,11 +2920,11 @@ const closeOf = (spec) => (spec.page !== undefined ? closePage() : closeExtPanel
 /** The menu's rows that extensions added: `{ key, label, hint, run }`, run closing the menu first. */
 export function extensionMenuItems(group = "app") {
     return added("menu")
-        .filter(({ spec }) => (spec.group ?? "app") === group)
+        .filter(({ spec }) => (spec.group ?? "app") === group && dockAvailable(spec))
         .map(({ record, spec }) => ({
             key: `${record.module}:${spec.id}`,
             label: spec.label,
-            hint: spec.hint ?? "",
+            hint: dockValue(spec.getHint, spec.hint ?? ""),
             iconPath: pathOf(spec),
             run: () => {
                 // A page or panel shows under the menu, which closes; a sheet takes the menu's place.
@@ -2903,17 +2942,17 @@ export function extensionMenuItems(group = "app") {
  * the key its module asks for (`keys.js` decides who gets it).
  */
 export function extensionLauncherItems() {
-    return added("launcher").map(({ record, spec }) => ({
-        key: `action:ext:${record.module}:${spec.id}`,
-        id: itemId(record, spec),
-        module: record.title,
-        keys: spec.keys,
-        label: spec.label,
-        detail: spec.detail ?? record.title,
-        iconPath: pathOf(spec),
-        keywords: Array.isArray(spec.keywords) ? spec.keywords.join(" ") : "",
-        run: () => activate(record, spec),
-    }));
+    return added("launcher")
+        .filter(({ spec }) => dockAvailable(spec))
+        .map(({ record, spec }) => ({
+            ...launcherAction(record, spec, itemId(record, spec), activate),
+            detail: spec.detail ?? record.title,
+            iconPath: pathOf(spec),
+            keywords: Array.isArray(spec.keywords) ? spec.keywords.join(" ") : "",
+            when: record.adds.panel.has(spec.id)
+                ? () => canShowPanel(store.state) && !store.state.board && !store.state.page
+                : undefined,
+        }));
 }
 
 // ─── Files and mentions ──────────────────────────────────────────────────────
@@ -3425,7 +3464,7 @@ function statusNode(record, spec) {
 }
 
 /** Buttons of the app's own modules that are in the menu until a person puts them in the top bar. */
-const IN_MENU = new Set(["ext:design:design", "ext:session-tags:edit"]);
+const IN_MENU = new Set(["core:browser", "ext:design:design", "ext:session-tags:edit"]);
 const inMenu = (id) => (IN_MENU.has(id) ? { optional: true, note: "In the menu" } : {});
 
 /**
@@ -3447,6 +3486,7 @@ export function topbarMenuItems() {
     }
 
     return [...added("panel"), ...added("topbar")]
+        .filter(({ spec }) => !spec.place && dockAvailable(spec))
         .map(({ record, spec }) => ({
             record,
             spec,
@@ -3478,24 +3518,63 @@ export function topbarMenuItems() {
  * action. On a phone, and without room in the pane, they go: the menu has them.
  */
 function topbarItems() {
-    const panels = added("panel").map(({ record, spec }) => ({
-        id: itemId(record, spec),
-        label: spec.title,
-        module: record.title,
-        ...inMenu(itemId(record, spec)),
-        render: () => topbarButton(record, spec, { panel: spec.id }),
-    }));
-    const actions = added("topbar").map(({ record, spec }) => ({
-        id: itemId(record, spec),
-        label: spec.title,
-        module: record.title,
-        before: spec.before,
-        after: spec.after,
-        ...inMenu(itemId(record, spec)),
-        render: () => topbarButton(record, spec, spec),
-    }));
+    return dockItems("topbar");
+}
 
-    return [...panels, ...actions];
+/** Slots cache their order, not their availability, active state or notification dot. */
+function dockItems(slot) {
+    const places = slot === "places";
+    const rows = [
+        ...added("panel"),
+        ...added("topbar").filter(({ spec }) => !places || spec.place),
+    ];
+
+    return rows.map(({ record, spec }) => {
+        const id = itemId(record, spec);
+        const action = record.adds.panel.get(spec.id) === spec ? { panel: spec.id } : spec;
+        const component = places ? spec.place : spec.button;
+        const fallback = () =>
+            places ? placeTile(record, spec, action) : topbarButton(record, spec, action);
+
+        return {
+            id,
+            label: spec.title,
+            module: record.title,
+            order: itemOrder(id, slot),
+            ...(!places && { ...inMenu(id), before: spec.before, after: spec.after }),
+            available: () => liveRecord(record) && dockAvailable(spec),
+            news: () => dockValue(spec.news, false),
+            open: {
+                path: pathOf(spec),
+                label: spec.title,
+                run: () => liveRecord(record) && dockAvailable(spec) && activate(record, action),
+            },
+            render: () => {
+                if (!component) {
+                    return fallback();
+                }
+
+                const props = {
+                    pocket: record.pocket,
+                    active: action.run
+                        ? selectedPanel()?.module === record.module
+                        : opened(record, action),
+                    open: () =>
+                        liveRecord(record) && dockAvailable(spec) && activate(record, action),
+                    close: () => liveRecord(record) && opened(record, action) && closeOf(action),
+                };
+
+                return html`<${Guard}
+                    key=${`${record.url}#${componentId(component)}`}
+                    name=${spec.title}
+                    recover=${fallback}
+                    onError=${(error) => liveRecord(record) && report(record, "panel", error)}
+                >
+                    <${Drawn} component=${component} props=${props} />
+                <//>`;
+            },
+        };
+    });
 }
 
 function topbarButton(record, spec, action) {
@@ -3517,24 +3596,22 @@ function topbarButton(record, spec, action) {
     </button>`;
 }
 
-/** The places that extensions added: a tile for each panel. */
+/** A default tile for every panel; a top bar action can supply a place as well. */
 function placeItems() {
-    return added("panel").map(({ record, spec }) => ({
-        id: itemId(record, spec),
-        label: spec.title,
-        module: record.title,
-        render: () =>
-            html`<${PlaceTile}
-                place=${{
-                    id: itemId(record, spec),
-                    label: spec.title,
-                    iconPath: pathOf(spec),
-                    badge: badgeFor(spec),
-                    on: opened(record, { panel: spec.id }),
-                    run: () => openExtPanel(record.module, spec.id),
-                }}
-            />`,
-    }));
+    return dockItems("places");
+}
+
+function placeTile(record, spec, action) {
+    return html`<${PlaceTile}
+        place=${{
+            id: itemId(record, spec),
+            label: spec.title,
+            iconPath: pathOf(spec),
+            badge: badgeFor(spec),
+            on: opened(record, action),
+            run: () => activate(record, action),
+        }}
+    />`;
 }
 
 /** The buttons that extensions added to the message box's row, after the app's own on its left. In a box up to 480px wide
@@ -3614,12 +3691,14 @@ function replyItems() {
 
 const sources = {
     rail: () =>
-        extensionRailItems().map((item) => ({
-            id: item.id,
-            label: item.title,
-            module: item.module,
+        // Cache the registration, never an open flag, a badge or a session-specific handler.
+        added("rail").map((entry) => ({
+            id: itemId(entry.record, entry.spec),
+            label: entry.spec.title,
+            module: entry.record.title,
             pin: true,
-            render: ({ pin }) => pin?.(item) ?? null,
+            available: () => railAvailable(entry),
+            render: ({ pin }) => pin?.(railItem(entry)) ?? null,
         })),
     status: statusItems,
     topbar: topbarItems,
@@ -4249,7 +4328,7 @@ function componentId(component) {
 }
 
 /** What a page or sheet shows: its component once its module is ready, else why not. */
-function Body({ kind, record, spec, title, props, close }) {
+function Body({ kind, record, spec, title, props, close, recover }) {
     if (record === undefined) {
         return html`<p class="muted">This extension is off.</p>`;
     }
@@ -4270,6 +4349,7 @@ function Body({ kind, record, spec, title, props, close }) {
     return html`<${Guard}
         key=${`${record.url}#${componentId(spec.component)}`}
         name=${title}
+        recover=${recover}
         onError=${(error) => liveRecord(record) && report(record, kind, error)}
     >
         <${Drawn}
@@ -4389,10 +4469,11 @@ export function ExtensionSheet({ sheet }) {
  */
 export function ExtensionPanel({ leaving = false }) {
     // While it slides away, what it showed: the store no longer names it.
-    const last = useRef(store.state.extPanel);
+    const selected = selectedPanel();
+    const last = useRef(selected);
 
-    if (store.state.extPanel !== null) {
-        last.current = store.state.extPanel;
+    if (selected && !leaving) {
+        last.current = selected;
     }
 
     const target = last.current;
@@ -4402,6 +4483,30 @@ export function ExtensionPanel({ leaving = false }) {
     const close = useMemo(() => panelCloser(record, target?.id), [record, target?.id]);
     const beside = panelsBeside();
 
+    if (!dockAvailable(spec) || (leaving && !spec)) {
+        return null;
+    }
+
+    const frame = { record, spec, target, title, beside, leaving };
+    const own = spec?.frame === "own";
+    const recover = () => html`<${PanelFrame} ...${frame}>
+        <div class="error-box">${title} failed to open.</div>
+    <//>`;
+    const body = html`<${Body}
+        kind="panel"
+        record=${record}
+        spec=${spec}
+        title=${title}
+        props=${{ beside, leaving }}
+        close=${close}
+        recover=${own ? recover : undefined}
+    />`;
+
+    return own ? body : html`<${PanelFrame} ...${frame}>${body}<//>`;
+}
+
+/** Even a broken custom frame needs a close button and Back. The host draws these outside its guard. */
+function PanelFrame({ record, spec, target, title, beside, leaving, children }) {
     useBack(!beside && !leaving, closeExtPanel);
 
     return html`<section
@@ -4449,15 +4554,6 @@ export function ExtensionPanel({ leaving = false }) {
                 </button>`
             }
         </header>
-        <div class="ext-panel-body">
-            <${Body}
-                kind="panel"
-                record=${record}
-                spec=${spec}
-                title=${title}
-                props=${{}}
-                close=${close}
-            />
-        </div>
+        <div class="ext-panel-body">${children}</div>
     </section>`;
 }

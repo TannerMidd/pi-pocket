@@ -13,8 +13,6 @@ export const ACTIONS = {
     "core:next-session": { label: "Next session", keys: "Alt+ArrowDown" },
     "core:new-session": { label: "New session", keys: "Alt+N" },
     "core:sidebar": { label: "Fold or unfold the sidebar", keys: "Mod+B" },
-    "core:browser": { label: "Open or close the browser", keys: "Alt+B" },
-    "core:files": { label: "Toggle Files & Changes panel", keys: "Alt+E" },
     "core:pip": { label: "Toggle PiP", keys: "Alt+A" },
     "core:peeks": { label: "Show or hide peek tiles", keys: "Alt+P" },
     "core:next-widget": { label: "Go to the next widget", keys: "Alt+W" },
@@ -199,7 +197,17 @@ export function actionKeys() {
     const added = bound
         .extensions()
         .filter((item) => item.id)
-        .map(({ id, label, module, keys, run }) => ({ id, core: false, label, module, keys, run }));
+        .map(({ id, label, keyLabel, module, keys, run, runKey, overPage, when }) => ({
+            id,
+            // Only the loader can supply a saved core id. Installed actions keep their old priority and Shift behavior.
+            core: id.startsWith("core:"),
+            label: keyLabel ?? label,
+            module,
+            keys,
+            run: runKey ?? run,
+            overPage,
+            when,
+        }));
 
     return resolveKeys([...core, ...added], bound.choices() ?? {}, reservedBy);
 }
@@ -255,6 +263,24 @@ export function pressedAction(event) {
                       row.core && !row.changed && hits(row.key, { ...pressed, shiftKey: false }),
               )
             : undefined)
+    );
+}
+
+/** The launcher, session numbers and global actions stay with the app even while a panel forwards other keys. */
+export function reservedKey(event) {
+    const mod = event.ctrlKey || event.metaKey;
+
+    if (mod && !event.altKey) {
+        const key = event.key.toLowerCase();
+
+        if (key === "k" || (key === "b" && !actionRow("core:sidebar").changed)) {
+            return true;
+        }
+    }
+
+    return (
+        (event.altKey && !mod && /^Digit[1-9]$/.test(event.code)) ||
+        pressedAction(event)?.overPage === true
     );
 }
 

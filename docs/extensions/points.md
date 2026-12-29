@@ -61,6 +61,30 @@ pocket.contribute("tasks.action", {
 
 `contribute` returns `{ update, remove }`. When the module goes, all that it added goes.
 
+## Navigation menus
+
+`core:navigation-menu` is a `slot` in the sheet that already handles Back, focus, and arrow keys. `pocket-navigation` contributes the bodies of Activity, Tools and Account here. Its `model` gives `type`, `conversationId`, available `routes`, hidden and pinned ids (`hidden`, `pinned`), whether the workspace or navigation is `custom`, and, for Activity, `working`, `waiting` and `agents` counts. `actions.open(id)` accepts only a route of this menu. `actions.pin(id)` toggles an available shortcut. `actions.prefetch()` can start loading Running now on pointer down.
+
+In Tools, `model.places` has the visible place ids in order. `model.buttons` has `{ id, title, panelPlace }` for the available rail buttons. Render `parts["place:" + id]` or `parts[id]` for their controls. `parts.Pip` and `parts.Peeks` are present when available. Account has `parts.SignOut`, never a sign-out action. A menu does not get a sheet payload, a list of people or the app's routing functions.
+
+## Add to Files
+
+Files is a module of Pi Pocket's own, `pocket-files`. It has 2 points:
+
+- **`pocket-files.viewer`** (`keyed`) shows a type of file. `key` is 1 to 32 extensions with no dot, and `data.reads` is `"text"` or `"bytes"`. The component gets `file`, `bytes()`, and `fallback`, the app's own view. Until the person picks yours over a text file or an image, the app's own shows. [`pocket.fileViewer`](reference/pocket.md) adds to the same point.
+- **`pocket-files.action`** (`list`) puts a button over a file: a `run`, or a `component` that draws its own. Each gets `{ file, leave }`, where `leave()` hides the viewer when it covers the message box. `data` can have `extensions`, and an `icon` or `iconPath` for a `run`.
+
+```js
+pocket.contribute("pocket-files.action", {
+    id: "count",
+    title: "Count lines",
+    data: { icon: "search", extensions: ["log"] },
+    run: ({ file }) => pocket.notify("info", `${file.text.split("\n").length} lines`),
+});
+```
+
+`file` is frozen: `name`, `path`, `display` (its path from the session's folder), `kind` (`text`, `image`, `binary`, `folder`, or `other`), `size`, `line`, `text`, and `truncated`. Its service, `pocket.use("pocket-files")`, has `open({ path, line })`, `show(tab)`, `hide()`, `toggle(tab)`, and `browse(path)`; a tab is `"files"` or `"changes"`.
+
 ## Offer a service
 
 ```js
@@ -104,6 +128,17 @@ pocket.contribute("pocket-sessions.row", {
 ```
 
 To take the place of the whole list, contribute to `sessions`. To leave sessions out of it, use [`pocket.sessionFilter`](reference/pocket.md#sessionfilter). While the module is off, or cannot load, the app draws a plain list.
+
+## The Browser screen
+
+`pocket.use("browser")?.open(url)` shows the Browser panel in this session and opens an address. Omit `url` to watch the existing page. The service goes away when the Browser module stops. Its `browser.start` slot draws the start page, with a boolean `steer` prop: whether this person can drive it now.
+
+A different screen can use the same transport, `pocket.use("core:browser")`. Pass the current `pocket.conversationId()` as `id`. A stale session cannot send a new request. The server checks access to each request as it does for the native app: people who can see the session can watch, only the driver can control the page, and only the owner can open local files or list local servers.
+
+- `get(id)` reads a frozen snapshot or `null` until the session's first update. Read it as the component draws. It includes `available`, `open`, `url`, `title`, `loading`, `viewport` (width and height), `preset`, `canGoBack`, `canGoForward`, `errors`, `logs`, and `problem`. `sizes` gives the dimensions of the `desktop`, `mobile` and `tablet` presets.
+- `frame(id, after, signal?)` waits for a frame newer than sequence number `after` (start at `0`). It resolves to `{blob, seq, width, height}` or `{closed}` when there is no frame. Abort the request when the screen goes away.
+- `console(id)` and `servers(id)` return promises for console entries and local servers.
+- `control(id, action, body?)` sends a panel control and returns a promise for the response. Use `open` with an optional `{viewport}`, `navigate` with `{url}`, `viewport` with `{viewport}`, `input` with `{events}`, or `back`, `forward`, `reload`, `stop`, `clear`. It cannot run the agent's browser tool.
 
 ## When one fails
 

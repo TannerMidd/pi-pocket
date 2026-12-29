@@ -169,6 +169,22 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-navigation.ts",
+        {
+            does: "Shows the navigation rail, the bottom bar on a phone, and the menus they open.",
+            helps: "Useful for switching sessions, checking what needs you, and pinning shortcuts.",
+            note: "Without it, basic controls still lead to sessions, Appearance and Extensions.",
+        },
+    ],
+    [
+        "pocket-files.ts",
+        {
+            does: "Shows the session's folder as a tree beside a file viewer, and Changes, a review of its uncommitted changes.",
+            helps: "Useful for looking at what Pi wrote without leaving the conversation.",
+            note: "Without it, tapping a file's path opens nothing. Viewers can follow a session, but not read its files here.",
+        },
+    ],
+    [
         "browser.ts",
         {
             does: "Pi can open web pages in a real browser on this machine, click, type, and take screenshots. You can watch and use the same page.",
@@ -217,6 +233,14 @@ export const featureDetails = new Map([
             does: "Shows your sessions in groups, with search, tabs, and what needs you first.",
             helps: "Useful for finding a session, and answering a call without opening it.",
             note: "Without it, the app shows a plain list with search and New session.",
+        },
+    ],
+    [
+        "pocket-home.ts",
+        {
+            does: "Shows your latest sessions, what needs you, and the ways to begin when no session is open.",
+            helps: "Useful for going back to work with one key.",
+            note: "Without it, the app shows the session list and New session alone.",
         },
     ],
     [

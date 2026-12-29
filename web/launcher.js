@@ -2,7 +2,6 @@
 // onto a theme shows it at once; Enter keeps it, Escape goes back. Start with > for actions only, @ for sessions, # for
 // themes.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { browserAvailable, toggleBrowser } from "./browser.js";
 import { folderColor } from "./avatar.js";
 import {
     planAvailable,
@@ -21,7 +20,6 @@ import {
     workersAvailable,
 } from "./features.js";
 import { canCustomize, startCustomizing } from "./customize.js";
-import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { actionKeys, keyNames } from "./keys.js";
@@ -267,14 +265,6 @@ function actionItems() {
                 run: () => openSheet({ type: "model", id: "default", forDefault: true }),
             },
         conversation &&
-            browserAvailable() && {
-                label: store.state.browserOpen ? "Close the browser" : "Open the browser",
-                keywords: "pages web",
-                icon: "globe",
-                action: "core:browser",
-                run: toggleBrowser,
-            },
-        conversation &&
             artifactsAvailable() && {
                 label: "Artifacts",
                 icon: "artifact",
@@ -293,24 +283,6 @@ function actionItems() {
             icon: "artifact",
             run: () => openSheet({ type: "all-artifacts" }),
         },
-        conversation &&
-            filesAvailable() && {
-                label:
-                    store.state.filesOpen && store.state.filesTab === "files"
-                        ? "Close the files"
-                        : "Files",
-                keywords: "browse folder",
-                icon: "folder",
-                action: "core:files",
-                run: () => toggleFiles("files"),
-            },
-        conversation &&
-            filesAvailable() && {
-                label: "Changes",
-                keywords: "diff review",
-                icon: "fork",
-                run: () => toggleFiles("changes"),
-            },
         conversation &&
             branchAvailable() && {
                 label: "Switch branch",
@@ -969,7 +941,6 @@ export function Launcher({ leaving, returnTo, over = null }) {
         store.state.chatReads,
         store.state.browserOpen,
         store.state.filesOpen,
-        store.state.filesTab,
         store.state.desktopTheme,
         store.state.appearance,
         store.state.me,

@@ -75,14 +75,17 @@ async function serve(t: TestContext, app: App) {
     };
 }
 
-test("a new profile starts with only the required modules, the session list, app changes, and updates on, and choices survive a restart", async () => {
+test("a new profile starts with only the required modules, app changes, Home, Navigation, the session list, Files, and updates on, and choices survive a restart", async () => {
     const data = join(root, "new");
     let app = await openNew(data);
 
     try {
         assert.deepEqual(enabled(app), [
             "prompt.ts",
+            "pocket-home.ts",
+            "pocket-navigation.ts",
             "pocket-sessions.ts",
+            "pocket-files.ts",
             "claude-code.ts",
             "customization.ts",
             "updates.ts",
@@ -108,7 +111,10 @@ test("a new profile starts with only the required modules, the session list, app
         app = await openNew(data);
         assert.deepEqual(enabled(app), [
             "prompt.ts",
+            "pocket-home.ts",
+            "pocket-navigation.ts",
             "pocket-sessions.ts",
+            "pocket-files.ts",
             "claude-code.ts",
             "memory.ts",
             "customization.ts",
@@ -137,7 +143,10 @@ test("a clean profile from before app changes has them too, and a choice against
         app = await openNew(data);
         assert.deepEqual(enabled(app), [
             "prompt.ts",
+            "pocket-home.ts",
+            "pocket-navigation.ts",
             "pocket-sessions.ts",
+            "pocket-files.ts",
             "claude-code.ts",
             "updates.ts",
         ]);
@@ -283,7 +292,16 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
     assert.equal((await serverState(app)).onboarding, "done");
     assert.deepEqual(
         enabled(app),
-        ["prompt.ts", "pocket-sessions.ts", "claude-code.ts", "customization.ts", "updates.ts"],
+        [
+            "prompt.ts",
+            "pocket-home.ts",
+            "pocket-navigation.ts",
+            "pocket-sessions.ts",
+            "pocket-files.ts",
+            "claude-code.ts",
+            "customization.ts",
+            "updates.ts",
+        ],
         "finishing turns nothing on",
     );
 });
@@ -305,7 +323,10 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
     assert.equal((await serverState(app)).onboarding, "pending");
     assert.deepEqual(enabled(app), [
         "prompt.ts",
+        "pocket-home.ts",
+        "pocket-navigation.ts",
         "pocket-sessions.ts",
+        "pocket-files.ts",
         "claude-code.ts",
         "customization.ts",
         "updates.ts",

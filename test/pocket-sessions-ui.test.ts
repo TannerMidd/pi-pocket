@@ -42,6 +42,9 @@ export default (pocket) => {
 
 		return html\`<i class="my-mark">#\${session.id}</i>\`;
 	} });
+	pocket.contribute("sessions", { id: "whole", title: "My list", component: ({ model, actions }) => html\`<ul class="my-list" data-at=\${model.location}>
+		\${model.sessions.map(({ id, title }) => html\`<li key=\${id}><button onClick=\${() => actions.open(id)}>\${title}</button></li>\`)}
+	</ul>\` });
 };
 `;
 
@@ -133,6 +136,29 @@ test(
         await shows(".sidebar .my-head");
         assert.equal(await count(".sidebar .new-button"), 1, "BuiltIn draws the app's own");
         assert.equal(await count(".sidebar .search input"), 1);
+    },
+);
+
+test(
+    "a list of a person's own takes the whole place, in the sidebar and in a phone's Home, once",
+    real,
+    async () => {
+        await choose("sessions", "ext:mine:whole");
+        await shows('.sidebar .my-list[data-at="sidebar"]');
+        assert.equal(await count(".session-tabs"), 0);
+        await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+        await page.navigate(`${base}/`);
+        await shows('.my-list[data-at="home"]');
+        assert.equal(await count(".my-list"), 1);
+        assert.equal(await count(".session-tabs"), 0);
+
+        await choose("sessions", null);
+        await shows(".sessions .session-tabs");
+        assert.equal(await count(".session-tabs"), 1);
+        assert.equal(await count(".my-list"), 0);
+        await page.setViewport({ width: 1280, height: 860, scale: 1, mobile: false });
+        await page.navigate(`${base}/s/${first}`);
+        await shows(".sidebar .session-tabs");
     },
 );
 

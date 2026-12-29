@@ -25,6 +25,7 @@ const GROUPS = {
         plan: ["eye", "Explore a plan without changing files."],
         memory: ["pin", "Keep lessons across sessions."],
         "transcript-recall": ["search", "Look up earlier messages in a long session."],
+        "pocket-files": ["folder", "Browse the session's folder, open files, and review changes."],
         browser: ["globe", "Open and inspect pages with Pi."],
         "session-tags": ["star", "Organize sessions with shared labels."],
         "session-cleanup": ["archive", "Clean up archived sessions and their worktrees."],
@@ -32,6 +33,8 @@ const GROUPS = {
         "pippen-voice": ["pulse", "Speak PiP’s replies aloud on this server."],
     },
     "Creation & display": {
+        "pocket-home": ["home", "See your latest sessions and start a new one."],
+        "pocket-navigation": ["grid", "Switch sessions and reach Activity, Tools and Account."],
         "pocket-sessions": ["chat", "Find, group and sort your sessions."],
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
         things: ["widget", "Make small tools you can reopen anywhere."],

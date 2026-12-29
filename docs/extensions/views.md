@@ -78,6 +78,14 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 | `actions` | `open(itemId)`, `home()`                                                                                                                                               |
 | `parts`   | `Items`, or the single ones: `Sessions`, `Activity`, `Tools`, `Assistant`, `Pins`, `Tiles`                                                                             |
 
+The built-in navigation is the `pocket-navigation` module. Like any view, it gets these additional facts (unreleased):
+
+- `entries`, the visible navigation slot in the person's order, includes the fixed `core:account`, the folded-list controls and the available pins on a wide screen. Each has `id`, `label` and `pin`. A pin also has `active`, `badge`, and a control in `parts[id]` with its own gesture and current target. `parts.Avatar` shows the signed-in person's mark. `Items` and `BuiltIn` leave Account to the app when nested in another navigation.
+- `conversationId` and `activeId` (the session marked open). `shortcuts` follows the keyboard's workspace order: `id`, `title`, `busy`, `waiting`, `failed`, `background` and `unread`. `actions.session(id)` opens a current shortcut. `actions.newSession?()` opens the folder picker.
+- `root` (Activity, Tools or Account), `sheetPin`, `board`, `page`, `panel`, `drawer`, `listOver`, `touchWide`, `steer`, `assistant`, `pipBusy`, `pipUnread`, subagent counts in `agents`, `density`, `reducedMotion`, `newHint` and `sidebarHint`. Use `actions.hold` as `onPointerDown` on a touch Assistant button, and `actions.open("core:assistant")` for its click.
+
+The original `items` summaries stay available. The app asks the standard provider for `part` when another view uses a part. A failure, missing module or safe mode leaves basic navigation and the way to Appearance and Extensions, not a second copy of the normal rail.
+
 ### `sessions`: the session list
 
 |           |                                                                                                                                                                                                                |
@@ -97,6 +105,21 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 | `parts`   | `Welcome`, `Sessions`, `Shortcuts`, `List`                |
 
 `List` (unreleased) is the session list without the frame that `Sessions` has. Draw one of the two: the app refuses both. What else home shows, such as where a new session starts, is in the service [`core:home`](reference/pocket.md#homeservice).
+
+Pi Pocket's own home is a module too, `pocket-home`. To replace only the welcome that stands beside the session list, contribute to its point (unreleased). Your component gets home's `model` and `actions`, and `BuiltIn`:
+
+```javascript
+pocket.contribute?.("pocket-home.welcome", {
+    id: "hello",
+    title: "Hello",
+    component: ({ model, actions, BuiltIn }) => html`
+        <button class="button" onClick=${() => actions.launcher()}>Hello, ${model.user}</button>
+        <${BuiltIn} />
+    `,
+});
+```
+
+`parts.Welcome` draws the same welcome, the one that the person chose. When no module draws home, the app shows the session list, or New session beside it.
 
 ### `topbar`: over a session
 

@@ -80,7 +80,9 @@ const browserArgs = process.env.PI_POCKET_BROWSER_ARGS?.split(/\s+/).filter((fla
 );
 const from = dirname(module);
 const name = file.slice(0, -3);
-const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-try-")));
+// Chromium adds its own directory and SingletonSocket under TMPDIR. Linux allows 107 path bytes.
+const prefix = browser && process.platform === "linux" ? "pp-" : "pi-pocket-try-";
+const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 const data = join(root, "data");
 const dropIns = join(data, "extensions");
 const home = join(root, "home");

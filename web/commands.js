@@ -1,7 +1,7 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
-import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
 import { artifactsAvailable, featureOn } from "./features.js";
-import { filesAvailable, toggleFiles } from "./files-panel.js";
+import { extensionLauncherItems } from "./extension-ui.js";
+import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
@@ -403,26 +403,6 @@ const COMMANDS = [
         run: () => openSheet({ type: "chat" }),
     },
     {
-        name: "browser",
-        feature: ["browser", "Browser"],
-        args: "[address]",
-        description: "Open the browser Pi uses, or an address in it, such as localhost:5173",
-        available: browserAvailable,
-        run: (arg) => (arg === "" ? toggleBrowser() : openInBrowser(arg)),
-    },
-    {
-        name: "files",
-        description: "Show or hide the Files tile: the folder's files, and what changed",
-        available: filesAvailable,
-        run: () => toggleFiles("files"),
-    },
-    {
-        name: "changes",
-        description: "Review the folder's uncommitted changes, file by file",
-        available: filesAvailable,
-        run: () => toggleFiles("changes"),
-    },
-    {
         name: "branch",
         args: "[name]",
         description: "Switch the folder to another git branch, or make one",
@@ -551,10 +531,16 @@ function extensionCommands() {
         }));
 }
 
-const available = () => [
-    ...COMMANDS.filter((command) => command.available?.() ?? true),
-    ...extensionCommands(),
-];
+function available() {
+    const server = extensionCommands();
+    const taken = new Set([...COMMANDS, ...server, ...templates()].map((command) => command.name));
+
+    return [
+        ...COMMANDS.filter((command) => command.available?.() ?? true),
+        ...server,
+        ...launcherCommands(extensionLauncherItems(), taken),
+    ];
+}
 
 /** The command a message runs, or null for a message to Pi (such as one starting with a path like /etc/hosts). */
 export function parseCommand(text) {
@@ -569,10 +555,14 @@ export function parseCommand(text) {
     return command ? { command, arg: (match[2] ?? "").trim() } : null;
 }
 
+// A shipped command goes with the module that provides it. Keep its disabled hint, not a second registration.
+const shippedCommands = new Map([["browser", ["browser", "Browser"]]]);
+
 /** The feature that the command `name` needs, when that feature is off: its name for people. */
 export function offFeature(name) {
+    const key = name.toLowerCase();
     const [extension, title] =
-        COMMANDS.find((command) => command.name === name.toLowerCase())?.feature ?? [];
+        COMMANDS.find((command) => command.name === key)?.feature ?? shippedCommands.get(key) ?? [];
 
     return extension !== undefined && !featureOn(extension) ? title : undefined;
 }

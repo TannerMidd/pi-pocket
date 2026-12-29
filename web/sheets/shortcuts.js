@@ -43,6 +43,7 @@ const SHORTCUTS = [
         [
             "core:browser",
             "core:files",
+            "core:changes",
             "core:pip",
             [
                 // The person's own keys, or the platform's default, read as the sheet draws.

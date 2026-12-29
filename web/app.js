@@ -22,21 +22,14 @@ import {
 import { assistantShortcut } from "./assistant-shortcut.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
-import { BrowserButton, BrowserPanel } from "./browser-panel.js";
+import { browserService } from "./browser-service.js";
+import { provideCore } from "./points.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
-import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
-import { useChanges } from "./diff.js";
-import {
-    FilesButton,
-    FilesPanel,
-    filesAvailable,
-    setFilesOpen,
-    toggleFilesByKey,
-} from "./files-panel.js";
+import "./files-service.js";
 import {
     closeExtPanel,
     ExtensionPage,
@@ -45,8 +38,7 @@ import {
     extPanelShown,
 } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
-import { Splash } from "./home.js";
-import { currentWorkspace, startInWorkspace } from "./workspaces.js";
+import { listBesideHome, startSession } from "./home-service.js";
 import { bindActions, keyHint, runKey } from "./keys.js";
 import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
@@ -95,7 +87,7 @@ import { QuoteReplyButton } from "./quote-reply.js";
 import { PinStrip } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
 import { artifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
-import { defineItem, slotItems } from "./slots.js";
+import { defineItem, layoutItems, slotItems } from "./slots.js";
 import { headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
 import { SignIn } from "./signin.js";
@@ -135,8 +127,9 @@ import {
     toggleList,
     toggleThinking,
 } from "./theme.js";
-import { hasView, renderView } from "./views.js";
-import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
+import { PARTS } from "./shipped-points.js";
+import { hasView, renderView, viewKey } from "./views.js";
+import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
@@ -155,34 +148,10 @@ import {
 import { useBarFit } from "./top-bar-fit.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
 
-/** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
-function ChangesButton() {
-    const { changes } = useChanges();
-    // Outside a repository Pi's edits are all there is to review (in one, they are what was committed since).
-    const files = [...(changes?.files ?? []), ...(changes?.repo ? [] : (changes?.piOnly ?? []))];
-
-    if (files.length === 0) {
-        return null;
-    }
-
-    // Git counts the lines of changed files, not of new or binary ones: each side shows when it has some.
-    const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
-    const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
-    const lines = added > 0 || removed > 0;
-    const count = files.length + (changes.more ?? 0);
-    const counted = `${count} ${count === 1 ? "file" : "files"}`;
-
-    return html`<button
-        class="changes-button"
-        title=${`Uncommitted changes in this session's folder: ${counted}`}
-        aria-label=${`Changes: ${counted}${lines ? `, ${added} lines added and ${removed} removed` : ""}`}
-        onClick=${() => setFilesOpen(true, "changes")}
-    >
-        ${added > 0 && html`<span class="added">+${added}</span>`}
-        ${removed > 0 && html`<span class="removed">−${removed}</span>`}
-        ${!lines && html`<span>${counted}</span>`}
-    </button>`;
-}
+provideCore(
+    "browser",
+    browserService(() => store.state),
+);
 
 // The top bar's buttons after the title: the app's own items of the `topbar` slot (slots.js), which a person can hide
 // and reorder in Appearance, with extensions' between them. The menu stays last. It is quiet: find, files and changes,
@@ -237,31 +206,11 @@ defineItem("topbar", {
         </button>`,
 });
 defineItem("topbar", {
-    id: "core:changes",
-    label: "Changes",
-    order: 200,
-    render: () => filesAvailable() && html`<${ChangesButton} key=${store.state.conversationId} />`,
-});
-defineItem("topbar", {
     id: "core:peeks",
     ...IN_MENU,
     label: "Peek tiles",
     order: 300,
     render: () => html`<${PeeksButton} />`,
-});
-defineItem("topbar", {
-    id: "core:files",
-    label: "Files",
-    order: 400,
-    render: () => html`<${FilesButton} />`,
-});
-defineItem("topbar", {
-    id: "core:browser",
-    ...IN_MENU,
-    label: "Browser",
-    available: browserAvailable,
-    order: 500,
-    render: () => html`<${BrowserButton} />`,
 });
 defineItem("topbar", {
     id: "core:artifacts",
@@ -816,12 +765,7 @@ function PeopleHost({ shown, replaced }) {
     return html`<${PeoplePanel} leaving=${leaving} />`;
 }
 
-const PANELS = {
-    files: FilesPanel,
-    browser: BrowserPanel,
-    extension: ExtensionPanel,
-};
-const activePanel = ".layout :is(.files-tile, .browser, .ext-panel):not(.leaving)";
+const activePanel = ".layout :is([data-dock], .ext-panel):not(.leaving)";
 
 function PanelHost({ shown }) {
     const [kept, leaving] = usePresence(shown, 240);
@@ -899,7 +843,7 @@ function PanelHost({ shown }) {
         return null;
     }
 
-    return html`<${PANELS[kept]} leaving=${leaving} />`;
+    return html`<${ExtensionPanel} leaving=${leaving} />`;
 }
 
 // `/s/abc`: neither a session (`/s/12`) nor the index (`/s/index/…`).
@@ -921,55 +865,115 @@ function SidebarList({ folded, canFind }) {
     return shown && html`<${SessionList} location="sidebar" inert=${leaving} canFind=${canFind} />`;
 }
 
-/** Start a session: in the workspace that shows, or in a folder that the person picks. */
-function newSession() {
-    const workspace = currentWorkspace();
+/** New, as the list's own button and its key do it. */
+const newSession = () => startSession(".new-button");
 
-    if (workspace) {
-        startInWorkspace(workspace, ".new-button");
-    } else {
-        openSheet({ type: "cwd", mode: "new" });
+const SEARCH = ".home-list .search input";
+
+/**
+ * The list of Home can change hands while a person types in its search: the module that draws Home came, or went. The
+ * list keeps the words itself (`listKept`), and this the caret. `drawn`: who draws it now.
+ */
+function useKeptCaret(drawn) {
+    const was = useRef({ drawn, caret: null }).current;
+
+    if (was.drawn !== drawn) {
+        const field = document.activeElement;
+
+        was.drawn = drawn;
+        was.caret = field?.matches(SEARCH) ? [field.selectionStart, field.selectionEnd] : null;
     }
+
+    useLayoutEffect(() => {
+        const field = was.caret && document.querySelector(SEARCH);
+
+        if (field && field !== document.activeElement) {
+            field.focus();
+            field.setSelectionRange(...was.caret);
+        }
+
+        was.caret = null;
+    }, [drawn]);
 }
 
-/** What `/` shows: the wide home screen beside the list, or where the list is not beside it, the list. */
-function Home({ sidebar, listOut }) {
-    const splash = sidebar && !LIST_OVER.matches;
-    const list = () => html`<div class="home-list" data-part="home-list">
-        ${!sidebar && html`<${PinStrip} />`}
-        <${Drawn} name="sessions" />
-        <${SessionList} location="home" />
+/**
+ * What Pi Pocket itself has for Home: with no module to draw it (it is on its way, off, or failed, or in safe mode). The
+ * list, or beside it a way to begin.
+ */
+function PlainHome({ list }) {
+    if (!listBesideHome()) {
+        return html`<div class="home-list" data-part="home-list">
+            ${!WIDE.matches && html`<${PinStrip} />`}
+            ${list()}
+        </div>`;
+    }
+
+    return html`<div class="scroller">
+        <div class="empty">
+            ${
+                canSteer() && !scoped()
+                    ? html`<button class="button primary" onClick=${newSession}>New session</button>`
+                    : html`<p>Choose a session from the list.</p>`
+            }
+            <button class="button" onClick=${() => store.set({ launcher: true })}>Launcher</button>
+        </div>
     </div>`;
+}
+
+/**
+ * What `/` shows. A module draws it (`DEFAULTS` in `shipped-points.js`), or this person's own: a welcome beside the
+ * session list, or the list where that does not stand beside it.
+ */
+function Home({ sidebar, listOut }) {
+    const list = () => html`<${Drawn} name="sessions" /><${SessionList} location="home" />`;
+    const plain = () => html`<${PlainHome} list=${list} />`;
+    // The sidebar's own, where it has it: never two lists.
+    const holdsList = !listBesideHome() || listOut;
+
+    useKeptCaret(viewKey("home"));
 
     return renderView(
         "home",
-        () => (splash ? html`<${Splash} />` : list()),
-        () => ({
-            model: {
+        plain,
+        () => {
+            const model = {
                 sessions: viewSessions(),
                 loaded: store.state.sessionsLoaded,
                 wide: sidebar,
                 user: store.state.me?.name ?? null,
-            },
-            actions: {
+            };
+            const actions = {
                 open: (id) =>
                     store.state.sessions.some((session) => session.id === id) && navigate(id),
                 openMenu: (id) => openRowMenu(id),
                 launcher: () => store.set({ launcher: true }),
                 ...(canSteer() && !scoped() ? { newSession } : {}),
-            },
-            parts: {
-                Welcome: () => html`<${Splash} />`,
-                // The sidebar's own, where it has it: never two lists.
-                Sessions: () =>
-                    (!sidebar || LIST_OVER.matches || listOut) &&
-                    html`<div class="home-list" data-part="home-list">
-                        ${!sidebar && html`<${Drawn} name="sessions" />`}
-                        <${SessionList} location="home" />
-                    </div>`,
-                Shortcuts: () => html`<${PinStrip} />`,
-            },
-        }),
+            };
+
+            return {
+                model,
+                actions,
+                parts: {
+                    // The one that stands in the module's own Home too. Without it, no list: that is another part.
+                    Welcome: () =>
+                        renderView(
+                            PARTS.Welcome,
+                            () => listBesideHome() && plain(),
+                            () => ({ props: { model, actions } }),
+                        ),
+                    Sessions: () =>
+                        holdsList &&
+                        html`<div class="home-list" data-part="home-list">
+                            ${!sidebar && html`<${Drawn} name="sessions" />`}
+                            <${SessionList} location="home" />
+                        </div>`,
+                    // The same list with no frame, for a Home that has its own.
+                    List: () => holdsList && list(),
+                    Shortcuts: () => html`<${PinStrip} />`,
+                },
+                exclusive: [["Sessions", "List"]],
+            };
+        },
         (node) => html`<main class="home-view" data-part="home-view">${node}</main>`,
     );
 }
@@ -1047,11 +1051,11 @@ function App() {
     const board = state.board;
     const page = !board && state.page !== null;
     const placed = board || page || state.family;
-    const browsing =
-        inConversation && !placed && state.browserOpen && browserAvailable() && !state.missing;
-    const filing = !placed && filesShown(state);
-    // An extension's panel, in the same place: one panel at a time, so opening one closes the others.
-    const paneling = !placed && !browsing && !filing && extPanelShown(state);
+    // One mount for all panels. Keep the saved layout names for themes and public workspace props.
+    const shown = !placed && extPanelShown(state);
+    const browsing = shown && state.browserOpen;
+    const filing = shown && state.filesOpen;
+    const paneling = shown && !browsing && !filing;
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
@@ -1373,13 +1377,6 @@ bindActions({
                 }
             },
         },
-        "core:browser": {
-            overPage: true,
-            available: browserAvailable,
-            when: () => store.state.conversationId !== null && besideSession(),
-            run: toggleBrowser,
-        },
-        "core:files": { available: filesAvailable, when: besideSession, run: toggleFilesByKey },
         // PiP, the assistant over every screen; not under a sheet, where it would open unseen.
         "core:pip": {
             overPage: true,
@@ -1556,20 +1553,12 @@ addEventListener("keydown", (event) => {
         !store.state.sheet &&
         !store.state.launcher &&
         !store.state.drawer &&
-        document.querySelector(
-            '.layout [aria-modal="true"]:is(.files-tile, .browser, .ext-panel):not(.leaving)',
-        );
+        document.querySelector(`${activePanel}[aria-modal="true"]`);
 
     if (cover) {
         event.preventDefault();
 
-        if (cover.classList.contains("files-tile")) {
-            setFilesOpen(false);
-        } else if (cover.classList.contains("browser")) {
-            setBrowserOpen(false);
-        } else {
-            closeExtPanel();
-        }
+        closeExtPanel();
 
         return;
     }
@@ -1661,8 +1650,7 @@ startSwipes((where) => {
             right: {
                 path: iconPath("back"),
                 label: "Back",
-                run: () =>
-                    (history.state?.pocket?.layers ?? 0) > 0 ? goBack() : setFilesOpen(false),
+                run: () => ((history.state?.pocket?.layers ?? 0) > 0 ? goBack() : closeExtPanel()),
             },
         };
     }
@@ -1676,9 +1664,7 @@ startSwipes((where) => {
             label: toList ? "Sessions" : "Back",
             run: () => (canGoBack() ? goBack() : toSessions()),
         },
-        left: filesAvailable()
-            ? { path: iconPath("folder"), label: "Files", run: () => setFilesOpen(true) }
-            : null,
+        left: layoutItems("places").find(({ item }) => item.id === "core:files")?.item.open ?? null,
         up: () => openSheet({ type: "places" }),
     };
 });
@@ -1703,13 +1689,12 @@ function viewOnlyChanged(before, after) {
     return true;
 }
 
-// Coalesce view-only paints into a macrotask while streaming in Changes so buffered SSE deltas
+// Coalesce view-only paints into a macrotask while streaming beside Files so buffered SSE deltas
 // yield to input, paint, and diff fetches without altering store updates or event ordering.
 function canCoalesceStreamPaint(before, after) {
     return (
         viewOnlyChanged(before, after) &&
         filesShown(after) &&
-        after.filesTab === "changes" &&
         !after.board &&
         after.page === null &&
         !after.family &&
