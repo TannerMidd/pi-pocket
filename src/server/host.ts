@@ -1314,8 +1314,11 @@ export interface ExtensionWeb {
     use(module: string): unknown;
     /** Hear when a module's service comes, changes, or goes. Returns how to stop; it stops when this version goes. */
     onService(module: string, listener: () => void): () => void;
-    /** Declare the module's settings, while it loads: core keeps the owner's values and shows them in Extensions. */
-    settings(fields: readonly SettingField[]): void;
+    /**
+     * Declare the module's settings, while it loads: core keeps the owner's values and shows them in Extensions. Whoever
+     * the browser module is for may read them, without secrets; `access` keeps them to fewer, and never opens them to more.
+     */
+    settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
     /** Declare non-secret browser preferences, kept separately for each person with access to the client. */
     preferences(fields: readonly (SettingField & { secret?: false })[]): void;
     /** A setting's value now: the owner's, or its default. */

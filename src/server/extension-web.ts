@@ -180,6 +180,13 @@ export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess)
     return access === "view" || (access === "steer" && user.role === "guest");
 }
 
+/** The narrower of two audiences: whoever is in both. */
+function narrower(one: WebAccess, other: WebAccess): WebAccess {
+    const order: WebAccess[] = ["owner", "steer", "view"];
+
+    return order[Math.min(order.indexOf(one), order.indexOf(other))]!;
+}
+
 /** Whether the version that runs came from the app's own folder: where its file is says so, never its name or itself. */
 function isShipped(part: WebPart): boolean {
     return join(part.directory, part.file) === join(SHIPPED, part.file);
@@ -250,6 +257,8 @@ export class WebPart {
     /** What the module offers other modules (`web.provide`), and the settings it declares (`web.settings`). */
     service: object | undefined;
     settings: SettingField[] | undefined;
+    /** Who of the browser module's audience reads those settings, when the module says: else all of it. */
+    settingsAccess: WebAccess | undefined;
     preferences: SettingField[] | undefined;
     /** What the module listens to: other modules' services, and its own settings. They go with this version. */
     readonly serviceListeners: { module: string; listener: () => void }[] = [];
@@ -521,14 +530,21 @@ export class ExtensionWebs {
                     }
                 };
             },
-            settings: (fields) => {
+            settings: (fields, options) => {
                 open("settings");
+
+                const access = options?.access;
+
+                if (access !== undefined && !ACCESS.has(access)) {
+                    throw new Error('web.settings: access is "owner", "steer", or "view"');
+                }
 
                 if (part.settings !== undefined) {
                     throw new Error("web.settings: declare a module's settings once");
                 }
 
                 part.settings = checkSettings(fields);
+                part.settingsAccess = access;
             },
             preferences: (fields) => {
                 open("preferences");
@@ -942,12 +958,13 @@ export class ExtensionWebs {
         }
     }
 
-    /** The owner changed a module's settings: its version that is on hears it, and its tabs (`pocket.onSettings`). */
+    /** The owner changed a module's settings: its version that is on hears it, and the tabs that may read them. */
     settingsChanged(module: string): void {
         const part = this.#parts.get(module);
+        const access = this.settingsAccess(module);
 
-        if (part?.client !== undefined) {
-            this.#options.deliver?.(part, part.client.access, "pocket:settings", null);
+        if (part !== undefined && access !== undefined) {
+            this.#options.deliver?.(part, access, "pocket:settings", null);
         }
 
         for (const listener of [...(part?.settingsListeners ?? [])]) {
@@ -985,9 +1002,16 @@ export class ExtensionWebs {
         return this.#parts.get(module)?.settings;
     }
 
-    /** Whose tabs load a module's browser module, when it has one: they may read its settings, secrets left out. */
-    clientAccess(module: string): WebAccess | undefined {
-        return this.#parts.get(module)?.client?.access;
+    /**
+     * Who besides the owner may read a module's settings, secrets left out, and hears that they changed: whoever its
+     * browser module is for, or fewer when the module says so (`web.settings(fields, { access })`), never more. To
+     * load a screen is not to read its settings. Undefined without a browser module: only the owner.
+     */
+    settingsAccess(module: string): WebAccess | undefined {
+        const part = this.#parts.get(module);
+        const client = part?.client?.access;
+
+        return client && narrower(client, part?.settingsAccess ?? client);
     }
 
     /** The module failed to load: what it registered goes, and the version before stays. */
