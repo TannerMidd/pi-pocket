@@ -4,7 +4,7 @@ A view is an extension's own version of a part of the app: the session list, hom
 
 A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. When Pi makes a view that the owner asked for, the owner's tap in the conversation chooses it, in that browser ([Changing the app with Pi](customize.md)). A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
 
-Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person who was invited to one session loads no extensions, and sees the built-in parts.
+Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person who was invited to one session sees the built-in parts and loads no drop-ins.
 
 To change the look alone, make a [theme](themes.md). To hide or move single buttons, use Appearance → Layout, or [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
 
@@ -44,7 +44,7 @@ The component is an ordinary component, so hooks work in it. It gets:
 ## Rules
 
 - **Render `BuiltIn`, or parts, not both.** Render each at most once. Two copies of a part would share one state.
-- **Render the required parts.** `workspace` needs `Main`. `composer` needs `Editor`, with `Footer` or `Delivery`. Without them, the built-in part shows.
+- **Render the required parts.** `workspace` needs `Main` or its required pieces. `composer` needs `Editor`, with `Footer` or `Delivery`. Without them, the built-in part shows.
 - **Give back what you do not redraw.** A list that draws rows its own way can still use `parts.Search`, and `parts.List` while a person searches.
 - **Keep the parts in place with a `key`** when the arrangement can change. A part that is removed and added again loses its scroll position.
 - **Leave the states in.** The built-in part knows how to load, to be empty, and to fail. Draw `BuiltIn` for the states that you do not design.
@@ -64,11 +64,22 @@ Ids are numbers, unless the table says otherwise. The exact types are in [`ViewM
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `model`   | `route` (`home`, `session`, `index`, `board`, `page`), `conversationId`, `wide`, `sidebar` (`open`, `folded`, `none`), `panel` (`files`, `browser`, `extension`, `people`, `peeks`, or null) |
 | `actions` | `open(id)`, `home()`, `toggleSidebar()`                                                                                                                                                      |
-| `parts`   | `Main` (required), `Navigation`, `Sessions`, `Sidebar`, `Panel`                                                                                                                              |
+| `parts`   | `Main` or the pieces below, `Navigation`, `Sessions`, `Sidebar`, `Panel`                                                                                                                     |
 
 The output goes into a flex row, or a column on a phone. `Sidebar` is `Navigation` and `Sessions` in one window: use it, or the two. On a phone, `Sessions` and `Sidebar` draw nothing. A wrapper of your own needs `display: flex; flex: 1; min-width: 0; min-height: 0`, and `gap: inherit` for the space between windows. A wide `Navigation` in a box with `flex-direction: column` lies across, as a bar.
 
 What you leave out, the app gives in another way: without `Sessions`, the rail's Sessions button and Ctrl+B or ⌘+B open the list over the window; without `Navigation`, Account stays in a corner; without `Panel`, an open panel shows after your output.
+
+#### Arrange a window yourself (unreleased)
+
+`pocket-workspace` is the standard workspace. It makes the windows from these same pieces. Each piece mounts only the current target and keeps the person's choice of its view. Use a whole window or its pieces, not both.
+
+- **`Main`:** Always include `Worktrees` (the protected cleanup prompt) and `Notices`. In a session, include `Topbar`, `Transcript`, and, when `model.ready`, `Composer`. The app selects the editor, including PiP's, and keeps the draft and delivery. `Tabs`, `Links`, `PeekStrip` and `LeftWidgets` are optional. `model.tabs` is the session-tabs preference; `model.touch` describes the pointer.
+- **Other pages:** Instead of the session controls, include one available page. `model.board` is `"running"`, `"subagents"` or null (`Running` or `Subagents`). `model.page` and `model.index` are booleans (`Page` and `Index`). More than one layer can be present. The standard layout shows boards first, then a page, then the index. With no open session or layer, use `Home`, or `NotFound` for `model.stray`.
+- **`Sidebar`:** `Navigation` and the pieces of `Sessions`: `List`, `Menu` in its place when `model.menu` and `model.sidebar === "open"`, and `Resize` at the edge of the open sidebar. `Navigation` alone makes the phone bar.
+- **`Panel`:** `Dock` (the current `model.dock`: `"browser"`, `"files"`, `"extension"` or null), `People` (`model.people`), `PeekColumn` and `RightWidgets`. `model.panelsBeside` says whether a dock fits beside the session. With `model.peeks` on, the standard workspace gives peeks a column when `model.peekWide` and no panel needs the space. Otherwise it puts a `PeekStrip` over the transcript when `model.tiles` is true.
+
+`model.part` is null for a complete workspace. When a layout asks for a whole window, only that window's pieces go to the standard provider, with its name in `model.part`. Without that provider, including in safe mode, the app mounts the required pieces in a simple layout.
 
 ### `navigation`: the rail, and a phone's bottom bar
 

@@ -326,6 +326,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
         "pocket-files",
         "pocket-home",
         "pocket-navigation",
+        "pocket-workspace",
     ]);
     assert.equal(sidUi.find((each) => each.module === "diagrams")!.url, diagramsUrl);
     assert.equal(sidUi.find((each) => each.module === "browser")!.url, browserUrl);
@@ -337,6 +338,11 @@ test("a browser module loads for the people it is for, and its folder serves onl
     assert.equal(
         sidUi.find((each) => each.module === "pocket-navigation")!.url,
         ownerUi.find((each) => each.module === "pocket-navigation")!.url,
+    );
+
+    assert.equal(
+        sidUi.find((each) => each.module === "pocket-workspace")!.url,
+        ownerUi.find((each) => each.module === "pocket-workspace")!.url,
     );
 
     const folder = panelUrl.replace(/index\.js$/, "");

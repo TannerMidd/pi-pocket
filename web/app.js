@@ -128,7 +128,7 @@ import {
 import { PARTS } from "./shipped-points.js";
 import { hasView, renderView, viewKey } from "./views.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
-import { Drawn, drawn, onDrawn } from "./workspace-parts.js";
+import { Drawn, drawn, onDrawn, useWorkspaceFocus, workspaceView } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -978,7 +978,14 @@ function Home({ sidebar, listOut }) {
 
 /** What a person's own workspace leaves out, so that the app gives another way to it. */
 function useLeftOut() {
-    const none = { navigation: false, sessions: false, panel: false };
+    const none = {
+        navigation: false,
+        sessions: false,
+        dock: false,
+        people: false,
+        peeks: false,
+        widgets: false,
+    };
     const [out, setOut] = useState(none);
 
     const look = () => {
@@ -996,12 +1003,13 @@ function useLeftOut() {
     useLayoutEffect(look);
     useLayoutEffect(() => onDrawn(look), []);
 
-    return out;
+    return hasView("workspace") ? out : none;
 }
 
 function App() {
     const state = store.state;
     const leftOut = useLeftOut();
+    const changingWorkspace = useWorkspaceFocus(state, viewKey("workspace"));
     const boardOver = useRef(null);
     const jumpSlot = useRef(null);
     const openingAsk = useOpeningAsk();
@@ -1037,194 +1045,164 @@ function App() {
         return html`<${Walkthrough} /><${Notices} />`;
     }
 
-    const inConversation = state.conversationId !== null;
-    const rail = listFolded();
-    // The sidebar and the splash show only on wide screens (wide.js): narrower, they are not drawn at all. A phone
-    // drew the sidebar's session list beside its own, hidden, on each change and each Back.
+    const { me, conversationId, board, page, family, missing } = state;
     const sidebar = WIDE.matches;
-    const mobileRail = !sidebar;
-    const sidebarNav = sidebar && !rail && isRailNavigation(state.sheet);
-    // The subagents board, or an extension's page, takes the conversation's place, and the panels beside it give it
-    // their room.
-    const board = state.board;
-    const page = !board && state.page !== null;
-    const placed = board || page || state.family;
-    // One mount for all panels. Keep the saved layout names for themes and public workspace props.
-    const shown = !placed && extPanelShown(state);
-    const browsing = shown && state.browserOpen;
-    const filing = shown && state.filesOpen;
-    const paneling = shown && !browsing && !filing;
-    const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
-    const peeking = !placed && peeksWanted(state);
-    const tiles = peeking ? peekTiles(state) : [];
-    // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
-    // which only shows when there are tiles.
-    const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
-    const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
-
-    // The list, or the page of a rail destination in its place.
-    const listWindow = () =>
-        sidebarNav
-            ? html`<${SidebarNavigation} />`
-            : html`<${SidebarList}
-                  folded=${rail}
-                  canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
-              />`;
-    const railWindow = () => html`<${RailNav} folded=${rail} />`;
-
-    // The workspace's parts, in the order the app draws them: a person's own workspace (`views.js`) places them.
-    const sidebarPart = () => html`<aside class="sidebar window" data-part="sidebar">
-        ${
-            sidebar &&
-            html`<div class="sidebar-clip">${railWindow()}${listWindow()}</div>
-                <${Drawn} name="sessions" />
-                ${!rail && html`<${ResizeHandle} />`}`
-        }
-    </aside>`;
-    const sessionsPart = () =>
-        sidebar &&
-        html`<aside class="sidebar window list-only" data-part="sidebar">
-            <div class="sidebar-clip">${listWindow()}</div>
-            <${Drawn} name="sessions" />
-            ${!rail && html`<${ResizeHandle} />`}
-        </aside>`;
-    const mainPart = () => html`
-        <${WidgetSlot} dock="left" />
-        <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
-            ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
-            ${
-                board === "running"
-                    ? html`<${RunningBoard} />`
-                    : board
-                      ? html`<${SubagentsBoard} />`
-                      : page
-                        ? html`<${ExtensionPage} key=${`${state.page.module}:${state.page.id}`} />`
-                        : state.family
-                          ? html`<${SessionList}
-                                key=${state.family.key}
-                                explorer=${state.family}
-                            />`
-                          : inConversation
-                            ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
-                    <${Topbar} jumpSlot=${jumpSlot} essential=${leftOut.navigation} />
-                    <${Notices} />
-                    <${OldWorktreesBar} />
-                    ${!TOUCH.matches && html`<${LinkedSessions} />`}
-                    ${
-                        peeking &&
-                        tiles.length > 0 &&
-                        !peekColumn &&
-                        html`<${PeekStrip} tiles=${tiles} />`
-                    }
-                    <${Transcript} key=${state.conversationId} jumpSlot=${jumpSlot} />
-                    ${
-                        state.view.conversation &&
-                        !state.missing &&
-                        // PiP's conversation as a board has PiP's own box, the one its panel has.
-                        (pipBoard()
-                            ? html`<${PipBoardBox}><${StatusLine} /><//>`
-                            : html`<${Composer}
-                                  key=${state.conversationId}
-                                  focusOnOpen=${
-                                      !openingAsk &&
-                                      (!filing || panelsBeside()) &&
-                                      state.conversationId !== chatLaunch &&
-                                      state.conversationId !== boardOver.current
-                                  }
-                              />`)
-                    }`
-                            : STRAY.test(location.pathname)
-                              ? html`<${NotFound} />`
-                              : html`<${Home} sidebar=${sidebar} listOut=${leftOut.sessions} />`
-            }
-            ${(!inConversation || placed) && html`<${Notices} />`}
-        </div>
-    `;
-    const panelPart = () => html`
-        ${
-            inConversation &&
-            html`<${PeekHost}
-                shown=${peekColumn}
-                tiles=${tiles}
-                replaced=${panel || people || placed || !PEEK_WIDE.matches}
-            />`
-        }
-        ${
-            !placed &&
-            !people &&
-            !peekColumn &&
-            !state.missing &&
-            html`<${PanelHost} key=${state.conversationId} shown=${panel} />`
-        }
-        ${
-            inConversation &&
-            html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
-        }
-        <${WidgetSlot} dock="right" />
-    `;
-    const placedPanel = () => html`<${Drawn} name="panel" />${panelPart()}`;
-    const barPart = () => mobileRail && html`<${RailNav} mobile=${true} />`;
+    const rail = listFolded();
+    const menu = isRailNavigation(state.sheet);
+    const sidebarMenu = sidebar && !rail && menu;
+    const inConversation = conversationId !== null;
+    const placed = Boolean(board || page || family);
+    const session = inConversation && !placed;
+    const stray = STRAY.test(location.pathname);
+    const composing = session && ready && !missing;
     const listBeside = sidebar && !rail && !leftOut.sessions;
+    const dock = !extPanelShown(state)
+        ? null
+        : state.browserOpen
+          ? "browser"
+          : state.filesOpen
+            ? "files"
+            : "extension";
+    const people = peopleDocked(state);
+    const peeks = peeksWanted(state);
+    const tiles = session && peeks ? peekTiles(state) : [];
 
-    return html`<div
-        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail && !leftOut.navigation ? "has-mobile-rail" : ""}`}
-        data-part="app"
-    >
-        ${renderView(
-            "workspace",
-            () => html`${sidebarPart()}${mainPart()}${placedPanel()}${barPart()}`,
-            () => ({
-                model: {
-                    route: state.board
-                        ? "board"
-                        : page
-                          ? "page"
-                          : state.family
-                            ? "index"
-                            : inConversation
-                              ? "session"
-                              : "home",
-                    conversationId: state.conversationId,
-                    wide: sidebar,
-                    sidebar: sidebar ? (rail ? "folded" : "open") : "none",
-                    panel: panel ?? (people ? "people" : peekColumn ? "peeks" : null),
-                },
-                actions: {
-                    open: (id) =>
-                        store.state.sessions.some((session) => session.id === id) && navigate(id),
-                    home: toSessions,
-                    toggleSidebar: () =>
-                        sidebar && drawn("sessions") ? toggleList() : toggleSessions(),
-                },
-                parts: {
-                    Main: mainPart,
-                    Navigation: () => (sidebar ? railWindow() : barPart()),
-                    Sessions: sessionsPart,
-                    Sidebar: () => sidebar && sidebarPart(),
-                    Panel: placedPanel,
-                },
-                required: ["Main"],
-                exclusive: [
-                    ["Sidebar", "Sessions"],
-                    // A phone's Sidebar is empty: its Navigation is the bar.
-                    ...(sidebar ? [["Sidebar", "Navigation"]] : []),
-                ],
-            }),
-            (node) => html`<i class="workspace-view" hidden></i>${node}`,
-        )}
-        ${leftOut.panel && panelPart()}
-        ${leftOut.navigation && (!inConversation || placed) && html`<${EssentialNav} floating=${true} />`}
+    // Keep the semantic route and occupied side for old layouts, the modal layer and recovery. A workspace gets the
+    // underlying facts too: e.g. a page can cover an index, and peek tiles can share the screen with a dock.
+    const layers = {
+        Running: board === "running" && "board",
+        Subagents: board === "subagents" && "board",
+        Page: page && "page",
+        Index: family && "index",
+        NotFound: !placed && !inConversation && stray && "home",
+        Home: !placed && !inConversation && !stray && "home",
+    };
+    const pages = Object.keys(layers).filter((name) => layers[name]);
+    const panel = placed
+        ? null
+        : (dock ?? (people ? "people" : peeks && PEEK_WIDE.matches ? "peeks" : null));
+    const sideOccupied = panel !== null || state.pipOpen;
+    const model = {
+        route: layers[pages[0]] || "session",
+        conversationId,
+        wide: sidebar,
+        sidebar: sidebar ? (rail ? "folded" : "open") : "none",
+        panel,
+        board: board || null,
+        page: Boolean(page),
+        index: Boolean(family),
+        stray,
+        ready: composing,
+        tabs: Boolean(prefs().sessionTabs),
+        touch: TOUCH.matches,
+        menu,
+        dock,
+        people,
+        peeks,
+        tiles: tiles.length > 0,
+        peekWide: PEEK_WIDE.matches,
+        panelsBeside: panelsBeside(),
+    };
+    const valid = () =>
+        me &&
+        store.state.me?.id === me.id &&
+        store.state.me?.role === me.role &&
+        store.state.conversationId === conversationId;
+    const actions = {
+        open: (id) =>
+            valid() && store.state.sessions.some((item) => item.id === id) && navigate(id),
+        home: () => valid() && toSessions(),
+        toggleSidebar: () =>
+            valid() && (WIDE.matches && drawn("sessions") ? toggleList() : toggleSessions()),
+    };
+
+    // The controls, not their private inputs. The box is one mount, including on PiP's board. A provider never gets
+    // the shared jump target or decides which session to read, when to focus, or whether the editor is available.
+    const mounts = {
+        Navigation: () =>
+            sidebar ? html`<${RailNav} folded=${rail} />` : html`<${RailNav} mobile=${true} />`,
+        List: () =>
+            sidebar &&
+            !sidebarMenu &&
+            html`
+                <${Drawn} name="sessions" />
+                <${SidebarList} folded=${rail} canFind=${composing} />
+            `,
+        Menu: () => sidebarMenu && html`<${Drawn} name="sessions" /><${SidebarNavigation} />`,
+        Resize: () => sidebar && !rail && html`<${ResizeHandle} />`,
+        LeftWidgets: () => html`<${WidgetSlot} dock="left" />`,
+        Running: () => layers.Running && html`<${RunningBoard} />`,
+        Subagents: () => layers.Subagents && html`<${SubagentsBoard} />`,
+        Page: () => layers.Page && html`<${ExtensionPage} key=${`${page.module}:${page.id}`} />`,
+        Index: () => layers.Index && html`<${SessionList} key=${family.key} explorer=${family} />`,
+        Home: () => layers.Home && html`<${Home} sidebar=${sidebar} listOut=${leftOut.sessions} />`,
+        NotFound: () => layers.NotFound && html`<${NotFound} />`,
+        Tabs: () => session && html`<${SessionTabs} />`,
+        Topbar: () =>
+            session && html`<${Topbar} jumpSlot=${jumpSlot} essential=${leftOut.navigation} />`,
+        Notices: () => html`<${Notices} />`,
+        Worktrees: () => html`<${OldWorktreesBar} />`,
+        Links: () => session && html`<${LinkedSessions} />`,
+        PeekStrip: () =>
+            model.tiles && html`<${Drawn} name="peeks" /><${PeekStrip} tiles=${tiles} />`,
+        Transcript: () =>
+            session && html`<${Transcript} key=${conversationId} jumpSlot=${jumpSlot} />`,
+        Composer: () =>
+            composing &&
+            (pipBoard()
+                ? html`<${PipBoardBox}><${StatusLine} /><//>`
+                : html`<${Composer}
+                      key=${conversationId}
+                      focusOnOpen=${
+                          !changingWorkspace &&
+                          !openingAsk &&
+                          (panel !== "files" || panelsBeside()) &&
+                          conversationId !== chatLaunch &&
+                          conversationId !== boardOver.current
+                      }
+                  />`),
+        RightWidgets: () => html`<${Drawn} name="widgets" /><${WidgetSlot} dock="right" />`,
+    };
+    // Each side mount knows only its own availability. The workspace decides which share the screen, whether to
+    // keep a closing panel, and where to put peeks. Track the requested surface separately for omitted-part recovery.
+    const windows = {
+        dock: () => html`<${PanelHost} key=${conversationId} shown=${dock} />`,
+        people: () => html`<${PeopleHost} shown=${people} replaced=${!panelsBeside()} />`,
+        peeks: () => html`<${PeekHost}
+            shown=${peeks && model.peekWide}
+            tiles=${tiles}
+            replaced=${!model.peekWide}
+        />`,
+    };
+    const target = panel === "people" || panel === "peeks" ? panel : panel && "dock";
+    const side = (name) => () =>
+        session && !missing && html`<${Drawn} name=${name} />${windows[name]()}`;
+
+    mounts.PeekColumn = side("peeks");
+    mounts.People = side("people");
+    mounts.Dock = side("dock");
+
+    const layout = [
+        "layout",
+        model.route === "home" && "home",
+        panel === "browser" && "browsing",
+        panel === "files" && "filing",
+        panel === "extension" && "paneling",
+        !sidebar && !leftOut.navigation && "has-mobile-rail",
+    ]
+        .filter(Boolean)
+        .join(" ");
+
+    return html`<div class=${layout} data-part="app">
+        ${workspaceView(model, actions, mounts, pages, target && side(target))}
+        ${target && leftOut[target] && windows[target]()}
+        ${leftOut.widgets && html`<${WidgetSlot} dock="right" />`}
+        ${leftOut.navigation && !session && html`<${EssentialNav} floating=${true} />`}
         <${Drawer} />
         <${PipHost} />
-        <${Sheets}
-            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-            sidebarOpen=${listBeside}
-        />
+        <${Sheets} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
         <${QuoteReplyButton} />
-        <${LauncherHost}
-            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
-            sidebarOpen=${listBeside}
-        />
+        <${LauncherHost} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
     </div>
     <${WidgetLayer} />
     <${AssistantHost} />`;

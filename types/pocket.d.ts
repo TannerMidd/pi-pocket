@@ -3330,9 +3330,54 @@ export type ViewMap = {
             wide: boolean;
             sidebar: "open" | "folded" | "none";
             panel: "files" | "browser" | "extension" | "people" | "peeks" | null;
+            /** A request for one window from the standard workspace, or null for the whole layout. @since unreleased */
+            part: "Main" | "Sessions" | "Sidebar" | "Panel" | null;
+            /** Available layers, including those under a board. No page payload or index parameters. */
+            board: "running" | "subagents" | null;
+            page: boolean;
+            index: boolean;
+            stray: boolean;
+            /** This session has a message box. The mount selects the protected normal or PiP editor. */
+            ready: boolean;
+            tabs: boolean;
+            touch: boolean;
+            /** A navigation menu can take the open list's place. */
+            menu: boolean;
+            dock: "files" | "browser" | "extension" | null;
+            people: boolean;
+            peeks: boolean;
+            tiles: boolean;
+            peekWide: boolean;
+            panelsBeside: boolean;
         },
         { open(id: number): void; home(): void; toggleSidebar(): void },
-        "Main" | "Navigation" | "Sessions" | "Sidebar" | "Panel"
+        | "Main"
+        | "Navigation"
+        | "Sessions"
+        | "Sidebar"
+        | "Panel"
+        | "List"
+        | "Menu"
+        | "Resize"
+        | "LeftWidgets"
+        | "RightWidgets"
+        | "Running"
+        | "Subagents"
+        | "Page"
+        | "Index"
+        | "NotFound"
+        | "Home"
+        | "Tabs"
+        | "Topbar"
+        | "Notices"
+        | "Worktrees"
+        | "Links"
+        | "PeekStrip"
+        | "Transcript"
+        | "Composer"
+        | "PeekColumn"
+        | "People"
+        | "Dock"
     >;
     sessions: ViewData<
         {
@@ -3547,7 +3592,7 @@ export type ViewMap = {
 export type ViewSlot = keyof ViewMap;
 
 /**
- * Draw BuiltIn once to wrap the view, or draw individual parts. Workspace requires Main; composer requires Editor
+ * Draw BuiltIn once to wrap the view, or draw individual parts. Workspace requires Main or its essentials; composer requires Editor
  * and either Footer or Delivery. Draw each part at most once. Use actions only for a person's own gestures.
  * @since 0.38.0
  * @experimental
