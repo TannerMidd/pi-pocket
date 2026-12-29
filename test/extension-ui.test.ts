@@ -105,6 +105,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     page: true,
     sheet: true,
     panel: true,
+    place: true,
     status: true,
     topbar: true,
     composerButton: true,

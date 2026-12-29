@@ -1019,7 +1019,7 @@ test("triage detaches when disabled and screens once through the live Relay afte
     assert.equal(app.webs.provider("cap:relay"), "pocket-relay");
     await app.loader.reload("pocket-relay.ts");
     assert.notEqual(app.webs.serviceOf("cap:relay"), old);
-    assert.throws(() => old.triage(async () => "deliver"), /not active/);
+    assert.throws(() => old.triage(() => "deliver"), /not active/);
     assert.match(await delivered("screen-after-reload"), /Triage: question \(by relay-triage\)/);
     assert.equal(classifyCalls - before, 1);
 });
