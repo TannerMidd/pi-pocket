@@ -5,7 +5,11 @@
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
 export const DEFAULTS = Object.freeze({
     "core:open-file": "ext:pocket-files:open",
+    home: "ext:pocket-home:page",
 });
+
+/** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
+export const PARTS = Object.freeze({ Welcome: "pocket-home.welcome" });
 
 /** The point that takes what an older member of `pocket` adds, from every module. */
 export const ADAPTERS = Object.freeze({ fileViewer: "pocket-files.viewer" });

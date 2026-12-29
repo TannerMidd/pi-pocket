@@ -229,13 +229,17 @@ export async function deleteWorkspace(item) {
 export const startInWorkspace = (item, from, fromList = false) =>
     openSheet({ type: "workspace-start", id: item.id, from, fromList });
 
-/** A workspace's mark, in its color: the letter of a name the person gave, or a folder for one that is only a folder. */
+/** What stands for a workspace: its color, and the letter of a name that the person gave. */
+export const workspaceColor = (item) => all().colors.get(item.id) ?? "var(--muted)";
+export const workspaceLetter = (item) => (item.named ? letterOf(item.name) : null);
+
+/** A workspace's mark, in its color: its letter, or a folder for one that is only a folder. */
 export const WorkspaceMark = ({ item }) =>
     html`<span
         class="workspace-mark"
-        style=${`--folder:${all().colors.get(item.id) ?? "var(--muted)"}`}
+        style=${`--folder:${workspaceColor(item)}`}
         aria-hidden="true"
-    >${item.named ? letterOf(item.name) : html`<${Icon} name="folder" size=${11} />`}</span>`;
+    >${workspaceLetter(item) ?? html`<${Icon} name="folder" size=${11} />`}</span>`;
 
 /** The sidebar's title: what it shows, and the way to another workspace. `children`: that the connection is lost. */
 export function WorkspaceTitle({ children }) {

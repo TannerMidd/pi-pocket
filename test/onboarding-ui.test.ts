@@ -627,19 +627,23 @@ test(
     },
 );
 
-test("skipping at the start keeps just updates, Files, and app changes with Pi", real, async () => {
-    const bare = await start("bare", true);
-    const tab = await signIn(bare, bare.app.config.ownerToken);
+test(
+    "skipping at the start keeps just updates, Home, Files, and app changes with Pi",
+    real,
+    async () => {
+        const bare = await start("bare", true);
+        const tab = await signIn(bare, bare.app.config.ownerToken);
 
-    await click(".setup-foot .button.ghost", tab);
-    await ready(`!${query(".setup")} && ${query(".home-list")}`, tab);
-    assert.equal(bare.app.config.onboarding, "done");
-    assert.deepEqual(
-        bare.app.loader
-            .list()
-            .filter((module) => module.enabled && !module.required)
-            .map((module) => module.file)
-            .sort(),
-        ["customization.ts", "pocket-files.ts", "updates.ts"],
-    );
-});
+        await click(".setup-foot .button.ghost", tab);
+        await ready(`!${query(".setup")} && ${query(".home-list")}`, tab);
+        assert.equal(bare.app.config.onboarding, "done");
+        assert.deepEqual(
+            bare.app.loader
+                .list()
+                .filter((module) => module.enabled && !module.required)
+                .map((module) => module.file)
+                .sort(),
+            ["customization.ts", "pocket-files.ts", "pocket-home.ts", "updates.ts"],
+        );
+    },
+);

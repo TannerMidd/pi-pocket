@@ -33,6 +33,7 @@ const GROUPS = {
         "pippen-voice": ["pulse", "Speak PiP’s replies aloud on this server."],
     },
     "Creation & display": {
+        "pocket-home": ["home", "See your latest sessions and start a new one."],
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
         things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],

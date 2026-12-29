@@ -194,3 +194,21 @@ test(
         assert.equal("home" in shown, false);
     },
 );
+
+// Last here: it takes the page's own source of views away.
+test("Layout offers a place's default only as Built-in, not as a choice too", real, async () => {
+    const ids = await inPage<string[]>(`
+        const { setViewSource, viewOptions } = await import("/views.js");
+        const views = ["shipped", "mine"].map((id) => ({
+            id: "ext:m:" + id,
+            pocket: { module: "m", title: "M" },
+            spec: { id, title: id },
+        }));
+
+        setViewSource({ list: () => views, find: () => undefined, standard: () => views[0], failed() {} });
+
+        return JSON.stringify(viewOptions("home").map(({ id }) => id));
+    `);
+
+    assert.deepEqual(ids, ["ext:m:mine"]);
+});

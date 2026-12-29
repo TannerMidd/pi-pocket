@@ -220,6 +220,14 @@ export const featureDetails = new Map([
 
     // Creation & display
     [
+        "pocket-home.ts",
+        {
+            does: "Shows your latest sessions, what needs you, and the ways to begin when no session is open.",
+            helps: "Useful for going back to work with one key.",
+            note: "Without it, the app shows the session list and New session alone.",
+        },
+    ],
+    [
         "artifacts.ts",
         {
             does: "Pi can make web pages, documents, and images that open inside the app. Each change is kept as a new version.",

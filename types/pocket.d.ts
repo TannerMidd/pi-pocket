@@ -3391,7 +3391,7 @@ export type ViewMap = {
             newSession?(): void;
             launcher(): void;
         },
-        "Welcome" | "Sessions" | "Shortcuts"
+        "Welcome" | "Sessions" | "Shortcuts" | "List"
     >;
     conversation: ViewData<
         {
@@ -3655,6 +3655,90 @@ export interface SessionsService {
     subscribe(run: () => void): () => void;
     /** A path as the app shows it. */
     short(path: string): string;
+}
+
+/**
+ * What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
+ * @since unreleased
+ * @experimental
+ */
+export interface HomeFacts {
+    /** The session list stands beside Home, so Home does not have to draw it. */
+    readonly beside: boolean;
+    /** This person can start a session. */
+    readonly canStart: boolean;
+    /** The folder where a new session starts, as the app shows it. Null for who cannot start one. */
+    readonly start: { readonly path: string; readonly name: string } | null;
+    /** The person groups sessions by workspace. */
+    readonly grouped: boolean;
+    /** The workspace that shows, or null for all sessions. `letter` is null for one that is only a folder. */
+    readonly workspace: {
+        readonly name: string;
+        readonly letter: string | null;
+        readonly color: string;
+        readonly folders: number;
+    } | null;
+    /** How many models there are. */
+    readonly models: number;
+    /** Lancet Guard, or null when this server has none. */
+    readonly guard: "on" | "off" | "failed" | null;
+    /** The theme's name. */
+    readonly look: string;
+    readonly tiled: boolean;
+    /** The sidebar is folded. */
+    readonly folded: boolean;
+    /** The menu is open. */
+    readonly menuOpen: boolean;
+}
+
+/**
+ * How the app's own rows show a session.
+ * @since unreleased
+ * @experimental
+ */
+export interface HomeRow {
+    /** The classes of its square: `waiting`, `limited`, `working`, `failed`, `failed seen`, `fresh`, or `seen`. */
+    readonly mark: string;
+    /** Its folder's color. */
+    readonly color: string;
+    readonly status: { readonly text: string; readonly alert: boolean } | null;
+    /** Its age, short: "5m". */
+    readonly age: string;
+    readonly folder: string;
+    /** The folder that its worktree was made from. For the owner only, else null. */
+    readonly source: string | null;
+    /** Its whole path. For the owner only, else null. */
+    readonly path: string | null;
+}
+
+/**
+ * The app's service `core:home`.
+ * @since unreleased
+ * @experimental
+ */
+export interface HomeService {
+    get(): HomeFacts;
+    /** Calls `run` when a fact changes. Returns how to stop. */
+    subscribe(run: () => void): () => void;
+    /** The sessions that Alt+1 to Alt+9 open, in that order, then the rest. Ids. */
+    order(): readonly number[];
+    /** What goes on in a session. `active`: it, its subagents, or its commands. Null for one that is not listed. */
+    work(
+        id: number,
+    ): { readonly state: "working" | "waiting" | null; readonly active: boolean } | null;
+    /** Null for one that is not listed. */
+    row(id: number): HomeRow | null;
+    /** "Draft" beside a title, for a session with an unsent message here. It never gives the text to the module. */
+    readonly Draft: FunctionComponent<{ id: number; labelId: string }>;
+    /** No sheet or launcher is over Home, so a plain key can be Home's. */
+    keysFree(): boolean;
+    /** What a tap opens. Each one checks the person's role. */
+    start(): void;
+    menu(): void;
+    appearance(): void;
+    providers(): void;
+    /** An index of all sessions. Back gives the focus to `from`. */
+    index(scope: "all" | "work" | "attention", from?: Element): void;
 }
 
 /**
@@ -4449,11 +4533,12 @@ export interface Pocket {
      */
     provide(service: object): void;
     /**
-     * What a module offers now, or the app (`core:sessions`). Undefined when it does not run. Do not keep it.
+     * What a module offers now, or the app (`core:sessions`, `core:home`). Undefined when it does not run. Do not keep it.
      * @since unreleased
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
+    use(service: "core:home"): HomeService;
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.
@@ -4665,10 +4750,11 @@ export interface Pocket {
      */
     reservedKey(event: KeyboardEvent): boolean;
     /**
-     * Loads a stylesheet from the browser module's folder.
+     * Loads a stylesheet from the browser module's folder. The promise (unreleased, experimental) is true once the
+     * stylesheet applies, and false when it does not load or this version of the module goes first. It never rejects.
      * @since 0.14.0
      */
-    style(path: string): void;
+    style(path: string): Promise<boolean>;
     /**
      * Runs `dispose` when this version of the browser module goes.
      * @since 0.14.0

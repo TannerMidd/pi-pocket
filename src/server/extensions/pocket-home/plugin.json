@@ -1,0 +1,11 @@
+{
+    "title": "Home",
+    "order": 45,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "home",
+        "line": "See your latest sessions and start a new one.",
+        "order": 245
+    }
+}
