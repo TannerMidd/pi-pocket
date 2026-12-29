@@ -3867,6 +3867,17 @@ button.pop-menu-row.on[data-touch-press] {
     margin: 2px 14px 10px calc(var(--timeline-x) + var(--step-mark-size) / 2 + var(--step-gap));
 }
 
+.step-parts {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.step-plain {
+    align-self: flex-start;
+}
+
 .step-extras + .step-body {
     margin-top: 0;
 }
@@ -31208,6 +31219,7 @@ button.live-why.open {
         margin-bottom: 0;
     }
 
+    .step-plain,
     .step-toolbar .link.small {
         min-height: 40px;
         margin-block: 0;

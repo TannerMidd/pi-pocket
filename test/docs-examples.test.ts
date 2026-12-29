@@ -128,6 +128,7 @@ test("the example extensions load as drop-ins, off until the owner turns them on
             ["approval-monitor.ts", false],
             ["atlas.ts", false],
             ["clock.ts", false],
+            ["link-check.ts", false],
             ["my-words.ts", false],
             ["no-force-push.ts", false],
             ["quiet-note.ts", false],

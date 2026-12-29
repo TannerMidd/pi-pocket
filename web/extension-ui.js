@@ -16,7 +16,7 @@ import {
 } from "preact/hooks";
 import { useBack } from "./back.js";
 import { parseActionKey, parseKeys, setBoxKeys } from "./box-keys.js";
-import { describersChanged, setCallDescriber } from "./calls.js";
+import { describersChanged, setCallDescriber, setCallView } from "./calls.js";
 import { jumpToEntry } from "./chat.js";
 import { modulePresentationMode, setPresentationMode } from "./entry-presentation.js";
 import { markdownChanged, setFences, setMath } from "./markdown-ext.js";
@@ -1571,7 +1571,7 @@ function pocketFor(record) {
                 },
             });
         },
-        /** How calls of one of its tools show: in a line in transcripts and peek tiles, and in a group's summary. */
+        /** How calls of one of its tools show: their line, a group's summary, and the result in the opened step. */
         toolCall(spec) {
             tick(record);
 
@@ -1761,7 +1761,7 @@ function toolCallOf(record, spec) {
         throw new Error(`${name}: give it a label function`);
     }
 
-    for (const field of ["subject", "summary"]) {
+    for (const field of ["subject", "summary", "outcome", "component"]) {
         if (copy[field] !== undefined && typeof copy[field] !== "function") {
             throw new Error(`${name}: ${field} is a function`);
         }
@@ -1775,6 +1775,9 @@ function toolCallOf(record, spec) {
 
     return copy;
 }
+
+/** The longest an extension's outcome shows, on the right of a call's line. */
+const OUTCOME_TEXT = 40;
 
 /** The module that describes a tool's calls, first in the server's order, and what it gave. */
 function describerOf(tool) {
@@ -1892,6 +1895,38 @@ setCallSummary((tool, args) => {
         verb: kind.verb.trim(),
         ...(kind.noun === undefined ? {} : { noun: kind.noun.trim() }),
         ...(kind.by === undefined ? {} : { by: kind.by }),
+    };
+});
+
+// The result of a module's own tool: `transcript-activity.js` asks, and keeps the line, the decision, and every call that
+// waits, or was denied or stopped.
+setCallView((tool) => {
+    const { record, spec } = describerOf(tool) ?? {};
+
+    if (spec?.outcome === undefined && spec?.component === undefined) {
+        return undefined;
+    }
+
+    const current = () => liveRecord(record) && record.calls.get(tool) === spec;
+
+    return {
+        outcome:
+            spec.outcome &&
+            ((call) => described(record, tool, "outcome", spec.outcome, call, OUTCOME_TEXT)),
+        draw:
+            spec.component &&
+            (({ call, load }, original) =>
+                inPlaceOf(original, {
+                    record,
+                    spec,
+                    current,
+                    name: `The result of ${tool}`,
+                    // Another try once it ends, and once it is whole.
+                    reset: `${call.state} ${call.clipped}`,
+                    props: { call },
+                    // It gives nothing back, so one from a version that went only does nothing.
+                    asks: { load: async () => (current() ? load() : undefined) },
+                })),
     };
 });
 
@@ -2550,20 +2585,42 @@ export function fileViewers(file) {
                 (spec.reads === "bytes" || file.kind === "text") &&
                 spec.extensions.some((each) => each.toLowerCase() === extension),
         )
-        .map(({ record, spec }) => ({
-            id: itemId(record, spec),
-            title: spec.title,
-            module: record.title,
-            draw: ({ file: shown, line, bytes }, original) =>
-                inPlaceOf(original, {
-                    record,
-                    spec,
-                    name: spec.title,
-                    reset: shown,
-                    props: { file: shownFile(shown, line) },
-                    asks: { bytes },
-                }),
-        }));
+        .map(({ record, spec }) => {
+            const current = () =>
+                liveRecord(record) && record.adds.fileViewer.get(spec.id) === spec;
+
+            const check = () => {
+                if (!current()) {
+                    throw new Error(`This version of ${spec.title} is not loaded`);
+                }
+            };
+
+            return {
+                id: itemId(record, spec),
+                title: spec.title,
+                module: record.title,
+                draw: ({ file: shown, line, bytes }, original) =>
+                    inPlaceOf(original, {
+                        record,
+                        spec,
+                        current,
+                        name: spec.title,
+                        reset: shown,
+                        props: { file: shownFile(shown, line) },
+                        asks: {
+                            // The viewer can be replaced or taken away while the file comes: it then gets nothing.
+                            async bytes() {
+                                check();
+                                const whole = await bytes();
+
+                                check();
+
+                                return whole;
+                            },
+                        },
+                    }),
+            };
+        });
 }
 
 /** The most a source gives the @ list for one search, and the longest of each part. */
@@ -3252,16 +3309,7 @@ function InPlace({ record, component, props, asks, original }) {
             pocket: record.pocket,
             BuiltIn: () => latest.current.original(),
             ...Object.fromEntries(
-                Object.keys(asks).map((name) => [
-                    name,
-                    async () => {
-                        if (!liveRecord(record)) {
-                            throw new Error("This version of the module is not loaded");
-                        }
-
-                        return latest.current.asks[name]();
-                    },
-                ]),
+                Object.keys(asks).map((name) => [name, () => latest.current.asks[name]()]),
             ),
         }),
         [record],
@@ -3272,10 +3320,11 @@ function InPlace({ record, component, props, asks, original }) {
 
 /**
  * What a module draws in the place of `original()`, which its `BuiltIn` draws, and which shows when it fails, with a
- * notice. It gets `props`, and the functions `asks`. It draws again after a failure when `reset` changes.
+ * notice, or when it was replaced or taken away since (`current`). It gets `props`, and the functions `asks`. It draws
+ * again after a failure when `reset` changes.
  */
-function inPlaceOf(original, { record, spec, name, reset, props, asks }) {
-    if (!liveRecord(record)) {
+function inPlaceOf(original, { record, spec, current, name, reset, props, asks }) {
+    if (!current()) {
         return original();
     }
 

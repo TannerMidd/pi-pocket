@@ -137,6 +137,8 @@ export const PAGES = {
         "PageProps",
         "SheetProps",
         "ToolCallSpec",
+        "ToolCallView",
+        "ToolCallProps",
         "FileViewerSpec",
         "FileViewerProps",
         "MentionSpec",

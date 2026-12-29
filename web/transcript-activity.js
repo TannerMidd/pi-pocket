@@ -5,7 +5,7 @@ import { activityOpen } from "./activity-fold.js";
 import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
 import { browserAvailable, setBrowserOpen } from "./browser.js";
-import { argsText, describeCall, describersRevision } from "./calls.js";
+import { argsText, callFacts, callView, describeCall, describersRevision } from "./calls.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
@@ -665,6 +665,57 @@ function ToolStep({
         followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight < 12;
     };
 
+    // An extension's own drawing of its tool's result (`pocket.toolCall`). A call that waits, or was denied or stopped, is
+    // the app's alone, as is one still being written, or not whole yet: what shows then is what Pi asked for.
+    const settled =
+        ["running", "done", "error"].includes(status) &&
+        !streaming &&
+        !call.partial &&
+        !result?.partial;
+    const own = settled ? callView(call.name) : undefined;
+    const reads = own !== undefined && (open || (own.outcome !== undefined && status === "done"));
+    // The input can be here whole before there is a result to get.
+    const cut = Boolean(
+        (!full && call.clipped) ||
+        (!full?.result &&
+            (result?.clipped ||
+                diffClipped ||
+                (result ? result.detailsClipped : slot?.detailsClipped))),
+    );
+    const facts = useMemo(
+        () =>
+            reads
+                ? callFacts({
+                      id: call.id,
+                      conversationId,
+                      tool: call.name,
+                      args,
+                      state: CALL_STATES[status],
+                      output: output ?? "",
+                      details,
+                      clipped: cut,
+                  })
+                : null,
+        [reads, call, result, slot, full, status, conversationId],
+    );
+    const [plain, setPlain] = useState(false);
+    const loading = useRef(null);
+
+    /** Get the whole call once, by the entry's own route, which checks who asks: `facts` then has it. */
+    const load = async () => {
+        if (
+            cut &&
+            result &&
+            entryId !== undefined &&
+            conversationId === store.state.conversationId
+        ) {
+            loading.current ??= loadFull().finally(() => {
+                loading.current = null;
+            });
+            await loading.current;
+        }
+    };
+
     const loadFull = () =>
         attempt(async () => {
             const assistant = await actions.fullEntry(entryId);
@@ -672,7 +723,7 @@ function ToolStep({
                 (block) => block.type === "toolCall" && block.id === call.id,
             );
             const fullResult =
-                (result?.clipped || diffClipped) && result
+                (result?.clipped || (own && result?.detailsClipped) || diffClipped) && result
                     ? await actions.fullEntry(result.id)
                     : null;
 
@@ -953,8 +1004,21 @@ function ToolStep({
             parts.push(html`<button class="link" onClick=${loadFull}>Load everything</button>`);
         }
 
+        // The person can always see what the tool got and gave, whatever its extension draws.
+        const original = () => html`<div class="step-parts">${parts}</div>`;
+
         body = html`<div class=${`step-body ${unrolling(unrolled)}`} data-part="step-detail">
-            ${parts}
+            ${own?.draw && !plain ? own.draw({ call: facts, load }, original) : parts}
+            ${
+                own?.draw &&
+                html`<button
+                    type="button"
+                    class="link small step-plain"
+                    onClick=${() => setPlain(!plain)}
+                >
+                    ${plain ? "Show result" : "Show input and output"}
+                </button>`
+            }
         </div>`;
     }
 
@@ -976,15 +1040,19 @@ function ToolStep({
     const target = call.name === "team" ? teamTarget(args, details) : undefined;
     const subject = target ? [target, words.subject].filter(Boolean).join(" · ") : words.subject;
     // Counted from everything once it is loaded: a long write's lines, a long edit's whole diff.
+    const ownOutcome =
+        status === "done" && result && facts !== null ? own.outcome?.(facts) : undefined;
     const said =
         !compact &&
-        outcome({
-            call: full?.call ?? call,
-            result: full?.result ?? result,
-            details,
-            status,
-            approval,
-        });
+        (ownOutcome
+            ? { text: ownOutcome, tone: "" }
+            : outcome({
+                  call: full?.call ?? call,
+                  result: full?.result ?? result,
+                  details,
+                  status,
+                  approval,
+              }));
     const watch = call.name === "browser" && browserAvailable() && !store.state.browserOpen;
     // What a call made shows under its line, as on today's cards: what it returned as images, an artifact, the browser.
     // A lesson Pi saved, changed, or forgot: its state, and approving it where it happened.

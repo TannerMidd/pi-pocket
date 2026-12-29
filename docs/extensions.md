@@ -114,6 +114,7 @@ These examples work. `npm test` runs them (`test/docs-examples.test.ts`):
 - [examples/server-status.ts](examples/server-status.ts) with [examples/server-status.js](examples/server-status.js): a page on the rail, with a route that reads the machine's load and memory, and events that keep it live.
 - [examples/atlas.ts](examples/atlas.ts) with [its folder](examples/atlas/index.js): 3 views that put projects first (home, the session list, the workspace), and personal preferences.
 - [examples/quiet-note.ts](examples/quiet-note.ts) with [examples/quiet-note.js](examples/quiet-note.js): an input the transcript can fold. The model still reads the whole message.
+- [examples/link-check.ts](examples/link-check.ts) with [examples/link-check.js](examples/link-check.js): a tool that checks links, and draws its result as a list.
 
 ## Execution environments for workspaces
 

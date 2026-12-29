@@ -13,6 +13,11 @@ const short = (text, max = 90) => {
  * gives `{ label, subject, iconPath? }` in text, or undefined for the default display.
  */
 let ownDescription = () => undefined;
+/**
+ * What extensions draw of their own tools' results (`pocket.toolCall`): `extension-ui.js` sets it, and it gives
+ * `{ outcome?(call), draw?({ call, load }, original) }`, or undefined when a tool has neither.
+ */
+let ownView = () => undefined;
 /** Goes up when what extensions describe changes, so that calls drawn before draw again. */
 let ownRevision = 0;
 
@@ -44,6 +49,24 @@ export function argsText(args) {
 export function setCallDescriber(describe) {
     ownDescription = describe;
 }
+
+export function setCallView(find) {
+    ownView = find;
+}
+
+export const callView = (tool) => ownView(tool);
+
+function deepFreeze(value) {
+    if (typeof value === "object" && value !== null) {
+        Object.values(value).forEach(deepFreeze);
+        Object.freeze(value);
+    }
+
+    return value;
+}
+
+/** What an extension gets of a call: a copy, which it cannot change for the app or for itself. */
+export const callFacts = (facts) => deepFreeze(structuredClone(facts));
 
 export function describersChanged() {
     ownRevision++;
