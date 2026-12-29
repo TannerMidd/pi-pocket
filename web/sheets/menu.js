@@ -1,7 +1,7 @@
 // The menu: what can be done in this session and in the app.
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { assistantEnabled, openAssistant } from "../assistant-mode.js";
-import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
+import { shortcutText } from "../assistant-shortcut.js";
 import { chatUnread } from "../chat.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
@@ -30,9 +30,9 @@ import {
     worktreeReleasedOf,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
-import { moduleDictationAvailable } from "../voice.js";
-import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
-import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
+import { appPreferences, plainAppPreferences } from "../pip-settings.js";
+import { settingsRows } from "../settings-rows.js";
+import { isPinned, lookLabel, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable, headLabel } from "./branch.js";
 import { defaultLabel, defaultsKept } from "./model.js";
@@ -45,7 +45,6 @@ import {
     PlaceTile,
     Sheet,
     shortPath,
-    Switch,
 } from "../ui.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
@@ -670,148 +669,10 @@ function commands() {
     ];
 }
 
-const keyboardLikely = () => matchMedia("(any-pointer: fine)").matches;
-
-const assistantHelp = (on) =>
-    !on
-        ? "Off: the Assistant button and the shortcut do nothing."
-        : keyboardLikely()
-          ? `Hold ${shortcutText()} anywhere to talk to PiP.`
-          : "Hold the Assistant button to talk to PiP.";
-
-/** The Set up row's words: what Pocket Models does for Assistant mode here. */
-const assistantSetupHelp = () =>
-    moduleDictationAvailable()
-        ? "Local dictation ready."
-        : "Requires local dictation from Pocket Models.";
-
-/** Assistant mode's shortcut: a field that records the keys pressed in it, and Reset for the platform's default. */
-function ShortcutSetting({ disabled }) {
-    const [recording, setRecording] = useState(false);
-    // What the live line under the help says, and whether it is a refusal. `seq` makes the same words new again, so a
-    // screen reader says a second refusal too.
-    const [status, setStatus] = useState({ text: "", refused: false, seq: 0 });
-    const chosen = prefs().assistantShortcut != null;
-    const say = (text, refused = false) =>
-        setStatus((last) => ({ text, refused, seq: last.seq + 1 }));
-
-    const stop = (text = "Shortcut unchanged.") => {
-        if (recording) {
-            setRecording(false);
-            say(text);
-        }
-    };
-
-    const onKeyDown = (event) => {
-        if (event.isComposing) {
-            return;
-        }
-
-        // Esc held down: its repeats after the first cancelled must not close App settings too.
-        if (!recording) {
-            if (event.key === "Escape" && event.repeat) {
-                event.preventDefault();
-            }
-
-            return;
-        }
-
-        // Tab and Shift+Tab move on, as everywhere: leaving the field cancels.
-        if (event.code === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
-            return;
-        }
-
-        // Ahead of the app's own shortcuts, the sheet's Esc, and the browser's where it lets a page have them.
-        event.preventDefault();
-        const result = recordKey(event);
-
-        if (result.pending) {
-            return;
-        }
-
-        if (result.cancel) {
-            stop();
-
-            return;
-        }
-
-        if (result.reason) {
-            say(result.reason, true);
-
-            return;
-        }
-
-        setPrefs({ assistantShortcut: result.shortcut });
-        setRecording(false);
-        say(`Shortcut set to ${shortcutText(result.shortcut)}.`);
-    };
-
-    return html`<div class="setting-row shortcut-setting">
-        <div class="setting-text">
-            <span>Shortcut</span>
-            <span
-                class=${`shortcut-status${status.refused ? " refused" : ""}`}
-                role="status"
-                aria-live="polite"
-            >
-                ${status.text || (keyboardLikely() ? "" : "For a hardware keyboard.")}${
-                    status.seq % 2 === 0 ? "" : "\u00a0"
-                }
-            </span>
-        </div>
-        <div class="shortcut-actions">
-            <button
-                type="button"
-                class=${`button small shortcut-field${recording ? " recording" : ""}`}
-                aria-label=${recording ? "Shortcut: press the new keys" : `Shortcut: ${shortcutText()}`}
-                aria-pressed=${recording}
-                data-recording=${recording}
-                disabled=${disabled}
-                onClick=${(event) => {
-                    if (recording) {
-                        stop();
-
-                        return;
-                    }
-
-                    // Safari leaves a clicked button unfocused, and the keys go to what has focus.
-                    event.currentTarget.focus();
-                    setRecording(true);
-                    say(
-                        keyboardLikely()
-                            ? "Press the new keys. Esc cancels."
-                            : "Press the new keys on a keyboard. Tap again to cancel.",
-                    );
-                }}
-                onKeyDown=${onKeyDown}
-                onBlur=${() => stop()}
-            >
-                ${recording ? "Press keys…" : shortcutKeys().map((key) => html`<kbd>${key}</kbd>`)}
-            </button>
-            <button
-                type="button"
-                class="button small ghost"
-                aria-label="Reset shortcut"
-                disabled=${disabled || !chosen}
-                onClick=${() => {
-                    setPrefs({ assistantShortcut: null });
-                    setRecording(false);
-                    say(`Shortcut reset to ${shortcutText()}.`);
-                }}
-            >
-                Reset
-            </button>
-        </div>
-    </div>`;
-}
-
 function settings() {
     const { me, server } = store.state;
     const embedder = hostMenu();
     const owner = me?.role === "owner";
-    const p = prefs();
-    const speech = speechProvider();
-    const hasSpeech = speechAvailable();
 
     return [
         menuGroup("Preferences", [
@@ -827,60 +688,7 @@ function settings() {
                 ),
             collab() && item("Notifications", () => openSheet({ type: "notifications" })),
         ]),
-        pipAvailable() &&
-            menuGroup("Assistant mode", [
-                html`<div class="sheet-list">
-                    <div class="setting-row">
-                        <div class="setting-text">
-                            <span>Assistant mode</span>
-                            <span>${assistantHelp(p.assistantMode !== false)}</span>
-                        </div>
-                        <${Switch}
-                            on=${p.assistantMode !== false}
-                            label="Assistant mode"
-                            onChange=${() => setPrefs({ assistantMode: p.assistantMode === false })}
-                        />
-                    </div>
-                    <div class="setting-row">
-                        <div class="setting-text">
-                            <span>Set up</span>
-                            <span>${assistantSetupHelp()}</span>
-                        </div>
-                        <button
-                            type="button"
-                            class="button small"
-                            onClick=${() => openSheet({ type: "models", focus: "assistant" })}
-                        >
-                            ${moduleDictationAvailable() ? "Manage…" : "Set up…"}
-                        </button>
-                    </div>
-                    <${ShortcutSetting} disabled=${p.assistantMode === false} />
-                    <div class="setting-row">
-                        <div class="setting-text">
-                            <span>Spoken replies</span>
-                            <span>
-                                ${
-                                    hasSpeech
-                                        ? `Using ${speech.label}`
-                                        : "Unavailable: no speech extension is active"
-                                }
-                            </span>
-                        </div>
-                        <${Switch}
-                            on=${hasSpeech && p.assistantSpeak === true}
-                            disabled=${!hasSpeech || p.assistantMode === false}
-                            label="Spoken replies"
-                            onChange=${() => {
-                                if (!p.assistantSpeak) {
-                                    unlockSpeech();
-                                }
-
-                                setPrefs({ assistantSpeak: !p.assistantSpeak });
-                            }}
-                        />
-                    </div>
-                </div>`,
-            ]),
+        settingsRows("app", appPreferences, plainAppPreferences),
         menuGroup("Administration", [
             collab()
                 ? item(

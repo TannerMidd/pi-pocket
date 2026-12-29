@@ -3,6 +3,7 @@
 // gives them here as parts. A copy of this folder as a drop-in is a panel of your own.
 import { createAssistant } from "./assistant.js";
 import { createPanel } from "./panel.js";
+import { addSettings } from "./settings.js";
 
 export const pocketApi = 2;
 
@@ -17,6 +18,8 @@ export default function setup(pocket) {
         title: "Assistant mode",
         component: createAssistant(pocket),
     });
+
+    addSettings(pocket);
 
     const pip = () => pocket.use("core:pip");
 

@@ -1,9 +1,9 @@
 // The keyboard shortcuts, as a list. The keys of actions (`keys.js`) change here, with a press on them; the others are
 // handled where they work, and stay.
 import { useState } from "preact/hooks";
-import { shortcutChords } from "../assistant-shortcut.js";
-import { assistantEnabled } from "../assistant-mode.js";
+import { heldShortcut, plainShortcut } from "../pip-settings.js";
 import { boxKeyRows } from "../box-keys.js";
+import { settingsRows } from "../settings-rows.js";
 import { actionKeys, keyNames, keyText, recordAction, withKey } from "../keys.js";
 import { closeSheet } from "../store.js";
 import { changeKeys, prefs } from "../theme.js";
@@ -45,12 +45,7 @@ const SHORTCUTS = [
             "core:files",
             "core:changes",
             "core:pip",
-            [
-                // The person's own keys, or the platform's default, read as the sheet draws.
-                shortcutChords,
-                "Hold for Assistant mode (change in App settings)",
-                assistantEnabled,
-            ],
+            () => settingsRows("shortcuts", () => heldShortcut(Chords), () => plainShortcut(Chords)),
             "core:peeks",
             "core:next-widget",
             "core:thinking",
@@ -264,6 +259,10 @@ export function ShortcutsSheet() {
     }
 
     const draw = (each) => {
+        if (typeof each === "function") {
+            return each();
+        }
+
         if (typeof each !== "string") {
             const [keys, text, works] = each;
 
