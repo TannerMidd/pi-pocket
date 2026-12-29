@@ -267,6 +267,45 @@ provideCore(
     }),
 );
 
+/**
+ * In safe mode, the owner's review queue across every project: PiP's strip, in its
+ * floating panel and above its box as a board. It shows only while something waits for approval (or the server must
+ * restart to list them): with none, nothing. `before` runs ahead of the sheet opening (the panel closes first).
+ */
+export function PendingMemories({ id, before }) {
+    const data = useMemory(id, true);
+    const count = data?.pendingAll === true ? data.lessons.length : 0;
+
+    if (!data?.restartRequired && count === 0) {
+        return null;
+    }
+
+    const hint = data.restartRequired ? "Restart required" : `${count} pending`;
+
+    return html`<div class="pip-memory">
+        <button
+            type="button"
+            class="button small ghost"
+            aria-label="Pending memories"
+            aria-describedby="pip-memory-count"
+            onClick=${() => {
+                before?.();
+                openSheet({ type: "memory", conversationId: id, pendingOnly: true });
+            }}
+        >
+            <span>Pending memories</span>
+            <span
+                id="pip-memory-count"
+                class=${`pip-memory-count ${count > 0 ? "waiting" : ""}`}
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                ${hint}
+            </span>
+        </button>
+    </div>`;
+}
+
 /** Save a lesson by hand: for this project, everywhere, or this session. */
 export async function remember(text, scope = "project", conversationId) {
     const id = conversationId ?? store.state.conversationId;
@@ -526,6 +565,126 @@ const frame = (title, body, { size = "list", className } = {}) =>
         ${body}
     <//>`;
 
+/** Forget, on a second press. */
+function PlainForget({ forget }) {
+    const [sure, setSure] = useState(false);
+
+    return html`<button
+        class=${`button small ghost ${sure ? "danger" : ""}`}
+        onClick=${() => (sure ? forget() : setSure(true))}
+        onBlur=${() => setSure(false)}
+    >
+        ${sure ? "Forget it" : "Forget"}
+    </button>`;
+}
+
+/**
+ * The sheet without the memory module's view, as in safe mode: each scope, what waits in it (`children`), and what is
+ * needed to put a lesson right: forget it, and write another.
+ */
+function PlainLessons({ model, actions, children }) {
+    const [text, setText] = useState(model.draft);
+    const sent = useRef(false);
+
+    // The words stay until they are saved: a refusal must not lose them.
+    useEffect(() => {
+        if (sent.current) {
+            sent.current = false;
+            setText("");
+        }
+    }, [model.saved]);
+    useEffect(() => {
+        if (!model.saving) {
+            sent.current = false;
+        }
+    }, [model.saving]);
+
+    return html`
+        ${
+            model.error &&
+            html`<div class="error-box small memory-error" role="alert">
+                <span>${model.error}</span>
+                <button type="button" class="button small" onClick=${actions.retry}>Retry</button>
+            </div>`
+        }
+        ${
+            model.scopes.length > 1 &&
+            html`<div class="segmented" role="radiogroup" aria-label="Lessons for">
+                ${model.scopes.map(
+                    ({ id, label, count, waiting }) =>
+                        html`<button
+                            key=${id}
+                            role="radio"
+                            aria-checked=${model.scope === id ? "true" : "false"}
+                            class=${model.scope === id ? "on" : ""}
+                            onClick=${() => actions.choose(id)}
+                        >
+                            ${label} ${count + waiting}
+                        </button>`,
+                )}
+            </div>`
+        }
+        ${
+            model.canAdd &&
+            html`<form
+                class="lesson-add"
+                onSubmit=${(event) => {
+                    event.preventDefault();
+                    sent.current = true;
+                    actions.add(text);
+                }}
+            >
+                <textarea
+                    rows="2"
+                    aria-label="Add a lesson"
+                    maxlength=${model.maxLength}
+                    value=${text}
+                    onInput=${(event) => setText(event.currentTarget.value)}
+                ></textarea>
+                <button
+                    class="button primary"
+                    disabled=${model.full || model.saving || text.trim() === ""}
+                >
+                    Remember
+                </button>
+            </form>`
+        }
+        ${children}
+        ${model.lessons.map(
+            (lesson) =>
+                html`<div class="lesson" key=${lesson.id}>
+                    <div class="lesson-text">${lesson.text}</div>
+                    ${
+                        lesson.proposal &&
+                        html`<div class="muted small">
+                            ${lesson.proposal.says} ${lesson.proposal.text}
+                        </div>`
+                    }
+                    ${lesson.waiting && html`<div class="muted small">Waiting for owner approval.</div>`}
+                    <div class="row lesson-actions">
+                        ${
+                            lesson.canWithdraw &&
+                            html`<button
+                                class="button small ghost"
+                                onClick=${() => actions.withdraw(lesson.id)}
+                            >
+                                Withdraw
+                            </button>`
+                        }
+                        ${
+                            lesson.canForget &&
+                            html`<${PlainForget} forget=${() => actions.forget(lesson.id)} />`
+                        }
+                    </div>
+                </div>`,
+        )}
+        ${
+            model.lessons.length + model.waiting.length === 0 &&
+            html`<p class="muted small">Nothing yet.</p>`
+        }
+    `;
+}
+
 /**
  * The lessons Pi keeps: what waits for approval, this project's, everywhere's, and this session's; and one added by
  * hand. A view draws it (`core:memory`), and each lesson that waits for the owner is a part that it must show.
@@ -681,12 +840,18 @@ export function MemorySheet({ draft = "", conversationId, pendingOnly = false })
         error: error || null,
     };
 
-    const plain = () => html`
-        ${error && html`<div class="error-box small memory-error" role="alert">${error}</div>`}
-        ${Object.values(parts).map((draw) => draw())}
-        ${model.lessons.map(({ text }) => html`<div class="lesson"><div class="lesson-text">${text}</div></div>`)}
-        ${here.length === 0 && html`<p class="muted small">Nothing yet.</p>`}
-    `;
+    const plain = () =>
+        html`<${PlainLessons} model=${model} actions=${actionsFor}>
+            ${waiting.map(
+                (lesson) => html`<${Waiting}
+                    key=${lesson.id}
+                    lesson=${lesson}
+                    id=${id}
+                    pendingOnly=${pendingOnly}
+                    maxLength=${data.limits.text}
+                />`,
+            )}
+        <//>`;
 
     return frame(
         title,

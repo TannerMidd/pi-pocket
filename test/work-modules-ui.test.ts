@@ -361,22 +361,104 @@ test(
         await openSheet("memory", vic);
         await shows(".sheet .group-title", vic);
         assert.equal(await count(".sheet .lesson-add", vic), 0);
-
-        // A tab in safe mode has no module's sheet: the app's own still decides.
-        const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
-
-        await shows(".composer", plain);
-        assert.equal(await count(".composer .plan-chip", plain), 0);
-        await openSheet("memory", plain);
-        await says(".sheet .lesson", /Use spaces\./, plain);
-        await press(".sheet .lesson", "Approve", plain);
-        await until(
-            async () => !/Approve/.test((await text(".sheet", plain)) ?? ""),
-            "approved in safe mode",
-        );
-        await until(
-            async () => !/To approve/.test((await text(".sheet")) ?? ""),
-            "approved in the other tab too",
-        );
     },
 );
+
+test("safe mode keeps the ways in to plan mode, a check and the lessons, once each", real, async () => {
+    /** The ids of the app's own actions that the launcher, the keys and the commands get. */
+    const offered = async (tab: BrowserPage) =>
+        JSON.parse(
+            await tab.evaluate(
+                `const { extensionLauncherItems } = await import("/extension-ui.js"); return JSON.stringify(extensionLauncherItems().map(({ id }) => id).filter((id) => ["core:plan", "core:until", "core:memory"].includes(id)).sort())`,
+            ),
+        ) as string[];
+    /** What waits for the owner across projects: null for everyone else. */
+    const queue = async (tab: BrowserPage) =>
+        JSON.parse(
+            await tab.evaluate(
+                `const { serviceOf } = await import("/points.js"); return JSON.stringify(serviceOf("core:memory").queue())`,
+            ),
+        ) as { count: number } | null;
+    const memoryRows = (tab: BrowserPage) =>
+        read<number>(
+            `return [...document.querySelectorAll(".sheet button")].filter((each) => /^Memory/.test(each.textContent.trim())).length`,
+            tab,
+        );
+    const all = ["core:memory", "core:plan", "core:until"];
+    const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
+
+    await shows(".composer .plan-chip", plain);
+
+    for (const tab of [page, plain]) {
+        assert.deepEqual(await offered(tab), all);
+        assert.equal(await count(".composer .plan-chip", tab), 1);
+
+        for (const name of ["plan", "until", "remember"]) {
+            assert.equal((await suggested(name, tab)).length, 1, name);
+        }
+
+        await openSheet("context", tab);
+        await until(async () => (await memoryRows(tab)) === 1, "one Memory row");
+        await closeSheets(tab);
+    }
+
+    await click(".composer .plan-chip", plain);
+    await shows(".plan-bar", plain);
+    await click(".composer .plan-chip", plain);
+    await goes(".plan-bar", plain);
+
+    // The owner decides on what waits, here and in the queue across projects.
+    await until(async () => (await queue(plain)) !== null, "the queue");
+    const waited = (await queue(plain))!.count;
+
+    await say(app, id, "remember Use semicolons.");
+    await until(async () => (await queue(plain))?.count === waited + 1, "one more in the queue");
+    await openSheet("memory", plain);
+    await until(async () => /Use semicolons\./.test((await text(".sheet", plain)) ?? ""), "it");
+    assert.equal(await count(".sheet .lesson-add textarea", plain), 1);
+    await press(".sheet .lesson", "Approve", plain);
+    await until(async () => (await queue(plain))?.count === waited, "one less in the queue");
+    await closeSheets(plain);
+
+    // A guest has what they had, and nothing of the owner's.
+    const guest = app.config.addUser("Ana", "guest", [String(id)]);
+
+    await say(app, id, "remember Use single quotes.");
+    const ana = await tabOf(5, guest.token, `/s/${id}?noext=1`);
+
+    await shows(".composer .plan-chip", ana);
+    assert.equal(await queue(ana), null);
+    await openSheet("memory", ana);
+    await shows(".sheet .lesson-add", ana);
+    assert.equal(
+        await read(
+            `return [...document.querySelectorAll(".sheet button")].filter((each) => /Approve|Discard/.test(each.textContent)).length`,
+            ana,
+        ),
+        0,
+    );
+    await ana.evaluate(
+        `(await import("/store.js")).openSheet({ type: "memory", pendingOnly: true }); return "null"`,
+    );
+    await until(
+        async () => /Only the owner can review/.test((await text(".sheet", ana)) ?? ""),
+        "no queue for a guest",
+    );
+
+    // Nothing starts what is off.
+    for (const file of ["plan.ts", "goals.ts", "memory.ts"]) {
+        await turn(file, false);
+    }
+
+    await until(async () => (await offered(plain)).length === 0, "no action");
+    await goes(".composer .plan-chip", plain);
+    await openSheet("context", plain);
+    await shows(".sheet button", plain);
+    assert.equal(await memoryRows(plain), 0);
+
+    for (const file of ["plan.ts", "goals.ts", "memory.ts"]) {
+        await turn(file, true);
+    }
+
+    await until(async () => (await offered(plain)).length === 3, "each action again");
+});

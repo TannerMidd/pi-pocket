@@ -41,6 +41,7 @@ import {
 } from "./points.js";
 import "./artifact-frame.js";
 import "./session-service.js";
+import { plainComposerItems, plainLauncherItems, plainMenuItems } from "./work-recovery.js";
 import "./work-service.js";
 import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder, TOOL_POINT } from "./shipped-points.js";
 import { keyHint, reservedKey } from "./keys.js";
@@ -2988,8 +2989,15 @@ function railItem({ record, spec }) {
 /** Close what a button opened: its page or its panel. */
 const closeOf = (spec) => (spec.page !== undefined ? closePage() : closeExtPanel());
 
-/** The menu's rows that extensions added: `{ key, label, hint, run }`, run closing the menu first. */
+/**
+ * The menu's rows that extensions added: `{ key, label, hint, run }`, run closing the menu first. In safe mode, the plain
+ * ones that stand in for the app's own modules (`work-recovery.js`).
+ */
 export function extensionMenuItems(group = "app") {
+    if (safeMode()) {
+        return plainMenuItems(group);
+    }
+
     return added("menu")
         .filter(({ spec }) => (spec.group ?? "app") === group && dockAvailable(spec))
         .map(({ record, spec }) => ({
@@ -3017,9 +3025,13 @@ const typedCommand = ({ slash, ...action }) => ({
 
 /**
  * The launcher's actions that extensions added, as launcher items. `id` names one for a person's own key, and `keys` is
- * the key its module asks for (`keys.js` decides who gets it).
+ * the key its module asks for (`keys.js` decides who gets it). In safe mode, the plain ones (`work-recovery.js`).
  */
 export function extensionLauncherItems() {
+    if (safeMode()) {
+        return plainLauncherItems();
+    }
+
     return added("launcher")
         .filter(({ spec }) => dockAvailable(spec))
         .map(({ record, spec }) => ({
@@ -3812,7 +3824,7 @@ const sources = {
     status: statusItems,
     topbar: topbarItems,
     places: placeItems,
-    composer: composerItems,
+    composer: () => (safeMode() ? plainComposerItems() : composerItems()),
     reply: replyItems,
 };
 
