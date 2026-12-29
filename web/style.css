@@ -3869,6 +3869,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 .step-plain {
     align-self: flex-start;
+    margin-left: calc(var(--timeline-x) + var(--step-mark-size) / 2 + var(--step-gap));
 }
 
 .step-extras + .step-body {
