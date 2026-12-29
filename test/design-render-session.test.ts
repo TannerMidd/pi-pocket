@@ -28,7 +28,11 @@ import {
 } from "../src/server/docs.ts";
 import { SESSION_BRIDGE_BINDING } from "../src/server/design/session-dom.ts";
 import type { DesignBundle } from "../src/server/design/bundle.ts";
-import { type DesignBrowserHandle, openDesignBrowser } from "../src/server/design/render.ts";
+import {
+    type DesignBrowserHandle,
+    DesignPage,
+    openDesignBrowser,
+} from "../src/server/design/render.ts";
 import { cleanTarget } from "../src/server/extensions/design.ts";
 import { RenderSessionManager } from "../src/server/extensions/design/render-sessions.ts";
 import type { ConversationWebRequest, PocketHost } from "../src/server/host.ts";
@@ -2221,7 +2225,7 @@ test(
 test(
     "restricted in-page persistence window: only load, goto, and input may persist; slide/tweak/edit-text/pick/async rejected",
     { skip: findBrowser() === undefined, timeout: 120_000 },
-    async () => {
+    async (t) => {
         const windowPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="pocket-kind" content="deck"><title>Persist Window</title>
 <style>
@@ -2231,7 +2235,6 @@ button { width: 180px; height: 40px; }
 </style></head><body>
 <section class="slide">
     <h1 id="title" data-pid="pw-title">Window Title</h1>
-    <div id="save-log" data-pid="pw-log">init</div>
     <button id="save-btn" data-pid="pw-save">Save Now</button>
     <button id="async-btn" data-pid="pw-async">Save Later</button>
 </section>
@@ -2239,13 +2242,10 @@ button { width: 180px; height: 40px; }
     <h1 data-pid="pw-slide2">Slide Two</h1>
 </section>
 <script>
-const log = [];
-const logEl = document.getElementById("save-log");
-window.addEventListener("message", (event) => {
-    const d = event.data;
-    if (d && d.type === "pocket-state") {
-        log.push(d.requestId + ":" + (d.ok ? "ok" : d.error));
-        logEl.textContent = log.join("|");
+const asyncReply = Promise.withResolvers();
+window.addEventListener("message", ({ data }) => {
+    if (data?.type === "pocket-state" && data.requestId === "async") {
+        asyncReply.resolve(data);
     }
 });
 // Allowed on initial load!
@@ -2272,10 +2272,11 @@ document.getElementById("save-btn").addEventListener("click", () => {
 });
 
 // Asynchronous save after input window closes -> MUST be rejected!
-document.getElementById("async-btn").addEventListener("click", () => {
+document.getElementById("async-btn").addEventListener("click", async () => {
+    await new Promise(resolve => { window.releaseSave = resolve; });
     setTimeout(() => {
         parent.postMessage({ type: "pocket-state-set", requestId: "async", schema: "v1", state: { from: "async" } }, "*");
-    }, 200);
+    }, 0);
 });
 </script>
 </body></html>`;
@@ -2292,6 +2293,8 @@ parent.postMessage({ type: "pocket-state-set", requestId: "goto", schema: "v1", 
             "goto-save.html": { type: "text/html", content: gotoSavePage },
         });
 
+        // Observe the real page so we can release the save while idle, without another command.
+        const load = t.mock.method(DesignPage.prototype, "load", { times: 1 });
         const sessionsPath = `c/${session}/render/sessions`;
         const created = await call("owner", sessionsPath, {
             id: "persist-window",
@@ -2397,7 +2400,7 @@ parent.postMessage({ type: "pocket-state-set", requestId: "goto", schema: "v1", 
             );
             assert.deepEqual(await readPersisted(), { from: "input" });
 
-            // Async setTimeout firing AFTER input window closed must NOT overwrite ArtifactStateDoc!
+            // Frame capture is still part of input. A timer alone cannot tell when it ends.
             assert.equal(
                 (
                     await call("owner", `${sessionsPath}/${sid}/commands`, {
@@ -2413,7 +2416,15 @@ parent.postMessage({ type: "pocket-state-set", requestId: "goto", schema: "v1", 
                 ).status,
                 200,
             );
-            await new Promise((r) => setTimeout(r, 320));
+            const page = load.mock.calls[0]?.this;
+
+            assert.ok(page instanceof DesignPage);
+            assert.deepEqual(await page.evaluate("window.releaseSave(); asyncReply.promise"), {
+                type: "pocket-state",
+                requestId: "async",
+                ok: false,
+                error: "State saves require an active interaction",
+            });
             assert.deepEqual(await readPersisted(), { from: "input" });
 
             // goto IS allowed to persist on destination load!
