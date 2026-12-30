@@ -7,6 +7,7 @@ export const SIDEBAR = [
         items: [
             ["docs/extensions.md", "Extension API"],
             ["docs/extensions/first-extension.md", "Your first extension"],
+            ["docs/extensions/authoring.md", "Build a plugin outside the app"],
             ["docs/customizing.md", "Changes without code"],
             ["docs/extensions/customize.md", "Changing the app with Pi"],
             ["docs/desktop-app.md", "Pi Pocket Desktop and launchers"],
@@ -34,6 +35,7 @@ export const SIDEBAR = [
             ["docs/extensions/public-pages.md", "Public pages"],
             ["docs/extensions/people-values.md", "People's values and the browser"],
             ["docs/extensions/services-settings.md", "Events, services, and settings"],
+            ["docs/extensions/records.md", "Versioned records"],
             ["docs/extensions/browser-modules.md", "Browser modules"],
             ["docs/extensions/action-keys.md", "Action keys"],
             ["docs/extensions/points.md", "Points and services"],
