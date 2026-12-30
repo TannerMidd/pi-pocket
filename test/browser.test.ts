@@ -21,6 +21,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Browsers } from "../src/server/browser.ts";
+import { Connection } from "../src/server/browser/cdp.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { SHOT_MAX } from "../src/server/browser/page.ts";
 import { normalizeUrl } from "../src/server/browser/urls.ts";
@@ -187,6 +188,33 @@ test(
         }
     },
 );
+
+test("overlapping page evaluations keep their own results", real, async (t) => {
+    const browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "evaluate-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+
+    t.after(() => browsers.closeAll({ final: true }));
+    const page = await browsers.open(1, { restore: false });
+    const send = Connection.prototype.send;
+    let polls = 0;
+
+    // Finish a poll after Chromium returned an object but before the first call reads it.
+    t.mock.method(Connection.prototype, "send", async function (this: Connection, ...given) {
+        if (given[0] === "Runtime.callFunctionOn") {
+            polls++;
+            assert.equal(await page.evaluate("Boolean(document)"), "true");
+        }
+
+        return send.apply(this, given);
+    } as typeof send);
+
+    assert.deepEqual(JSON.parse(await page.evaluate("({ value: 1 })")), { value: 1 });
+    assert.deepEqual(JSON.parse(await page.evaluate("return { value: 2 }")), { value: 2 });
+    assert.equal(polls, 2);
+});
 
 test("a command sent while a navigation swaps the page waits for it", real, async () => {
     const browsers = new Browsers({

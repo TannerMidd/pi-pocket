@@ -196,8 +196,17 @@ test("a drop-in replaces what 4 partly public sheets kept to themselves", real, 
     await write(box, "Rebuild my sheets");
     await press(".send-button.ready");
     await press(".approval .primary");
+
+    // Keep the pointer over this Undo while we use the keyboard. The forks and sheets can
+    // take longer than its 7 seconds on screen, even with the pauses under a sheet.
+    const undo = ".notices:not([data-waiting]) .notice.acts:enabled:not([hidden])";
+    const offered = `${has(`${undo} .notice-text`)}?.innerText === 'bodies is on.' &&
+        ${has(`${undo} .notice-action`)}?.innerText === 'Undo'`;
+
+    await see(offered);
+    await evaluate(`${has(undo)}.dispatchEvent(new PointerEvent('pointerenter'))`);
+    assert.equal(await evaluate(`${has(undo)}.style.getPropertyValue('--life')`), "7000ms");
     await until(() => !app.isBusy(id), "the owner's choice");
-    await see(`${has(".notice-action")}?.innerText === 'Undo'`);
 
     // For a person to look at, only when asked.
     const shot = async (name: string) => {
@@ -328,7 +337,8 @@ test("a drop-in replaces what 4 partly public sheets kept to themselves", real, 
     await close();
 
     // Undo gives the app's own menu back, in its order.
-    await evaluate(`${has(".notice:not(.leaving):has(.notice-action)")}.click()`);
+    await see(offered);
+    await press(`${undo}.held`);
     await see(
         `!Object.values((await import('/view-choices.js')).viewChoices()).some((each) => each?.startsWith('ext:bodies:'))`,
     );

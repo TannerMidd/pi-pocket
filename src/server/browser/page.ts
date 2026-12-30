@@ -64,6 +64,8 @@ export type Saved = { url?: string; viewport?: Viewport };
 const MAX_LOGS = 300;
 /** Frame numbers, for every page: a page opened again goes on from where the last one was. */
 let frameCount = 0;
+/** A poll must not release an overlapping evaluation's result before it is described. */
+let evaluationCount = 0;
 /** At most one screencast frame per this many milliseconds. */
 const FRAME_GAP_MS = 40;
 /** Frames stop this long after the last viewer asked for one. */
@@ -1336,6 +1338,7 @@ export class BrowserPage {
     /** Run JavaScript in the page: an expression or statements (top-level await works), or a body that uses `return`. */
     async evaluate(script: string, options: { timeoutMs?: number } = {}): Promise<string> {
         this.usedAt = Date.now();
+        const objectGroup = `pi-pocket-${++evaluationCount}`;
         const run = (expression: string, replMode: boolean) =>
             this.#send(
                 "Runtime.evaluate",
@@ -1344,25 +1347,26 @@ export class BrowserPage {
                     replMode,
                     awaitPromise: true,
                     userGesture: true,
-                    objectGroup: "pi-pocket",
+                    objectGroup,
                     generatePreview: false,
                     timeout: options.timeoutMs ?? 30_000,
                 },
                 (options.timeoutMs ?? 30_000) + 5000,
             );
-        // REPL mode, as in DevTools' console: top-level await works and names can be declared again. A body that returns
-        // its result is not a script there; it runs as a function, outside REPL mode, which would not await its promise.
-        let response = await run(script, true);
-
-        if (
-            /Illegal return statement/.test(
-                String(response.exceptionDetails?.exception?.description ?? ""),
-            )
-        ) {
-            response = await run(`(async () => {\n${script}\n})()`, false);
-        }
 
         try {
+            // REPL mode allows top-level await and repeated declarations. A body with a return
+            // statement needs an async function outside REPL mode so Chromium awaits its promise.
+            let response = await run(script, true);
+
+            if (
+                /Illegal return statement/.test(
+                    String(response.exceptionDetails?.exception?.description ?? ""),
+                )
+            ) {
+                response = await run(`(async () => {\n${script}\n})()`, false);
+            }
+
             if (response.exceptionDetails !== undefined) {
                 evaluated(response);
             }
@@ -1391,9 +1395,7 @@ export class BrowserPage {
 
             return String(described.result?.value ?? result.description ?? "");
         } finally {
-            void this.#send("Runtime.releaseObjectGroup", { objectGroup: "pi-pocket" }).catch(
-                () => {},
-            );
+            void this.#send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
         }
     }
 
