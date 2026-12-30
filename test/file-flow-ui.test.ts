@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { Auth } from "../src/server/auth.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -133,12 +134,21 @@ test("a file step opens only its own target; the visible view learns of an outsi
     const id = await newSession(app);
 
     await say(app, id, "Update the notes");
+    const auth = new Auth(app.config);
     let checks = 0;
+    let nonOwnerChecks = 0;
     const views: string[] = [];
 
-    server.on("request", ({ url }) => {
+    server.on("request", (request) => {
+        const { url } = request;
+
         if (url === `/api/c/${id}/changes`) {
             checks++;
+
+            // The owner's open Files panel can refresh while the guest subscribes.
+            if (auth.user(request)?.role !== "owner") {
+                nonOwnerChecks++;
+            }
         } else if (url?.startsWith(`/api/c/${id}/view?`)) {
             views.push(url);
         }
@@ -271,8 +281,10 @@ test("a file step opens only its own target; the visible view learns of an outsi
                     .then((value) => value === "true"),
             "guest session",
         );
+        // The guest's built-in Changes button reads once on load. Count that before subscribing.
+        await until(() => nonOwnerChecks > 0, "guest's initial Changes read");
         assert.equal(await tab.evaluate(`Boolean(window.second)`), "false");
-        const initial = checks;
+        const initial = nonOwnerChecks;
 
         await tab.evaluate(`
             const { serviceOf } = await import('/points.js');
@@ -281,7 +293,7 @@ test("a file step opens only its own target; the visible view learns of an outsi
         `);
         await wait(300);
         assert.equal(await tab.evaluate(`window.notified`), "0");
-        assert.equal(checks, initial);
+        assert.equal(nonOwnerChecks - initial, 0, "no new check from the scoped guest");
         await tab.evaluate(`stopGuest()`);
         t.diagnostic(
             "A scoped guest could see the session but gained no new file action or check.",
