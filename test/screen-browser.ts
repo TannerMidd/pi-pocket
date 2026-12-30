@@ -75,5 +75,37 @@ export async function screenBrowser(
         await page.press("Enter");
     };
 
-    return { app, id, page, browsers, base, requests, see, type, open, server };
+    // Even a slice with no time left reads one entry. Hold the next browser tasks as well,
+    // so the short Find fixtures stay pending across real key presses and clicks.
+    const duringFind = async (toggle: string, run: () => Promise<void>) => {
+        await page.evaluate(`(() => {
+            const Channel = window.MessageChannel;
+            const { promise, resolve } = Promise.withResolvers();
+            let tick = performance.now();
+            performance.now = () => tick += 20;
+            window.MessageChannel = class extends Channel {
+                constructor() {
+                    super();
+                    const post = this.port2.postMessage.bind(this.port2);
+                    this.port2.postMessage = (...args) => promise.then(() => post(...args));
+                }
+            };
+            window.releaseFind = () => {
+                window.MessageChannel = Channel;
+                delete performance.now;
+                delete window.releaseFind;
+                resolve();
+            };
+        })()`);
+
+        try {
+            await page.evaluate(`document.querySelector('${toggle}').click()`);
+            await see("document.querySelector('.find-count')?.innerText.trim() === ''");
+            await run();
+        } finally {
+            await page.evaluate("releaseFind()");
+        }
+    };
+
+    return { app, id, page, browsers, base, requests, see, type, open, server, duringFind };
 }

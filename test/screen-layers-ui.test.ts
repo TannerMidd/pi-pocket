@@ -656,7 +656,7 @@ test("a slow search keeps what a person typed in a layer, tells it nothing, and 
         writeFileSync(join(folder, `${name}.js`), js);
     }
 
-    const { app, id, page, base, see, open } = await screenBrowser(
+    const { app, id, page, base, see, open, duringFind } = await screenBrowser(
         t,
         scriptedModel(() => fauxAssistantMessage("Portland.")),
     );
@@ -691,21 +691,6 @@ test("a slow search keeps what a person typed in a layer, tells it nothing, and 
             `document.querySelector('.find-count')?.innerText.trim().endsWith('of ${count}') && document.querySelectorAll('.find-result').length === ${count}`,
         );
 
-    // Each slice ends at once, and the next one waits for `release`.
-    const hold = () =>
-        page.evaluate(`(() => {
-            const real = window.setTimeout, stop = window.clearTimeout, held = new Map();
-            let tick = performance.now(), n = 0;
-            performance.now = () => tick += 20;
-            window.setTimeout = (run, ms, ...args) => ms === undefined ? (held.set(--n, run), n) : real(run, ms, ...args);
-            window.clearTimeout = (timer) => held.delete(timer) || stop(timer);
-            window.release = () => {
-                window.setTimeout = real; window.clearTimeout = stop; delete performance.now;
-                for (const run of held.values()) run();
-            };
-        })()`);
-    const toggle = () => page.evaluate("document.querySelector('.find-switch').click()");
-
     const search = async () => {
         await open("Find in this session");
         await see(`document.activeElement.matches('${field}')`);
@@ -730,22 +715,20 @@ test("a slow search keeps what a person typed in a layer, tells it nothing, and 
     await write();
     await see("first.id === got.results[0].id");
 
-    await hold();
-    await toggle();
-    await see(pending);
-    // The app draws what it has so far. The layer hears neither that, the words, nor the results from before.
-    await same();
-    await see("!document.querySelector('.find-results [aria-label=\"Compact results\"]')");
-    assert.deepEqual(
-        JSON.parse(await page.evaluate("JSON.stringify([got.activeId, got.results])")),
-        [null, []],
-    );
-    await page.click({ selector: "#old" });
-    await see(
-        `window.tried === 1 && ${pending} && document.querySelector('.sheet-host:not(.leaving)')`,
-    );
-    await same();
-    await page.evaluate("release()");
+    await duringFind(".find-switch", async () => {
+        // The app draws what it has so far. The layer hears neither that, the words, nor the results from before.
+        await same();
+        await see("!document.querySelector('.find-results [aria-label=\"Compact results\"]')");
+        assert.deepEqual(
+            JSON.parse(await page.evaluate("JSON.stringify([got.activeId, got.results])")),
+            [null, []],
+        );
+        await page.click({ selector: "#old" });
+        await see(
+            `window.tried === 1 && ${pending} && document.querySelector('.sheet-host:not(.leaving)')`,
+        );
+        await same();
+    });
     await counted(3);
     await same();
     await see(
@@ -758,22 +741,18 @@ test("a slow search keeps what a person typed in a layer, tells it nothing, and 
             `!document.querySelector('#note') && ![...document.querySelectorAll('input, textarea')].some((each) => each.value.includes('${words}'))`,
         );
 
-    await hold();
-    await toggle();
-    await see(pending);
-    await page.evaluate(`document.querySelector('${reset}').click()`);
-    await gone();
-    await page.evaluate("release()");
+    await duringFind(".find-switch", async () => {
+        await page.evaluate(`document.querySelector('${reset}').click()`);
+        await gone();
+    });
     await counted(4);
     await choose();
     await see("document.querySelector('#note')?.value === ''");
     await write();
-    await hold();
-    await toggle();
-    await see(pending);
-    await page.press("Escape");
-    await see("!document.querySelector('.sheet-host')");
-    await page.evaluate("release()");
+    await duringFind(".find-switch", async () => {
+        await page.press("Escape");
+        await see("!document.querySelector('.sheet-host')");
+    });
     await search();
     await see("document.querySelector('#note')?.value === ''");
 

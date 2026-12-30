@@ -95,7 +95,7 @@ test("Find composes a rule and a drawing from different modules, with independen
             text === question ? "Portland." : text === "Which port?" ? "Port is open." : "Ready.",
         );
     });
-    const { app, id, page, base, see, type, open } = await screenBrowser(t, model);
+    const { app, id, page, base, see, type, open, duringFind } = await screenBrowser(t, model);
     const edit = (name: string, js: string) => writeFileSync(join(folder, `find-${name}.js`), js);
 
     const click = async (selector: string) => {
@@ -236,17 +236,18 @@ test("Find composes a rule and a drawing from different modules, with independen
     await state(2, "11");
     await same();
 
-    // Give this short fixture a slice with no time left. Neither waiting key may survive a switch.
-    await page.evaluate(`(() => {
-        let tick = performance.now();
-        performance.now = () => tick += 20;
-        document.querySelector('${second}').click();
-    })()`);
-    await see("document.querySelector('.find-count').innerText.trim() === ''");
-    await page.press("ArrowUp");
-    await page.press("Enter");
-    await page.evaluate(`document.querySelector('${second}').click(); delete performance.now`);
+    // Neither waiting key may survive a switch.
+    await duringFind(second, async () => {
+        await page.press("ArrowUp");
+        await page.press("Enter");
+        assert.equal(
+            await page.evaluate("document.querySelector('.find-count').innerText.trim()"),
+            "",
+        );
+        await page.evaluate(`document.querySelector('${second}').click()`);
+    });
     await state(2, "11");
+    await see("document.querySelector('.find-count').innerText.trim() === '1 of 2'");
     await same();
 
     // A real keyboard jump into earlier history and a close immediately after a switch.
