@@ -633,6 +633,18 @@ export function startHistory({ home }) {
     started = true;
 
     if (pocket && !pocket.listUnder) {
+        // Chromium can keep a push made as a reload commits, but not the entries under it. Rebuild the layers
+        // from what opens, rather than backing out of the app or leaving Back with nowhere to go.
+        const nav = window.navigation;
+
+        if (
+            pocket.layers > 0 &&
+            nav?.currentEntry &&
+            !nav.entries()[nav.currentEntry.index - pocket.layers]?.sameDocument
+        ) {
+            history.replaceState({ ...history.state, pocket: { ...pocket, layers: 0 } }, "");
+        }
+
         settle();
 
         return;

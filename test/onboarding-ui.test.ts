@@ -209,6 +209,23 @@ test(
     },
 );
 
+test("Back works after a reload kept a layer count without its entries", real, async () => {
+    const tab = await signIn(fresh, fresh.app.config.ownerToken);
+
+    await heading("Welcome to Pi Pocket", tab);
+    // A push from the old page as Chromium commits the reload: the count survives, but the entry under it does not.
+    await tab.evaluate(`
+        (await import("/onboarding.js")).keepStep("provider");
+        history.replaceState({ pocket: { ...history.state.pocket, layers: 1 } }, "");
+    `);
+    await tab.reload();
+    await heading("Connect a model provider", tab);
+    await tab.press("Tab");
+    await ready("history.state?.pocket?.layers === 1", tab);
+    await tab.go(-1);
+    await heading("Welcome to Pi Pocket", tab);
+});
+
 test(
     "a switch acts at once, and one that fails says why and shows the real state",
     real,
