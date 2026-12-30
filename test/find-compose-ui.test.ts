@@ -104,7 +104,10 @@ test("Find composes a rule and a drawing from different modules, with independen
     };
 
     const press = async (selector: string) => {
-        await see(`document.querySelector('${selector}')`);
+        // The results can arrive while the sheet is still sliding up under the pointer.
+        await see(
+            `document.querySelector('${selector}')?.closest('.sheet')?.getAnimations().every(x => x.playState === 'finished')`,
+        );
         assert.equal((await page.click({ selector })).covered, undefined);
     };
 
