@@ -614,9 +614,11 @@ test(
 
         // A session of its own each time: what was loaded for one is kept.
         const open = async (index: number, view: string | null, answer: string) => {
+            // The outgoing view can still draw while the sheet closes. Reset its probe only after it is gone.
+            await evaluate(`(await import('/store.js')).closeSheet()`);
+            await see(`!${has(".sheet-host")}`);
             await evaluate(`window.answer = ${answer}; window.model = undefined;
-            const { closeSheet, openSheet } = await import('/store.js');
-            closeSheet();
+            const { openSheet } = await import('/store.js');
             (await import('/view-choices.js')).setViewChoice('core:memory', ${view === null ? null : `'ext:lessons:${view}'`});
             openSheet({ type: 'memory', conversationId: ${sessions[index]}, draft: 'Run the tests' });`);
             await see(has(".sheet"));
@@ -661,7 +663,7 @@ test(
         // A view that does not ask for the wait never says that there are no lessons before it knows.
         await open(2, "late", "'wait'");
         await see(
-            `${has(".sheet-body")}.innerText !== '' && !${has("#proof")} && window.model === undefined`,
+            `${has(".sheet-body .loader")}?.innerText.includes('Loading memories') && !${has("#proof")} && window.model === undefined`,
         );
         await evaluate("window.answer = 'real'");
         await see(`${has("#proof")}?.innerText.startsWith('Lessons: ')`);
