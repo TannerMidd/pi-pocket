@@ -182,7 +182,36 @@ async function start(t: { after: (run: () => Promise<void>) => void }) {
         await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
         await page.navigate(`${base}/s/${id}`);
 
-        return { page, read, see };
+        // Enabling a module pushes fresh hellos. A faster one can refine the tab's clock offset
+        // and move every datetime even before the view changes. Repeat this tab's clock sample
+        // for the comparison only; compare the full markup, including the corrected times.
+        const sameMarkup = async (change: (before: string) => Promise<void>) => {
+            const { person, now } = await read<{ person: string; now: number }>(`
+                const { me, server } = (await import("/store.js")).store.state;
+                return { person: me.id, now: server.now };`);
+            const hello = app.hello;
+
+            app.hello = async (user) => {
+                const next = await hello.call(app, user);
+
+                if (user.id === person) {
+                    next.server.now = now;
+                }
+
+                return next;
+            };
+
+            try {
+                const before = await read<string>(MARKUP);
+
+                await change(before);
+                assert.equal(await read<string>(MARKUP), before);
+            } finally {
+                app.hello = hello;
+            }
+        };
+
+        return { page, read, see, sameMarkup };
     };
 
     return { app, base, drop, id, open };
@@ -382,7 +411,7 @@ test(
     real,
     async (t) => {
         const { app, base, drop, id, open } = await start(t);
-        const { page, read, see } = await open(app.config.ownerToken);
+        const { page, read, see, sameMarkup } = await open(app.config.ownerToken);
         const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
         const choose = (views: Record<string, string>) =>
             page.evaluate(
@@ -413,17 +442,19 @@ test(
         await see(PLUGIN);
         await see(`document.querySelectorAll(".transcript .answer-actions").length === 7`);
 
-        const markup = await read<string>(MARKUP);
-
         // Its name gives it nothing: it is off, then one more choice.
-        await turn("copy.ts", true);
-        await see(
-            `(await import("/views.js")).viewOptions("conversation").some((each) => each.id === "ext:copy:page")`,
-        );
-        assert.equal(await read(`return (await import("/views.js")).hasView("message")`), false);
-        await choose(copy);
-        await see(`(await import("/views.js")).hasView("message") && ${PLUGIN}`);
-        assert.equal(await read<string>(MARKUP), markup);
+        await sameMarkup(async () => {
+            await turn("copy.ts", true);
+            await see(
+                `(await import("/views.js")).viewOptions("conversation").some((each) => each.id === "ext:copy:page")`,
+            );
+            assert.equal(
+                await read(`return (await import("/views.js")).hasView("message")`),
+                false,
+            );
+            await choose(copy);
+            await see(`(await import("/views.js")).hasView("message") && ${PLUGIN}`);
+        });
 
         // Reading back, with a draft, as each version comes and goes.
         await page.evaluate(`
@@ -590,7 +621,7 @@ test(
             assistantTurn("Made"),
         ]);
 
-        const { page, read, see } = await open(app.config.ownerToken);
+        const { page, read, see, sameMarkup } = await open(app.config.ownerToken);
         const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
         const count = (selector: string, many: number) =>
             see(`document.querySelectorAll(${JSON.stringify(selector)}).length === ${many}`);
@@ -632,19 +663,21 @@ test(
         await click(`${group} .activity-head`);
         await count(`${group} .step`, 24);
 
-        const markup = await read<string>(MARKUP);
-
-        assert.match(markup, /Show 2 earlier steps/);
-        await turn("copy.ts", true);
-        await see(
-            `(await import("/views.js")).viewOptions("activity").some((each) => each.id === "ext:copy:activity")`,
-        );
-        assert.equal(await read(`return (await import("/views.js")).hasView("activity")`), false);
-        await page.evaluate(
-            `(await import("/view-choices.js")).setViewChoices({ activity: "ext:copy:activity" })`,
-        );
-        await see(`(await import("/views.js")).hasView("activity")`);
-        assert.equal(await read<string>(MARKUP), markup);
+        await sameMarkup(async (markup) => {
+            assert.match(markup, /Show 2 earlier steps/);
+            await turn("copy.ts", true);
+            await see(
+                `(await import("/views.js")).viewOptions("activity").some((each) => each.id === "ext:copy:activity")`,
+            );
+            assert.equal(
+                await read(`return (await import("/views.js")).hasView("activity")`),
+                false,
+            );
+            await page.evaluate(
+                `(await import("/view-choices.js")).setViewChoices({ activity: "ext:copy:activity" })`,
+            );
+            await see(`(await import("/views.js")).hasView("activity")`);
+        });
 
         await click(`${group} .timeline-earlier`);
         await count(`${group} .step`, 26);
@@ -692,21 +725,21 @@ test(
         );
 
         // A review: the newest group is the shipped one for as long as it waits, and the real buttons answer it.
-        const theirs = await guest.read<string>(MARKUP);
-        const denied = review("first");
+        await guest.sameMarkup(async (theirs) => {
+            const denied = review("first");
 
-        await see(`document.querySelector('[data-part="approval"] .deny')`);
-        await see(
-            `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 1`,
-        );
-        await click('[data-part="approval"] .deny');
-        assert.equal((await denied).allow, false);
-        await see(
-            `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 2`,
-        );
-        // The review was the owner's alone: nothing of it reached the other person.
-        assert.equal(await guest.read<string>(MARKUP), theirs);
-        assert.doesNotMatch(theirs, /make install|data-part="approval"/);
+            await see(`document.querySelector('[data-part="approval"] .deny')`);
+            await see(
+                `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 1`,
+            );
+            await click('[data-part="approval"] .deny');
+            assert.equal((await denied).allow, false);
+            await see(
+                `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 2`,
+            );
+            // The review was the owner's alone: nothing of it reached the other person.
+            assert.doesNotMatch(theirs, /make install|data-part="approval"/);
+        });
 
         // At work: the clock ticks. A result folds an edit into one line, but not a step that someone uses.
         const work = (name: string, result: string) =>
