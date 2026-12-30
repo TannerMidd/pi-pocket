@@ -315,7 +315,7 @@ test("slash suggestions settle when the keyboard changes the available height", 
                 return [...new Set(frames.slice(4))].join(", ");
             `);
 
-        await page.setViewport(phone(350));
+        await page.setViewport(phone(230));
         await page.evaluate(`document.querySelector(".composer textarea").focus()`);
         await page.type(undefined, "/");
         assert.equal(await placement(), "inline");
@@ -324,7 +324,7 @@ test("slash suggestions settle when the keyboard changes the available height", 
 
         // A keyboard can shrink only the visual viewport while the list stays open.
         await page.evaluate(`
-            Object.defineProperty(visualViewport, "height", { value: 350, configurable: true });
+            Object.defineProperty(visualViewport, "height", { value: 230, configurable: true });
             visualViewport.dispatchEvent(new Event("resize"));
         `);
         assert.equal(await placement(), "inline");

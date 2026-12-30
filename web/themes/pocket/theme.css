@@ -276,7 +276,7 @@
     .places-rail.desktop-rail:has(.rail-tiles) {
         --rail-place-height: 44px;
         gap: 2px;
-        padding-block: calc(4px + env(safe-area-inset-top)) calc(4px + env(safe-area-inset-bottom));
+        padding-block: calc(4px + env(safe-area-inset-top)) calc(4px + var(--inset-b));
     }
 }
 
@@ -357,7 +357,7 @@
 @media (max-width: 959px) {
     .places-rail.mobile-rail {
         --bar-pad: 5px;
-        --bar-bottom: max(var(--bar-pad), env(safe-area-inset-bottom));
+        --bar-bottom: max(var(--bar-pad), var(--inset-b));
         padding: var(--bar-pad) calc(6px + var(--inset-r)) var(--bar-bottom)
             calc(6px + var(--inset-l));
         gap: 2px;
@@ -376,7 +376,7 @@
 @media (max-width: 959px) and (min-height: 501px) {
     .places-rail.mobile-rail {
         --bar-bottom: var(--bar-pad);
-        margin: 6px 9px max(8px, env(safe-area-inset-bottom));
+        margin: 6px 9px max(8px, var(--inset-b));
         width: calc(100% - 18px);
         background: var(--card-2);
         border-radius: var(--r-window);
@@ -2287,6 +2287,30 @@ a.list-item {
             inset: calc((100% - 44px) / 2) 0;
         }
     }
+
+    /* Over a keyboard the short screen's own sizes hold (style.css), also where the keyboard leaves the window tall. */
+    [data-short-typing] .composer-edit {
+        & textarea {
+            padding-bottom: 2px;
+        }
+
+        & .composer-row {
+            padding-block: min(6px * var(--space-y), 4px + var(--spare))
+                min(4px + 6px * var(--space-y), 4px + var(--spare));
+        }
+    }
+
+    [data-short-typing] .composer-edit[data-one-line] > .composer {
+        & > textarea {
+            padding-block: 12px;
+        }
+
+        & > .composer-row {
+            padding: 4px;
+            background: none;
+            box-shadow: none;
+        }
+    }
 }
 
 /* With an open keyboard, the short screen's own sizes hold (style.css). */
@@ -2387,8 +2411,7 @@ a.list-item {
     .places-rail.mobile-rail {
         width: 100%;
         margin: 0;
-        padding: 2px calc(6px + var(--inset-r)) max(2px, env(safe-area-inset-bottom))
-            calc(6px + var(--inset-l));
+        padding: 2px calc(6px + var(--inset-r)) max(2px, var(--inset-b)) calc(6px + var(--inset-l));
         border-radius: 0;
         box-shadow: none;
         background: var(--rail);

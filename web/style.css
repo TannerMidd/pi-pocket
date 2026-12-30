@@ -911,10 +911,14 @@ kbd {
  * parts at a side edge keep clear of them (the rail, the top bar, the message box, what the conversation holds), so
  * their backgrounds still run to the edge. A sidebar owns the left edge from 960px up, and tiled windows sit inside
  * the layout's own padding, which takes the insets: neither leaves the left inset to the pane.
+ *
+ * The bottom one is for the bar of the home screen. A keyboard over the page covers that bar, but iOS keeps the inset:
+ * `startKeyboardViewport` (app.js) makes it 0 then.
  */
 :root {
     --inset-l: env(safe-area-inset-left);
     --inset-r: env(safe-area-inset-right);
+    --inset-b: env(safe-area-inset-bottom);
 }
 
 @media (min-width: 960px),
@@ -4756,8 +4760,7 @@ pre.diff .del {
 .composer-wrap {
     --compose-height: var(--keyboard-viewport, 100dvh);
     padding: 4px calc(24px * var(--space-x) + var(--inset-r))
-        calc(env(safe-area-inset-bottom) + 12px * var(--space-y))
-        calc(24px * var(--space-x) + var(--inset-l));
+        calc(var(--inset-b) + 12px * var(--space-y)) calc(24px * var(--space-x) + var(--inset-l));
     max-width: var(--composer-width);
     width: 100%;
     margin: 0 auto;
@@ -5000,7 +5003,7 @@ pre.diff .del {
     max-height: clamp(
         var(--minimum-box) + var(--option-row, 0px) + var(--hint-row, 0px),
         var(--compose-height) - 192px - var(--rail-room, 0px) - env(safe-area-inset-top) -
-            env(safe-area-inset-bottom),
+            var(--inset-b),
         min(var(--compose-height) * 0.66, var(--peek-limit, var(--compose-height)))
     );
 }
@@ -5008,9 +5011,7 @@ pre.diff .del {
 /* The phone's rail of places takes room from the window too: left out of the ceiling, the top bar scrolls off. */
 @media (max-width: 959px) {
     .layout.has-mobile-rail .composer-edit {
-        --rail-room: calc(
-            49px + max(4px, env(safe-area-inset-bottom)) - env(safe-area-inset-bottom)
-        );
+        --rail-room: calc(49px + max(4px, var(--inset-b)) - var(--inset-b));
     }
 }
 
@@ -5192,8 +5193,7 @@ pre.diff .del {
          * above and keep the usual 6rem in the scrolling pane. */
         & .composer-edit > .composer {
             --reserve: calc(
-                128px + 12px * var(--space-y) + 6rem + env(safe-area-inset-top) +
-                    env(safe-area-inset-bottom)
+                128px + 12px * var(--space-y) + 6rem + env(safe-area-inset-top) + var(--inset-b)
             );
             max-height: var(--keyboard-viewport, max(var(--minimum-box), 100dvh - var(--reserve)));
         }
@@ -5672,7 +5672,7 @@ pre.diff .del {
     }
     /* The status line's own room below it is enough. */
     .composer-wrap {
-        padding-bottom: calc(env(safe-area-inset-bottom) + 2px);
+        padding-bottom: calc(var(--inset-b) + 2px);
     }
 }
 
@@ -6097,7 +6097,7 @@ pre.diff .del {
     bottom: calc(100% + var(--gap-out));
     z-index: 2;
     min-width: 220px;
-    max-height: max(80px, calc(var(--compose-height) - 152px - env(safe-area-inset-bottom)));
+    max-height: max(80px, calc(var(--compose-height) - 152px - var(--inset-b)));
     transform-origin: 85% 100%;
 }
 
@@ -7467,7 +7467,7 @@ pre.diff .del {
     align-items: center;
     gap: 6px;
     min-height: 0;
-    padding: calc(env(safe-area-inset-top) + 12px) 0 calc(env(safe-area-inset-bottom) + 12px);
+    padding: calc(env(safe-area-inset-top) + 12px) 0 calc(var(--inset-b) + 12px);
     border-right: 1px solid var(--hair);
     /* A rail with more buttons than room (a short screen, many extensions) scrolls as a whole rather than cut off its
        last buttons; its hidden scrollbar's place is taken by a fade at the edge where more is (below). */

@@ -75,6 +75,30 @@ async function size(
     });
 }
 
+/** A keyboard as on iOS: it shrinks only the visual viewport, and the inset of the home screen's bar stays. */
+async function keyboardOver(visible: number | null) {
+    await run(`(() => {
+        if (${visible} === null) {
+            delete visualViewport.height;
+        } else {
+            Object.defineProperty(visualViewport, "height", { value: ${visible}, configurable: true });
+        }
+
+        visualViewport.dispatchEvent(new Event("resize"));
+    })()`);
+}
+
+async function type(text: string) {
+    await run(`document.querySelector(".composer textarea").select()`);
+    await send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Backspace",
+        code: "Backspace",
+        windowsVirtualKeyCode: 8,
+    });
+    await send("Input.insertText", { text });
+}
+
 async function tap(selector: string) {
     // As a person: the app ignores a quick second tap (back.js).
     await new Promise((resolve) => setTimeout(resolve, 450));
@@ -505,6 +529,8 @@ test(
         const resize = await startFolded(DUO_SCREEN);
 
         await resize([867, 669], "rail and list");
+        // The bar gives its room to a person who types on a short screen.
+        await run("document.activeElement.blur()");
         await resize([594, 368], "bottom");
         await resize([951, 585], "rail and list");
         await resize(closed, "bottom");
@@ -516,3 +542,208 @@ test(
         await see(`!document.querySelector(".drawer")`, "the list gone");
     },
 );
+
+const box = `document.querySelector(".composer").getBoundingClientRect()`;
+const scroller = `document.querySelector(".pane > .scroller")`;
+
+const toEnd = `(${scroller}.scrollHeight - ${scroller}.scrollTop - ${scroller}.clientHeight)`;
+const inReach = (selector: string) => `(() => {
+    const each = document.querySelector("${selector}");
+    const { x, y, width, height } = each.getBoundingClientRect();
+    return each.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+})()`;
+
+/** A phone with the bar of its home screen: unfolded and on its side, or as `at`. The box is empty, and nobody types. */
+async function duo(at: readonly [number, number] = [867, 669]) {
+    await send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 34, bottomMax: 34 } });
+    await size(at, true, 0, DUO_SCREEN);
+    await run(`navigate(${Number(lead)})`);
+    await type("");
+    await run("document.activeElement.blur()");
+    await see(shows(".composer.resting"), "the empty box");
+    // A home folder with skills, above the temporary one, has Pi Pocket ask for trust over the box.
+    await run(`document.querySelector(".trust-actions .icon-button")?.click()`);
+    // The session opens at the place where an earlier test left it, some frames late: the end has to hold.
+    await run(`(async () => {
+        for (let still = 0; still < 20; still++) {
+            if (${toEnd} >= 2) {
+                ${scroller}.scrollTop = ${scroller}.scrollHeight;
+                still = 0;
+            }
+
+            await new Promise(requestAnimationFrame);
+        }
+    })()`);
+}
+
+/** Back to a screen with no such bar, and no keyboard over it. */
+async function noKeyboard() {
+    await keyboardOver(null);
+    await type("");
+    await run("document.activeElement.blur()");
+    await send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+}
+
+test("a keyboard over a screen on its side leaves room to read", real, async () => {
+    await duo();
+
+    // From the tap on, the box is never taller than its row: nothing moves twice, or from under the next tap.
+    await run(`(() => {
+        window.tallest = 0;
+        const watch = () => {
+            window.tallest = Math.max(window.tallest, ${box}.height);
+            window.watching = requestAnimationFrame(watch);
+        };
+
+        watch();
+    })()`);
+    await tap(".composer textarea");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await keyboardOver(333);
+    await see(`!${shows(".pane .status-line")}`, "no status line");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.ok((await run<number>("window.tallest")) < 60, "the box kept its row");
+    await run("cancelAnimationFrame(window.watching)");
+
+    for (const text of ["", "One short line"]) {
+        if (text) {
+            await type(text);
+        }
+
+        await see(`${scroller}.clientHeight >= 180`, `room for the messages over "${text}"`);
+        await see(`${toEnd} < 2`, "the newest text");
+        assert.ok(await run(`${box}.height < 60 && 333 - ${box}.bottom < 24`), "the box's place");
+        assert.ok(await run(inReach(".composer .model-chip")), "the model");
+        assert.ok(!text || (await run(inReach(".composer .send-button.ready"))), "Send");
+    }
+
+    await type("One line after another\n".repeat(6));
+    await see(`${box}.height > 120 && 333 - ${box}.bottom < 24`, "the box as the text grows");
+    assert.ok(await run(inReach(".composer .send-button.ready")), "Send under a long text");
+    await type("Short");
+    await see(`${box}.height < 60`, "one row again");
+    await run(
+        `(document.querySelector(".model-name").firstChild.data = "a-model-with-a-long-name-32b-and-more")`,
+    );
+    await type("Shorter");
+    await see(
+        `${box}.height < 60 && document.querySelector(".composer textarea").clientWidth > 160`,
+        "room beside a long name",
+    );
+    await run(`(document.querySelector(".model-name").firstChild.data = "m")`);
+    await tap(".model-chip");
+    await see(`store.state.sheet?.type === "model"`, "the model sheet from the short box");
+    await run(`(await import("/store.js")).closeSheet()`);
+    await run(`document.querySelector(".composer textarea").focus()`);
+    await see(`!${shows(".pane .status-line")}`, "the keyboard's layout again");
+
+    // A reader keeps the place as the keyboard goes, and comes back.
+    await run(`(() => {
+        ${scroller}.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+        ${scroller}.scrollTop = 300;
+    })()`);
+    await keyboardOver(null);
+    await see(shows(".pane .status-line"), "the status line");
+    await run(`document.querySelector(".composer textarea").focus()`);
+    await keyboardOver(333);
+    await see(`!${shows(".pane .status-line")}`, "no status line");
+    assert.equal(await run(`${scroller}.scrollTop`), 300);
+
+    // A keyboard that shrinks the window (Android) gets the same.
+    await size(UNFOLDED, true, KEYBOARD);
+    await see(`${box}.height < 60 && !${shows(".pane .status-line")}`, "one row in a short window");
+    await noKeyboard();
+});
+
+test("a keyboard over an upright phone leaves room to read", real, async () => {
+    const bars = `(${shows(".mobile-rail")} && ${shows(".pane .status-line")})`;
+    const noBars = `(!${shows(".mobile-rail")} && !${shows(".pane .status-line")})`;
+
+    // The pill of the widget that is open here stays: most sessions have none.
+    const room = `(${scroller}.clientHeight + document.querySelector(".widget-pills").offsetHeight)`;
+
+    await duo([382, 678]);
+    await see(bars, "the bars");
+    await tap(".composer textarea");
+    await keyboardOver(306);
+    await see(noBars, "no bars");
+    await type("One short line");
+    await see(`${room} >= 140`, "room for the messages");
+    await see(`${toEnd} < 2`, "the newest text");
+    assert.ok(await run(`306 - ${box}.bottom < 16`), "the box at the keyboard");
+
+    for (const selector of [
+        ".topbar-back",
+        ".attach-button",
+        ".model-chip",
+        ".send-button.ready",
+    ]) {
+        assert.ok(await run(inReach(selector)), selector);
+    }
+
+    // The button that the tap was for, though the bars come back as the text loses the focus.
+    await tap(".model-chip");
+    await see(`store.state.sheet?.type === "model"`, "the model sheet");
+    await run(`(await import("/store.js")).closeSheet()`);
+    await noKeyboard();
+    await see(bars, "the bars again");
+
+    // A keyboard that shrinks the window (Android) gets the same; one that leaves much height changes nothing.
+    await run(`document.querySelector(".composer textarea").focus()`);
+    await keyboardOver(560);
+    await see(bars, "the bars where there is room");
+    await keyboardOver(null);
+    await size([360, 640], true, 260);
+    await see(`${noBars} && ${room} >= 200`, "room in a short window");
+    await noKeyboard();
+});
+
+test("over a keyboard, the rail's places scroll under Account and not past it", real, async () => {
+    await duo();
+    await tap(".composer textarea");
+    await keyboardOver(333);
+    await see(`${box}.bottom < 333`, "the keyboard's layout");
+
+    for (const end of [0, 999]) {
+        assert.equal(
+            await run(`(() => {
+                const rail = document.querySelector(".desktop-rail");
+                const account = rail.querySelector(".rail-account");
+                rail.scrollTop = ${end};
+                const { x, width, top } = account.getBoundingClientRect();
+                const { bottom } = rail.getBoundingClientRect();
+
+                for (let y = top + 1; y < bottom - 1; y += 4) {
+                    const at = document.elementFromPoint(x + width / 2, y);
+
+                    if (at !== rail && !account.contains(at)) {
+                        return at.outerHTML.slice(0, 80);
+                    }
+                }
+
+                return bottom - top < 70 ? "" : "Account is not at the foot";
+            })()`),
+            "",
+            `what shows from Account down, scrolled to ${end}`,
+        );
+    }
+
+    await noKeyboard();
+});
+
+test("the bar of the home screen takes no room while a keyboard covers it", real, async () => {
+    const foot = `(innerHeight - document.querySelector(".pane .status-line").getBoundingClientRect().bottom)`;
+
+    // Upright, where there is room for all else.
+    await duo([669, 867]);
+    await see(`${foot} > 34`, "room for the bar");
+    await tap(".composer textarea");
+    await keyboardOver(520);
+    await see(
+        `${foot} - (innerHeight - 520) < 24 && ${shows(".pane .status-line")}`,
+        "no room for a bar that the keyboard covers",
+    );
+    await keyboardOver(null);
+    await see(`${foot} > 34`, "room for the bar again");
+    await noKeyboard();
+});

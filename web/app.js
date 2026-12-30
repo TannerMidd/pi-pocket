@@ -1028,7 +1028,13 @@ function App() {
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
 
-/** Some touch browsers ignore interactive-widget=resizes-content and shrink only the visual viewport. */
+/** With this height or less left to a person who types, the conversation gets the room of what can wait (touch-layout.css). */
+const SHORT = 500;
+
+/**
+ * Some touch browsers ignore interactive-widget=resizes-content and shrink only the visual viewport: the app takes its
+ * height. `data-short-typing` says that the height left is small, in every browser.
+ */
 function startKeyboardViewport(root) {
     const viewport = window.visualViewport;
 
@@ -1044,6 +1050,11 @@ function startKeyboardViewport(root) {
         const { height, pageTop, scale } = viewport;
         const typing = document.activeElement?.matches(".pane > .composer-wrap .composer textarea");
 
+        root.toggleAttribute(
+            "data-short-typing",
+            Boolean(typing) && scale === 1 && height <= SHORT,
+        );
+
         if (typing && scale === 1 && height > 0) {
             // #app stays at 100dvh. A normal resize leaves no gap; ignore small gaps from the browser bars.
             const app = root.getBoundingClientRect();
@@ -1055,6 +1066,7 @@ function startKeyboardViewport(root) {
                 const top = Math.min(gap, Math.max(0, pageTop - (app.top + window.scrollY)));
 
                 root.style.setProperty("--keyboard-viewport", `${height}px`);
+                root.style.setProperty("--inset-b", "0px");
                 root.style.paddingTop = top ? `${top}px` : "";
 
                 return;
@@ -1062,6 +1074,7 @@ function startKeyboardViewport(root) {
         }
 
         root.style.removeProperty("--keyboard-viewport");
+        root.style.removeProperty("--inset-b");
         root.style.paddingTop = "";
     }
 

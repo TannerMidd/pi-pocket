@@ -117,6 +117,7 @@ import {
     usePresence,
     useSlide,
 } from "./ui.js";
+import { TOUCH_WIDE } from "./wide.js";
 
 export { StatusLine };
 
@@ -547,6 +548,7 @@ export function Composer({ focusOnOpen = true }) {
             // On a short screen keep at least a column of 180px for files and the rest for the quote.
             edit?.toggleAttribute("data-tight", paneHeight < 380);
             edit?.toggleAttribute("data-side-extras", paneHeight < 380 && editorWidth >= 460);
+            fitLine(box.current);
         });
 
         return (element) => {
@@ -928,6 +930,9 @@ export function Composer({ focusOnOpen = true }) {
             document.fonts?.removeEventListener("loadingdone", fit);
         };
     }, [boxText]);
+
+    // Before the change shows: also as Stop and the modes come and go, which leave the text another width.
+    useLayoutEffect(() => fitLine(box.current), [boxText, busy, sendMode]);
 
     /** The quotes that are pieces, saved with the draft of `id` (this box's own by default), each still in `words`. */
     const keepPieces = (next, id = conversationId, words = drafts.get(id)) => {
@@ -2557,13 +2562,31 @@ export function Composer({ focusOnOpen = true }) {
 
                         // Not for a button, which would move from under the tap.
                         if (event.target === box.current) {
-                            setResting(false);
+                            // On its side the screen can have too little room left over the keyboard for a second row
+                            // (`fitLine`): the box waits for it, or it would grow and shrink again.
+                            const open = () => {
+                                fitLine(box.current);
+                                setResting(
+                                    box.current
+                                        ?.closest(".composer-edit")
+                                        .hasAttribute("data-one-line") ?? true,
+                                );
+                            };
+
+                            if (TOUCH_WIDE.matches && innerWidth > innerHeight) {
+                                rest.current = setTimeout(open, 400);
+                            } else {
+                                open();
+                            }
                         }
                     }}
                     onFocusOut=${() => {
                         // Nor may the box move what the tap that leaves it lands on.
                         clearTimeout(rest.current);
-                        rest.current = setTimeout(() => setResting(true), 300);
+                        rest.current = setTimeout(() => {
+                            setResting(true);
+                            fitLine(box.current);
+                        }, 300);
                     }}
                     onClick=${(event) => {
                         // The box is one target: a tap on its edge, around the files sent along, between its buttons,
@@ -2916,6 +2939,49 @@ function fitBox(element) {
 
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
+}
+
+/**
+ * Over a keyboard that leaves little height (`data-short-typing`), a wide box keeps one row, while the text fits in what
+ * the buttons beside it leave (touch-layout.css). The browser tells, with the box laid out that way. An upright phone is
+ * too narrow: its buttons keep a row of their own.
+ */
+function fitLine(element) {
+    const edit = element?.closest(".composer-edit");
+
+    if (!edit) {
+        return;
+    }
+
+    const was = edit.hasAttribute("data-one-line");
+    const text = element.value;
+    let fits =
+        coarse &&
+        edit.closest("[data-short-typing]") !== null &&
+        edit.clientWidth >= 440 &&
+        text.length < 200 &&
+        !text.includes("\n");
+
+    edit.toggleAttribute("data-one-line", fits);
+
+    if (fits || was) {
+        fitBox(element);
+    }
+
+    if (fits) {
+        const { lineHeight, paddingTop, paddingBottom } = getComputedStyle(element);
+        const height = element.scrollHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+        const row = element.parentElement.querySelector(":scope > .composer-row");
+        const right = (each) => each.getBoundingClientRect().right;
+
+        // The last button's own edge: its tap area reaches past the row.
+        fits = height < 1.5 * parseFloat(lineHeight) && right(row.lastElementChild) <= right(row);
+
+        if (!fits) {
+            edit.removeAttribute("data-one-line");
+            fitBox(element);
+        }
+    }
 }
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */

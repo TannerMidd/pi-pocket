@@ -243,7 +243,7 @@
     }
 
     /*
-     * The mobile rail sits below the pane and reserves `env(safe-area-inset-bottom)` for the home indicator, so
+     * The mobile rail sits below the pane and reserves `var(--inset-b)` for the home indicator, so
      * surfaces inside the pane no longer touch the bottom edge of the screen and must not reserve it a second time.
      */
     .layout.has-mobile-rail .composer-wrap {
@@ -268,8 +268,7 @@
         grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 4px;
         width: 100%;
-        padding: 4px calc(8px + var(--inset-r)) max(4px, env(safe-area-inset-bottom))
-            calc(8px + var(--inset-l));
+        padding: 4px calc(8px + var(--inset-r)) max(4px, var(--inset-b)) calc(8px + var(--inset-l));
         border-right: 0;
         border-top: 1px solid var(--hair);
     }
