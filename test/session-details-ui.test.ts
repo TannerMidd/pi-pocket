@@ -10,6 +10,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -235,10 +236,16 @@ test("a quiet session has no mark, and a mark moves no title", real, async () =>
     await page.navigate(`${base}/s/${tagged}`);
     await see(`${row(tagged)}?.dataset.state === "idle"`);
     await page.navigate(`${base}/s/${plain}`);
+    await waitForModules(page, "pocket-workspace", "pocket-sessions");
     await see(`${row(tagged)}?.dataset.state === "idle"`);
 
     for (const theme of ["pocket", "lantern"]) {
         await look(theme, "comfortable");
+        // The tiled sidebar scales in and the list slides in. Both move the title in the viewport.
+        await see(`
+            [".sidebar", ".sessions"].every((selector) =>
+                ${row(tagged)}.closest(selector).getAnimations().length === 0)
+        `);
         const quiet = await markOf();
 
         assert.equal(quiet.drawn, false, theme);
