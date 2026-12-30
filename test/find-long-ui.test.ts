@@ -107,9 +107,12 @@ test("Find in a long history leaves the page free, and a key does what it would 
         );
 
     const jumped = async (entry: number) => {
-        await see(
-            `!document.querySelector('.sheet-host') && document.querySelector('.flash')?.id === 'entry-${entry}'`,
-        );
+        // Mounting over 1,000 long rows, flashing the target and removing the sheet take separate frames.
+        const flashed = `document.querySelector('.flash')?.id === 'entry-${entry}'`;
+
+        await see(`document.getElementById('entry-${entry}')`);
+        await see(flashed);
+        await see(`!document.querySelector('.sheet-host') && ${flashed}`);
         // Another jump to this same entry must flash it again.
         await page.evaluate("document.querySelector('.flash')?.classList.remove('flash')");
     };
@@ -132,6 +135,9 @@ test("Find in a long history leaves the page free, and a key does what it would 
         await replace(text);
     };
 
+    const historyLoaded = () =>
+        see(`document.querySelector('.find-note')?.innerText.includes('latest 10000')`);
+
     /** The page with this rule or none, once Find has read all of the history. */
     const start = async (chosen?: "slow" | "switches" | "view") => {
         const views = {
@@ -145,7 +151,7 @@ test("Find in a long history leaves the page free, and a key does what it would 
         await see(`document.querySelector('.composer textarea')`);
         await page.evaluate(prepare);
         await openFind();
-        await see(`document.querySelector('.find-note')?.innerText.includes('latest 10000')`);
+        await historyLoaded();
         await page.evaluate("waits.length = 0");
     };
 
@@ -252,6 +258,8 @@ test("Find in a long history leaves the page free, and a key does what it would 
 
     // While it goes on: it says so, another search leaves nothing of this one, and Reset view ends it.
     await openFind();
+    // Loading earlier history has its own notice, which hides the slow search notice.
+    await historyLoaded();
     await replace(`${query.slice(4)} 0`);
     await see(`document.querySelector('.find-note')?.innerText.includes('Searching…')`);
     await replace("nothing");

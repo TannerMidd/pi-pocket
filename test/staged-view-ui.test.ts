@@ -82,32 +82,40 @@ test(
             }
         });
 
-        const ready = `document.querySelector('.composer textarea') && (await import('/store.js')).viewSynced(${id})`;
+        const visit = async (tab: typeof page, address: string) => {
+            const { error } = await tab.navigate(address);
+            const ready = `document.querySelector('.composer textarea') && (await import('/store.js')).viewSynced(${id})`;
 
-        await page.navigate(url);
-        await see(ready);
+            assert.equal(error, undefined);
+            await until(
+                async () => (await tab.evaluate(`Boolean(${ready})`)) === "true",
+                "the session to sync in the tab that navigated",
+            );
+        };
 
-        const send = async (name: string, args: object, answer?: typeof page) => {
+        await visit(page, url);
+
+        const approve = (answer: typeof page) => async () => {
+            await until(
+                async () =>
+                    (await answer.evaluate(
+                        `Boolean(document.querySelector('.approval')?.innerText.includes('Turn on dial.ts?'))`,
+                    )) === "true",
+                "the owner's card",
+            );
+            assert.equal(live(), undefined);
+            await answer.evaluate(`document.querySelector('.approval .primary').focus()`);
+            await answer.press("Enter");
+        };
+
+        const send = async (name: string, args: object, afterSubmit?: () => Promise<void>) => {
             const count = results.length;
 
             next = { name, args };
             await page.evaluate(
                 `await (await import('/actions.js')).actions.submit('Make the change.', [], undefined)`,
             );
-
-            if (answer) {
-                await until(
-                    async () =>
-                        (await answer.evaluate(
-                            `Boolean(document.querySelector('.approval')?.innerText.includes('Turn on dial.ts?'))`,
-                        )) === "true",
-                    "the owner's card",
-                );
-                assert.equal(live(), undefined);
-                await answer.evaluate(`document.querySelector('.approval .primary').focus()`);
-                await answer.press("Enter");
-            }
-
+            await afterSubmit?.();
             await until(
                 () => results.length > count && !app.isBusy(id),
                 `result of ${name}`,
@@ -117,7 +125,11 @@ test(
             return results.at(-1)!;
         };
 
-        const stage = async (action: string, target?: string, answer?: typeof page) => {
+        const stage = async (
+            action: string,
+            target?: string,
+            afterSubmit?: () => Promise<void>,
+        ) => {
             const result = await send(
                 "apply_customization",
                 {
@@ -127,7 +139,7 @@ test(
                     ...(target && { id: target }),
                     summary: "Read the dial beside the message",
                 },
-                answer,
+                afterSubmit,
             );
 
             t.diagnostic(`${action}: ${result.replaceAll(root, "<profile>")}`);
@@ -157,7 +169,7 @@ test(
         await write(file, route("old"));
         await write("dial.js", client("old"));
         assert.equal(existsSync(join(folder, file)), false);
-        assert.match(await stage("apply", "view:dial", page), /view check: rendered:/);
+        assert.match(await stage("apply", "view:dial", approve(page)), /view check: rendered:/);
         await read("old");
         const old = live();
 
@@ -246,25 +258,28 @@ test(
                 requested = true;
             }
         });
-        const applying = stage("apply", "view:dial");
 
-        await until(() => requested, "the new candidate");
-        await page.navigate(`${base}/s/${id}`);
-        await see(ready);
-        assert.match(await applying, /Not applied:/);
+        // The candidate request can precede the submit response. Leave only after the old
+        // document has answered submit, but while the candidate is still preparing.
+        const refusedOnLeave = await stage("apply", "view:dial", async () => {
+            await until(() => requested, "the new candidate");
+            await visit(page, `${base}/s/${id}`);
+        });
+
+        assert.match(refusedOnLeave, /Not applied:/);
         assert.equal(live(), after);
         await read("newer");
 
         // The other owner tab can still approve. It must never get proof for this visit.
         const other = await browsers.open(2);
 
-        await other.navigate(url);
+        await visit(other, url);
         await app.setExtensionEnabled(owner(app), file, false);
         await see(`!document.querySelector('#read-pair')`);
         await write("dial.js", client("newer"));
         const last = posts.length;
 
-        assert.match(await stage("apply", "view:dial", other), /view check: unknown:/);
+        assert.match(await stage("apply", "view:dial", approve(other)), /view check: unknown:/);
         assert.deepEqual(posts.slice(last), ["prepared", "started"]);
         assert.doesNotMatch(
             readFileSync(join(folder, ".status.json"), "utf8"),
