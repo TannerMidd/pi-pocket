@@ -1015,7 +1015,10 @@ test("a staged version goes live only by the word of the tab that asked, and bac
     // What the tab says of a refusal is looked up, and a name is told only when the staged code has it.
     edit("const contracts = { 1: { pin: true } };");
 
-    const secret = "hunter2";
+    // Keep both markers longer than the timestamp and random suffix in a faux tool call ID.
+    const secret = "hunter2PrivateMethod";
+    const secretVersion = Number.MAX_SAFE_INTEGER;
+    const leak = new RegExp(`${secret}|${secretVersion}`);
 
     for (const [word, detail, why] of [
         [
@@ -1025,7 +1028,7 @@ test("a staged version goes live only by the word of the tab that asked, and bac
         ],
         [
             "registration",
-            { code: "mapping", version: 90210, method: secret, position: 2 },
+            { code: "mapping", version: secretVersion, method: secret, position: 2 },
             /does not map method 2 in the order of that contract in the accepts of an older contract/,
         ],
         ["registration", { code: "member", member: "page" }, /pocket\.page refused what/],
@@ -1044,11 +1047,11 @@ test("a staged version goes live only by the word of the tab that asked, and bac
         const said = await stage("apply", [say(word, detail)]);
 
         assert.match(said, why);
-        assert.doesNotMatch(said, /hunter2|90210/);
+        assert.doesNotMatch(said, leak);
         same();
     }
 
-    assert.doesNotMatch(readFileSync(join(dropIns, ".status.json"), "utf8"), /hunter2|90210/);
+    assert.doesNotMatch(readFileSync(join(dropIns, ".status.json"), "utf8"), leak);
 
     // A tab from before a trial had a setup says `ready`: that is no answer now.
     app.customizations.reportMs = 300;
