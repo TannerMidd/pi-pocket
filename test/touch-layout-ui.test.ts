@@ -221,16 +221,26 @@ test("each size has its layout, and the session, its place, and its draft stay",
         return row.getBoundingClientRect().top - document.querySelector(".pane > .scroller").getBoundingClientRect().top;
     })()`;
     const kept = `Math.abs(${place} + 30) < 4`;
+    // The list can already be hidden while its width and the pane's scale still change.
+    // Let the resize observer and the resulting scroll run before reading the final position.
+    const settled = `(async () => {
+        await new Promise(requestAnimationFrame);
+        const parts = document.querySelectorAll(".sidebar, .pane, .transcript");
+        const animations = [...parts].flatMap((part) => part.getAnimations());
+        await Promise.allSettled(animations.map((animation) => animation.finished));
+        await new Promise(requestAnimationFrame);
+    })()`;
 
     await size(UNFOLDED);
     await run(`navigate(${Number(lead)})`);
     await see(shows(".topbar .family-context"), "the linked sessions in the top bar");
     await tap(".composer textarea");
     await send("Input.insertText", { text: draft });
+    await run(settled);
     await run(`(() => {
         const pane = document.querySelector(".pane > .scroller");
         pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
-        // The app notes the place as the scroll ends.
+        // Wait for the scroll that records the reading line before changing the width.
         const ended = new Promise((resolve) => pane.addEventListener("scrollend", resolve, { once: true }));
         pane.scrollTop += ${place} + 30;
         return ended.then(() => true);
@@ -251,6 +261,7 @@ test("each size has its layout, and the session, its place, and its draft stay",
             `${shows('.desktop-rail [data-pin^="widget:"]')} === ${!pills}`,
             `the widget in the rail at ${at}`,
         );
+        await run(settled);
         assert.equal(await run("store.state.conversationId"), Number(lead));
         assert.equal(await run(`document.querySelector(".composer textarea").value`), draft);
         await see(`${kept}`, `the place in the text at ${at}`);

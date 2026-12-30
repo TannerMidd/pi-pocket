@@ -829,13 +829,18 @@ function readingLine(element, column) {
         return null;
     }
 
-    const top = () => {
+    // The pane scales as a phone unfolds. Caret rectangles include that scale, but scrollTop
+    // takes layout pixels. Measure it over the whole column to limit offsetHeight's rounding.
+    const top = (bounds = column.getBoundingClientRect()) => {
         const rect = caret ? caret.getClientRect() : range.getBoundingClientRect();
+        const scale = bounds.height / column.offsetHeight;
 
-        return rect?.height ? rect.top - element.getBoundingClientRect().top : null;
+        return rect?.height && scale
+            ? (rect.top - element.getBoundingClientRect().top) / scale
+            : null;
     };
 
-    const at = top();
+    const at = top(box);
 
     return at === null ? null : () => (node.isConnected ? (top() ?? at) - at : 0);
 }
