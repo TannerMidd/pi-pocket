@@ -6,8 +6,9 @@
  * `<name>/`; and the shared helpers (`_*.ts`). As the browser module's version does (`extension-web.ts`), it leaves out
  * hidden files, `node_modules`, links, and other files, such as a log the module writes. A drop-in that names code
  * outside of it (a relative or absolute import, a `web.client`) is refused, a link too. Only the types that Pi Pocket
- * links there (`_pocket.d.ts`) may be named, by an `import type`, which runs nothing. What it cannot know: a package the
- * code imports, an import that the code hides or puts together while it runs, and what it reads or fetches then.
+ * links there (`_pocket.d.ts`) may be named, by an `import type` or a browser JSDoc parameter, which run nothing.
+ * What it cannot know: a package the code imports, an import that the code hides or puts together while it runs, and
+ * what it reads or fetches then.
  */
 import { createHash } from "node:crypto";
 import { closeSync, type Dirent, fstatSync, lstatSync, readdirSync, readSync } from "node:fs";
@@ -27,6 +28,8 @@ const SPECIFIER =
 const TYPES_ONLY = /\b(?:import|export)\s+type\b[^;"'`]*$/;
 /** Pi Pocket's own types, a link or a copy that it makes in the drop-in folder (`linkTypes` in `reload.ts`). */
 const TYPES = "_pocket.d.ts";
+const DOC_TYPE = /import\((["'])(?:\.\/|(?:\.\.\/)+)_pocket\.d\.ts\1\)\.[a-zA-Z_]\w*/g;
+const DOC_PARAM = /^[ \t]*\/\*\*[ \t]*@param[ \t]+\{#(?:<#>)?\}[ \t]+[a-zA-Z_]\w*[ \t]*\*\/[ \t]*$/;
 const CLIENT = /\.client\(\s*(["'`])([^"'`\n]+)\1/g;
 
 const refuse = (message: string) => new HttpError(409, message);
@@ -94,11 +97,11 @@ export function dropInDigest(directory: string, file: string): string {
     for (const path of files) {
         hash.update(`${JSON.stringify(path)}\0`);
 
-        for (const text of chunks(join(directory, ...path.split("/")), (bytes) =>
+        for (const chunk of chunks(join(directory, ...path.split("/")), (bytes) =>
             hash.update(bytes),
         )) {
             if (CODE.has(extname(path).toLowerCase())) {
-                checkNames(path, text, covered, name);
+                checkNames(path, chunk.text, covered, name, chunk);
             }
         }
 
@@ -109,21 +112,27 @@ export function dropInDigest(directory: string, file: string): string {
 }
 
 /** Code that Node or a browser can load, and what a browser module serves. */
-function counts(name: string): boolean {
+export function counts(name: string): boolean {
     const type = extname(name).toLowerCase();
 
     return (CODE.has(type) || WEB_FILE_TYPES[type] !== undefined) && name !== TYPES;
 }
 
+interface Edges {
+    before: string;
+    after: string;
+}
+
 /** Read a file piece by piece: every byte goes to `take` once, and its text comes back with the pieces overlapping. */
-function* chunks(path: string, take: (bytes: Uint8Array) => void): Generator<string> {
+function* chunks(path: string, take: (bytes: Uint8Array) => void) {
     const fd = openNoFollowSync(path);
 
     try {
         // What the file was at the start: one that grows while it is read ends here, and differs at the next look.
         let left = fstatSync(fd).size;
         const buffer = Buffer.alloc(CHUNK);
-        let tail = "";
+        let text = "";
+        let before = "";
 
         while (left > 0) {
             const read = readSync(fd, buffer, 0, Math.min(CHUNK, left), null);
@@ -134,18 +143,52 @@ function* chunks(path: string, take: (bytes: Uint8Array) => void): Generator<str
 
             left -= read;
             take(buffer.subarray(0, read));
-            const text = tail + buffer.toString("latin1", 0, read);
 
-            yield text;
-            tail = text.slice(-OVERLAP);
+            // Keep the specifier windows unchanged. A JSDoc line can cross either edge, including when the
+            // next window sees the import again but not its opener. Use the same reads for bounded context.
+            if (text) {
+                yield {
+                    text,
+                    before,
+                    after: buffer.toString("latin1", 0, Math.min(read, OVERLAP)),
+                };
+                before = (before + text.slice(-2 * OVERLAP)).slice(-2 * OVERLAP, -OVERLAP);
+            }
+
+            text = text.slice(-OVERLAP) + buffer.toString("latin1", 0, read);
+        }
+
+        if (text) {
+            yield { text, before, after: "" };
         }
     } finally {
         closeSync(fd);
     }
 }
 
-/** Refuse code outside of the digest that a file names. */
-function checkNames(path: string, text: string, covered: ReadonlySet<string>, name: string): void {
+/**
+ * Only the documented standalone `@param` line: an imported type, optionally with an imported type argument.
+ * Each # stands for one exact reference. No free text, comment end or template expression can precede it.
+ * Test the line around this match only. Never remove a comment or string from what the other checks see.
+ */
+function parameter(text: string, index: number, { before, after }: Edges): boolean {
+    const left = (before + text.slice(Math.max(0, index - OVERLAP), index)).slice(-OVERLAP);
+    const right = (text.slice(index, index + OVERLAP) + after).slice(0, OVERLAP);
+    const start = Math.max(left.lastIndexOf("\n"), left.lastIndexOf("\r")) + 1;
+    const end = right.search(/[\r\n]/);
+    const line = left.slice(start) + (end < 0 ? right : right.slice(0, end));
+
+    return !line.includes("#") && DOC_PARAM.test(line.replace(DOC_TYPE, "#"));
+}
+
+/** Refuse code outside of the digest that a file names. `text` is its bytes as Latin-1. */
+export function checkNames(
+    path: string,
+    text: string,
+    covered: ReadonlySet<string>,
+    name: string,
+    edges: Edges = { before: "", after: "" },
+): void {
     const outside = (what: string) =>
         refuse(
             `${path} uses ${what.slice(0, 200)}, which is not one of its own files: keep its code in ${name}.ts and ${name}/`,
@@ -164,8 +207,14 @@ function checkNames(path: string, text: string, covered: ReadonlySet<string>, na
 
         const target = posix.join(posix.dirname(path), plain);
 
-        if (target === TYPES && TYPES_ONLY.test(text.slice(0, match.index))) {
-            continue;
+        if (target === TYPES) {
+            const typesOnly = /\.m?js$/i.test(path)
+                ? parameter(text, match.index, edges)
+                : TYPES_ONLY.test(text.slice(0, match.index));
+
+            if (typesOnly) {
+                continue;
+            }
         }
 
         if (!covered.has(target)) {

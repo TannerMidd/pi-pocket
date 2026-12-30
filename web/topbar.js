@@ -5,6 +5,7 @@ import { folderColor } from "./avatar.js";
 import { goBack } from "./back.js";
 import { PeopleButton } from "./chat.js";
 import { subagentsAvailable } from "./delegation.js";
+import { openFind } from "./find-open.js";
 import { openMedia } from "./media.js";
 import { keyHint } from "./keys.js";
 import { LinkedSessions } from "./linked-sessions.js";
@@ -233,7 +234,7 @@ export function Topbar({ jumpSlot, essential = false }) {
     const here = forSession(me, conversationId);
     const actions = {
         menu: here(() => toggleNavigation({ type: "menu" })),
-        find: here(() => openSheet({ type: "find" })),
+        find: here(() => openFind()),
         model: here(() => openSheet({ type: "model" })),
         parent: here(() => {
             const current = store.state.view.conversation;

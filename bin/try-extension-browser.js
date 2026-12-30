@@ -109,14 +109,18 @@ async function exercise(name, session) {
 }
 
 /** The app owns and closes this headless browser. Sign in by POST, never through the address or its history. */
-export async function checkBrowser(app, port, name, sample) {
+export async function checkBrowser(app, port, name, sample, actions) {
     const page = await app.browsers.open(sample);
     const base = `http://127.0.0.1:${port}`;
 
     await page.navigate(`${base}/manifest.webmanifest`);
-    await page.evaluate(
-        `await fetch("/login", { method: "POST", body: new URLSearchParams({ token: ${JSON.stringify(app.config.ownerToken)} }) }); return ""`,
-    );
+    await page
+        .evaluate(
+            `await fetch("/login", { method: "POST", body: new URLSearchParams({ token: ${JSON.stringify(app.config.ownerToken)} }) }); return ""`,
+        )
+        .catch(() => {
+            throw new Error("Could not sign in to the throwaway app.");
+        });
     await page.navigate(`${base}/`);
     const { problem, results, other } = JSON.parse(
         await page.evaluate(
@@ -138,9 +142,25 @@ export async function checkBrowser(app, port, name, sample) {
         );
     }
 
-    console.log(
-        `Other UI and actions not exercised${other.length ? `: ${other.join(", ")}` : ""}.`,
-    );
+    if (actions) {
+        await actions({
+            press: (key) => page.press(key),
+            click: (target) => page.click(target),
+            waitFor: (options) => page.waitFor(options),
+        });
+
+        if (page.logs().some((entry) => entry.level === "error")) {
+            console.error("Browser check failed: console errors.");
+
+            return false;
+        }
+
+        console.log("Browser actions passed.");
+    } else {
+        console.log(
+            `Other UI and actions not exercised${other.length ? `: ${other.join(", ")}` : ""}.`,
+        );
+    }
 
     return true;
 }

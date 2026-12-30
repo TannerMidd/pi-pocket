@@ -25,6 +25,7 @@ import {
     MIN_TEXT,
     STEP_TEXT,
 } from "../theme.js";
+import { screenRows } from "../screen-view.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { keyHint } from "../keys.js";
 import {
@@ -41,14 +42,23 @@ import { settingsRows } from "../settings-rows.js";
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
 
+/** The colors in use. "Desktop" on a server without an Omarchy desktop shows Tokyo Night. */
+const colorsOn = (id) =>
+    prefs().theme === id ||
+    (id === "tokyo-night" && prefs().theme === "desktop" && !store.state.desktopTheme);
+
+/** Every choice of colors, in the order of the cards. */
+const colorIds = (desktop) => [
+    ...(desktop ? ["desktop"] : []),
+    ...themeIds(),
+    ...folderPaletteIds(),
+];
+
 /** A theme as a card: a tiny Hyprland desktop drawn in its own colors. */
 export function ThemeCard({ id, desktop = false }) {
     const palette = paletteOf(id);
     const vars = varsStyle(themeVars(palette));
-    // "Desktop" on a server without an Omarchy desktop shows Tokyo Night.
-    const on =
-        prefs().theme === id ||
-        (id === "tokyo-night" && prefs().theme === "desktop" && !store.state.desktopTheme);
+    const on = colorsOn(id);
     const dots = ["--o-red", "--o-yellow", "--o-green", "--o-cyan", "--o-blue", "--o-magenta"];
     const desk = html`<div class="tc-desk">
         <div class="tc-win"><i></i><i></i><i class="lit"></i></div>
@@ -557,11 +567,44 @@ export function AppearanceSheet() {
     // A link to another place in the sheet, while it is open.
     useEffect(() => setTab(wanted), [wanted, area]);
 
+    // The same sections and choices for a person's own view of this sheet. The ids are the themes' own, so it can name
+    // the ones it is for. Each choice goes through the list as it is now.
+    const describe = () => {
+        const themes = screenRows("theme", colorIds(desktop), (id) => ({
+            id,
+            name: paletteOf(id).name,
+            light: paletteOf(id).colors.mode === "light",
+            current: colorsOn(id),
+        }));
+        const looks = screenRows("look", lookIds(), (id) => ({
+            id,
+            name: lookInfo(id)?.name ?? id,
+            usable: lookInfo(id)?.usable === true,
+            current: (p.look ?? BASE_LOOK) === id,
+        }));
+
+        return {
+            model: { themes: themes.list, looks: looks.list, textSize: textSizeOf(p.text) },
+            actions: {
+                chooseTheme: (id) => themes.find(id) && chooseTheme(id),
+                chooseLook: (id) => looks.find(id) && lookInfo(id)?.usable && chooseLook(id),
+                setTextSize: (size) =>
+                    Number.isFinite(size) && setPrefs({ text: textSizeOf(size) }),
+            },
+            parts: {
+                Themes: () => html`<${AppearanceThemes} desktop=${desktop} />`,
+                Layout: () => html`<${AppearanceLayout} p=${p} desktop=${desktop} area=${area} />`,
+                Conversation: () => html`<${AppearanceConversation} p=${p} />`,
+            },
+        };
+    };
+
     return html`<${Sheet}
         title="Appearance"
         onClose=${closeSheet}
         wide=${true}
         className=${`appearance-sheet show-${tab}`}
+        describe=${describe}
     >
         <div class="segmented appearance-tabs" role="group" aria-label="Show">
             ${TABS.map(
@@ -630,9 +673,8 @@ function AppearanceThemes({ desktop }) {
         ${owner && html`<${FontTools} />`}
         <div class="label">Colors</div>
         <div class="theme-grid">
-            ${desktop && html`<${ThemeCard} id="desktop" desktop=${true} />`}
-            ${[...themeIds(), ...folderPaletteIds()].map(
-                (id) => html`<${ThemeCard} key=${id} id=${id} />`,
+            ${colorIds(desktop).map(
+                (id) => html`<${ThemeCard} key=${id} id=${id} desktop=${id === "desktop"} />`,
             )}
         </div>
         ${owner && html`<${ColorsTools} />`}

@@ -1,12 +1,45 @@
 /** An unsent request to change the app, and a local folder for when there is no suitable session open. */
 import { join } from "node:path";
+import { editRefusal } from "./api/module-edits.ts";
 import type { PocketApp } from "./app.ts";
 import { HttpError } from "./errors.ts";
 
 export function customizeDraft(
     app: PocketApp,
-    { file, slot }: { file: string | null; slot: string | null },
+    { file, slot, held }: { file: string | null; slot: string | null; held?: string | null },
 ): { cwd: string; draft: string } {
+    const cwd = join(app.dataDir, "extensions");
+    const enabled = app.config.extensionChoice("customization.ts") !== false;
+
+    if (held != null) {
+        const module = app.loader
+            .list()
+            .find((each) => each.file === file && each.source === "built-in");
+
+        if (
+            !module ||
+            editRefusal(module.file) ||
+            !module.edit?.conflicts?.length ||
+            !/^[a-f0-9]{32}$/.test(held) ||
+            held !== module.edit.revision
+        ) {
+            throw new HttpError(
+                409,
+                "That edit is no longer held for this update. Check the extension again.",
+            );
+        }
+
+        // Never put words from source, a file path, a summary or an error in a person's message.
+        return {
+            cwd,
+            draft:
+                `Review my held Pi Pocket edit of ${module.file} (revision ${held}) against the installed update. Stop if the revision changed. Preserve newer draft work and stored data. ` +
+                (enabled
+                    ? "Adapt the draft to the update and explain the changes before asking me to approve them."
+                    : "Explain what needs to change without applying anything."),
+        };
+    }
+
     const module =
         file === null
             ? undefined
@@ -29,10 +62,9 @@ export function customizeDraft(
               : `the “${slot}” view in Pi Pocket`;
 
     return {
-        cwd: join(app.dataDir, "extensions"),
-        draft:
-            app.config.extensionChoice("customization.ts") === false
-                ? `Help me change ${what}: `
-                : `Change ${what} and show the result live here: `,
+        cwd,
+        draft: enabled
+            ? `Change ${what} and show the result live here: `
+            : `Help me change ${what}: `,
     };
 }

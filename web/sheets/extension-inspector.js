@@ -7,7 +7,7 @@ import {
     safeMode,
 } from "../extension-ui.js";
 import { useBack } from "../back.js";
-import { customizeExtension } from "../customize.js";
+import { customizeExtension, reviewHeldEdit } from "../customize.js";
 import { api, attempt, onExtensionEvent, openSheet, store } from "../store.js";
 import { Collapse, focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
@@ -575,6 +575,29 @@ function description(module) {
     return text.split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? html`<code>${part}</code>` : part));
 }
 
+function EditFile({ file, conflict }) {
+    if (!conflict) {
+        return html`<div class="muted small">${file}</div>`;
+    }
+
+    const { base, installed, draft, held } = conflict;
+    const source = !installed ? "Removed" : !base ? "Added" : "Changed";
+    const status =
+        draft === undefined
+            ? "Draft unreadable"
+            : draft === null
+              ? "Missing from draft"
+              : draft === held
+                ? "Draft matches held edit"
+                : "Draft differs from held edit";
+
+    return html`<div class="small">
+        <div class="mono">${file}</div>
+        <div>${source} in the update · ${status}</div>
+        <div class="muted">${`Previous source: ${base?.slice(0, 8) ?? "none"} · Installed: ${installed?.slice(0, 8) ?? "none"}`}</div>
+    </div>`;
+}
+
 export function ModuleInspector(props) {
     return html`<${Inspector} key=${props.module.file} ...${props} />`;
 }
@@ -586,6 +609,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
     const cancel = useRef(null);
     const trigger = useRef(null);
     const dropIn = module.source === "drop-in";
+    const edit = owner && !dropIn && module.edit;
     const guard = !dropIn && module.file === "guard.ts";
     const claude = !dropIn && module.file === CLAUDE_BILLING;
     const pip = !dropIn && module.file === "pip.ts";
@@ -761,6 +785,51 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 onGo=${() => mutate(path, { enabled: !module.enabled })}
             />`}
         <//>
+        ${
+            edit &&
+            html`<section class="ext-inspector-section">
+            <h4>Built-in changes · ${edit.state}</h4>
+            ${edit.trial && html`<p class="muted small">Waiting for a browser to confirm this version.</p>`}
+            ${edit.summary && html`<p class="small">${edit.summary}</p>`}
+            ${
+                edit.conflicts &&
+                html`<p class="small">The update changed files you edited. The installed version runs with your current data. Review the draft before you reapply it.</p>`
+            }
+            ${edit.error && (!edit.conflicts || edit.state === "failed") && html`<p class="error-box small">${edit.error}</p>`}
+            ${edit.files.map(
+                (file) => html`<${EditFile}
+                key=${file}
+                file=${file}
+                conflict=${edit.conflicts?.find((each) => each.path === file)}
+            />`,
+            )}
+            ${
+                edit.revision &&
+                edit.state !== "original" &&
+                html`<div class="ext-inspector-open">
+                ${
+                    edit.conflicts &&
+                    !module.editLocked &&
+                    html`<button
+                        class="button small"
+                        disabled=${busy}
+                        onClick=${() => attempt(() => reviewHeldEdit(module.file, edit.revision))}
+                    >Review with Pi</button>`
+                }
+                ${
+                    edit.undo &&
+                    html`<button class="button small" disabled=${busy}
+                    onClick=${() => mutate(path, { edit: "undo", revision: edit.revision })}
+                >Undo</button>`
+                }
+                <button class="button small" disabled=${busy}
+                    onClick=${() => mutate(path, { edit: "original", revision: edit.revision })}
+                >Use original</button>
+                <span class="small muted">Changes apply to everyone who uses this extension.</span>
+            </div>`
+            }
+        </section>`
+        }
         ${module.error && html`<div class="error-box small">${module.error}</div>`}
         ${module.enabled && here?.status === "failed" && html`<div class="error-box small">In this browser: ${here.error}. Edit the module or reload the page to try again.</div>`}
         ${claude && module.enabled && html`<p class="small warn">${CLAUDE_ON}</p>`}

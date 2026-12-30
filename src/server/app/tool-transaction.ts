@@ -19,22 +19,32 @@ export function toolTransaction<T>(
     cancelling = false,
 ): Promise<T> {
     return harness.commit(async (tx) => {
-        const task = await tx.task(taskId);
-        const input = task?.input as ToolTaskInput | undefined;
-        const checkpoint = task?.state.checkpoint as ToolTaskCheckpoint | undefined;
-
-        if (
-            !task ||
-            task.kind !== ToolTask.definition.name ||
-            task.conversationId !== conversationId ||
-            task.state.status !== "running" ||
-            (!cancelling && task.abortRequested) ||
-            (input?.kind === "model" ? input.callId : input?.call?.id) !== callId ||
-            (checkpoint?.phase !== "execute" && !(cancelling && checkpoint?.phase === "parked"))
-        ) {
-            throw new Error("This tool call is no longer active in this conversation.");
-        }
+        const checkpoint = await activeTool(tx, { conversationId, taskId, callId }, cancelling);
 
         return change(tx, checkpoint);
     }, context);
+}
+
+export async function activeTool(
+    tx: Tx,
+    { conversationId, taskId, callId }: ToolCall,
+    cancelling = false,
+) {
+    const task = await tx.task(taskId);
+    const input = task?.input as ToolTaskInput | undefined;
+    const checkpoint = task?.state.checkpoint as ToolTaskCheckpoint | undefined;
+
+    if (
+        !task ||
+        task.kind !== ToolTask.definition.name ||
+        task.conversationId !== conversationId ||
+        task.state.status !== "running" ||
+        (!cancelling && task.abortRequested) ||
+        (input?.kind === "model" ? input.callId : input?.call?.id) !== callId ||
+        (checkpoint?.phase !== "execute" && !(cancelling && checkpoint?.phase === "parked"))
+    ) {
+        throw new Error("This tool call is no longer active in this conversation.");
+    }
+
+    return checkpoint;
 }

@@ -1,11 +1,13 @@
 // The menu: what can be done in this session and in the app.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { chatUnread } from "../chat.js";
-import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
+import { commandPlace, extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
+import { openFind } from "../find-open.js";
 import { workersAvailable } from "../delegation.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
 import { openWalkthrough } from "../onboarding.js";
+import { openActions } from "../session-actions.js";
 import { setArchived } from "../sessions.js";
 import { openSubagent } from "../subagents.js";
 import {
@@ -24,6 +26,7 @@ import {
     store,
     worktreeReleasedOf,
 } from "../store.js";
+import { describeSections } from "../screen-view.js";
 import { defineItem, slotItems } from "../slots.js";
 import { appPreferences, plainAppPreferences } from "../pip-settings.js";
 import { settingsRows } from "../settings-rows.js";
@@ -81,7 +84,7 @@ const PLACES = [
         id: "core:find",
         label: "Find",
         order: 400,
-        place: () => ({ icon: "search", run: () => openSheet({ type: "find" }) }),
+        place: () => ({ icon: "search", run: () => openFind() }),
     },
     {
         // Ctrl K's launcher, for touch screens that have no keyboard to open it.
@@ -118,7 +121,9 @@ PLACES.forEach(({ id, label, available, order, place }) =>
             // As before slots: `data-place="files"`, which tests and themes may select.
             return (
                 shown &&
-                html`<${PlaceTile} place=${{ id: id.replace(/^core:/, ""), label, ...shown }} />`
+                html`<${PlaceTile}
+                    place=${commandPlace(id, { id: id.replace(/^core:/, ""), label, ...shown })}
+                />`
             );
         },
     }),
@@ -149,14 +154,20 @@ function PlacesGrid({ common }) {
  */
 export function PlacesSheet() {
     const conversation = store.state.view.conversation;
+    const menu = item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }));
 
     return html`<${Sheet}
         title=${conversation?.title ?? "Open"}
         onClose=${closeSheet}
         className="places-sheet"
+        describe=${() =>
+            describeSections([
+                ...(conversation ? slotItems("places") : []).map(({ id, node }) => [id, node]),
+                ["Menu", menu],
+            ])}
     >
         <${Places} />
-        ${item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }))}
+        ${menu}
     <//>`;
 }
 
@@ -261,9 +272,8 @@ export function MenuFrame({ title, eyebrow = "Pi Pocket", children }) {
             eyebrow=${eyebrow}
             onClose=${closeSheet}
             className="nav-menu grouped-menu"
-        >
-            ${children}
-        <//>
+            sections=${[children].flat().map((group, index) => [group?.props?.["data-group"] ?? `group-${index + 1}`, group])}
+        />
     </div>`;
 }
 
@@ -274,7 +284,10 @@ export function menuGroup(title, rows, extra = null) {
         return null;
     }
 
-    return html`<section class="group menu-group">
+    // Its name for a person's own view of the menu (`Sheet`): the title in small letters.
+    const name = title?.toLowerCase().replace(/[^a-z]+/g, "-");
+
+    return html`<section class="group menu-group" data-group=${name}>
         ${
             (title || extra) &&
             html`<div class="menu-group-head">
@@ -384,8 +397,15 @@ function quickRows() {
 }
 
 /** A module's row (`pocket.menu`), with its icon. */
-const moduleRow = ({ label, run, iconPath, hint }) =>
-    menuRow(label, run, { icon: "grid", iconPath, hint });
+const moduleRow = ({ label, run, iconPath, hint, command }) =>
+    menuRow(command?.label ?? label, command?.run ?? run, {
+        icon: "grid",
+        iconPath,
+        hint: command ? null : hint,
+    });
+
+const moduleItem = ({ label, run, hint, command }) =>
+    command ? item(command.label, command.run) : item(label, run, hint);
 
 function overview(places) {
     const { conversation } = store.state.view;
@@ -536,15 +556,35 @@ function contextGroups() {
                     () => openSheet({ type: "reset" }),
                     "Pi starts fresh; history stays",
                 ),
-            ...(conversation ? extensionMenuItems("agent") : []).map((each) =>
-                item(each.label, each.run, each.hint),
-            ),
+            ...(conversation ? extensionMenuItems("agent") : []).map(moduleItem),
         ]),
-        menuGroup(
-            "Automation",
-            extensionMenuItems("automation").map((each) => item(each.label, each.run, each.hint)),
-        ),
+        menuGroup("Automation", extensionMenuItems("automation").map(moduleItem)),
     ];
+}
+
+/** Archive, or its way back, as the session's own menu has it now (`session-actions.js`). */
+function archiveRow(conversation) {
+    const { sheet } = store.state;
+    const action = openActions({
+        stands: () => Boolean(sheet) && store.state.sheet === sheet,
+        leave: closeSheet,
+    });
+    const now = action("archive") ?? action("unarchive");
+
+    if (!now) {
+        // The session list is still on its way.
+        return item(conversation.archived ? "Unarchive" : "Archive", () => {
+            closeSheet();
+            setArchived([conversation.id], !conversation.archived);
+        });
+    }
+
+    return now.changed
+        ? html`<button class="list-item says-all" onClick=${now.run}>
+              <span>${now.label}</span>
+              ${now.hint && html`<span class="muted small">${now.hint}</span>`}
+          </button>`
+        : item(now.label, now.run);
 }
 
 function commands() {
@@ -567,12 +607,7 @@ function commands() {
                     <span>Export as Markdown</span>
                     <span class="muted small">full history</span>
                 </a>`,
-            session &&
-                steer &&
-                item(conversation.archived ? "Unarchive" : "Archive", () => {
-                    closeSheet();
-                    setArchived([conversation.id], !conversation.archived);
-                }),
+            session && steer && archiveRow(conversation),
         ]),
         menuGroup("Session setup", [
             workspaceGroups().some(Boolean) && sectionRow("manage", "folder"),
@@ -649,7 +684,7 @@ function extensionGroup() {
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
         extensionMenuItems()
             .filter(({ first }) => !first)
-            .map((each) => item(each.label, each.run, each.hint)),
+            .map(moduleItem),
     ]);
 }
 

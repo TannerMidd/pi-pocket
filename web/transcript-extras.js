@@ -2,11 +2,12 @@
 // Each control can act on its original target only. Decisions and the real lesson card stay outside contributions.
 import { Fragment } from "preact";
 import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
+import { fileSession } from "./session-service.js";
 import { itemName } from "./shipped-points.js";
 import { layoutItems } from "./slots.js";
 import { openSheet, store } from "./store.js";
 import { openSubagent } from "./subagents.js";
-import { html } from "./ui.js";
+import { html, openFile } from "./ui.js";
 import { LessonCall, LessonState, memoryAvailable } from "./sheets/memory.js";
 import { listViews, renderContribution } from "./views.js";
 import { inSession } from "./transcript-shared.js";
@@ -30,6 +31,10 @@ export const lessonCardAt = (lesson, callId) =>
 export function extraDeps(block, result) {
     const { view, server, browserOpen, filesOpen, extPanel } = store.state;
     const deps = [];
+
+    if (block.name === "edit" || block.name === "write") {
+        deps.push(fileSession(store.state.conversationId)?.cwd);
+    }
 
     if (isArtifactCall(block.name)) {
         deps.push((view.artifacts ?? []).map((each) => `${each.id}:${each.type}`).join());
@@ -76,9 +81,90 @@ function panelFor(entry, tool, conversationId) {
     return target?.panel === entry.data.panel && !target.active() ? target : undefined;
 }
 
+/** Only the successful, committed pair in the active transcript. Never match by the label or accept a path from a view. */
+function fileAction(conversationId, entryId, call, result, status) {
+    const path = call.args?.path;
+    const cwd = fileSession(conversationId)?.cwd;
+
+    if (
+        !cwd ||
+        status !== "done" ||
+        (call.name !== "edit" && call.name !== "write") ||
+        !Number.isSafeInteger(entryId) ||
+        entryId <= 0 ||
+        typeof call.id !== "string" ||
+        !call.id ||
+        call.clipped?.path ||
+        typeof path !== "string" ||
+        !path ||
+        /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ||
+        result?.kind !== "toolResult" ||
+        result.isError ||
+        result.name !== call.name ||
+        result.callId !== call.id ||
+        !Number.isSafeInteger(result.id) ||
+        result.id <= entryId ||
+        store.state.view.entries.get(result.id) !== result
+    ) {
+        return;
+    }
+
+    // The views guard also checks this contribution, its mount and version. One trusted click here, not a key or
+    // tap elsewhere, can open this one file. The selected Files handler and server still own the actual read.
+    let click;
+    const open = inSession(conversationId, (event) => {
+        const pressed = click;
+        const { view, auth, sheet, launcher } = store.state;
+
+        click = undefined;
+
+        if (
+            !pressed?.isTrusted ||
+            !pressed.eventPhase ||
+            (event !== undefined && event !== pressed) ||
+            document.hidden ||
+            !document.hasFocus() ||
+            auth ||
+            sheet ||
+            launcher ||
+            fileSession(conversationId)?.cwd !== cwd ||
+            view.entries.get(result.id) !== result
+        ) {
+            return;
+        }
+
+        // A provider can reuse an id. The result must belong to this reply and to exactly one call in it.
+        let at = view.order.lastIndexOf(result.id) - 1;
+
+        while (at >= 0 && view.entries.get(view.order[at])?.kind === "toolResult") {
+            at--;
+        }
+
+        const reply = view.entries.get(entryId);
+        const matches = reply?.blocks?.filter(
+            (block) => block.type === "toolCall" && block.id === call.id,
+        );
+
+        if (view.order[at] === entryId && matches?.length === 1 && matches[0] === call) {
+            openFile(path, undefined, { exact: true });
+        }
+    });
+
+    return {
+        instance: result.id,
+        actions: { open },
+        wrap: (child) => html`<div style="display: contents" onClickCapture=${(event) => {
+            click = event;
+        }}>
+            ${child}
+        </div>`,
+    };
+}
+
 /** Presence, never a copy of the payload. A list item can ask for just one of these, or draw with no private parts. */
 export function stepExtras({
     call,
+    entryId,
     args,
     result,
     resultText,
@@ -87,6 +173,7 @@ export function stepExtras({
     conversationId,
     open,
     sealed,
+    drafts,
 }) {
     const { view } = store.state;
     const tool = call.name;
@@ -193,7 +280,10 @@ export function stepExtras({
 
     for (const entry of sealed ? [] : listViews("pocket-transcript.step-extra", tool)) {
         const needs = entry.data?.needs;
-        let display = displays.get(needs);
+        let display =
+            needs === "File"
+                ? fileAction(conversationId, entryId, call, result, status)
+                : displays.get(needs);
 
         if (entry.data?.panel !== undefined) {
             const target = () => panelFor(entry, tool, conversationId);
@@ -217,13 +307,22 @@ export function stepExtras({
         const rows = needs === "Agent" ? beside : below;
         const describe = () => ({
             model: { conversationId, id: call.id, tool, state: status, open, ...display?.model },
+            instance: display?.instance,
             parts: display?.parts,
             actions: display?.actions,
         });
 
-        rows.push(html`<${Fragment} key=${entry.key}>
-            ${renderContribution(entry, display?.fallback ?? (() => null), describe)}
-        <//>`);
+        const child = renderContribution(
+            entry,
+            display?.fallback ?? (() => null),
+            describe,
+            drafts,
+        );
+
+        // Its frame stays through a new version. The guard inside does not.
+        rows.push(
+            html`<${Fragment} key=${entry.id}>${display?.wrap ? display.wrap(child) : child}<//>`,
+        );
     }
 
     // With the point off, or on a protected call, do not lose a file, image or way to the child session.

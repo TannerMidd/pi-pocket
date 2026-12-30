@@ -63,6 +63,63 @@ Since 0.16.0 · Stable
 
 Register a route with an authorized conversation binding. `conversation` names a required path parameter, without `:`: for `"runs/:source"`, use `{ conversation: "source" }`. Registration refuses a name not in the path. All ordinary route access and header checks still apply; people invited to one session cannot use it. Before the handler runs, GET requires seeing the actual source; other methods also require steering and the turn. Missing, invalid, private PiP, or inaccessible sources never reach the handler. Check `typeof web.conversationRoute === "function"` on older servers.
 
+### `records`
+
+```ts
+records(name: string, versions: readonly RecordVersion[]): ConversationRecords;
+```
+
+Unreleased · Experimental
+
+Declare one [versioned record set](../records.md) in a new drop-in while it loads. Keep the module name, set name and each version. Supply every schema from 1, oldest first. Check `typeof web.records === "function"` first.
+
+### `adoptRecords`
+
+```ts
+adoptRecords<T extends { rows: { id: string }[] }>(
+    name: string,
+    primary: ConversationDocToken<T>,
+    versions: readonly RecordVersion[],
+): AdoptedRecords<T>;
+```
+
+Unreleased · Experimental
+
+Instead of `records`, declare [a bridge to an existing list](../records.md#keep-an-existing-list). Check `typeof web.adoptRecords === "function"` first. `primary` is your original Pi Durable singleton token for `x.<module>.<name>`: version 1, conversation, latest, current, no migration. `versions` starts with exactly the existing scalar fields other than `id`. The first successful save binds this mode for the module. Unmodified pre-bridge code cannot load after that.
+
+### `AdoptedRecords`
+
+Unreleased · Experimental
+
+- `read(request, primary)` returns `Promise<RecordSnapshot | { drift: string }>`. A drift token means the primary no longer matches the stored fields. It is not a revision for saving.
+- `save(request, primary, revision, changes)` returns `Promise<RecordSnapshot>`. Use the [same changes](#conversationrecords) and the revision the person edited.
+- `reconcile(request, primary, drift)` returns `Promise<RecordSnapshot>`. Only after explicit review of a changed primary. Retain the added fields by id, and fill in committed defaults for new ids. Missing prior ids or invalid data stop the operation.
+- Each call requires the module's live `ConversationWebRequest`. Pass as `primary` the **exact result**, including `undefined`, of `await request.snapshot(token, request.conversation.id, request.context)` on that request with the declared token. Both writes require a non-GET `steer` or `owner` route and the turn. Do not nest these methods in a commit.
+
+### `RecordVersion`
+
+Unreleased · Experimental
+
+- `version`: the next integer from 1.
+- `fields`: the complete set of required field names with types `"string"`, `"number"` or `"boolean"`.
+- `migrate` (after 1): a literal default for each new field, and no others.
+- `earlier` (after 1): `"project"` allows earlier code to edit its own fields; `"refuse"` requires this version or later once written.
+
+### `RecordSnapshot`
+
+Unreleased · Experimental
+
+- `rows`: a copy of every `{ id, fields }` in this conversation, as this version sees it.
+- `revision`: opaque string. Save with the revision you edited, not one you fetch at save time.
+
+### `ConversationRecords`
+
+Unreleased · Experimental
+
+- `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
+- `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all declared fields each time. The host makes ids.
+- Pass the actual `ConversationWebRequest` from this module's live route. A save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside `request.commit`.
+
 ### `client`
 
 ```ts

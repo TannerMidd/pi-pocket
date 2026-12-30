@@ -67,6 +67,12 @@ const focused = (p: BrowserPage, selector: string) =>
         selector + " focused",
     );
 
+/** The app's own shortcuts take ⌘ where the page says it is a Mac, and Ctrl elsewhere. */
+const shortcut = async (p: BrowserPage, key: string) =>
+    p.press(
+        `${(await get<boolean>(p, "/Mac|iPhone|iPad/.test(navigator.platform)")) ? "Meta" : "Control"}+${key}`,
+    );
+
 const enter = async (p: BrowserPage, selector: string) => {
     await wait(p, selector);
     await run(p, "document.querySelector(" + q(selector) + ").focus()");
@@ -249,7 +255,7 @@ for (const mobile of [false, true]) {
         const sidebar = mobile ? ".drawer" : ".sidebar";
 
         if (mobile) {
-            await p.press("Control+b");
+            await shortcut(p, "b");
         }
 
         const toggle = sidebar + ' [data-family-toggle="' + lead + '"]';
@@ -455,7 +461,7 @@ for (const mobile of [false, true]) {
         assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
 
         if (mobile) {
-            await p.press("Control+b");
+            await shortcut(p, "b");
         }
 
         await enter(p, sidebar + ' [data-family-open="all"]');
@@ -885,7 +891,7 @@ test("a viewer can search the open session's messages and see its pins", real, a
     );
 
     // The shortcut does not copy a sidebar search. Only the explicit action uses those words.
-    await p.press("Control+f");
+    await shortcut(p, "f");
     await focused(p, ".find-input");
     assert.equal(await get(p, "document.activeElement.value"), "");
     await p.press("Escape");

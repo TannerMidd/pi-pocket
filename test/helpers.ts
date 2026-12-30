@@ -18,6 +18,7 @@ import { type ConversationId, UsageDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import type { Attachment } from "../src/server/commands.ts";
 import type { User } from "../src/server/config.ts";
+import type { GroupStore } from "../src/server/group-activation.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
 import type { Client } from "../src/server/room.ts";
 
@@ -132,7 +133,18 @@ export async function openApp(
     dataDir = join(root, "data"),
     now?: () => number,
     limits?: Partial<LimitTuning>,
-    { newProfile = false, defaultCwd = work }: { newProfile?: boolean; defaultCwd?: string } = {},
+    {
+        newProfile = false,
+        defaultCwd = work,
+        groups,
+        others = [],
+    }: {
+        newProfile?: boolean;
+        defaultCwd?: string;
+        groups?: GroupStore;
+        /** More scripted models, each of another provider. */
+        others?: ReturnType<typeof scriptedModel>[];
+    } = {},
 ): Promise<App> {
     if (!newProfile) {
         await oldProfile(dataDir);
@@ -145,10 +157,15 @@ export async function openApp(
         defaultCwd,
         supervised: false,
         log: () => {},
-        configureModels: (models) => models.registerNativeProvider(model.provider),
+        configureModels: (models) => {
+            for (const { provider } of [model, ...others]) {
+                models.registerNativeProvider(provider);
+            }
+        },
         home,
         ...(now === undefined ? {} : { now }),
         ...(limits === undefined ? {} : { limits }),
+        ...(groups === undefined ? {} : { groups }),
     });
 }
 

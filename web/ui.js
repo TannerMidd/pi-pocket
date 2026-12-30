@@ -10,6 +10,9 @@ import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
 import { runPoint } from "./points.js";
+import { sectionsBody, sheetBody, useOpenSheet } from "./screen-view.js";
+import { screenInfo } from "./screens.js";
+import { chooseViews, screenChoicesOf } from "./view-choices.js";
 import { actions, closeSheet, filesShown, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
@@ -274,18 +277,14 @@ export const COLOR_LIMIT = 200_000;
 const LONG_CODE = 40;
 
 /**
- * What a code block shows besides its code, if anything: `html` (a page, previewed), `svg` (an image), or `diff`. Its
- * fence names it; a page or an image without a name is known by how it starts.
+ * What a code block shows besides its code, if anything: `html` (a page, previewed) or `svg` (an image). Its fence
+ * names it; a page or an image without a name is known by how it starts.
  */
 function richKind(name, source) {
     const lang = name.toLowerCase();
 
     if (lang === "html" || lang === "htm" || lang === "xhtml") {
         return "html";
-    }
-
-    if (lang === "diff" || lang === "patch") {
-        return "diff";
     }
 
     if (
@@ -646,8 +645,8 @@ export function setRichBlock(component) {
 }
 
 /**
- * Rendered markdown. `cache={false}` for text that is still changing, such as a streaming answer: its pages, images, and
- * diffs show as code until it is whole. A single line break is a new line, as Pi's terminal shows a reply and GitHub a
+ * Rendered markdown. `cache={false}` for text that is still changing, such as a streaming answer: its pages and images
+ * show as code until it is whole. A single line break is a new line, as Pi's terminal shows a reply and GitHub a
  * comment; `breaks={false}` for a Markdown file, where it is a space, as GitHub shows the file (hard-wrapped prose
  * stays one paragraph).
  */
@@ -944,8 +943,13 @@ function fromBase(path) {
  * Open a file (or folder) of the session: the module that shows files does it (`core:open-file`), in its panel or in a
  * sheet. `path:42`, or `line`, opens it at that line. The path can be as Pi wrote it: the server finds the file it means.
  */
-export function openFile(path, line) {
-    const target = line === undefined ? splitLine(path) : { path, line };
+export function openFile(path, line, { exact = false } = {}) {
+    // A completed tool call names a literal file, not a link. Even a trailing :42 belongs to its name.
+    const target = exact
+        ? { path, exact: true }
+        : line === undefined
+          ? splitLine(path)
+          : { path, line };
     const home = store.state.server?.home;
 
     // The home folder is the app's to know: a module gets the path it stands for.
@@ -2294,20 +2298,50 @@ export function useLayerViewport(ref) {
     }, [ref]);
 }
 
-/** A bottom sheet on phones, a centered dialog on wide screens. */
+/**
+ * Gives a host sheet its own body back, while a person has another one. It goes in the frame, never in the body: no view
+ * can draw it, move it or leave it out. It gives back what the sheet does, too, where a person chose that, and it takes
+ * away the layers. A module's screen has one too: `screen` is its target and title.
+ */
+export function ResetView({ type, screen = screenInfo("core", "sheet", type) }) {
+    const chosen = screen ? screenChoicesOf(screen.target) : [];
+
+    return (
+        chosen.length > 0 &&
+        html`<button
+            type="button"
+            class="button small sheet-reset"
+            onClick=${() => chooseViews(Object.fromEntries(chosen.map((slot) => [slot, null])))}
+            aria-label=${`Reset ${screen.title} view`}
+        >
+            Reset view
+        </button>`
+    );
+}
+
+/**
+ * A bottom sheet on phones, a centered dialog on wide screens. One of the app's with a public body (`screens.js`) gives
+ * `describe`: the model, actions and parts for a person's own view of it (`sheetBody` in `screen-view.js`). One that
+ * only needs to be rearranged gives `sections`, `[name, node]` in its order, in place of children and `describe`
+ * (`sectionsBody`).
+ */
 export function Sheet({
     title,
     onClose,
     children,
+    bodyRef,
     wide = false,
     size = null,
     actions = null,
     className = "",
     eyebrow = null,
+    sections,
+    describe,
 }) {
     const ref = useRef(null);
     const onBack = useContext(SheetBack);
     const info = useContext(SheetInfo);
+    const open = useOpenSheet(info?.type);
 
     const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
     const hosted = info !== null && !info.standalone;
@@ -2395,12 +2429,21 @@ export function Sheet({
                 }
                 ${eyebrow && html`<div class="sheet-eyebrow"><${Icon} name="grid" size=${13} /> ${eyebrow}</div>`}
                 <h2>${title}</h2>
+                ${hosted && open && html`<${ResetView} type=${open.type} />`}
                 ${actions}
                 <button class="icon-button" onClick=${onClose} aria-label="Close">
                     <${Icon} name="close" />
                 </button>
             </header>
-            <div class="sheet-body" data-part="sheet-body">${children}</div>
+            <div class="sheet-body" data-part="sheet-body" ref=${bodyRef}>
+                ${
+                    sections
+                        ? sectionsBody(hosted ? open : null, title, onClose, sections)
+                        : hosted && open
+                          ? sheetBody(open, title, onClose, children, describe)
+                          : children
+                }
+            </div>
             ${
                 info?.navigation &&
                 !BOTTOM_SHEETS.matches &&
@@ -2640,7 +2683,7 @@ export function readable(text) {
 export function PlaceTile({ place }) {
     return html`<button
         type="button"
-        class=${`place ${place.on ? "on" : ""}`}
+        class=${`place ${place.on ? "on" : ""}${place.destination ? " command-destination" : ""}`}
         data-place=${place.id}
         aria-label=${place.count > 0 ? `${place.label}, ${place.count} ${place.counted ?? ""}`.trim() : place.badge ? `${place.label}, ${place.badge}` : place.dot ? `${place.label}, ${place.dotLabel ?? "a page open"}` : place.label}
         aria-pressed=${place.on === undefined ? undefined : place.on ? "true" : "false"}

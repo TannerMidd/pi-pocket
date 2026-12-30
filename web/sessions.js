@@ -5,6 +5,7 @@ import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
 import { Avatar, folderColor } from "./avatar.js";
 import { goBack, routeUnder, useBack } from "./back.js";
 import { sessionInfo } from "./extension-ui.js";
+import { openFind } from "./find-open.js";
 import { useDragToClose } from "./gestures.js";
 import { keyHint } from "./keys.js";
 import { Navigation } from "./navigation.js";
@@ -75,14 +76,47 @@ const truncate = (text, length) => (text.length > length ? `${text.slice(0, leng
 const offerUndo = (level, message, action) => notify(level, message, action, "Undo");
 const actionWord = () => (matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
 
+/** Where the person is, as a number that each move changes: away and back again is another visit. */
+let visit = 0;
+
+const placeOf = ({ conversationId, page, board, family, me }) => [
+    conversationId,
+    page,
+    board,
+    family,
+    me?.id,
+];
+let place = placeOf(store.state);
+
+store.subscribe((state) => {
+    const next = placeOf(state);
+
+    if (next.some((value, at) => value !== place[at])) {
+        place = next;
+        visit++;
+    }
+});
+
+/** The visit now, to find out later whether the person is still in it (`===`). */
+export const visitNow = () => visit;
+
+/** Another session that wants the person: it waits, failed, or has something they did not see. */
+export const wantsAttention = (session) =>
+    !session.archived &&
+    (needOf(session) !== null || isUnread(session.id) || finishedUnseen(session));
+
 /**
  * Archive sessions, or bring them back, then say so in a notice that undoes it. Archiving the open session leaves it
- * for the home screen; undoing that opens it again.
+ * for the home screen; undoing that opens it again. With `after`, from a row of the session's own menu, it goes to the
+ * session `after.open` instead if that one still wants the person, and nowhere when they moved since the press.
+ * Resolves to the ids that it moved.
  */
-export async function setArchived(ids, archived, { undo = true } = {}) {
+export async function setArchived(ids, archived, { undo = true, after } = {}) {
     if (ids.length === 0) {
-        return;
+        return [];
     }
+
+    const from = visitNow();
 
     const titles = new Map(
         store.state.sessions.map((session) => [session.id, session.title ?? "New session"]),
@@ -118,14 +152,19 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
     }
 
     const open = store.state.conversationId;
-    const left = undo && archived && done.includes(open);
+    const left = undo && archived && done.includes(open) && (!after || visitNow() === from);
+    const next =
+        left && store.state.sessions.find((session) => session.id === after?.open?.sessionId);
+    const target = next && wantsAttention(next) ? next.id : null;
 
     if (left) {
-        navigate(null);
+        navigate(target);
     }
 
+    const arrived = visitNow();
+
     if (!undo || done.length === 0) {
-        return;
+        return done;
     }
 
     const what =
@@ -145,9 +184,12 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
         going > 0 ? "warning" : "info",
         `${archived ? "Archived" : "Unarchived"} ${what}.${still}`,
         async () => {
-            await setArchived(done, !archived, { undo: false });
+            const restored = await setArchived(done, !archived, { undo: false });
+            const stayed = after
+                ? restored.includes(open) && visitNow() === arrived
+                : store.state.conversationId === null;
 
-            if (left && store.state.conversationId === null) {
+            if (left && stayed) {
                 navigate(open);
             }
         },
@@ -174,6 +216,8 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
             () => navigate(kept[0].id, { sheet: { type: "schedules" } }),
         );
     }
+
+    return done;
 }
 
 /**
@@ -909,7 +953,7 @@ function List({
                     ? startInWorkspace(workspace, ".new-button", true)
                     : openSheet({ type: "cwd", mode: "new", fromList: true }),
         }),
-        ...(canFind && { find: () => openSheet({ type: "find", query }) }),
+        ...(canFind && { find: () => openFind(query) }),
         ...(explorer && {
             back: () => (routeUnder() ? goBack() : navigate(null, { replace: true })),
         }),

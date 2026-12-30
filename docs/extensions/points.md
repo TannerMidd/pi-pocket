@@ -2,6 +2,10 @@
 
 A browser module can let other modules extend it. It defines a **point**: a place with a name. Any module can contribute to it. A module can also offer a **service**: an object that other modules call. Pi Pocket's own modules use the same functions as yours. All of this is experimental since 1.0.0 ([API versions](reference/api-versions.md)).
 
+## An app of named views
+
+For a page, workspace or panel with several replaceable views, the web package includes `contrib/app-parts/`. Copy `app-parts.js` and `app-parts.d.ts` into your browser folder. Its README shows how an app and a separate contribution share typed models, actions and parts. Each named view is an ordinary `slot` point. `definePage` adds an app-owned codec for [pages with an address](browser-modules.md#pages-with-an-address), not another router.
+
 ## Define a point
 
 ```js
@@ -40,7 +44,7 @@ The app adds the module's name: `row` in the module `tasks` is `tasks.row`. The 
 - **`list`** draws all, in the order of the modules. `usePoint` gives an array. `before` and `after` in a contribution move it.
 - **`keyed`** draws one for each key, such as a file type. `usePoint` gives `get(key)`, `all(key)`, and, in the point's own module, `choose(key, id)`.
 
-A `default` is a component, or the name of a contribution: `"ext:<module>:<id>"`. Turning a module on never changes what a `slot` draws. Only the person's choice, or the point's owner, does that.
+A `default` is a component, or the name of a contribution: `"ext:<module>:<id>"`. Turning a module on never changes what a `slot` draws. Only the person's choice, or the point's owner, does that. While a chosen view of a `slot` is there, Appearance → **Layout** lists the point by its title, with **Reset**. The same is true for the app's own selectable `core:` slots and for each tool whose [card](#tool-cards) was chosen. A point with no such choice is not in the list.
 
 `validate` can refuse a contribution. It gets its `id`, `module`, `title`, `keys`, and `data`, and whether it `draws` and `runs`. Return a reason, or throw. A refused contribution is left out, and the others stay.
 
@@ -56,12 +60,434 @@ pocket.contribute("tasks.action", {
 });
 ```
 
-- Give a `component`, a `run` function, or plain `data`. A `slot` and a `keyed` point need a `component`, and a `keyed` point a `key` too.
+- Give a `component`, a `run` function, or plain `data`. A `slot` and a `keyed` point need a `component` ([Find](#change-how-find-matches) and [command destinations](#change-command-destinations) can take `data` in its place), and a `keyed` point a `key` too.
 - The order of loading does not matter. A contribution waits until its point is there, and shows again when the other module comes back.
 - The component gets the props that the point's owner gives, and `pocket` (yours), `slot`, and `BuiltIn`, which draws what would show without yours.
 - The app's own [views](views.md) are points too: `pocket.contribute("home", spec)` does the same as `pocket.view({ slot: "home", ...spec })`.
 
 `contribute` returns `{ update, remove }`. When the module goes, all that it added goes.
+
+## Agent Board
+
+With [Agent Board](../extensions.md#built-in-starter-agent-board) on, contribute to `agent-board-starter.layout` to replace the layout of the owner's existing page. This `slot` is for a trusted browser module: it sees private thread summaries. Keep the client owner-only. [Apply the drop-in](customize.md) to choose it in this browser. No other page, tool or route is needed.
+
+```js
+export default function setup({ contribute, h }) {
+    contribute("agent-board-starter.layout", {
+        id: "reader",
+        title: "Thread first",
+        component: ({ model, parts, BuiltIn }) =>
+            model.wide ? [h(parts.Detail), h(parts.List)] : h(BuiltIn),
+    });
+}
+```
+
+Render `BuiltIn` or mount each part once without props. `List` includes search, filters, import and posting. `Detail` has the thread, replies and feedback controls. On narrow screens the detail covers the list when open. The board owns navigation, drafts, read marks, confirmation and all writes.
+
+The frozen `model` gives `wide`, `selected` (thread ID or `null`), `query`, `show`, `area`, `status`, and `items` (all threads, newest activity first). Each item has `id`, `label` (title or excerpt), `kind`, `area`, `status`, `at` (last activity in milliseconds), `replies` (count) and `unread`. Use `actions.open(id)` to open a known thread, `actions.back()` to return to the list or `actions.search(text)` to start a search with filters reset. Use the current render's actions, not a saved copy. No import file or transport is passed to the view.
+
+## Existing screens
+
+To change a page, sheet or panel **where it already opens**, contribute to `screen:<module>:<kind>:<id>`. Use the registering module's name, `page`, `sheet` or `panel`, and its registered id. A title is not an id. The slot exists while that module registers that screen. [Discovery](customize.md#find-the-owner-first) lists candidates and the host's explicit exceptions. It does not open or enable them.
+
+When [discovery](customize.md#find-the-owner-first) lists `composition`, the screen takes a second, independent choice alongside its component. `alongside` names what to contribute: `data` (a rule) or `behavior` (a plan). Use separate contributions to the **same** target. When `differentModules` is true they must also come from different modules. Neither choice gives the other any new props or access.
+
+- **Add beside a body** that others can change too: use [a layer](#layers), not a view.
+- **Another module's own screen.** It can publish facts, actions and parts of it, in versions: [give the version](#publish-a-screen-of-your-own) as `contract` to get them. Without that, wrap the body as below.
+- **Wrap an existing body.** Draw `BuiltIn` exactly once. The host keeps the frame, Back and recovery. `model` contains `module`, `kind`, `id`, `title` and `conversationId`. Panels add `beside` and `leaving`; sheets can have `sessions` (ids). There are no private opening props. `actions.close()` belongs to this instance. For example, `screen:session-tags:sheet:edit` lets you put instructions above the real editor. It cannot save tags: no `actions.api`, borrowed credentials or rights to the other module's routes.
+- **Launcher results** (`screen:core:panel:launcher`, web). To add a command, use `pocket.launcher`. To rearrange the results of Ctrl/⌘+K, use [`LauncherScreen`](reference/pocket.md#launcherscreen). `model.results` gives each ordinary result an opaque `id`, a `kind` (`session`, `widget`, `action` or `theme`) and a `position` from 1. Render `BuiltIn` or each `parts["result:" + id]` once. The app supplies real options. Group them with `role="group"` and an accessible name, in keyboard order. `model.activeId` is the selected result or `null` for a reserved command. On a press, call `actions.choose(id)`, `clear()` or `close()`. Only ordinary navigation commands are delegated, never management, changes to sessions or commands of other modules. The app keeps the search, labels, filters, previews, keyboard, reserved commands and **Reset view**. With no ordinary matches the app draws alone.
+- **Host sheets.** `screen:core:sheet:<id>`, for the ids below. Type one as `CoreScreens["<id>"]` ([reference](reference/pocket.md#corescreens)). Draw `BuiltIn`, **or** each required part once: this replaces the body, with the real controls in it. **People** (`chat`) has no parts: wrap it. While a view of yours shows, the frame of every host sheet has **Reset view**, which no view can move or hide. Account access, trust, spend, sharing, public links, extension management, Lancet Guard, module settings, locked modules and the last question before something is lost are never yours to draw. A valid-looking name does not create one. Discovery gives the `status` of each sheet that has no public body.
+- **Folder picker** (`screen:core:sheet:folder`, web). Draw `BuiltIn` or each of `parts.Places`, `parts.Entries` and `parts.Footer` once. `model.entries` gives each listed folder an opaque `id` and a 1-based `position`, not a path. `actions.enter(id)` goes into one. `actions.up()` goes to its parent when `model.canGoUp`. Use `model.targetId` (the selected folder or current location) for `actions.open(id)` when `canOpen`, or `actions.toggleFavorite(id)` when `canFavorite`. `starred` describes that target. The host keeps the path field, listing, errors, access and worktree checks. Never reuse an id after a new listing.
+- **Session model picker** (`screen:core:sheet:model`, web). Draw `BuiltIn` or each `parts["model:" + row.id]` once. `model.models` gives visible rows with opaque `id`, 1-based `position`, `current`, `favorite` and `levels`. `model.activeId` is the highlighted id or `null`. On a press, `actions.choose(id, thinking?)` takes a current id and an optional level from that row; `actions.toggleFavorite(id)` changes the local star. Search, scope, providers, usage, authorization and keyboard handling stay with the host. A default-model or PiP picker is not this screen. Neither picker accepts arbitrary identifiers, paths or API calls. On every host sheet, call actions directly on a press in the current drawing.
+- **Appearance** (`appearance`). Only `parts.Layout` is required: it holds the choice of views and **Reset all**. Draw `parts.Themes` and `parts.Conversation` where you want them, or leave them out for your own controls: `model.themes`, `model.looks` and `model.textSize`, with `actions.chooseTheme(id)`, `chooseLook(id)` and `setTextSize(n)`. These ids are the themes' own and last. The sections have no tabs in your view.
+- **Keyboard shortcuts** (`shortcuts`). Draw each `parts["group:" + id]` once, in any order. Its id is its title in small letters, such as `message-box`. `parts.Footer` is optional. `actions.resetAll()` works when `canReset`. Keys record in the app's own rows only.
+- **Branch picker** (`branch`). Draw each `parts["branch:" + id]` once. A row says its `kind` (`local`, `remote`, or `new` for a name typed), `current` and `elsewhere`, never its name. `actions.choose(id)` switches as a press on the row does, with the same checks and messages. The search, the notes and the keyboard stay the app's.
+- **Session actions** (`session`): the menu of a session, and its sheet on a phone. `model.sessions[0]` is the session. Draw each `parts["item:" + id]` once, or group them by `group`. `actions.run(id)` does one, such as `rename` or `extension:<module>:<id>`, if this person still can. `parts.Draft` is there for a session with a draft and no title. To change **what** it does, see [Change what the session menu does](#change-what-the-session-menu-does).
+- **Usage** (`usage`, the owner's). Draw each `parts["provider:" + id]` once. A row says its `state` and whether it is this session's (`current`), not its name or amounts. `actions.refresh()` works when `canRefresh`.
+- **Workspaces** (`workspaces`, and `workspace-start` for the folders of one). Draw each `parts["workspace:" + id]` or `parts["folder:" + id]` once. `actions.choose(id)` opens it, or starts a session there. A row never has the name or the path. The search and the buttons under the list stay the app's.
+- **More actions** (`composer-more`, what did not fit the message box). Draw each `parts["item:" + id]` once, or call `actions.run(id)`.
+- **Image viewer** (`image`). Draw `parts.Image` once. `actions.open()` shows the picture in its own tab. You get no name or address. A press in your view does not close it: the app's bar, Back and the space around do.
+- **A message's menu** (`message`), with its form for **Edit and send again** (`model.editing`). Draw each `parts[section.id]` of `model.sections` once, in both forms, also while a new session opens (`busy`). `model.items` has the rows `fork`, `edit`, `again` and `copy` that there are now, with a `label`, a `group` and `usable`. These rows are optional, and the sections are not: draw `parts["item:" + id]`, or your own button that calls `actions.run(id)` on a press, or leave one out. (In `session` each row is required, because other modules add rows there.) An id works only while its row is there and this person can use it. `OtherModel` chooses another model. `Added` has the rows of modules: to add only a row, use [`core:message`](#a-messages-menu). You do not get the message's words or a model's name. The app asks before it discards an edit.
+- **Artifact viewer** (`viewer`). Draw `parts.Bar` and `parts.Page` once, in any order or side by side. `Page` is an empty place that takes the room that is left. The app lays the real page over it, and follows it when it moves, scrolls or hides. An element of yours with a `z-index` of 1 or more shows over it. `model.versions` has the versions, oldest first. `actions.show(id)` shows one, and `actions.reload()` loads the page again. The bar is a view of its own, [`core:artifact-viewer`](#artifacts-and-widgets). The page goes on with what a person did in it when your view comes, changes, fails or goes. A new version, or `reload()`, starts it again.
+- **People** (`chat`), a sheet on a phone and a panel on a wide screen. Draw `BuiltIn` exactly once, with your own things around it. Give it room: the messages scroll inside it.
+- **Sections** (`notifications`, `rename`, `instructions`, `compact`, `reset`, `menu`, `places`, `share`, `worktree`, `models`, `pi-sessions`, `pi-session`, `workspace`, `widget-edit`). `model.sections` lists the sections there are now. Draw each `parts[section.id]` once. They keep their own state, so what a person typed stays when the view changes. `menu` is every page of the menu: its sections are the groups of the page, by title in small letters, such as `this-session`. In `places` they are the places by id, and `Menu`. What the app asks before a loss (a worktree with uncommitted changes) and the Lancet Guard card come after your view: they are not sections.
+- **Rearrange Find results.** To change **what** Find finds, see [Change how Find matches](#change-how-find-matches). To draw its results, `screen:core:sheet:find` v1 also gives `model.activeId` (or `null`) and `model.results`. Each result has an opaque `id`, `role` (`user`, `assistant` or `other`) and `position` starting at 1. Draw `BuiltIn` **or** mount `parts["result:" + result.id]` once for every current result, never both. No query or transcript text comes through this contract. The app draws each match, keeps the search field, history, status, keyboard controls and focus, and checks the jump. Call `actions.jump(id)`, `actions.clear()` or `actions.close()` directly on a press in the current view. Never save the ids or actions for later.
+
+[Find by speaker](../examples/find-screen.js) adds a speaker label to each match and a button to jump to the selected match. Copy it with [find-screen.ts](../examples/find-screen.ts) into `extensions/`. Call `apply_customization` with `{ kind: "extension", file: "find-screen.ts", summary: "Label Find matches by speaker" }`. The owner-only drop-in contributes `find-screen` to the real Find sheet. It uses `pocket.ui`, not the DOM. A client must also implement that target.
+
+### Filter by tag and Design
+
+These built-in screens publish [version 1](#publish-a-screen-of-your-own) on the web (experimental since 1.0.0). [Discovery](customize.md#find-the-owner-first) lists the outer screen. Check `pocket.screen?.(target)` for the contract in this tab. It is absent when the module is off. Without `contract: 1` a view still gets only the outer screen and must draw `BuiltIn`.
+
+- **Filter by tag** (`screen:session-tags:sheet:filter`). `model.tags` has the visible choices, each with an opaque `id`, `position`, session `count` and `selected` flag. `model.selected` counts all selected tags, including any outside the search. Draw `parts.Search` and `parts.Empty` when present, each `parts["tag:" + id]` once, and `parts.Summary` and `parts.Footer`. Or draw `BuiltIn` once. On a press, `actions.toggle(id)` changes one visible choice. `actions.clear()` is available while any tag is selected. Neither edits shared tags. The search and labels stay in the sheet. Use [`RowName`](#say-which-row) to say a tag on a button. A [row layer](#beside-each-row) stands beside the real checkbox.
+- **Design** (`screen:design:panel:design`). A view must keep `BuiltIn`. `model.device` is the visible preview preset (`mobile`, `tablet`, `desktop`, `slide` or `custom`), not the dimensions, a design name or its contents. Without an active canvas preview it is `none`. On a press, `actions.setDevice("mobile" | "tablet" | "desktop")`, when available, changes the browser's preview size. A deck shows the slide size for desktop.
+
+For example, this layer works beside the built-in tag list or a view that rearranges it:
+
+```js
+const filter = "screen:session-tags:sheet:filter";
+
+pocket.layer({
+    id: "popular",
+    title: "Most used tag in the results",
+    screens: [filter],
+    contracts: { [filter]: 1 },
+    place: "above",
+    component({ model, actions, RowName }) {
+        const top = [...model.tags].sort((a, b) => b.count - a.count)[0];
+
+        return (
+            top &&
+            pocket.html`<button
+                class="button"
+                aria-pressed=${top.selected}
+                onClick=${() => actions.toggle(top.id)}
+            >
+                <${RowName} row=${top.id} /> · ${top.count}
+            </button>`
+        );
+    },
+});
+```
+
+Choose **Reset view** in the frame to remove that screen's view and layers. The selected tags or preview size stay as you set them.
+
+### Change command destinations
+
+For the owner on the web, one choice can change what several labelled commands open. Give [`CommandBindings`](reference/pocket.md#commandbindings) to the launcher screen, **without a component or callback**. The app uses it for its rows in **Launcher, Menu, Places, Tools and Activity**, even with the built-in launcher view. For example, prefer all artifacts on a phone, and the current session's artifacts on a wide screen:
+
+```ts
+pocket.contribute<object, CommandBindings>("screen:core:panel:launcher", {
+    id: "libraries",
+    title: "All artifacts on my phone, this session on wide screens",
+    data: {
+        bindings: [
+            { from: "core:artifacts", to: "core:all-artifacts", when: { layout: "phone" } },
+            {
+                from: "core:all-artifacts",
+                to: "core:artifacts",
+                when: { layout: "wide", context: "session" },
+            },
+        ],
+    },
+});
+```
+
+A second author can connect **two existing drop-ins**, with no code in either of them for the other. Use the [screen name](#existing-screens) on either side, not the id of a button. For example, the unchanged [Shelf](../examples/versions/shelf.js) registers a page with `id: "shelf"` and a launcher action with `page: "shelf"`. [Reading](../examples/versions/reading.js) registers a panel and its own action. [Reading links](../examples/versions/reading-links.js) changes where these lead:
+
+```js
+const notes = "screen:reading:panel:notes";
+const shelf = "screen:shelf:page:shelf";
+const bindings = [
+    { from: "core:find", to: notes, when: { surface: "places" } },
+    { from: shelf, to: notes },
+    { from: notes, to: shelf, when: { surface: "launcher" } },
+];
+```
+
+Try them as 3 separate drop-ins, `shelf`, `reading` and `reading-links`. Each needs its own `.ts` file, for example `reading-links.ts`:
+
+```ts
+import type { Web } from "pi-pocket";
+
+export default function setup(_host: unknown, web: Web) {
+    web.client("reading-links.js", { access: "owner" });
+}
+```
+
+Use the matching filename for each. Turn on Shelf and Reading. [Apply](customize.md) Reading links or turn it on and choose it in **Appearance → Layout → Command destinations**. In a session, search Launcher for **About Shelf**: the first result opens Reading notes, the next opens the original page. Search **Reading notes** for the reverse. Neither drop-in needs to know about these choices.
+
+- **Which names?** [`OpenCommand`](reference/pocket.md#opencommand) accepts the 6 app destinations (Find in this session, Artifacts, All artifacts, Widgets library, Background and Scheduled messages lists) or `screen:<module>:<kind>:<id>` of a drop-in. Discovery's `command destinations` shows the syntax and conditions, not a list of loaded modules. Check the drop-in's registrations.
+- **What makes a screen eligible?** Register the page, sheet or panel and a listed, unconditional `pocket.launcher` that opens it with `page`, `sheet` or `panel`. This is how the app knows that it opens with no arguments and has a reachable original. No new option is needed. The same declarative open on a labelled menu row, rail row in Tools or Activity, place or ordinary panel tile can be a source too. A shortcut or pin is never redirected. A panel needs a session.
+- A screen name opens the start page (empty address piece), the sheet without props or the panel. No `run`, private arguments, settings, locked modules, own-frame panels, dynamic availability or toggle actions. Do not perform a write on mount. A browser module is trusted code; the app checks the registrations, not what that code does.
+- Give 1 to 32 bindings. The first matching `from` and `when` wins. Conditions must all hold; omit any of them. `layout` follows the app's `phone` or `wide` layout, not the device name. `context` is `home` or a current, synced `session`. `surface` is the host showing the control: `launcher`, `menu` (including All places), `places`, `tools` or `activity`. For example, `{ from: "core:schedules", to: "core:background", when: { surface: "activity" } }` changes only the Scheduled messages row in Activity. A binding to the same command keeps the original. Bindings do not chain.
+- The app draws **source → destination**. Search the launcher by its own action's name: the **original** stays alongside a changed row. For a rule just on another surface, use the unchanged launcher action. The changed row stays outside a custom results view. Pins, icon buttons, keyboard shortcuts, slash commands, links, recovery controls and actions a view calls directly are unchanged. No callback learns the query, the context or the choice made on a press.
+- When either open is missing, no longer eligible, or a built-in has an installed edit, the original stays. The host checks the current actor, visit, rule, labels and both registrations again on the press. A stale changed row does nothing. Older hosts that know only the 6 app destinations refuse a list with a screen name. Guests, safe mode, boards and extension pages use the originals. An invalid binding rejects the whole list. Choose or reset **Command destinations** separately in **Appearance → Layout**. A different launcher drawing does not change these bindings. **Reset view and command destinations** in Launcher clears that view and its layers, and restores the original commands on all 5 surfaces.
+
+**Open a public view directly** (experimental since 1.0.0). Try [Review desk](../examples/versions/review.js) with its [server file](../examples/versions/review.ts) and the independent [Review links](../examples/versions/review-links.js) with [its own server file](../examples/versions/review-links.ts). Put the 4 files together in the drop-in folder. Turn on Review desk, then apply Review links or choose its command destinations as above. In a session, search Launcher for **Find in this session**. The changed row opens **Needs me**, not the list of all sessions. Back returns to the session. The original still opens Find. Turn off Review desk or reset the choice to get the stock row alone.
+
+```js
+// The page author, in review.js. Index checks piece and shows all sessions on an unknown value.
+pocket.page({
+    id: "index",
+    title: "Review desk",
+    component: Index,
+    address: true,
+    commandPieces: ["review/pending"],
+});
+pocket.launcher({ id: "review", label: "Review desk", page: "index" });
+
+// A different author, in review-links.js. Use this in data.bindings.
+const binding = {
+    from: "core:find",
+    to: { page: "screen:review:page:index", piece: "review/pending" },
+    when: { surface: "launcher" },
+};
+```
+
+- Only `to` takes this form. Declare 1 to 32 distinct fixed names in `commandPieces`. Each takes 1 to 64 lowercase ASCII letters with optional `-` or `/` between words. No URLs, record, person or session ids, queries, tokens or private values. The name shows in the row and stays in browser history.
+- The [page address](browser-modules.md#pages-with-an-address) by itself is not a declaration. The app checks the exact name on the currently available page when it draws the row and again on a press. If the page drops this name, the row goes back to stock. Older hosts ignore the new page field and refuse a binding list with an object in `to`.
+- The page gets the same untrusted `piece` as on a normal link. Validate it. Never write on arrival. This neither limits ordinary links nor gives an add-on the page's current state.
+
+### Publish a screen of your own
+
+Without a word from you, an add-on can only stand beside or around your page, sheet or panel, and close it. Give the spec a `screen`, and others can draw it in another way, or add to it, without your code and without a change in it for each wish.
+
+```js
+const contract = {
+    version: 1,
+    model: {
+        shown: { one: ["all", "open"] },
+        tasks: { list: { title: "text", done: "flag" } },
+    },
+    actions: { add: ["text"], toggle: [{ row: "tasks" }] },
+    parts: ["Field", "note:<tasks>"],
+    required: ["Field"],
+};
+
+function use() {
+    const [tasks, setTasks] = useState([]);
+    const [text, setText] = useState("");
+
+    return {
+        model: { shown: "all", tasks: tasks.map(({ id, title, done }) => ({ id, title, done })) },
+        actions: { add: (title) => create(title), toggle: (id) => flip(id) },
+        parts: {
+            Field: () => html`<input id="new-task" value=${text} onInput=${typed} />`,
+            note: (id) => html`<small>${noteOf(id)}</small>`,
+        },
+    };
+}
+
+pocket.page({ id: "tasks", title: "Tasks", screen: { ...contract, use }, component: Tasks });
+```
+
+- **`model` is public.** It has what an add-on may read as data. Declare each field: `"text"`, `"flag"`, `"number"`, `{ one: [words] }`, `{ row: "tasks" }` (the id of a row, or null), or `{ list: { … } }`. The app copies them, and adds `position` to each row. Give each row an `id` that stays the same. When you return a field that you did not declare, nothing of the screen goes out, and a notice names the field.
+- **A private name is a part, not text.** `parts` are pieces that you draw. An add-on places them and cannot read them through the contract. `"note:<tasks>"` is 1 for each row: `parts["note:" + id]`. Do not put a name in the model only because it shows on the screen.
+- **`actions` are yours, done for others.** List what each takes: `[]` for nothing. The app calls yours only on a real press in the add-on, once, with values of those kinds and a row that is still there. Leave an action out while it cannot be used. Check in it again what the person may do, and ask before a loss. Its result and its errors stay with you.
+- **`required`** has the parts that a view must draw when it leaves your body out, such as a control that nobody may lose. Write each as it is in `parts`: `"note:<tasks>"` is the note of each row there is now. A part that `use` leaves out is not required then. `[]` lets a view draw all of it. Without `required` a view keeps the whole body.
+- **`use` is a hook** that the app runs above the body, with the props of your component. Keep the state here: it stays when a view comes, fails or goes. With a [`draftVersion`](../browser-modules.md#keep-an-open-draft), `useDraft` is one of the props: call it here, not in the component. Your component gets all that `use` returned as `screen`, with your parts as you wrote them: `${screen.parts.Field()}`, `${screen.parts.note(task.id)}`. An older Pi Pocket gives no `screen`, so write `const mine = screen ?? use(props)` there. A text field with an `id` keeps the caret when another view draws it.
+- **A version does not change.** For a change that breaks add-ons, raise `version`. While what an older version had is all still there, list it in `accepts`.
+- The app keeps the frame, Close and **Reset view**. Settings, locked modules and a panel with a frame of its own cannot publish a screen.
+- Your `actions` work only in the open screen. To let a person lead one of the app's [commands](#change-command-destinations) to it, add a `pocket.launcher` with only `page`, `sheet` or `panel`: that opens it with no arguments.
+
+An add-on says which version it is for. The person chooses it, as any other view or layer:
+
+```js
+pocket.contribute("screen:tasks:page:tasks", {
+    id: "next",
+    title: "Next task",
+    contract: 1,
+    component({ model, actions, parts }) {
+        const next = model.tasks.find((task) => !task.done);
+
+        return html`<${parts.Field} />
+            ${next && html`<button onClick=${() => actions.toggle(next.id)}>Finish ${next.title}</button>`}`;
+    },
+});
+```
+
+A layer gives it for each screen: `contracts: { "screen:tasks:page:tasks": 1 }`. With another version there, the add-on does not draw, a notice names both, and the choice waits. An action that the screen does not offer now is missing. `pocket.screen("screen:tasks:page:tasks")` gives the contract that runs in this tab, or null. In TypeScript, declare the contract `as const`, and take the props from it: [`ScreenOf<typeof contract>`](reference/pocket.md#screenof).
+
+This says what the app hands over. Browser modules share 1 page: it is no sandbox. An add-on sees a screen only in the tab of a person who has both modules.
+
+#### Rows of your own
+
+With `rows`, [layers](#beside-each-row) of others can stand beside each row of 1 list, as in the app's own lists. Name that list, and say in your body where a row is:
+
+```js
+const contract = {
+    version: 1,
+    model: { tasks: { list: { done: "flag" } } },
+    actions: { toggle: [{ row: "tasks" }] },
+    parts: ["task:<tasks>", "note:<tasks>"],
+    required: ["task:<tasks>"],
+    rows: "tasks",
+};
+
+// In what `use` returns: private, for the app to draw.
+const name = (id) => titleOf(id);
+
+const Tasks = ({ screen }) =>
+    html`<div>
+        ${screen.model.tasks.map(
+            ({ id }) => html`<${screen.Row} key=${id} id=${id}>${screen.parts.task(id)}<//>`,
+        )}
+    </div>`;
+```
+
+- **`screen.Row`** goes around 1 row of your own body, with 1 element in it. It adds no element, and is only your row while there is nothing beside it. Without it, your own body takes nothing beside its rows. Give the list an element of its own: with additions it gets 2 columns. When you write `screen ?? use(props)` for an older Pi Pocket, there is no `Row` there: draw the row alone.
+- **In a view of another author**, additions stand beside the **first** of `parts` for that list, here `parts["task:" + id]`. So put the part that is the whole row first, and its details, such as `note`, after it. A view that leaves the first one out has no additions there. List it in `required` when no view may do that.
+- **`name(id)`** is for a list whose names are not in the model. The app draws the name for the person, as [`RowName`](#say-which-row) of the add-ons, and tells equal names apart by their position. Without `name`, add-ons get no `RowName` here.
+- **Only for the contract.** A layer gets your rows with the version in `contracts`. Without that, or with a version that does not fit, `place: "row"` draws nothing here.
+
+### Layers
+
+A view takes the place of a body, so a screen has 1. A **layer** is an addition beside the body or beside each of its rows, and a screen can have many, from different authors. The body stays the app's, or the view that the person chose. Use a layer when your addition must work with whatever else is there.
+
+```js
+pocket.layer({
+    id: "count",
+    title: "Which match",
+    screens: ["screen:core:sheet:find", "screen:tasks:page:tasks"],
+    place: "above",
+    component: ({ model }) => html`<small>${model.results?.length ?? "–"}</small>`,
+});
+```
+
+- **Every screen of this section takes layers**, also a page, sheet or panel of another module, with no code in it for that. [Discovery](customize.md#find-the-owner-first) lists the places as `layers`. The list is empty for a panel with a frame of its own. Protected screens, module settings and locked modules take none. A name in `screens` that is not there waits, as a contribution does.
+- **1 component for many screens.** It gets the `model` and `actions` of the screen that it is on, and `slot`, its name. Read what is there: a list in `model` has rows with an `id` and a `position`, `activeId` is the highlighted one, and an action that a screen does not have is missing. For what [a module publishes](#publish-a-screen-of-your-own) of its screen, give the version in `contracts`. Draw nothing where yours has nothing to do. [quick-pick.js](../examples/quick-pick.js) does this for 5 screens.
+- **It has neither the body nor its parts.** The app draws it as a neighbor, in a box of its own, in the order of the modules. It cannot cover the frame or leave out a control. An action works on a press in this layer only.
+- **Each is a choice of its own**, for each screen, in this browser. [Applying the drop-in](customize.md) chooses its layers on the screens that are there, and Undo takes back only those. In Appearance → Layout each has a row, to turn 1 off on 1 screen. **Reset view** in the frame takes away all that the person has on that screen.
+- **When one fails**, only that one goes, on that screen. The body and the other layers stay as they are, with what the person typed. That goes when the screen closes, and when the session or the person changes.
+- **Find**: a layer from the module of the chosen [rule](#change-how-find-matches) would tell it what the rule found. So they exclude each other there, as a view and a rule of 1 module do. During a slow search with a rule, a layer stays as it is on the screen, and `model.results` is empty until the search ends.
+
+#### Beside each row
+
+With `place: "row"`, the app draws the layer once beside each row of the list, and gives it that `row`. The rows, their order and the keys stay as they are, in the built-in body and in a view. This one starts a model at its highest level of thinking, with 1 press on its row:
+
+```js
+pocket.layer({
+    id: "deep",
+    title: "Think hard",
+    screens: ["screen:core:sheet:model"],
+    place: "row",
+    component: ({ row, actions, RowName }) =>
+        row.levels.length > 1 &&
+        html`<button
+            class="button small"
+            onClick=${() => actions.choose(row.id, row.levels.at(-1))}
+        >
+            <${RowName} /> · ${row.levels.at(-1)}
+        </button>`,
+});
+```
+
+- **The screens** are those with `row` in their `layers` ([discovery](customize.md#find-the-owner-first)): Find, the launcher, the pickers of models, branches and folders, Workspaces, New session in a workspace, Usage, Session actions, More actions, and a message's menu. Also a screen that [another module publishes with `rows`](#rows-of-your-own), when you give its version in `contracts`. `rows` names the list in `model`. The launcher's own commands have no row in `model`, so nothing is beside them.
+- **It mounts when the person sees the row**, and stays while the row is in the list. So do no work for the other rows, and do not count on each one to run. A state of yours goes with its row, as when a search leaves it out, and when another view draws the list.
+- **Keep it small:** a mark, a word, or 1 button. All of them share up to 45% of the width, on a phone too. The app does not move the focus to a button that is pressed there. In a session's menu the arrows reach it, elsewhere Tab does.
+- **Off, Undo, Reset view and a failure** work as for each layer. One that fails in 1 row goes from all rows of that screen.
+
+#### Say which row
+
+A public row has no name when its name is private: a model, a branch, a folder. `RowName` says it to the person, and your module never gets it:
+
+```js
+component: ({ model, actions, RowName }) =>
+    model.activeId &&
+    html`<button class="button" onClick=${() => actions.choose(model.activeId)}>
+        Use <${RowName} row=${model.activeId} />
+    </button>`;
+```
+
+- Layers and views get it on each screen with `rows`, except on one of a module that gives no `name`. Give it an `id` of `model`, or nothing beside a row. It shows what the row shows. When 2 rows have the same name, it adds what else the row shows, such as the provider, and then the position. In Find it says who and when, not the words that were found.
+- **The words are not yours to read.** They are in no prop, node, callback or notice, and the element has no text. Do not take them from the page. This is a contract, not a sandbox against scripts of the same page. A screen reader says them as part of your button.
+- **A button acts on the row that it names.** The app does nothing when the action in such a button gets another id, or when the row is gone. On a screen that a module publishes, this is for each value that is a row of that list. Put the name inside the button for this.
+
+### Change how Find matches
+
+Find shows the entries whose text has what was typed, as it is. Contribute another rule to the same screen, `screen:core:sheet:find`, as `data.match` without a component in that contribution. The same search field, results, keys and jump then use it:
+
+```js
+export default function setup({ contribute }) {
+    contribute("screen:core:sheet:find", {
+        id: "words",
+        title: "Every word, in any order",
+        data: { match: { every: { text: "part" } } },
+    });
+}
+```
+
+A rule is plain data, [`FindMatch`](reference/pocket.md#findmatch), and the app runs it. Capital letters count only where a rule says so. Each rule is one of these:
+
+| Rule                              | Holds when                                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `{ text: how }`                   | the entry's text has what was typed                                                                |
+| `{ speaker: how }`                | the name over the result has it: `You`, `Pi`, a person, or what an extension calls its input       |
+| `{ role }`                        | the entry is from a `user`, from the `assistant`, or `other`, such as a command or a note          |
+| `{ every: rule }`                 | the rule holds for every word typed. `"2 words"` in quotes are one                                 |
+| `{ some: rule }`                  | it holds for at least 1 word typed                                                                 |
+| `{ all: [rules] }`                | all of these rules hold                                                                            |
+| `{ any: [rules] }`                | at least 1 of these rules holds                                                                    |
+| `{ not: rule }`                   | the rule does not hold                                                                             |
+| `{ prefix: "from:", then, else }` | `then` holds for what comes after the prefix, or `else` when what was typed does not start with it |
+| `{ when: "id", then, else }`      | `then` holds while the [switch](#switches-in-find) with that id is on, or `else` while it is off   |
+
+`how` is `"part"` (anywhere), `"start"` (from the start of a word) or `"word"` (whole words). `text` and `speaker` can have `case: "exact"` beside them: `Port` is then not `port`. `"ignore"` is the same as without it. The capitals of a `prefix` never count. The app's own rule is `{ text: "part" }`. A rule with nothing to look for, as after `from:` with no name yet, decides nothing. There are no regular expressions. [Limits](reference/limits.md#browser-modules) has the size of a rule.
+
+- **Nothing comes back.** The rule gets no search text, switch state, result, count or callback. A contribution has a component or `data.match`, never both. The view gets only the usual opaque results, under the chosen rule. The field, switches, status and keys stay outside the view.
+- **Two choices.** Apply [find-case.js](../examples/find-case.js) and [find-compact.js](../examples/find-compact.js), each with its own `.ts` file, in either order. Both work in the original sheet. The web example keeps keyboard order and uses two columns when they fit. Change or reset one in Appearance → Layout, or use **Undo** for the last change. **Reset view** in Find returns both to built-in.
+- **Different modules.** Selecting a rule and a view from the same module would tell it which results its rule found. Choose one: the latest manual choice wins. Applying that module chooses only its first usable contribution to Find. This is a contract, not a sandbox against scripts that cooperate.
+- **A rule that does not fit** is refused, and Find uses the app's own matching with the chosen view. A broken view leaves the rule in use with the app's drawing.
+- The app still reads the same entries, with the same limits and access.
+- **A slow rule** in a long session does not hold up typing. The host shows the newest matches first, and gives a view the results only when the pass finishes.
+
+#### Switches in Find
+
+A person can choose between rules in the sheet. Put `toggles` around the whole `rule`, and ask for each with `when`:
+
+```js
+contribute("screen:core:sheet:find", {
+    id: "case",
+    title: "Match case, when asked",
+    data: {
+        match: {
+            toggles: [{ id: "case", label: "Match case" }],
+            rule: { when: "case", then: { text: "part", case: "exact" }, else: { text: "part" } },
+        },
+    },
+});
+```
+
+The app draws up to 3 switches under the search field, in your order. A press leaves the search, the keyboard and the draft where they are, and starts the search again. `default: true` starts one switched on. They stay as the person left them while the tab keeps the last search of that session, and are never saved. Each switch must have a `when`, and each `when` a switch. The module does not hear which are on.
+
+Four to copy, each with its `.ts` file: [find-from.js](../examples/find-from.js) finds `deploy from:pi -staging`, and [find-exact.js](../examples/find-exact.js) finds whole words only. [find-case.js](../examples/find-case.js) adds the switches **Match case** and **Whole words**, and [find-people.js](../examples/find-people.js) adds **Only people** and **Any word order**. Apply one with `apply_customization`, such as `{ kind: "extension", file: "find-from.ts", summary: "Find every word, with from: and -" }`.
+
+### Change what the session menu does
+
+The menu of a session has 2 choices of its own. A `component` says how it **looks**. A `behavior` says what it **does**: which rows there are, in what order, and what follows one. They are 2 contributions to `screen:core:sheet:session`, by 1 author or 2, and changing one leaves the other.
+
+```js
+pocket.contribute("screen:core:sheet:session", {
+    id: "archive-first",
+    title: "Archive first",
+    behavior: ({ stock }) => stock.toReversed(),
+});
+```
+
+`behavior` gets [`SessionMenuInput`](reference/pocket.md#sessionmenuinput) and returns groups of [rows](reference/pocket.md#sessionmenurow) at once, as plain data. `stock` is the app's own menu for this session now. The app draws the rows, checks each press, and does what the `intent` says. No code of yours runs on a press, and none hears what came of it. It can run each time that a control with one of these actions draws, so keep it quick.
+
+- **What follows.** `archive` of the open session takes `after: { open: { sessionId } }`, one of `attentionCandidates`. `fork` and `new-here` take `after: { pin: "end" | "top", open: "created" | "stay" }`. It happens once, when the change worked, and only if the person did not move meanwhile. If the other session needs nothing anymore, Home opens.
+- **A row that cannot be used now is left out.** So a plan can name `pin` and `unpin`, or `archive` and `unarchive`, and not check which one fits.
+- **The rows of others** (`share`, `select`, `deselect`, `extension:…`) have only an `id`. Put them where you want. The app adds those that you leave out.
+- **Your words, and the app's.** With another `label`, or something new that follows, the row also says what it does in the app's words.
+- **Only the owner's runs.** Everyone else gets the app's own menu, as in safe mode, with the module off, and when a behavior fails or returns something that does not fit. **Reset view** in the menu gives back both choices.
+
+The installed `pocket-session-menu` uses the same contract, so an [edit of it](customize.md#edit-a-shipped-module) works too. Copy [session-next.js](../examples/session-next.js) with its `.ts` file for Archive that goes on to the next session, and a new session with a pin. Leave out `id` when you apply it: a behavior mounts nothing.
+
+#### Where a changed action counts
+
+A behavior changes the action, not only the menu. These other controls do the same for the **open** session, with no code of yours for them:
+
+| The person uses                                                      | Intent                 |
+| -------------------------------------------------------------------- | ---------------------- |
+| The title → **More session commands** → **Archive** or **Unarchive** | `archive`, `unarchive` |
+| The launcher: **Archive session**, **Fork session**                  | `archive`, `fork`      |
+| The launcher: **New session here**                                   | `new-here`             |
+| `/new` with no folder                                                | `new-here`             |
+
+On a phone, tap the open session's **title → More session commands → Archive, then next**. The launcher is a tile under **All places**.
+
+- They show your `label`, with the app's words for what the row does, as in the menu. The launcher finds a row by the app's usual name too.
+- With 2 rows of an intent, they use the one whose `id` is the intent, else the first. An intent that the plan leaves out stays the app's own there.
+- They fall back with the menu: for others than the owner, in safe mode, after **Reset view**, and when the behavior fails.
+- A `label` for another intent, such as `rename`, `pin` or `copy-link`, shows in the menu alone: nothing can follow those, so there is nothing to carry.
+
+These are other actions, and stay as they are: **Archive** for selected rows, Session cleanup, and `core:session-list`'s `archive`; **Archive session** under a chat whose folder is gone, which stays in it; **New**, its key and the folder picker, which ask where; `/new <folder>`, a favorite folder, a workspace, and sessions that the app starts for you; a fork from a message; and **New session here** in a subagent's conversation. **Mark unread** in the title and the launcher also leaves the session, so it is not the menu's.
+
+### Choice and Undo
+
+As with other slots, the choice stays on that client. **Undo** restores the previous choice unless a newer one replaced it. A missing required part or a failed drawing gives the body back to the app. Do not call a wrapper a replacement. For a different action with no public service, consider [an edit of the owning module](customize.md#edit-a-shipped-module).
 
 ## Navigation menus
 
@@ -86,7 +512,7 @@ pocket.contribute("pocket-transcript.tool", {
 });
 ```
 
-Applying this module in the conversation chooses `files` for `read` and `write` in that browser. It leaves other tools and file viewers alone. An explicit choice for one tool wins over a `"*"` choice. Without either, a matching card from the module that installs the tool wins, then the installed transcript's card, then a plain step. A missing, rejected or failed card is skipped. Keeping the contribution's id lets the next edit take its place.
+Applying this module in the conversation chooses `files` for `read` and `write` in that browser. It leaves other tools and file viewers alone. An explicit choice for one tool wins over a `"*"` choice. Without either, a matching card from the module that installs the tool wins, then the installed transcript's card, then a plain step. A missing, rejected or failed card is skipped. Appearance → **Layout** has a row with **Reset** for each chosen tool, and **Tool cards: all others** for a chosen `"*"`. A module's card for its own tool needs no choice, so it has no row: turn the module off to remove it. Keeping the contribution's id lets the next edit take its place.
 
 The component gets the resolved `slot` (for example `pocket-transcript.tool/read`), `model`, `actions`, `parts`, `pocket` and `BuiltIn`. Render `BuiltIn` or the required parts, not both. Only the transcript gives those mounts. A contribution does not grant access to tool arguments or results. [Describing your own tool](tool-calls.md) still works independently.
 
@@ -130,6 +556,10 @@ These are `slot`s of the app that the person can choose another view for. Pi Poc
 | `core:goal-bar`        | the check of Done when                       | [`GoalBar`](reference/pocket.md#goalbar)               | nothing                     |
 | `core:context-summary` | the summary that stands for earlier messages | [`ContextSummary`](reference/pocket.md#contextsummary) | `Text`, while it is open    |
 | `core:memory`          | the sheet of lessons, and what waits in it   | [`MemorySheet`](reference/pocket.md#memorysheet)       | each `lesson:<id>`          |
+
+With `data: { loading: true }`, a view of `core:memory` also draws the time before the first lessons are here (`model.loaded` is false): a wait, or `model.error` with a button for `actions.retry()`. Without it, the app draws those. The app always draws a refusal by the server, who may review the queue, and the note to restart an older server.
+
+With `data: { toolbar: true }`, a view of `core:plan-draft` gets **Copy** as `parts.Copy`, and the header leaves it out.
 
 A view that leaves out one of the parts to mount does not show: the app's plain one does. Their data outlives the feature: a plan, a check or a summary from before still shows with the feature off.
 
@@ -190,7 +620,7 @@ These are the app's alone, with no place for a module: every approval and its ca
 
 Contribute a `run` to either slot or both. [Apply the drop-in](customize.md) in the conversation to choose its first available handler for each. Or choose them separately in Appearance → Layout. A choice is for this person in this browser. Enabling a module alone changes neither choice. Undo keeps any newer choice.
 
-- `core:open-file` (Open a file) gets [`OpenFileInput`](reference/pocket.md#openfileinput) when someone opens a path in a message or tool card. For `src/app.ts:42` it gets `{ path: "src/app.ts", line: 42 }`, not the contents. Get the current session from `pocket.use("core:sessions").get()`. The path is a request, not permission to read.
+- `core:open-file` (Open a file) gets [`OpenFileInput`](reference/pocket.md#openfileinput) when someone opens a path in a message or tool card. For `src/app.ts:42` it gets `{ path: "src/app.ts", line: 42 }`, not the contents. Get the current session from `pocket.use("core:sessions").get()`. The path is a request, not permission to read. For an [edit step](views.md#individual-steps) with `exact: true`, use `files.view(id, path)` and never try other paths.
 - `core:suggest-mentions` (Suggest what @ can mean) gets [`SuggestMentionsInput`](reference/pocket.md#suggestmentionsinput). It gets only the words after `@`, not the draft. Call `show` with results for this query. Stop listening when `signal` aborts. To **add** a source instead, use [`pocket.mention`](mentions.md).
 
 ```js
@@ -209,6 +639,34 @@ pocket.contribute("core:suggest-mentions", {
 Both slots work with `pocket-files` off. Without a selected, loaded handler, the shipped Files action runs if available. With neither, a path tap gives a notice and `@` still offers widgets and other sources.
 
 The app supplies [`core:files`](reference/pocket.md#filesservice) and [`core:diff`](reference/pocket.md#diffservice), even when Files is off. Use `files.find(id, path)` for a path as written, `files.view(id, path)` for an exact path and `files.diff(id, path)` for a change. Give the diff to `pocket.use("core:diff").parse(text, path)`. These services use the same routes and permissions as Files. Check the current session before acting and discard a late answer. Never read a file just to suggest its name.
+
+In a custom review pane, subscribe **once for the visible pane**, not once per file. The web app checks again on session activity and periodically while the tab has focus. This is not a filesystem event. The [Files service](reference/pocket.md#filesservice) shares the check with `changes(id)` called in the listener. An older host can still load the list once.
+
+```js
+pocket.useEffect(() => {
+    if (!visible || id === null) {
+        return;
+    }
+
+    const files = pocket.use("core:files");
+    let live = true;
+    const read = () =>
+        files.changes(id).then(
+            (list) => live && setList(list),
+            (error) => live && error.name !== "AbortError" && setError(error.message),
+        );
+    const stop = files.onChanges?.(id, read);
+
+    if (!stop) {
+        void read();
+    }
+
+    return () => {
+        live = false;
+        stop?.();
+    };
+}, [visible, id]);
+```
 
 ## Add to Files
 
@@ -263,7 +721,7 @@ The 6 selectable slots use [MediaViews](reference/pocket.md#mediaviews). The app
 
 **Widget views** (`pocket-widget-views`):
 
-- `core:widgets`: library `items` match `query`. Use `search(text)`, `open(id)`, `favorite(id)`, `share(id)` or, for a removable row, `remove(id)` to open its confirmation. Optional `parts.Ask` prepares a draft. Mount `parts["preview:" + id]`, `parts["short:" + id]` and `parts.Error` as needed. If the owner can turn on the tool, `parts.Enable` is required.
+- `core:widgets`: library `items` match `query`. Use `search(text)`, `open(id)`, `favorite(id)`, `share(id)` or, for a removable row, `remove(id)` to open its confirmation. Optional `parts.Ask` prepares a draft. Mount `parts["preview:" + id]`, `parts["short:" + id]` and `parts.Error` as needed. If the owner can turn on the tool, `parts.Enable` is required. With `data: { toolbar: true }`, **New widget** is `parts.New` for a person who can make one, and the header leaves it out.
 - `core:widget-card`: show the name and whether Pi is making or changed it. Mount the inert `parts.Preview` when present. A saved widget offers `open()`.
 - `core:widget-panel`: use `model.part`. A `pill` draws inside a button, with `parts.Title` and `parts.Short`. A `bar` gets `tabs`, actions `tab(id)`, `fold()` and `key(event)`, per-tab `title:` and optional `short:` parts, and **required** `parts.More`. Give the active tab `data-tab` with its id and `aria-current="true"` for Alt+W. Without tabs, Alt+W focuses More. A `menu` can offer `move(place)`, `pin(version)` (null follows latest), `favorite()`, `share()`, `edit()`, `change()` and `reload()`. Mount `parts.Close` and any `parts.Alerts` and `parts.Live` it has. Both the bar and menu can have `parts.Window`.
 
@@ -299,7 +757,28 @@ It also offers `core:home`, for a home screen of your own: facts, how a session'
 
 `core:plan`, `core:goals` and `core:memory` start and stop plan mode, set a check, and save lessons: see [Plans, checks, summaries and lessons](#plans-checks-summaries-and-lessons).
 
-For a session list of your own, it offers `core:session-list`: each session's facts, and what the list does with sessions, such as archive or pin. The app draws a call that waits, and answers it: `Ask` is a place for that. See [`SessionListService`](reference/pocket.md#sessionlistservice).
+For a session list of your own, it offers `core:session-list`: each session's facts, and what the list does with sessions, such as archive or pin. The app draws a call that waits, and answers it: `Ask` is a place for that. Put `Ask` **beside**, not inside, the row button. Give their wrapper `position: relative` so the app's **Review** pill stays on this row. Leave space on the button's right for the pill. See [`SessionListService`](reference/pocket.md#sessionlistservice).
+
+### Versioned browser services
+
+**Experimental, unreleased.** Use these when a browser module must keep an old reader working while it changes its methods. They are separate from `provide`, `use`, `onService` and the app's own services. A tab only resolves modules it already loads for this person. This is not a grant or an isolation boundary. Never pass secrets, drafts, authority or private app objects.
+
+In the provider, export a [`pocketService`](reference/pocket.md#pocketservice) alongside the usual default function. Type it with `BrowserService<Contracts, Current>`. Keep all top-level code to declarations. Use plain objects with own, enumerable data fields. Versions are positive safe integers. Method names start with a letter, then letters, digits or underscores; not `then`. Methods must take `pocket` first, then the arguments. For each older contract supply all its mappings in `accepts`, or explicitly put `null` to withdraw it. Each mapping names a current method in `to`, returns its argument list from `args` and, if needed, converts its response with `result`. Calls and conversions are synchronous. Exchange only data: strings, numbers, booleans, null, undefined, dense arrays and plain records. The app copies it. A promise, callback or getter is not data.
+
+In a reader, check `typeof pocket.resolveService === "function"` first on older hosts. For example:
+
+```js
+/** @typedef {{ pin(id: number): boolean }} Shelf */
+/** @type {typeof pocket.resolveService<"shelf", 1, Shelf>} */
+const resolve = pocket.resolveService;
+const found = resolve("shelf", 1, { pin: true });
+```
+
+Draw an explanation for `unavailable` or `incompatible` instead of calling a missing method. When `ready`, use `found.service` now. For a later confirmation, keep the selected stable id and `found.refresh`, **not a method**. Ask again with `refresh()` on confirmation. This can find a compatible replacement, but not follow a changed reader, account or session. The app does not know what a number means. Check that the current target still matches uniquely, immediately before dispatch. Check again in the provider, and use the app's normal access checks. Refuse visibly if the target changed. Do not retry an exception: a method can already have acted when its result fails.
+
+The browser checks the declaration after import, before retiring a running drop-in. A missing mapping keeps the previous browser version running in that tab. That does not undo a server edit or make the old version available in a new tab. To change the server part with it, [stage both](customize.md#change-several-files-as-one): the tab that asked makes the same check first, and a missing mapping then changes neither part, in any tab. An old version cannot use the new address's SDK routes. The contract check covers structure, not the meaning of a mapping or its return value. Staged Apply also tries setup in the asking tab, not drawing. Top-level code runs on import. Do not change an existing version's contract. Give a breaking change a new number.
+
+Try the [Shelf examples](../examples/versions/shelf.js) in a test profile. Use three ordinary browser drop-ins named `shelf`, `reading` and `numbers` with `web.client("name.js", { access: "steer" })`, substituting each name. Open [Reading notes](../examples/versions/reading.js) and [Numbered notes](../examples/versions/numbers.js) from the launcher in two tabs. Pick a session in Reading. Replace `shelf.js` with [the numbered provider](../examples/versions/numbered.js). Confirm in Reading: the old id still means the same session, even if its number is different. Rename a session to reorder the numbers after choosing in Numbered notes. A changed number must lead to a new choice.
 
 ## The session list's points
 

@@ -277,6 +277,8 @@ Call `open` once with your actual `web`. Core uses the module's identity, **not*
 - `policy.run(connection)` gets one abortable connection with `connect()`, `sleep(ms)`, and `waiting(ms)` for backoff. It sees no credentials, cursors, or message bodies. The connector itself gets only its configured context. `policy.instructions(name, instructions, canReply)` supplies the guide, not sender identity or message framing.
 - `boundTo(conversationId)` gives the guide names and labels. Inside a tool, `await relay.forTool(api, context, event?)` gives this conversation's routes. Pick one by name or `heard`. Use `reply({ text, files?, surface? })` or `fetch(attachmentNumber)`. The server verifies the live call, current requester, route revision, and file boundaries. It resolves the event reference, destination, replay key, and card action records itself. No method takes a channel or an authenticated sender from the tool.
 
+For private tools that must distinguish a local request from a verified chat request, use [`host.relay.ownerInput`](reference/host.md#relay) in the tool's commit. Do not infer origin from a message label, the trust line in a transcript, an event reference supplied by a model, or `host.requesterOf`. The requester can be the person who set up a route even when the sender is a stranger.
+
 ## Your own connector
 
 A drop-in registers its connector with the active relay service. Use the same service name in `web.onService`. The built-in provider still answers to `pocket-relay` for older modules:

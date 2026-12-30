@@ -58,10 +58,7 @@ export function TextSheet({
         });
     };
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} size=${size}>
-        ${header}
-        ${hint && html`<p class="muted small">${hint}</p>`}
-        <div class="field">
+    const text = html`<div class="field">
             <div class="label">${label}</div>
             ${
                 multiline
@@ -92,8 +89,8 @@ export function TextSheet({
                         }}
                     />`
             }
-        </div>
-        <div class="sheet-actions dialog-bar">
+        </div>`;
+    const buttons = html`<div class="sheet-actions dialog-bar">
             <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
                 Cancel
             </button>
@@ -105,7 +102,18 @@ export function TextSheet({
             >
                 ${busy && button === "Save" ? "Saving…" : button}
             </button>
-        </div>
-        ${footer}
-    <//>`;
+        </div>`;
+
+    return html`<${Sheet}
+        title=${title}
+        onClose=${closeSheet}
+        size=${size}
+        sections=${[
+            ["Header", header],
+            ["Hint", hint && html`<p class="muted small">${hint}</p>`],
+            ["Field", text],
+            ["Buttons", buttons],
+            ["Footer", footer],
+        ]}
+    />`;
 }

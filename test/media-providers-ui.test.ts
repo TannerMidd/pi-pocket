@@ -266,7 +266,7 @@ test("media providers change in chat; the frames and private state stay in core"
     const sameViewer = () =>
         see(
             page,
-            `window.viewer === document.querySelector('.viewer iframe') && viewer.src.endsWith('/tide/1') && !viewer.sandbox.contains('allow-same-origin')`,
+            `window.viewer === document.querySelector('.viewer iframe') && new URL(viewer.src).pathname.endsWith('/tide/1') && !viewer.sandbox.contains('allow-same-origin')`,
         );
 
     await sameViewer();

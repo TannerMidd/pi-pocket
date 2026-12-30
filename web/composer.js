@@ -958,8 +958,11 @@ export function Composer({ focusOnOpen = true }) {
             element.setSelectionRange(element.value.length, element.value.length);
         });
 
-    /** Run a slash command. The text goes away once it worked; attached files stay for the next message. */
-    const runCommand = async ({ command, arg }, sent) => {
+    /**
+     * Run a slash command. The text goes away once it worked, and stays when the app's own action (`own`) did nothing;
+     * attached files stay for the next message. `event`: the press that sent it.
+     */
+    const runCommand = async ({ command, arg }, sent, event) => {
         // Only an extension's command runs on the server, which finds a first run by its request id.
         const record = beginSend(
             conversationId,
@@ -972,9 +975,9 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         const ok = await attempt(async () => {
-            await command.run(arg, record.requestId);
+            const done = await command.run(arg, record.requestId, event);
 
-            return true;
+            return !command.own || done !== false;
         });
 
         endSend(conversationId, record, Boolean(ok));
@@ -1004,7 +1007,7 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once unless `completeOnly`. */
-    const choose = (command, { completeOnly = false } = {}) => {
+    const choose = (command, event, { completeOnly = false } = {}) => {
         if (completeOnly || command.args || command.template) {
             const space = command.args || command.template ? " " : "";
 
@@ -1013,7 +1016,7 @@ export function Composer({ focusOnOpen = true }) {
         } else if (strips.length > 0 || quoted.length > 0) {
             notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
         } else {
-            runCommand({ command, arg: "" }, `/${command.name}`);
+            runCommand({ command, arg: "" }, `/${command.name}`, event);
         }
     };
 
@@ -1118,7 +1121,7 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     // `other`: Ctrl/⌘+Enter, which sends the other way round (Steer and Queue swap; Interrupt stays).
-    const send = async (other = false) => {
+    const send = async (event, other = false) => {
         if (!canSend || !writable()) {
             return;
         }
@@ -1173,7 +1176,10 @@ export function Composer({ focusOnOpen = true }) {
                 remember(full, historyScope);
             }
 
-            return runCommand(parseCommand(full) ?? parsed, full);
+            // The session's own action is the one that showed when it was sent.
+            const shown = parsed.command.own && parsed.arg === "";
+
+            return runCommand((!shown && parseCommand(full)) || parsed, full, event);
         }
 
         if (shell) {
@@ -1577,7 +1583,7 @@ export function Composer({ focusOnOpen = true }) {
             // Tab always completes into the box without executing; Enter executes unless still completing.
             if (event.key === "Tab") {
                 event.preventDefault();
-                choose(chosen, { completeOnly: true });
+                choose(chosen, event, { completeOnly: true });
 
                 return;
             }
@@ -1586,7 +1592,7 @@ export function Composer({ focusOnOpen = true }) {
 
             if (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut) {
                 event.preventDefault();
-                choose(chosen);
+                choose(chosen, event);
 
                 return;
             }
@@ -1610,7 +1616,7 @@ export function Composer({ focusOnOpen = true }) {
 
         if (event.key === "Enter" && (chord || (!event.shiftKey && !coarse))) {
             event.preventDefault();
-            send(chord);
+            send(event, chord);
         }
     };
 
@@ -2081,7 +2087,7 @@ export function Composer({ focusOnOpen = true }) {
             me &&
             now.me?.id === me.id &&
             now.me.role === me.role &&
-            (!now.me.sessions || now.me.sessions.includes(String(conversationId))) &&
+            (!now.me.sessions || now.me.sessions.includes(conversationId)) &&
             !now.page &&
             !now.board &&
             !now.family &&
@@ -2235,7 +2241,7 @@ export function Composer({ focusOnOpen = true }) {
                     role="option"
                     aria-selected=${command === chosen}
                     onMouseDown=${(event) => event.preventDefault()}
-                    onClick=${() => choose(command)}
+                    onClick=${(event) => choose(command, event)}
                 >
                     <span class="command-name">/${command.name}</span>
                     ${command.args && html`<span class="command-args">${command.args}</span>`}
@@ -2560,7 +2566,7 @@ export function Composer({ focusOnOpen = true }) {
             aria-label=${sendLabel}
             title=${sendTitle}
             disabled=${!canSend}
-            onClick=${(event) => event.currentTarget.isConnected && send()}
+            onClick=${(event) => event.currentTarget.isConnected && send(event)}
         >
             <${Icon}
                 key=${shell ? "terminal" : "send"}

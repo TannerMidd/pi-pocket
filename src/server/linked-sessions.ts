@@ -50,6 +50,7 @@ import {
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
 import { fromOutside } from "./inbox.ts";
+import { noteLinkedInput } from "./app/owner-input.ts";
 import {
     CONTEXT_BLOCK,
     FILE_BLOCK,
@@ -376,6 +377,7 @@ type RunEnd = {
     answer?: number;
     anchor: number;
     latest?: number;
+    settledInputs?: SubmissionId[];
 };
 
 /** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
@@ -985,6 +987,10 @@ export class LinkedSessions {
                     : ((await tx.entry(end.answer as never))?.model?.[0] as
                           AssistantMessage | undefined);
 
+            if (settled && outcome === "done") {
+                end.settledInputs = [...settled] as SubmissionId[];
+            }
+
             return { end, sent, answer };
         }, context);
     }
@@ -1306,7 +1312,7 @@ export class LinkedSessions {
             end.outcome === "aborted" ? { stopped: stoppedWords(end.stop) } : end.outcome,
             label,
             worktreeNote,
-            { skipExistingCheck: true },
+            { skipExistingCheck: true, settledInputs: end.settledInputs ?? [] },
         );
 
         if (this.#owed.delete(owed)) {
@@ -4019,7 +4025,7 @@ export class LinkedSessions {
         ended?: "done" | "failed" | { stopped: string },
         outcomeLabel?: string,
         note?: string,
-        fast?: { skipExistingCheck?: boolean; replyTo?: string },
+        fast?: { skipExistingCheck?: boolean; replyTo?: string; settledInputs?: SubmissionId[] },
     ): Promise<void> {
         const app = this.#app;
 
@@ -4135,19 +4141,33 @@ export class LinkedSessions {
                         app.spend.check(current, source);
                     }
                 },
-                actor === undefined
-                    ? async (tx) => {
-                          if (ended === undefined) {
-                              await this.#requireAgentTurn(source, user, tx);
-                          }
+                async (tx) => {
+                    if (actor === undefined) {
+                        if (ended === undefined) {
+                            await this.#requireAgentTurn(source, user, tx);
+                        }
 
-                          await app.requireDriver(target, user, tx);
+                        await app.requireDriver(target, user, tx);
 
-                          if (typeof record === "object") {
-                              await record.check(tx);
-                          }
-                      }
-                    : undefined,
+                        if (typeof record === "object") {
+                            await record.check(tx);
+                        }
+                    }
+
+                    await noteLinkedInput(
+                        app,
+                        tx,
+                        source,
+                        target,
+                        user.id,
+                        requestFor(user.id, token),
+                        actor
+                            ? "human"
+                            : ended === undefined
+                              ? "current"
+                              : (fast?.settledInputs ?? []),
+                    );
+                },
             );
             app.widgetLive.handoff(
                 source,

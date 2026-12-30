@@ -1,6 +1,14 @@
 // Which view a person chose for each part of the app (`views.js`), in this browser: `{ [slot]: "ext:<module>:<id>" }`.
 // No entry is the app's own view. A choice stays while its extension is off or fails, so it is back when that is.
-// Imports only the store's state and the page's: `views.js` and the extensions' host read it.
+// No imports from views or extension-ui: both use this store.
+import {
+    behaviorSlot,
+    drawingSlot,
+    layerOf,
+    screenSlot,
+    screenSlots,
+    separateProviders,
+} from "./screens.js";
 import { store } from "./store-state.js";
 import { knownFromPage } from "./view-cache.js";
 
@@ -47,15 +55,103 @@ const own = () => {
 
 const changed = () => store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
 
+// The few screens that separate a rule's provider from the drawing. Do not ask a module or run its validator to
+// interpret a stored choice. Wait until its registration is here, and then keep that assignment in memory.
+let registration;
+
+export function setChoiceLookup(lookup) {
+    registration = lookup;
+}
+
+/** The screens whose rule must not hear its own results, by each key of theirs. A layer's key names its screen. */
+const pairs = new Map();
+
+for (const screen of separateProviders) {
+    const [drawing, rule] = screenSlots(screen);
+
+    const pair = { drawing, rule };
+
+    for (const slot of [screen.target, drawing, rule]) {
+        pairs.set(slot, pair);
+    }
+}
+
+const pairOf = (slot) => pairs.get(slot) ?? pairs.get(layerOf(slot)?.target);
+
+/**
+ * The keys that may not have the same module as `slot`: of a rule, all that draws on its screen, and of what draws, the
+ * rule. None on the other screens.
+ */
+export function rivals(slot, choices) {
+    const pair = pairOf(slot);
+
+    if (!pair) {
+        return [];
+    }
+
+    return slot === pair.rule
+        ? [
+              pair.drawing,
+              ...Object.keys(choices).filter((each) => pairOf(each) === pair && layerOf(each)),
+          ]
+        : [pair.rule];
+}
+
+const provider = (id) => id.split(":")[1];
+const conflicting = (slot, id, choices) =>
+    isView(id)
+        ? rivals(slot, choices).filter(
+              (other) => isView(choices[other]) && provider(choices[other]) === provider(id),
+          )
+        : [];
+
+export const conflicts = (slot, id, choices) => conflicting(slot, id, choices).length > 0;
+
+function separated(mine) {
+    for (const screen of separateProviders) {
+        const old = mine[screen.target];
+        const spec = isView(old) && registration?.(old);
+
+        if (spec?.point === screen.target) {
+            const slot = screenSlot(spec);
+
+            // Only a drawing or a rule chosen since holds it back. A layer gives way to a rule, below.
+            if (!isView(mine[slot]) && conflicting(slot, old, mine).every(layerOf)) {
+                mine[slot] = old;
+            }
+
+            delete mine[screen.target];
+        }
+
+        // Even a conflicting pair restored from storage cannot hand its results to the module that chose the rule.
+        const [, rule] = screenSlots(screen);
+
+        for (const slot of conflicting(rule, mine[rule], mine)) {
+            delete mine[slot];
+        }
+    }
+
+    return mine;
+}
+
 /** The view this person chose for `slot`, or null for the app's own. */
 export function viewChoice(slot) {
-    const mine = own();
+    const mine = pairOf(slot) ? separated(own()) : own();
 
     return Object.hasOwn(mine, slot) && isView(mine[slot]) ? mine[slot] : null;
 }
 
 /** All of this person's choices, as a copy. */
-export const viewChoices = () => views(own());
+export const viewChoices = () => views(separated(own()));
+
+/** Every choice of this person for one screen, also of what is off now: who draws it, what decides, and its layers. */
+export function screenChoicesOf(target) {
+    const whole = new Set([target, drawingSlot(target), behaviorSlot(target)]);
+
+    return Object.keys(viewChoices()).filter(
+        (slot) => whole.has(slot) || layerOf(slot)?.target === target,
+    );
+}
 
 /** Put `choices` in the place of all of this person's: a whole layout at once, or `{}` for the app's own. */
 export function setViewChoices(choices) {
@@ -79,11 +175,24 @@ export function setViewChoices(choices) {
     changed();
 }
 
+/** A new choice wins over another from the same provider only on a screen that requires that separation. */
+export function chooseViews(patch) {
+    const choices = viewChoices();
+
+    for (const [slot, id] of Object.entries(patch)) {
+        for (const other of conflicting(slot, id, choices)) {
+            delete choices[other];
+        }
+
+        choices[slot] = id;
+    }
+
+    setViewChoices(choices);
+}
+
 /** Choose a view for `slot`, or null for the app's own. */
 export function setViewChoice(slot, view) {
-    const { [slot]: _, ...others } = own();
-
-    setViewChoices(view === null ? others : { ...others, [slot]: view });
+    chooseViews({ [slot]: view });
 }
 
 // Another tab of this browser chose.

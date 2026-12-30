@@ -312,9 +312,9 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
          * Open a file; `from`, the tab it was asked for from, for back to go back to. `asked`: the path as a message has
          * it, which the server may find elsewhere (`landed`).
          */
-        const pick = (path, line, from, asked = path) => {
+        const pick = (path, line, from, asked = path, exact = false) => {
             // `n` differs for each pick, so picking the open file again reads it again.
-            setSelected({ path, asked, line, from, n: ++picks.current });
+            setSelected({ path, asked, line, from, exact, n: ++picks.current });
             reveal(path);
         };
 
@@ -364,7 +364,13 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
                 state.set({ target: { ...target, fresh: false } });
                 browse(target.path);
             } else {
-                pick(inFolder(target.path, root), target.line, target.from, target.path);
+                pick(
+                    inFolder(target.path, root),
+                    target.line,
+                    target.from,
+                    target.path,
+                    target.exact,
+                );
             }
         }, [target?.n, root]);
 
@@ -668,7 +674,8 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
                           }}
                       >
                           <${FileView}
-                              key=${`${shown.asked ?? shown.path}:${shown.line ?? ""}:${head}`}
+                              key=${`${shown.asked ?? shown.path}:${shown.line ?? ""}:${head}:${shown.exact}`}
+                              exact=${shown.exact}
                               header=${bar}
                               path=${shown.asked ?? shown.path}
                               line=${shown.line}

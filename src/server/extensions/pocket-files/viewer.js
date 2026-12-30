@@ -313,7 +313,17 @@ export function createViewer(pocket, kit) {
      * server finds the file it means, and the bar shows the path it opened. When it finds several, they are listed; when
      * none, `onBrowse` opens the nearest folder. `leave` hides the viewer where it covers the message box.
      */
-    function FileView({ path, line, refresh, onOpen, onBrowse, onLoad, leave = () => {}, header }) {
+    function FileView({
+        path,
+        line,
+        exact,
+        refresh,
+        onOpen,
+        onBrowse,
+        onLoad,
+        leave = () => {},
+        header,
+    }) {
         const { id } = useSession();
         const [file, setFile] = useState(null);
         const [error, setError] = useState(null);
@@ -374,27 +384,28 @@ export function createViewer(pocket, kit) {
             }
 
             setError(null);
-            files()
-                .find(id, path)
-                .then(
-                    (each) => {
-                        if (live) {
-                            setFile(each);
-                            onLoad?.(each);
-                        }
-                    },
-                    (failure) => {
-                        if (live) {
-                            setFile(null);
-                            setError(failure.message);
-                        }
-                    },
-                );
+            // For a literal edit target, never substitute a similarly named file if the original is gone.
+            const load = exact ? files().view(id, path) : files().find(id, path);
+
+            load.then(
+                (each) => {
+                    if (live) {
+                        setFile(each);
+                        onLoad?.(each);
+                    }
+                },
+                (failure) => {
+                    if (live) {
+                        setFile(null);
+                        setError(failure.message);
+                    }
+                },
+            );
 
             return () => {
                 live = false;
             };
-        }, [id, path, refresh]);
+        }, [id, path, exact, refresh]);
         useEffect(() => {
             setFollowLine(line !== undefined);
             setPreview(markdown && line === undefined);

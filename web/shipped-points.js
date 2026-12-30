@@ -46,7 +46,16 @@ export const DEFAULTS = Object.freeze({
     running: "ext:pocket-running:board",
     subagents: "ext:pocket-running:subagents",
     peeks: "ext:pocket-peeks:tiles",
+    // The owner's alone: everyone else gets the same rows from the app (`session-menu.js`).
+    "behavior:core:sheet:session": "ext:pocket-session-menu:rows",
 });
+
+/** Shipped fence registrations that act as migrated defaults and yield to ordinary registrations. */
+const DEFAULT_FENCES = new Set(["pocket-diff-fences:diff"]);
+
+/** Whether a fence registration is a migrated shipped default (`shipped` is the server's word, never the module's). */
+export const isDefaultFence = ({ module, shipped }, id) =>
+    shipped === true && DEFAULT_FENCES.has(`${module}:${id}`);
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
 export const PARTS = Object.freeze({

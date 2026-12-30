@@ -2,8 +2,9 @@
 // A point is a place that its module defines (`pocket.definePoint`), and any module contributes to
 // (`pocket.contribute`): a `slot` draws 1 contribution, a `list` all of them in order, a `keyed` point 1 for each key.
 // A service is an object that a module offers (`pocket.provide`). `extension-ui.js` keeps what each module added, for
-// as long as that version runs, and `views.js` draws. This says what is there now, and what fits. No imports, so Node
-// tests it.
+// as long as that version runs, and `views.js` draws. This says what is there now, and what fits.
+import { checkVersion, contractProblem } from "./screen-contract.js";
+import { CORE_SCREENS, LAYER_PLACES, screenAddress, screenInfo } from "./screens.js";
 
 export const MODES = ["slot", "list", "keyed"];
 /** A module's name, and a point's own: neither has a dot, so `<module>.<point>` reads only one way. */
@@ -214,6 +215,53 @@ export function checkPoint(spec) {
     }
 }
 
+/**
+ * Throws, in words for its author, when a layer (`pocket.layer`) does not hold. Its screens are exact names, never a
+ * pattern: a person can read where it goes. Whether one is there, and takes layers, the screen itself says each time.
+ */
+export function checkLayer(spec) {
+    const refuse = (why) => new Error(`pocket.layer ${String(spec.id)}: ${why}`);
+
+    if (!isText(spec.title)) {
+        throw refuse("give it a title");
+    }
+
+    if (!isFunction(spec.component)) {
+        throw refuse("give it a Preact component, not a rendered node");
+    }
+
+    if (
+        !Array.isArray(spec.screens) ||
+        spec.screens.length === 0 ||
+        !spec.screens.every((name) => screenAddress(name))
+    ) {
+        throw refuse(
+            "screens is a list of screens such as screen:core:sheet:find, each by its name",
+        );
+    }
+
+    if (!LAYER_PLACES.includes(spec.place)) {
+        throw refuse(`place is one of ${LAYER_PLACES.join(", ")}`);
+    }
+
+    if (spec.contracts !== undefined) {
+        const named = Object.entries(Object(spec.contracts));
+
+        if (named.length === 0 || !named.every(([name]) => spec.screens.includes(name))) {
+            throw refuse("contracts gives the version for each of its screens that has a contract");
+        }
+
+        named.forEach(([, version]) => checkVersion(version));
+    }
+}
+
+/** Why what is made for `version` of a screen's contract does not fit that screen, or null. The app's own has 1. */
+export const versionProblem = (info, version) =>
+    contractProblem(
+        info.contract ?? (info.target.startsWith("screen:core:") ? info : undefined),
+        version,
+    );
+
 /** Throws when a contribution can fit no point at all. Its own point says the rest (`createPoints`). */
 export function checkContribution(spec) {
     const refuse = (why) => new Error(`pocket.contribute ${String(spec.id)}: ${why}`);
@@ -228,8 +276,33 @@ export function checkContribution(spec) {
         }
     }
 
-    if (spec.component === undefined && spec.run === undefined && spec.data === undefined) {
+    if (!optional(spec.behavior, isFunction)) {
+        throw refuse("behavior is a function");
+    }
+
+    // Who draws a screen and who decides what it does are 2 choices, so they are 2 contributions.
+    if (
+        spec.behavior !== undefined &&
+        ["component", "run", "data", "key"].some((field) => spec[field] !== undefined)
+    ) {
+        throw refuse("behavior goes alone: contribute the component apart");
+    }
+
+    if (
+        spec.component === undefined &&
+        spec.run === undefined &&
+        spec.data === undefined &&
+        spec.behavior === undefined
+    ) {
         throw refuse("give it a component, a run function, or data");
+    }
+
+    if (spec.contract !== undefined) {
+        if (!screenAddress(spec.point) || spec.component === undefined) {
+            throw refuse("contract goes with the component of a view of a screen");
+        }
+
+        checkVersion(spec.contract);
     }
 
     const keys = keysOf(spec);
@@ -255,7 +328,13 @@ export function checkContribution(spec) {
     }
 
     try {
-        structuredClone(spec.data);
+        const copy = structuredClone(spec.data);
+
+        // A screen checks a rule lazily. Keep this snapshot so even a getter on the original runs only at registration,
+        // never when the person opens the screen or searches.
+        if (CORE_SCREENS[spec.point]?.readData) {
+            copies.set(spec, copy);
+        }
     } catch {
         throw refuse("data is plain data: give a function as run, and a component as component");
     }
@@ -272,6 +351,44 @@ export function dataOf(spec) {
     return copies.get(spec);
 }
 
+/** What a screen accepted in place of a component, read once from a copy: a later change by its author does nothing. */
+const accepted = new WeakMap();
+
+export const acceptedData = (spec) => accepted.get(spec);
+
+/**
+ * A few screens take rules as data. A rule has no component or run. A screen can also require separate providers.
+ */
+function acceptData(readers, spec) {
+    const data = dataOf(spec);
+    const names = Object.keys(readers);
+    const given = names.filter(
+        (name) => typeof data === "object" && data !== null && Object.hasOwn(data, name),
+    );
+
+    if (given.length === 0) {
+        if (spec.component === undefined) {
+            throw new Error(`give it a component, or data.${names.join(" or data.")}`);
+        }
+
+        return;
+    }
+
+    if (spec.component !== undefined || spec.run !== undefined) {
+        throw new Error(
+            `data.${given[0]} goes without a component or run: contribute the view separately`,
+        );
+    }
+
+    const read = Object.create(null);
+
+    for (const name of given) {
+        read[name] = readers[name](data[name]);
+    }
+
+    accepted.set(spec, Object.freeze(read));
+}
+
 /**
  * What the modules' points hold. `records()` gives the modules that run, in the server's order, each with its `module`
  * and what it added: `adds.point`, by id. `added(record, name)` gives what a module contributes to a point.
@@ -280,11 +397,53 @@ export function dataOf(spec) {
 export function createPoints({ records, record, added, rejected }) {
     /** Whether a contribution fits a definition, worked out once for each version of the two. */
     const verdicts = new WeakMap();
+    const screens = new WeakMap();
+
+    // A real registration supplies an implicit slot, not a second route. Only the app can mount
+    // it: usePoint cannot give a caller the screen's props or stand in for the host.
+    function screen(name, module, kind, id) {
+        const owner = module === "core" ? undefined : record(module);
+        const source = module === "core" ? CORE_SCREENS[name] : owner?.adds[kind]?.get(id);
+
+        if (!source || owner?.locked) {
+            return undefined;
+        }
+
+        if (!screens.has(source)) {
+            const info = screenInfo(module, kind, id, source);
+
+            if (!info) {
+                return undefined;
+            }
+
+            const { behavior, readData } = info;
+            const spec = selectable(name, source.title ?? id);
+
+            screens.set(source, {
+                record: owner,
+                spec: Object.freeze({
+                    ...spec,
+                    ...(readData && { readData }),
+                    ...(behavior && { behavior: true }),
+                    screen: info,
+                }),
+                info,
+            });
+        }
+
+        return screens.get(source);
+    }
 
     /** The point named `name` (`<module>.<id>`), as `{ record, spec }`: only its own module defines it. */
     function definition(name) {
         if (Object.hasOwn(CORE_POINTS, name)) {
             return { record: undefined, spec: CORE_POINTS[name] };
+        }
+
+        const address = screenAddress(name);
+
+        if (address) {
+            return screen(...address);
         }
 
         const [, module, id] = FULL.exec(name) ?? [];
@@ -295,11 +454,27 @@ export function createPoints({ records, record, added, rejected }) {
     }
 
     function verdict(point, module, spec) {
+        if (spec.behavior !== undefined) {
+            if (!point.behavior) {
+                throw new Error("the point takes no behavior");
+            }
+
+            return;
+        }
+
+        const unfit = point.screen && versionProblem(point.screen, spec.contract);
+
+        if (unfit) {
+            throw new Error(unfit);
+        }
+
         if (point.runs && spec.run === undefined) {
             throw new Error("the point needs a run function");
         }
 
-        if (point.mode !== "list" && !point.runs && spec.component === undefined) {
+        if (point.readData) {
+            acceptData(point.readData, spec);
+        } else if (point.mode !== "list" && !point.runs && spec.component === undefined) {
             throw new Error(`a ${point.mode} point needs a component`);
         }
 
@@ -413,8 +588,8 @@ const services = new Map();
 /** Who hears of a service: `{ owner, name, run }`, until its version goes. */
 const listeners = new Set();
 
-function changed(name) {
-    for (const listener of [...listeners]) {
+function changed(name, before = [...listeners]) {
+    for (const listener of before) {
         if (listener.name === name && listeners.has(listener)) {
             try {
                 listener.run();
@@ -432,13 +607,19 @@ export function checkService(service) {
 }
 
 /** A module that runs offers `service`, until `withdraw`. */
-export function offer(owner, service) {
-    services.set(owner.module, { owner, service });
+export function offer(owner, service, bind) {
+    services.set(owner.module, { owner, service, bind });
     changed(owner.module);
 }
 
 /** A version of a module went: what it offered, and what it listened to. A newer version's stay. */
 export function withdraw(owner) {
+    if (remove(owner)) {
+        changed(owner.module);
+    }
+}
+
+function remove(owner) {
     for (const listener of listeners) {
         if (listener.owner === owner) {
             listeners.delete(listener);
@@ -446,13 +627,44 @@ export function withdraw(owner) {
     }
 
     if (services.get(owner.module)?.owner === owner) {
-        services.delete(owner.module);
-        changed(owner.module);
+        return services.delete(owner.module);
     }
+
+    return false;
 }
 
-/** What a module, or the app (`core:sessions`), offers now. */
-export const serviceOf = (name) => services.get(name)?.service;
+/** Replace a whole set before anyone can call back. New listeners hear changes through their setup queue. */
+export function replaceServices(previous, next) {
+    const names = new Set();
+
+    for (const owner of previous) {
+        if (remove(owner)) {
+            names.add(owner.module);
+        }
+    }
+
+    for (const owner of next) {
+        if (owner.service !== undefined) {
+            services.set(owner.module, { owner, service: owner.service });
+            names.add(owner.module);
+        }
+    }
+
+    const before = [...listeners];
+
+    return () => {
+        for (const name of names) {
+            changed(name, before);
+        }
+    };
+}
+
+/** Only core can bind a service to the lifetime of the module that asked for it. */
+export function serviceOf(name, lifetime) {
+    const entry = services.get(name);
+
+    return lifetime && entry?.bind ? entry.bind(lifetime) : entry?.service;
+}
 
 /** Hear when a service comes, changes, or goes. Returns how to stop. */
 export function onService(owner, name, run) {
@@ -464,12 +676,12 @@ export function onService(owner, name, run) {
 }
 
 /** The app's own parts offer modules a service, `core:<name>`: no module's file can have that name. */
-export function provideCore(name, service) {
+export function provideCore(name, service, bind) {
     checkService(service);
 
     const owner = { module: `core:${name}`, title: "Pi Pocket" };
 
-    offer(owner, service);
+    offer(owner, service, bind);
 
     return () => withdraw(owner);
 }

@@ -2,6 +2,7 @@
  * What extension modules add to the app over HTTP: `/api/x/:module/…`, the routes a module registered (after the API's
  * sign-in, and with the `X-Pocket` header on every method), and `/x/:module/:rev/…`, the files of its browser module.
  */
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
@@ -51,6 +52,14 @@ export async function extensionRoute(
         )
     ) {
         throw new HttpError(400, "Bad path");
+    }
+
+    // After the access: it lets nobody in, and only keeps a page of the version before from a route it was not made for.
+    if (app.webs.outdated(part, request.headers["x-pocket-module-load"])) {
+        throw new HttpError(
+            409,
+            "This page has an earlier version of the extension. Try again in a moment.",
+        );
     }
 
     const body =
@@ -365,25 +374,38 @@ export function extensionFile(
         throw new HttpError(405, "Files are only read");
     }
 
-    const [module, _rev, ...path] = parts;
-    // Someone who may not load it learns nothing of it.
-    const found = module === undefined ? undefined : app.webs.file(module, path, user);
+    const [module, rev = "", ...path] = parts;
+    // Someone who may not load it learns nothing of it. An older version's address leads nowhere: its page would mix the
+    // files of 2 versions.
+    const found = module === undefined ? undefined : app.webs.file(module, path, user, rev);
 
     if (found === undefined) {
         throw new HttpError(404, "Not found");
     }
 
     // The very file that was checked: a folder on its way swapped for a link after the check would lead elsewhere.
-    const body = readChecked(
-        found,
-        MAX_FILE_BYTES,
-        `A browser module's file is at most ${MAX_FILE_BYTES / 1024 / 1024} MB`,
-    );
+    const body =
+        found.bytes ??
+        readChecked(
+            found,
+            MAX_FILE_BYTES,
+            `A browser module's file is at most ${MAX_FILE_BYTES / 1024 / 1024} MB`,
+        );
+
+    // A version serves its own files, and nothing that took their place since: what the owner allowed of an edit, and
+    // what went live with the server's part of any other.
+    if (
+        found.bytes === undefined &&
+        found.sha256 !== undefined &&
+        createHash("sha256").update(body).digest("hex") !== found.sha256
+    ) {
+        throw new HttpError(404, "Not found");
+    }
 
     // The address holds the version, but a restart starts the versions again: always ask.
     // Another site's page may not use it, not even as a script: the sign-in cookie would go along with the request.
     send(response, 200, body, found.type, {
-        "cache-control": "private, no-cache",
+        "cache-control": found.tried === true ? "private, no-store" : "private, no-cache",
         "cross-origin-resource-policy": "same-origin",
         ...(found.type === "image/svg+xml" ? { "content-security-policy": SVG_CSP } : {}),
     });

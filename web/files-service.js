@@ -10,6 +10,7 @@ import { layoutFor } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { provideCore } from "./points.js";
 import { RunFrame } from "./run-frame.js";
+import { fileSession } from "./session-service.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { openSheet, store } from "./store.js";
 import { downloadUrl, fileUrl, html } from "./ui.js";
@@ -56,13 +57,245 @@ async function readDiff(id, path) {
     return text;
 }
 
+/** Only a view that asks for live changes pays for idle checks. One clock and one request for the focused tab. */
+const IDLE_MS = 30_000;
+const QUIET_MS = 1200;
+const BUSY_MS = 4000;
+const MAX_LISTENERS = 64;
+let feed;
+
+function watchChanges(id, who) {
+    const listeners = new Set();
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    let last;
+    let timer;
+    let due = Infinity;
+    let request;
+    let observed;
+    let again = Infinity;
+
+    function pause() {
+        clearTimeout(timer);
+        due = Infinity;
+        request?.controller.abort();
+        request = undefined;
+        observed = null;
+        again = Infinity;
+    }
+
+    // Move a check forward, never postpone it indefinitely while entries arrive.
+    function schedule(wait) {
+        const at = performance.now() + wait;
+
+        if (request) {
+            again = Math.min(again, wait);
+        } else if (at < due) {
+            due = at;
+            clearTimeout(timer);
+            timer = setTimeout(checkList, wait);
+        }
+    }
+
+    function current() {
+        return !document.hidden && document.hasFocus() && fileSession(id);
+    }
+
+    function retire() {
+        for (const listener of listeners) {
+            listener.stop();
+        }
+    }
+
+    function follow() {
+        if (
+            id !== store.state.conversationId ||
+            who !== asker() ||
+            changingAccount ||
+            store.state.missing
+        ) {
+            retire();
+
+            return;
+        }
+
+        const now = current();
+
+        if (!now) {
+            pause();
+        } else if (!observed || now.cwd !== observed.cwd) {
+            pause();
+            schedule(0);
+        } else if (
+            now.latest !== observed.latest ||
+            now.busy !== observed.busy ||
+            now.branch !== observed.branch
+        ) {
+            // As in the Files panel, coalesce a stream of new entries rather than running Git on each one.
+            schedule(now.busy ? BUSY_MS : QUIET_MS);
+        }
+
+        observed = now;
+    }
+
+    async function checkList() {
+        due = Infinity;
+
+        if (!current() || events.signal.aborted || who !== asker()) {
+            pause();
+
+            return;
+        }
+
+        const controller = new AbortController();
+        const { signal } = controller;
+        const started = performance.now();
+        const data = bound(id, () => api(`c/${id}/changes`, undefined, { signal })).then(
+            JSON.stringify,
+        );
+        let token;
+        let error;
+
+        request = { controller, data };
+
+        try {
+            token = await data;
+        } catch (failure) {
+            error = failure;
+            token = `error:${failure.status}`;
+        }
+
+        if (signal.aborted) {
+            return;
+        }
+
+        if (!current() || who !== asker()) {
+            pause();
+
+            return;
+        }
+
+        // Send no paths. Keep the answer available through read() until the last listener returns.
+        for (const listener of [...listeners]) {
+            if (signal.aborted || !listeners.has(listener) || (!listener.first && token === last)) {
+                continue;
+            }
+
+            listener.first = false;
+
+            try {
+                const run = listener.run;
+
+                run();
+            } catch (failure) {
+                console.error("A change listener failed", failure);
+            }
+        }
+
+        if ([401, 403, 404].includes(error?.status)) {
+            retire();
+        } else if (!signal.aborted) {
+            last = token;
+            request = undefined;
+            schedule(Math.min(again, Math.max(IDLE_MS, 10 * (performance.now() - started))));
+            again = Infinity;
+        }
+    }
+
+    const unsubscribe = store.subscribe(follow);
+
+    document.addEventListener("visibilitychange", follow, options);
+    window.addEventListener("focus", follow, options);
+    window.addEventListener("blur", pause, options);
+    window.addEventListener("pagehide", pause, options);
+    window.addEventListener("pageshow", follow, options);
+
+    return {
+        id,
+        who,
+        retire,
+        // Share a simultaneous Files refresh (for example, both views returning to the tab). Each gets its own copy.
+        read() {
+            if (!request && current() && who === asker()) {
+                follow();
+                clearTimeout(timer);
+                void checkList();
+            }
+
+            return request?.data.then(JSON.parse);
+        },
+        listen(run, lifetime) {
+            if (listeners.size >= MAX_LISTENERS) {
+                throw new Error("Too many listeners for Changes. Share one across the view.");
+            }
+
+            const listener = {
+                run,
+                first: true,
+                stop() {
+                    lifetime?.removeEventListener("abort", listener.stop);
+
+                    if (listeners.delete(listener) && !listeners.size) {
+                        unsubscribe();
+                        events.abort();
+                        pause();
+                        feed = undefined;
+                    }
+                },
+            };
+
+            listeners.add(listener);
+            lifetime?.addEventListener("abort", listener.stop, { once: true });
+            follow();
+
+            if (observed && !request) {
+                schedule(0);
+            }
+
+            return listener.stop;
+        },
+    };
+}
+
+function onChanges(id, run, lifetime) {
+    const who = asker();
+
+    if (
+        lifetime?.aborted ||
+        !Number.isSafeInteger(id) ||
+        id < 1 ||
+        id !== store.state.conversationId ||
+        !store.state.me ||
+        typeof run !== "function"
+    ) {
+        return () => {};
+    }
+
+    if (feed && (feed.id !== id || feed.who !== who)) {
+        feed.retire();
+    }
+
+    feed ??= watchChanges(id, who);
+
+    return feed.listen(run, lifetime);
+}
+
+function changes(id) {
+    return bound(id, () => {
+        const shared = feed?.id === id && feed.who === asker() && feed.read();
+
+        return shared || api(`c/${id}/changes`);
+    });
+}
+
 export const filesService = Object.freeze({
     /** A file or a folder. */
     view: (id, path) => bound(id, () => api(`c/${id}/view?${query(path)}`)),
     /** The file that a path in a message means: as `view`, or the files it may be, or the nearest folder. */
     find: (id, path) => bound(id, () => api(`c/${id}/view?find=1&${query(path)}`)),
     /** What changed in the folder: git's uncommitted changes, and Pi's edits. */
-    changes: (id) => bound(id, () => api(`c/${id}/changes`)),
+    changes,
+    onChanges: (id, run) => onChanges(id, run),
     /** One changed file's diff, as git writes it. */
     diff: (id, path) => bound(id, () => readDiff(id, path)),
     /** Undo the uncommitted changes to one file. */
@@ -130,5 +363,19 @@ export const diffService = Object.freeze({
     forget: forgetFileTexts,
 });
 
-provideCore("files", filesService);
+const byLifetime = new WeakMap();
+
+provideCore("files", filesService, (lifetime) => {
+    if (!byLifetime.has(lifetime)) {
+        byLifetime.set(
+            lifetime,
+            Object.freeze({
+                ...filesService,
+                onChanges: (id, run) => onChanges(id, run, lifetime),
+            }),
+        );
+    }
+
+    return byLifetime.get(lifetime);
+});
 provideCore("diff", diffService);

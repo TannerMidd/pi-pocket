@@ -5,20 +5,42 @@
  * - A new drop-in runs with the owner's rights, so it stays off until the owner taps its card. The request of that tap
  *   turns it on, as the switch in Extensions does, and its answer tells the tab what to show. The tool turns nothing on.
  * - A drop-in that is on, a theme (CSS, no code), or a layout choice needs no card. Only the submitting tab hears.
+ * - The same call changes a built-in module in place, from its draft (`module-edits.ts`). The first change of a module has
+ *   a card too, and so has one that reaches further than the owner allowed.
  *
  * A tab gets a hint, never a right: it chooses in its own browser, as its person can by hand.
+ *
+ * `stage` is for a change of several files of a drop-in that is on: they are made aside, tried, and go live in one step.
+ * One that is new or off has the card of a new drop-in for it: the tap runs that very version, and it goes on only once
+ * the tab that asked, not the one with the tap, found it good.
+ *
+ * `stageGroup` changes enabled drop-ins with optional helpers. It always has a card of its own, which names them
+ * all: the tap is for exactly that change, and no other card or tap counts for it. All of them go live, or none does.
+ *
+ * `check` changes nothing: it only looks whether a drop-in's sources are those that run, and asks the tab that sent the
+ * message whether it started that version.
  */
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { SlotName } from "../../types/pocket.d.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
+import type { ModuleReach } from "./config.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
+import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
+import { sharedHelper } from "./extension-document-imports.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
+import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
+import type { StagedGroup } from "./staged-groups.ts";
+import type { ModuleEdit } from "./module-edits.ts";
+import type { StagedClient } from "./reload.ts";
+import { beginStage, readFirst, readUndo, type Staged, versionOf } from "./staged-dropins.ts";
 import { clientKey, ownRequest, requestPerson } from "./requests.ts";
 import type { Client } from "./room.ts";
 
@@ -30,6 +52,93 @@ const MAX_SUMMARY = 120;
 const UNSEEN = new RegExp(`[${INVISIBLE_CLASS}\\p{Zl}\\p{Zp}\\s]+`, "gu");
 /** The messages whose tab is remembered: the newest, as a run that long ago has ended. */
 const MAX_TURNS = 200;
+const VIEW = /^view:([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})$/;
+const OUTCOMES = {
+    rendered:
+        "The requested view mounted, passed the host checks and stayed mounted for one frame. Appearance and interaction were not inspected.",
+    fallback: "The requested view failed. The host fell back to the original view.",
+    not_shown:
+        "The requested view was selected but no new mount was confirmed, or the tab was hidden. This is not a failure.",
+    not_applied: "The requested view was not applied or is no longer current.",
+};
+
+type Outcome = keyof typeof OUTCOMES;
+type ViewProof = { proveView: string; nonce: string };
+
+/** For a staged version only after publication. Older tabs ignore the nested request instead of checking a cold load. */
+type StagedProof = ViewProof & { boot: string; waitMs: number };
+
+/** What a tab may answer to a check of a running drop-in. No answer names an address, a reason, or another tab. */
+const ANSWERS = ["ready", "not_ready", "wrong_url", "not_applied", "unknown"] as const;
+const CHECKS = {
+    ready: "At both looks, the files on disk were the ones that run, and the tab that asked had started that version. This does not show whose edit it is, how it looks, or that it works.",
+    stale: "The files on disk are not the ones that run, or they changed during the check. A save takes about a second to go live.",
+    not_ready: "The tab that asked is hidden, or its copy still loads or failed.",
+    wrong_url: "The tab that asked still has another version.",
+    not_applied:
+        "The tab that asked left the session, runs without extensions, or got a newer check.",
+    unknown:
+        "There is no current answer, or it cannot be sure, such as for a page that is open since before the server's last start. Say: source checked, requesting tab unverified. Do not use another tab's report instead.",
+};
+
+type Checked = keyof typeof CHECKS;
+
+/** What a tab may answer when it tries a staged version that is not live, and then once that one is. */
+const TRIED = {
+    prepared: "",
+    import: "its browser module did not import. Check its files with node --check",
+    api: "the pocketApi of its browser module is not a version that this Pi Pocket loads",
+    "default-export": "its browser module has no default export function",
+    registration: "its browser module declares something that this app or its users cannot take",
+    setup: "its default export threw as it was tried in the tab that asked",
+    blocked:
+        "its setup calls something that cannot be tried before the version is live. Do that later, from a component or an action, or edit the drop-in in place",
+    waits: "its setup did not finish in time in the tab that asked",
+    not_applied:
+        "the tab that asked left the session, runs without extensions, or has another version",
+    unknown: "the tab that asked did not say in time whether its browser part starts",
+};
+const STARTED = ["started", "failed", "not_applied", "unknown"] as const;
+
+type Tried = keyof typeof TRIED;
+type Started = (typeof STARTED)[number];
+
+/**
+ * What exactly the tab refused in a `pocketService`, by its code (`web/service-versions.js`), in words of this file. `of`
+ * names a method, `in` a version of the contract.
+ */
+const SERVICE: Record<string, (of: string, version: string) => string> = {
+    declaration: () =>
+        "its pocketService is not an object of plain fields: version, contracts, methods and accepts",
+    contract: () => "a contract of its pocketService does not list each method as name: true",
+    current: () => "its pocketService has no contract for its own version",
+    version: () => "its pocketService has a contract with a number that is not 1 up to its version",
+    method: (of) => `its pocketService has no plain synchronous function for ${of} in methods`,
+    "undeclared-method": () =>
+        "its pocketService has a method that its current contract does not list",
+    adapter: (_, version) =>
+        `its pocketService has no accepts for ${version}: map each of its methods, or give null to withdraw it`,
+    mapping: (of, version) =>
+        `its pocketService does not map ${of} in the accepts of ${version}. Give it { to, args }, or give null for the whole of that version to withdraw it`,
+    "mapping-to": (of, version) =>
+        `in its pocketService, the accepts of ${version} map ${of} to a method that is not in methods`,
+    "mapping-args": (of, version) =>
+        `in its pocketService, the accepts of ${version} have no plain synchronous args function for ${of}`,
+    "mapping-result": (of, version) =>
+        `in its pocketService, the accepts of ${version} have a result for ${of} that is not a plain synchronous function`,
+    "undeclared-mapping": (_, version) =>
+        `in its pocketService, the accepts of ${version} map a method that its contract does not list`,
+    "undeclared-adapter": () => "its pocketService accepts a version that it has no contract for",
+    changed: (_, version) =>
+        `its pocketService lists other methods for ${version} than the version that runs. Keep that contract, and add a new one`,
+};
+/** What a setup can wait for that comes only once the version is live, and what it cannot call before. */
+const WAITS = ["api", "settings", "preferences", "messages", "reveal", "style", "pip"];
+const BLOCKED: Record<string, string> = {
+    use: "It called a method of what pocket.use gave",
+    resolveService: "It called a method of what pocket.resolveService gave",
+};
+const METHOD = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 
 type LayoutChange = {
     kind: "layout";
@@ -51,30 +160,163 @@ export type CustomizationHint = {
           module: string;
           /** Its browser module's address, as `hello` lists it: the views are there once that one is ready. */
           url: string | null;
+          /** Only the exact submitting connection gets this pair. Neither field grants any action. */
+          proveView?: string;
+          nonce?: string;
+          stagedProof?: StagedProof;
           /** The owner's tap turned it on, and `undo` turns it off again. */
           turnedOn: boolean;
           undo?: string;
           /** It is on, but did not load. */
           error?: string;
+          /** It changed a built-in module in place: Undo names this version. `first`: the installed one ran before. */
+          edit?: { revision: string; first: boolean };
       }
     | { kind: "theme"; id: string; rev: string | null }
     | LayoutChange
 );
 
+/**
+ * A question to a tab, not a change: a kind of its own, so that a tab from before it (`live-apply.js`) ignores it
+ * rather than choose views or end an Undo.
+ */
+export type ExtensionCheckHint = {
+    kind: "extension_check";
+    personId: string;
+    conversationId: number;
+    file: string;
+    module: string;
+    url: string;
+    /** This run of the server: a tab that imported the module in an earlier one can have other files (`app.boot`). */
+    boot: string;
+    nonce: string;
+};
+
+/**
+ * A staged version that is not live, for the tab that asked: could its browser module start there? Then, with `live`,
+ * whether it did. A kind of its own, which an older tab ignores.
+ */
+export type ExtensionCandidateHint = {
+    kind: "extension_candidate";
+    personId: string;
+    conversationId: number;
+    file: string;
+    module: string;
+    /** The row that the tab's list has for it once it is live. */
+    entry: { module: string; title: string; url: string; tools: string[]; reports: true } & {
+        preferences?: true;
+    };
+    /** The address of the version that runs. */
+    replaces: string | null;
+    /** How long the server waits for the answer, in ms. The tab tries nothing after it. */
+    waitMs?: number;
+    live?: true;
+    /** Only with `live`, for an enabled update. Separate nonce; never answers the trial or startup question. */
+    stagedProof?: StagedProof;
+    boot: string;
+    nonce: string;
+};
+
+/** A version that the tab set up does not go live: the tab puts it away. */
+export type ExtensionCandidateEnd = {
+    kind: "extension_candidate_end";
+    module: string;
+    url: string;
+};
+
 export type CustomizationInput =
-    | { kind: "extension"; file: string; summary: string }
+    | {
+          kind: "extension";
+          file: string;
+          id?: string;
+          action?: "undo" | "original";
+          summary: string;
+      }
     | { kind: "theme"; id: string; summary: string }
     | (LayoutChange & { summary: string });
 
 /** A card that waits: what it asks to turn on, and what became of it, for the tool. */
-type Asked = { file: string; digest: string; url?: string | null; ended?: string };
+type Asked = {
+    file: string;
+    digest: string;
+    ended?: string;
+    check?: ViewCheck;
+    /** `file` is the journal key. Bind a fresh card to its owner, call and exact visit. */
+    group?: {
+        binding: string;
+        undo: boolean;
+        /** The tab that asked: only it can allow the change, and it tries the browser parts. */
+        from: Turn;
+        signal?: AbortSignal;
+        live: PromiseWithResolvers<{ said: string } | { error: string }>;
+    };
+    /** A staged version of one that is new or off. `digest` is `versionOf` it. */
+    first?: {
+        /** The tab that asked: it tries the version, whichever tab has the tap. */
+        from: Turn | undefined;
+        signal?: AbortSignal;
+        /** What became of it, once it is on. */
+        live: PromiseWithResolvers<{ said: string } | { error: string }>;
+    };
+    edit?: {
+        next: ModuleEdit;
+        /** What ran when the card showed. */
+        before: string | undefined;
+        /** The held edit the owner is reviewing. It is not the version that runs. */
+        held?: string;
+        /** Why it does not run after a yes. */
+        error?: string;
+    };
+};
+/** A change of a shared helper that is live, and the browser modules that the tab that asked tried, by file. */
+type SwitchedGroup = { group: StagedGroup; clients: ReadonlyMap<string, StagedClient> };
 /** What a tap turned on, while its Undo may turn it off. `failed`: its first version did not load, so nothing showed. */
 type TurnedOn = { undo: string; by: string; digest: string; failed: boolean };
 /** An owner's message, and the tab it came from. */
-type Turn = { conversationId: ConversationId; requestId: string; by: string; tab: string };
+type Turn = {
+    conversationId: ConversationId;
+    requestId: string;
+    by: string;
+    tab: string;
+    connection?: string;
+    visit?: number;
+    /** It answers `extension_check`: an older tab does not, so nothing is read for it. */
+    checks?: boolean;
+};
+
+type ViewCheck = {
+    localId: string;
+    signal?: AbortSignal;
+    from?: Turn;
+    result?: Promise<Outcome | undefined>;
+    current?: () => boolean;
+    cancel?: () => void;
+};
 
 const CHANGED =
     "Its files changed while the card waited, so nothing was turned on. Finish the files, then call this again.";
+
+function groupProblem(error: unknown, target?: GroupTarget): GroupRefusal {
+    if (error instanceof GroupRefusal) {
+        return error;
+    }
+
+    const source = (error as { module?: unknown } | null)?.module;
+    const known =
+        typeof target === "object" &&
+        target &&
+        typeof source === "string" &&
+        /^[\w.-]{1,160}\.[jt]s$/.test(source) &&
+        [target.members, target.helpers].some(
+            (list) => Array.isArray(list) && list.includes(source),
+        );
+
+    return new GroupRefusal(
+        known ? source : undefined,
+        "validate",
+        "check-lists-imports-and-source-drift",
+    );
+}
 
 function summaryLine(summary: string): string {
     const line = summary.replace(UNSEEN, " ").trim().slice(0, MAX_SUMMARY);
@@ -86,6 +328,66 @@ function summaryLine(summary: string): string {
     return line;
 }
 
+/**
+ * Why a tab could not set a staged version up, for the tool that waits alone. The tab gives codes, never words of the
+ * module: each is looked up here, and what is not known is left out. A method or a version of a contract is named only
+ * when `source`, the staged browser code, has it as it is. Else it is the place in the contract.
+ */
+function refusal(said: Tried, detail: unknown, source: () => string): string {
+    const why = TRIED[said];
+
+    if (typeof detail !== "object" || detail === null) {
+        return why;
+    }
+
+    const { code, member, error, after, version, method, position } = detail as Record<
+        string,
+        unknown
+    >;
+
+    if (said === "registration" && code === "member" && isMember(member)) {
+        return `pocket.${member} refused what its setup gave it. Compare the call with the reference`;
+    }
+
+    if (said === "registration" && typeof code === "string" && Object.hasOwn(SERVICE, code)) {
+        const words = new Set(source().match(/[A-Za-z0-9_$]+/g));
+        const at =
+            Number.isInteger(position) && (position as number) > 0 && (position as number) < 1000
+                ? `method ${position as number} in the order of that contract`
+                : "a method";
+        const of =
+            typeof method === "string" && METHOD.test(method) && words.has(method)
+                ? `the method ${method}`
+                : at;
+        const from =
+            Number.isSafeInteger(version) && words.has(String(version))
+                ? `contract ${version as number}`
+                : "an older contract";
+
+        return SERVICE[code]!(of, from);
+    }
+
+    if (said === "setup") {
+        if (code === "stopped") {
+            return "its setup called pocket without end, so it was stopped";
+        }
+
+        const kind = ERRORS.find((each) => each === error);
+
+        return `${why}${kind === undefined ? "" : `, with a ${kind}`}${isMember(after) ? `. The last thing it added before that was pocket.${after}` : after === undefined ? ", before it added anything" : ""}. What it threw is not shown here`;
+    }
+
+    if (said === "blocked" && typeof member === "string" && Object.hasOwn(BLOCKED, member)) {
+        return `${why}. ${BLOCKED[member]!}`;
+    }
+
+    if (said === "waits" && WAITS.includes(member as string)) {
+        return `${why}. The last answer that it asked for was of pocket.${member as string}, which comes only once the version is live: do not await that in setup`;
+    }
+
+    return why;
+}
+
 export class Customizations {
     readonly #app: PocketApp;
     /** How long the tool waits for what the owner's tabs say of the browser module. Tests make it short. */
@@ -94,6 +396,35 @@ export class Customizations {
     readonly #asked = new Map<string, Asked>();
     readonly #turnedOn = new Map<string, TurnedOn>();
     readonly #turns = new Map<string, Turn>();
+    /** Only while a tool waits. No view reports enter the loader or its status file. */
+    readonly #receipts = new Map<
+        string,
+        {
+            file: string;
+            connection: string;
+            cancel: () => void;
+            accept: (user: User, file: string, outcome: Outcome) => boolean;
+        }
+    >();
+    /** Checks of a running drop-in that wait for their tab. They end no view check, and no view check ends them. */
+    readonly #checks = new Map<
+        string,
+        {
+            file: string;
+            connection: string;
+            /** The answers that its tab may give. */
+            answers: readonly string[];
+            /** It ends with no answer: the tab left, the module went off, or the server stops. */
+            stop: () => void;
+            /** A newer check of the same tab ends it. */
+            overtake?: () => void;
+            accept: (user: User, file: string, outcome: string, detail: unknown) => boolean;
+        }
+    >();
+    /** The newest check of each connection, from its start: an earlier one that still reads the files ends. */
+    readonly #newest = new Map<string, object>();
+    /** The version of an edit whose card also turned its module on: Undo of it turns the module off again. */
+    readonly #turnedOnFor = new Map<string, string>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -110,7 +441,14 @@ export class Customizations {
     }
 
     /** The owner sends a message from a tab: what Pi changes in the run that answers it shows there. */
-    submitting(conversationId: ConversationId, user: User, key: string, tab: unknown): void {
+    submitting(
+        conversationId: ConversationId,
+        user: User,
+        key: string,
+        tab: unknown,
+        connection?: unknown,
+        checks?: unknown,
+    ): void {
         if (user.role !== "owner" || typeof tab !== "string" || tab === "" || tab.length > 64) {
             return;
         }
@@ -123,7 +461,16 @@ export class Customizations {
             return;
         }
 
-        this.#turns.set(at, { conversationId, requestId, by: user.id, tab });
+        const turn: Turn = { conversationId, requestId, by: user.id, tab };
+        const client = this.#origin(turn, connection);
+
+        if (client) {
+            turn.connection = client.connection;
+            turn.visit = client.visit;
+            turn.checks = checks === true;
+        }
+
+        this.#turns.set(at, turn);
 
         if (this.#turns.size > MAX_TURNS) {
             this.#turns.delete(this.#turns.keys().next().value!);
@@ -178,8 +525,32 @@ export class Customizations {
      * Whether the run answers a message that `by` wrote, and nobody else's: not one that a schedule, a watch, another
      * session, or a widget set going, though Pi works for the same person there.
      */
-    async #wrote(id: ConversationId, by: string, context: Context): Promise<boolean> {
+    async #wrote(
+        id: ConversationId,
+        by: string,
+        context: Context,
+        check?: Pick<ViewCheck, "from">,
+    ): Promise<boolean> {
         const requests = await this.#requests(id, context);
+
+        if (check) {
+            const turns = requests.map((key) => this.#turns.get(`${id}\0${key}`));
+            const [first] = turns;
+
+            if (
+                first?.connection &&
+                first.by === by &&
+                turns.every(
+                    (turn) =>
+                        turn !== undefined &&
+                        turn.connection === first.connection &&
+                        turn.visit === first.visit &&
+                        turn.by === by,
+                )
+            ) {
+                check.from = first;
+            }
+        }
 
         return (
             requests.some(
@@ -201,14 +572,203 @@ export class Customizations {
         );
     }
 
-    /** Show a change of `kind` in the tab that asked for it, or say why not. */
-    async apply(
-        input: CustomizationInput,
-        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+    /** More restrictive than hint delivery: do not follow a reconnect, duplicate tab, or later visit. */
+    #origin(from: Turn, connection: unknown): Client | undefined {
+        if (typeof connection !== "string" || !connection) {
+            return;
+        }
+
+        const matches = [...this.#app.clients].filter(
+            (client) =>
+                client.user.id === from.by &&
+                (client.id === from.tab || client.connection === connection),
+        );
+        const [client] = matches;
+
+        return matches.length === 1 &&
+            client?.connection === connection &&
+            client.id === from.tab &&
+            client.user.role === "owner" &&
+            client.user.sessions === undefined &&
+            client.conversationId === from.conversationId
+            ? client
+            : undefined;
+    }
+
+    #offer(hint: CustomizationHint, check: ViewCheck | undefined, connection: unknown): void {
+        if (hint.kind === "extension") {
+            Object.assign(hint, this.#proof(hint, check, connection));
+        }
+    }
+
+    /** Bind a single reply to the version sent, never to a subsequent hello or another approval tab. */
+    #proof(
+        { file, url, edit }: { file: string; url: string | null; edit?: { revision: string } },
+        check: ViewCheck | undefined,
+        connection: unknown,
+    ): ViewProof | undefined {
+        const from = check?.from;
+
+        // At most one pending check per connection. A newer choice takes its place even for the same URL.
+        for (const pending of this.#receipts.values()) {
+            if (pending.connection === connection) {
+                pending.cancel();
+            }
+        }
+
+        if (
+            !check ||
+            !from ||
+            !from.connection ||
+            connection !== from.connection ||
+            !url ||
+            check.signal?.aborted
+        ) {
+            return;
+        }
+
+        const current = () =>
+            !this.#app.closing &&
+            !check.signal?.aborted &&
+            this.#asks(from.conversationId, from.by) &&
+            this.#origin(from, connection)?.visit === from.visit &&
+            from.visit !== undefined &&
+            this.#url(file) === url &&
+            (!edit || this.#app.moduleEdits.running(file)?.revision === edit.revision);
+
+        if (!current()) {
+            return;
+        }
+
+        const nonce = randomUUID();
+        const until = Date.now() + this.reportMs;
+        const { promise, resolve } = Promise.withResolvers<Outcome | undefined>();
+
+        const finish = (outcome?: Outcome) => {
+            if (!this.#receipts.delete(nonce)) {
+                return;
+            }
+
+            clearTimeout(timer);
+            check.signal?.removeEventListener("abort", cancel);
+            resolve(outcome);
+        };
+
+        const cancel = () => finish();
+        const timer = setTimeout(cancel, this.reportMs);
+
+        check.signal?.addEventListener("abort", cancel, { once: true });
+        this.#receipts.set(nonce, {
+            file,
+            connection: from.connection,
+            cancel,
+            accept(user, target, outcome) {
+                if (user.id !== from.by || target !== file || Date.now() >= until || !current()) {
+                    return false;
+                }
+
+                finish(outcome);
+
+                return true;
+            },
+        });
+        check.result = promise;
+        check.current = current;
+        check.cancel = cancel;
+
+        return { proveView: check.localId, nonce };
+    }
+
+    #stagedProof(
+        file: string,
+        url: string,
+        check: ViewCheck,
+        connection: unknown,
+    ): StagedProof | undefined {
+        const proof = this.#proof({ file, url }, check, connection);
+
+        return proof && { ...proof, boot: this.#app.boot, waitMs: this.reportMs };
+    }
+
+    /** Wait only in the tool. An approval response must not wait for the mount it can cause. */
+    async #withView(check: ViewCheck | undefined, change: () => Promise<string>): Promise<string> {
+        try {
+            const result = await change();
+
+            if (!check) {
+                return result;
+            }
+
+            const answer = await check.result;
+            const outcome = check.current?.() ? answer : undefined;
+            const detail = outcome
+                ? `${outcome}: ${OUTCOMES[outcome]}`
+                : "unknown: no current receipt. Do not infer a mount.";
+            const next =
+                outcome === "not_shown"
+                    ? " Ask the owner to open the screen and try it. Do not poll."
+                    : "";
+
+            return `${result}\nRequesting tab, view check: ${detail}${next}`;
+        } finally {
+            check?.cancel?.();
+        }
+    }
+
+    /** The browser route accepts either this closed message or a loader report, never both. */
+    receipt(user: User, file: string, body: Record<string, unknown>): boolean {
+        if (user.role !== "owner" || user.sessions !== undefined) {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        const { nonce, outcome, detail } = body;
+
+        if (
+            Object.keys(body).length !== (detail === undefined ? 2 : 3) ||
+            typeof nonce !== "string" ||
+            !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(nonce) ||
+            typeof outcome !== "string"
+        ) {
+            throw new HttpError(400, "Invalid customization receipt");
+        }
+
+        const view = Object.hasOwn(OUTCOMES, outcome);
+        const answer =
+            (ANSWERS as readonly string[]).includes(outcome) ||
+            (STARTED as readonly string[]).includes(outcome) ||
+            Object.hasOwn(TRIED, outcome);
+        const asked = this.#checks.get(nonce);
+
+        // Only a version that is tried has more to say than 1 word.
+        if ((!answer && !view) || (detail !== undefined && !Object.hasOwn(TRIED, outcome))) {
+            throw new HttpError(400, "Invalid customization receipt");
+        }
+
+        // A nonce takes only the answers of its own kind.
+        return (
+            (view && this.#receipts.get(nonce)?.accept(user, file, outcome as Outcome)) ||
+            (asked?.answers.includes(outcome) && asked.accept(user, file, outcome, detail)) ||
+            false
+        );
+    }
+
+    close(): void {
+        for (const receipt of this.#receipts.values()) {
+            receipt.cancel();
+        }
+
+        for (const check of this.#checks.values()) {
+            check.stop();
+        }
+    }
+
+    /** The owner whose own message the run answers now, in a session that can change the app. Throws for any other. */
+    async #requester(
+        id: ConversationId,
         context: Context,
+        check?: Pick<ViewCheck, "from">,
     ): Promise<string> {
         const app = this.#app;
-        const id = api.conversationId;
         const by = app.attribution.requesterOf(id);
         const meta = app.sessionMeta(id);
 
@@ -225,10 +785,1240 @@ export class Customizations {
         }
 
         // The second look is for who wrote while the first one read.
-        if (!this.#asks(id, by) || !(await this.#wrote(id, by, context)) || !this.#asks(id, by)) {
+        if (
+            !this.#asks(id, by) ||
+            !(await this.#wrote(id, by, context, check)) ||
+            !this.#asks(id, by)
+        ) {
             throw new Error(
                 "Only the owner can change the app, with a message of their own that you answer now.",
             );
+        }
+
+        return by;
+    }
+
+    /**
+     * Whether a drop-in that is on runs its files as they are on disk, and whether the tab that asked started that
+     * version. It turns on, loads, chooses, and records nothing, and it follows no reconnect. Only one look before the
+     * tab answers and one after: a change between them that was taken back does not show.
+     */
+    async check(
+        file: string,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<string> {
+        const asked: Pick<ViewCheck, "from"> = {};
+
+        await this.#requester(api.conversationId, context, asked);
+
+        const module = FILE.test(file) ? this.#dropIn(file) : undefined;
+
+        if (module?.enabled !== true) {
+            throw new Error(`A check needs a drop-in extension that is on: ${file} is not one.`);
+        }
+
+        // One that failed to load has no web part to describe: `unknown`, not a refusal.
+        if (module.error === undefined && module.web?.client === undefined) {
+            throw new Error(`${file} has no browser part to check.`);
+        }
+
+        const outcome = await this.#look(file, asked.from, context.abortSignal);
+
+        return `Requesting tab, extension check: ${outcome}: ${CHECKS[outcome]}`;
+    }
+
+    async #look(file: string, from: Turn | undefined, signal?: AbortSignal): Promise<Checked> {
+        const { loader } = this.#app;
+        const connection = from?.connection;
+        // One time for all of it, the same that a tab has to answer.
+        const until = Date.now() + this.reportMs;
+
+        const tab = () =>
+            from?.checks === true && Date.now() < until ? this.#asker(from, signal) : undefined;
+
+        // First who is asked: with nobody to answer, no file is read.
+        if (from === undefined || connection === undefined || tab() === undefined) {
+            return "unknown";
+        }
+
+        const mine = {};
+        const newest = () => this.#newest.get(connection) === mine;
+        const going = () => newest() && tab() !== undefined;
+
+        this.#newest.set(connection, mine);
+
+        for (const pending of this.#checks.values()) {
+            if (pending.connection === connection) {
+                pending.overtake?.();
+            }
+        }
+
+        try {
+            const before = await loader.probe(file, going);
+
+            if (!newest()) {
+                return "not_applied";
+            }
+
+            if (before.state !== "current") {
+                return before.state;
+            }
+
+            const client = tab();
+
+            if (client === undefined) {
+                return "unknown";
+            }
+
+            const { url } = before;
+            const outcome = await this.#answer(
+                client,
+                {
+                    kind: "extension_check",
+                    personId: from.by,
+                    conversationId: Number(from.conversationId),
+                    file,
+                    module: file.replace(/\.ts$/, ""),
+                    url,
+                    boot: this.#app.boot,
+                },
+                { answers: ANSWERS, until, tab, signal, overtaken: "not_applied" },
+            );
+
+            if (outcome === "unknown" || !newest()) {
+                return outcome;
+            }
+
+            const after = await loader.probe(file, going);
+
+            if (!newest()) {
+                return "not_applied";
+            }
+
+            if (after.state !== "current") {
+                return after.state;
+            }
+
+            if (after.url !== url) {
+                return "stale";
+            }
+
+            return outcome === "ready" && tab() === undefined ? "unknown" : outcome;
+        } finally {
+            if (newest()) {
+                this.#newest.delete(connection);
+            }
+        }
+    }
+
+    /** The connection and the visit that sent the message, while they still may ask, and nothing that took their place. */
+    #asker(from: Turn, signal?: AbortSignal): Client | undefined {
+        if (
+            from.visit === undefined ||
+            this.#app.closing ||
+            signal?.aborted ||
+            !this.#asks(from.conversationId, from.by)
+        ) {
+            return undefined;
+        }
+
+        const client = this.#origin(from, from.connection);
+
+        return client?.visit === from.visit ? client : undefined;
+    }
+
+    /** Ask one tab once. No answer in time, a closed tab, and Stop are `unknown`. */
+    #answer<const T extends string>(
+        client: Client,
+        hint: Omit<ExtensionCheckHint, "nonce"> | Omit<ExtensionCandidateHint, "nonce">,
+        ask: {
+            answers: readonly T[];
+            until: number;
+            tab: () => Client | undefined;
+            signal?: AbortSignal;
+            overtaken?: T;
+            /** Hears what else the tab said, unchecked. */
+            detail?: (detail: unknown) => void;
+        },
+    ): Promise<T | "unknown"> {
+        const { answers, until, tab, signal, overtaken, detail } = ask;
+        const nonce = randomUUID();
+        const { promise, resolve } = Promise.withResolvers<T | "unknown">();
+
+        const finish = (outcome: T | "unknown") => {
+            if (this.#checks.delete(nonce)) {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", stop);
+                resolve(outcome);
+            }
+        };
+
+        const stop = () => finish("unknown");
+        const timer = setTimeout(stop, until - Date.now());
+
+        signal?.addEventListener("abort", stop, { once: true });
+        this.#checks.set(nonce, {
+            file: hint.file,
+            connection: client.connection,
+            answers,
+            stop,
+            ...(overtaken === undefined ? {} : { overtake: () => finish(overtaken) }),
+            accept(user, target, outcome, more) {
+                if (
+                    user.id !== hint.personId ||
+                    target !== hint.file ||
+                    Date.now() >= until ||
+                    tab() === undefined
+                ) {
+                    return false;
+                }
+
+                detail?.(more);
+                finish(outcome as T);
+
+                return true;
+            },
+        });
+        client.send("customization", { ...hint, nonce });
+
+        return promise;
+    }
+
+    /**
+     * Several files of a drop-in that is on, as one change (`staged-dropins.ts`). `begin` copies its live files to a
+     * folder where nothing runs. `apply` loads that version, has the tab that asked try its browser part, and then puts
+     * both parts and the files live in one step. `undo` does the same with the files from before the last `apply`.
+     *
+     * It asks nothing: a save in place of the same files would run them too. For one that is new or off, `apply` asks the
+     * owner to turn that version on (`#stageFirst`), with `summary` on the card. One from the gallery is not for it.
+     */
+    async stage(
+        file: string,
+        action: "begin" | "apply" | "undo",
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+        summary?: string,
+        target?: string,
+    ): Promise<string> {
+        const asked: Pick<ViewCheck, "from"> = {};
+        const id = api.conversationId;
+        const signal = context.abortSignal;
+        const by = await this.#requester(id, context, asked);
+
+        if (!FILE.test(file) || this.#builtIn(file) !== undefined) {
+            throw new Error(`Only a drop-in extension can be staged: ${file} is not one.`);
+        }
+
+        if (fromGallery(this.#folder, file)) {
+            throw new Error(
+                "This one came from the gallery: make your own copy under a new name instead.",
+            );
+        }
+
+        if (action !== "begin" && action !== "apply" && action !== "undo") {
+            throw new Error("Use begin, apply or undo for a staged drop-in.");
+        }
+
+        const localId = typeof target === "string" ? VIEW.exec(target)?.[1] : undefined;
+
+        if (target !== undefined && (!localId || action !== "apply")) {
+            throw new Error("Give id only on apply, as view:<local-id> for one view or layer.");
+        }
+
+        const module = this.#dropIn(file);
+
+        if (action === "begin") {
+            const fresh = module === undefined;
+            const on = module?.enabled === true;
+            const { folder, files } = beginStage(realpathSync.native(this.#folder), file, fresh);
+            const copy = fresh
+                ? `Made ${folder}/ for the new drop-in: put ${file} and its browser files there.`
+                : `Copied ${files.length} files of ${file}, which is ${on ? "on" : "off"}, to ${folder}/.`;
+
+            return [
+                `Draft only. ${copy}`,
+                "Edit only this draft, in any order: nothing of it runs on save. Live files are separate. Keep the complete drop-in here.",
+                `Then call apply_customization with kind extension_staged, file ${file}, action apply and a summary. For a mount check, add id view:<local-id>.`,
+                on
+                    ? "Apply runs it without another tap and keeps existing view choices."
+                    : "The owner must tap Turn on before any code runs.",
+                ...(on && module.error !== undefined
+                    ? [
+                          "This drop-in has a load error. Apply needs a running version that matches the live files.",
+                      ]
+                    : []),
+                "Apply loads the server part and tries browser setup privately in the asking tab before publication. Direct effects are not taken back.",
+            ].join("\n");
+        }
+
+        if (action === "undo" && readUndo(realpathSync.native(this.#folder), file).first) {
+            return this.#undoFirst(file, id, by, signal);
+        }
+
+        const check: ViewCheck | undefined = localId ? { ...asked, localId, signal } : undefined;
+
+        return this.#withView(check, () =>
+            module?.enabled === true
+                ? this.#stageEnabled(file, action, id, by, asked.from, signal, check)
+                : this.#stageFirst(file, action, summary, api, by, asked.from, context, check),
+        );
+    }
+
+    async #stageEnabled(
+        file: string,
+        action: "apply" | "undo",
+        id: ConversationId,
+        by: string,
+        from: Turn | undefined,
+        signal?: AbortSignal,
+        check?: ViewCheck,
+    ): Promise<string> {
+        const still = () => this.#still(id, by, signal);
+        const trial = this.#trial(file, id, by, from, still, signal);
+        let changes: readonly string[];
+
+        try {
+            changes = await this.#app.loader.applyStaged(file, {
+                undo: action === "undo",
+                attempt: trial.attempt,
+                still: trial.still,
+            });
+        } catch (error) {
+            trial.putAway();
+
+            throw new Error(
+                `Not applied: ${describe(error)}\nThe version before still runs unless changed separately. Keep newer work.${action === "apply" ? " Check the draft before trying again. Do not write live files to bypass a refusal." : ""}`,
+            );
+        }
+
+        const { client } = trial;
+        // The exact URL is public now. With a requested proof, send the live question before the hello that
+        // promotes the record, not after its views have already mounted. Never wait for the answer before hello.
+        const starting =
+            check && client && this.#started(file, id, by, client, from, signal, check);
+
+        await this.#app.moduleChanged();
+
+        const live = `${action === "undo" ? "The version from before the last staged change" : "The staged version"} of ${file} is live, in one step: ${changes.join(", ")}.`;
+
+        if (client === undefined) {
+            return `${live}\nIts server part loaded. It has no browser part.${action === "undo" ? "" : " Staged undo restores files, not data."}`;
+        }
+
+        const said = await (starting ?? this.#started(file, id, by, client, from, signal));
+
+        if (check && said !== "started") {
+            check.cancel?.();
+            delete check.result;
+        }
+
+        if (said !== "failed") {
+            return `${live}\n${
+                said === "started"
+                    ? "Its browser part started in the tab that asked. Whether it looks or works right is not known here."
+                    : "The tab that asked did not say whether its browser part started. That is not a failure: ask the owner what they see."
+            }\nIts server part loaded and the asking tab prepared setup privately before publication. Other open tabs update separately. View choices did not change.${action === "undo" ? "" : " Staged undo restores files, not data."}`;
+        }
+
+        if (action === "undo") {
+            return `${live}\nBut its browser part did not start in the tab that asked. Read .status.json and begin a new draft for repairs.`;
+        }
+
+        // Only that tab's own word, for the very version it tried, brings the files back, and only when nobody saved since.
+        try {
+            await this.#app.loader.applyStaged(file, {
+                undo: true,
+                still: () => {
+                    still();
+
+                    if (this.#url(file) !== client!.url) {
+                        throw new Error("another version is live");
+                    }
+                },
+            });
+            await this.#app.moduleChanged();
+        } catch (error) {
+            throw new Error(
+                `${live}\nBut its browser part did not start in the tab that asked, and the version before could not come back: ${describe(error)}. Tell the owner. Check .status.json and keep newer files.`,
+            );
+        }
+
+        throw new Error(
+            `Applied, and taken back: its browser part threw as it started in the tab that asked. The version before is live again, both parts of it. Data that the new one wrote stays. Begin again to mend it: the refused files are in ${join(this.#folder, ".staged", file.replace(/\.ts$/, ""), "applied", "files")}/.`,
+        );
+    }
+
+    /** Throw once whoever asked may not have a staged version any more: Stop, another person's message, another role. */
+    #still(id: ConversationId, by: string, signal?: AbortSignal): void {
+        if (signal?.aborted || this.#app.closing || !this.#asks(id, by)) {
+            throw new Error("the request ended first");
+        }
+    }
+
+    /** Both paths try only in the original tab. Keep checking it to the switch, and dismiss that exact trial on failure. */
+    #trial(
+        file: string,
+        id: ConversationId,
+        by: string,
+        from: Turn | undefined,
+        current: () => void,
+        signal?: AbortSignal,
+        group = false,
+    ) {
+        const tab = () => (from === undefined ? undefined : this.#asker(from, signal));
+        let target: Client | undefined;
+        let client: StagedClient | undefined;
+
+        const still = () => {
+            current();
+
+            if (target !== undefined && tab() !== target) {
+                throw new Error(TRIED.not_applied);
+            }
+        };
+
+        const attempt = async (next: StagedClient) => {
+            current();
+            target = tab();
+
+            if (target === undefined) {
+                throw new Error(TRIED.unknown);
+            }
+
+            client = next;
+
+            let detail: unknown;
+            const said = await this.#answer(
+                target,
+                { ...this.#candidate(file, id, by, next), waitMs: this.reportMs },
+                {
+                    answers: Object.keys(TRIED) as Tried[],
+                    until: Date.now() + this.reportMs,
+                    tab,
+                    signal,
+                    detail: (more) => (detail = more),
+                },
+            );
+
+            still();
+
+            if (said !== "prepared") {
+                if (group) {
+                    const kind = ERRORS.find(
+                        (name) => name === (detail as { error?: unknown } | null)?.error,
+                    );
+
+                    throw new GroupRefusal(file, "browser-prepare", said, kind);
+                }
+
+                throw new Error(refusal(said, detail, next.browserCode));
+            }
+        };
+
+        const putAway = () => {
+            if (client && target && this.#app.clients.has(target)) {
+                target.send("customization", {
+                    kind: "extension_candidate_end",
+                    module: file.replace(/\.ts$/, ""),
+                    url: client.url,
+                } satisfies ExtensionCandidateEnd);
+            }
+        };
+
+        return {
+            attempt,
+            still,
+            putAway,
+            get client() {
+                return client;
+            },
+        };
+    }
+
+    // ─── A staged version of a drop-in that is new or off ────────────────────
+
+    /**
+     * `apply` for a drop-in that is not on. Until the owner's tap nothing of it runs, so the card says only
+     * what the files say: who loads it, and what it adds, is known once it runs.
+     */
+    async #stageFirst(
+        file: string,
+        action: "apply" | "undo",
+        summary: string | undefined,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        by: string,
+        from: Turn | undefined,
+        context: Context,
+        check?: ViewCheck,
+    ): Promise<string> {
+        const directory = realpathSync.native(this.#folder);
+        const name = file.replace(/\.ts$/, "");
+
+        if (action === "undo") {
+            throw new Error(`${file} is off, and its last staged change did not turn it on.`);
+        }
+
+        const line = summaryLine(summary ?? "");
+        const change = readFirst(directory, file);
+        const signal = context.abortSignal;
+
+        // Not after their yes: a card that cannot lead anywhere is not shown.
+        this.#needsTab(change, from, signal);
+
+        const first: NonNullable<Asked["first"]> = {
+            from,
+            ...(signal === undefined ? {} : { signal }),
+            live: Promise.withResolvers(),
+        };
+        const refusal = await this.#askToTurnOn(
+            { file, digest: versionOf(change), first, check },
+            {
+                title: name,
+                line,
+                reason: `It runs in Pi Pocket with your rights. Later direct saves go live. The tab that asked tries it first: it stays off when that fails.${Object.keys(change.base).length > 0 && change.changes.length > 0 ? " Its new files take the place of the old ones." : ""}`,
+            },
+            api,
+            by,
+            context,
+        );
+
+        if (refusal !== undefined) {
+            return refusal;
+        }
+
+        const live = await first.live.promise;
+
+        if ("error" in live) {
+            throw new Error(live.error);
+        }
+
+        return live.said;
+    }
+
+    /** One with a browser script needs the tab that asked. Said before its server's part runs for nothing. */
+    #needsTab(change: Staged, from: Turn | undefined, signal?: AbortSignal): void {
+        if (
+            [...change.files.keys()].some((path) => /\.m?js$/i.test(path)) &&
+            (from === undefined || this.#asker(from, signal) === undefined)
+        ) {
+            throw new Error(
+                `${change.file} stays off: the tab that the owner asked from has to try its browser part, and it is not open in this session now. When they answer from the app, call this again.`,
+            );
+        }
+    }
+
+    /**
+     * The owner tapped the card of a staged version: run the very files that the card was for, have the tab that asked
+     * try them, and turn it on. Any refusal before that leaves it off, with its files as they were, and needs a new card.
+     */
+    async #allowFirst(
+        id: string,
+        asked: Asked,
+        { from, signal, live }: NonNullable<Asked["first"]>,
+        conversationId: ConversationId,
+        user: User,
+        connection: unknown,
+    ): Promise<CustomizationHint> {
+        const app = this.#app;
+        const { file, digest } = asked;
+
+        // The card counts to the end: a Decline from another tab, or Stop, takes it away.
+        const still = () => {
+            this.#still(conversationId, user.id, signal);
+
+            if (!app.approvals.all().some((each) => each.id === id)) {
+                throw new Error("the card was answered or taken away first");
+            }
+        };
+
+        const trial = this.#trial(file, conversationId, user.id, from, still, signal);
+        let changes: readonly string[];
+
+        try {
+            const directory = realpathSync.native(this.#folder);
+            let change: Staged | undefined;
+
+            try {
+                change = readFirst(directory, file);
+            } catch {
+                // Changed too.
+            }
+
+            if (change === undefined || versionOf(change) !== digest) {
+                throw new Error(CHANGED);
+            }
+
+            this.#needsTab(change, from, signal);
+
+            changes = await app.loader.applyStaged(file, {
+                still: trial.still,
+                attempt: trial.attempt,
+                first: {
+                    change,
+                    turnOn: () => {
+                        // Left from a file of this name that is gone: it is theirs again by this tap.
+                        const before = app.config.extensionChoice(file) === true;
+
+                        if (!before) {
+                            app.config.setExtensionEnabled(file, true);
+                        }
+
+                        return () => {
+                            if (!before) {
+                                app.config.setExtensionEnabled(file, false);
+                            }
+                        };
+                    },
+                },
+            });
+        } catch (error) {
+            trial.putAway();
+
+            const on = this.#dropIn(file)?.enabled === true;
+            const why = on
+                ? `${file} was turned on meanwhile. This tap did not apply the staged files.`
+                : `${file} stays off, and its files are as they were: ${describe(error)}`;
+
+            asked.ended = on
+                ? `${why} Check what runs before making another change.`
+                : `${why}\nKeep newer work. Mend the staged files before another Apply. That needs a new yes from the owner.`;
+            app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+
+            throw new HttpError(409, why);
+        }
+
+        // The owner reads the first part, and Pi both.
+        const end = (error: string, more = ""): HttpError => {
+            live.resolve({ error: error + more });
+
+            return new HttpError(409, error);
+        };
+
+        try {
+            this.switched(file);
+
+            // The Undo in the notice: off again, while these are its files.
+            const undo = this.#keptFirst(file, user.id);
+
+            // It is on. From here neither Stop nor a late answer to the card changes that.
+            await app.answerApproval(id, true, user, undefined, true);
+            await app.extensionTurnedOn(user, file);
+
+            const { client } = trial;
+            const said =
+                client === undefined
+                    ? undefined
+                    : await this.#started(file, conversationId, user.id, client, from, signal);
+
+            if (said === "failed") {
+                const { url } = client!;
+
+                await this.#withdraw(file, user, digest, () => {
+                    this.#still(conversationId, user.id);
+
+                    if (this.#url(file) !== url) {
+                        throw new Error("another version is live");
+                    }
+                }).catch((error: unknown) => {
+                    if (!app.loader.enabled(file)) {
+                        throw end(
+                            `${file} failed to start and is off. Its previous files could not be restored: ${describe(error)}`,
+                            " Keep newer work. Check the files before turning it on again.",
+                        );
+                    }
+
+                    throw end(
+                        `${file} was turned on, but its browser part threw as it started in the tab that asked, and it was not turned off again: ${describe(error)}.`,
+                        " Tell the owner. Read .status.json.",
+                    );
+                });
+
+                throw end(
+                    `${file} was turned on, and is off again: its browser part threw as it started in the tab that asked.`,
+                    ` Its files from before are back. Data that it wrote stays. The refused files are in ${this.#appliedFiles(file)}/. Another version needs a new yes of the owner.`,
+                );
+            }
+
+            const module = this.#dropIn(file);
+
+            if (module?.enabled !== true) {
+                throw end(`${file} was turned on, and off again meanwhile.`);
+            }
+
+            const access = module.web?.access;
+            const hint = this.#hint(file, conversationId, user.id, { undo });
+
+            // Only the tab with the tap gets the choice. A different tab can approve, but never gets the proof.
+            if (
+                asked.check &&
+                client &&
+                said === "started" &&
+                hint.kind === "extension" &&
+                hint.url === client.url
+            ) {
+                const proof = this.#stagedProof(file, client.url, asked.check, connection);
+
+                if (proof) {
+                    hint.stagedProof = proof;
+                }
+            } else {
+                this.#offer(hint, undefined, connection);
+            }
+
+            live.resolve({
+                said: [
+                    `The owner turned ${file} on: the staged version went live, in one step${changes.length > 0 ? `: ${changes.join(", ")}` : ""}.`,
+                    said === undefined
+                        ? "It has no browser part."
+                        : said === "started"
+                          ? "Its browser part started in the tab that asked. Whether it looks or works right is not known here."
+                          : "The tab that asked did not say whether its browser part started. That is not a failure: ask the owner what they see.",
+                    client
+                        ? "Its server part loaded and the asking tab prepared setup privately before publication."
+                        : "Its server part loaded.",
+                    ...(access === undefined || access === "owner"
+                        ? []
+                        : [`Other people load it too (access: ${access}).`]),
+                    "The tab where the owner tapped was told to choose its views, with an Undo that turns it off.",
+                    "Direct saves go live separately. Staged undo turns it off and restores the previous files, not data.",
+                ].join("\n"),
+            });
+
+            return hint;
+        } catch (error) {
+            throw error instanceof HttpError
+                ? error
+                : end(`${file} is on, but the app could not say so everywhere: ${describe(error)}`);
+        }
+    }
+
+    // ─── Enabled drop-ins, with or without shared helpers ───────────────────
+
+    /**
+     * `begin` copies an exact set of files to a folder where nothing runs. `apply` and `undo` ask the owner,
+     * always: that a version ran before is no yes to it now. After
+     * the tap, all of them load and are tried in the tab that asked, and go live together or not at all.
+     */
+    async stageGroup(
+        target: GroupTarget,
+        action: "begin" | "apply" | "undo",
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+        summary?: string,
+    ): Promise<string> {
+        const asked: Pick<ViewCheck, "from"> = {};
+        const id = api.conversationId;
+        const by = await this.#requester(id, context, asked);
+        const { loader } = this.#app;
+
+        if (action !== "begin" && action !== "apply" && action !== "undo") {
+            throw new Error("A group needs begin, apply or undo.");
+        }
+
+        const undo = action === "undo";
+        let group: StagedGroup;
+
+        try {
+            if (action === "begin") {
+                const { folder, helper, members, helpers, files } = loader.beginGroup(target);
+                const missing = helpers?.filter((path) => !files.includes(path)) ?? [];
+                const copied = helpers
+                    ? [...members, ...helpers.filter((path) => files.includes(path))].join(", ")
+                    : `${helper} and all of ${members.join(", ")}, which use it,`;
+                const create = missing.length ? ` Create ${missing.join(", ")} there.` : "";
+
+                return `Copied ${copied} to ${folder}/.${create} Edit only that draft. Saves run nothing. Repeat the same target with action apply and a summary. The owner must tap in this tab before server load or private browser setup. Direct effects can survive refusal.`;
+            }
+
+            group = loader.readGroup(loader.groupKey(target), undo);
+        } catch (error) {
+            throw typeof target === "string" ? error : groupProblem(error, target);
+        }
+
+        const line = summaryLine(summary ?? (undo ? "put the version before back" : ""));
+        const signal = context.abortSignal;
+        const from = this.#groupTab(group.helpers ? "The group" : group.helper, asked.from, signal);
+        const waits: NonNullable<Asked["group"]> = {
+            undo,
+            from,
+            binding: JSON.stringify([by, api.taskId, api.callId, from, randomUUID()]),
+            ...(signal === undefined ? {} : { signal }),
+            live: Promise.withResolvers(),
+        };
+        const refusal = await this.#askForGroup(group, waits, line, api, by, context);
+
+        if (refusal !== undefined) {
+            return refusal;
+        }
+
+        const live = await waits.live.promise;
+
+        if ("error" in live) {
+            throw new Error(live.error);
+        }
+
+        return live.said;
+    }
+
+    #groupTab(helper: string, from: Turn | undefined, signal?: AbortSignal): Turn {
+        if (from === undefined || this.#asker(from, signal) === undefined) {
+            throw new Error(
+                `${helper} was not changed: only the tab that the owner asked from can allow it and try it, and it is not open in this session now. When they answer from the app, call this again.`,
+            );
+        }
+
+        return from;
+    }
+
+    /** The card “Change … together?”, for this very change. What Pi hears when the owner declined, else none. */
+    async #askForGroup(
+        group: StagedGroup,
+        waits: NonNullable<Asked["group"]>,
+        line: string,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        by: string,
+        context: Context,
+    ): Promise<string | undefined> {
+        const approval = `${api.taskId}:${api.callId}`;
+        const { helper, members, stages, undo } = group;
+        const digest = this.#app.loader.groupConsent(group, waits.binding);
+        const helpers = helperOperations(group);
+        const title = group.helpers ? [...members, ...group.helpers].join(", ") : helper;
+        const asked: Asked = { file: helper, digest, group: waits };
+
+        this.#asked.set(approval, asked);
+
+        try {
+            const answer = await this.#app.approvals.request(
+                {
+                    id: approval,
+                    conversationId: api.conversationId,
+                    taskId: api.taskId,
+                    callId: api.callId,
+                    tool: CUSTOMIZATION_TOOL,
+                    ownerOnly: true,
+                    subject: `${undo ? "Undo the change of" : "Change"} ${[...members, ...helpers.map((each) => each.file)].join(", ")}: ${line}`,
+                    reason: "These extensions run with your rights. The tab that asked tries them first. If one fails the trial, none changes.",
+                    createdAt: this.#app.now(),
+                    customization: {
+                        file: group.helpers ? members[0]! : helper,
+                        title,
+                        summary: line,
+                        group: {
+                            schema: "group-2",
+                            helpers,
+                            digest,
+                            ...(undo ? { undo: true as const } : {}),
+                            members: stages.map(({ file, changes }) => ({
+                                file,
+                                files: [...changes],
+                            })),
+                        },
+                    },
+                },
+                context,
+            );
+
+            if (asked.ended !== undefined) {
+                throw new Error(asked.ended);
+            }
+
+            if (!answer.allow || answer.userId !== by) {
+                return `${title}: the owner declined. Do not ask again unless they bring it up.`;
+            }
+        } finally {
+            if (this.#asked.get(approval) === asked) {
+                this.#asked.delete(approval);
+            }
+        }
+
+        return undefined;
+    }
+
+    /** The owner allowed a whole change of a shared helper: load, try and switch exactly that one, or none of it. */
+    async #allowGroup(
+        id: string,
+        asked: Asked,
+        { undo, from, signal, live, binding }: NonNullable<Asked["group"]>,
+        conversationId: ConversationId,
+        user: User,
+    ): Promise<void> {
+        const app = this.#app;
+        const { file: key, digest } = asked;
+        const helper = sharedHelper(key) ? key : "the group";
+
+        // The card counts to the end: a Decline from another tab, or Stop, takes it away.
+        const still = () => {
+            this.#still(conversationId, user.id, signal);
+
+            if (
+                !app.approvals
+                    .all()
+                    .some((each) => each.id === id && each.customization?.group?.digest === digest)
+            ) {
+                throw new Error("the card was answered or taken away first");
+            }
+
+            if (from.by !== user.id || this.#asker(from, signal) === undefined) {
+                throw new Error(TRIED.not_applied);
+            }
+        };
+
+        const end = (error: string, more = ""): HttpError => {
+            live.resolve({ error: error + more });
+
+            return new HttpError(409, error);
+        };
+
+        let done: SwitchedGroup;
+
+        try {
+            still();
+
+            const group = app.loader.readGroup(key, undo);
+
+            if (app.loader.groupConsent(group, binding) !== digest) {
+                if (group.helpers) {
+                    throw new GroupRefusal(undefined, "validate", "changed-since-card");
+                }
+
+                throw new Error("its files changed while the card waited");
+            }
+
+            done = await this.#switchGroup(
+                group,
+                binding,
+                conversationId,
+                user.id,
+                from,
+                still,
+                signal,
+            );
+        } catch (error) {
+            const why = sharedHelper(key)
+                ? `${helper} and what uses it were not changed: ${describe(error)}`
+                : `Group not changed: ${groupProblem(error).message}`;
+
+            asked.ended = `${why}\nWhat ran before still runs, all of it. The staged files stay, to mend them. Another apply needs a new yes from the owner.`;
+            app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+
+            throw new HttpError(409, why);
+        }
+
+        try {
+            // It is live. From here neither Stop nor a late answer to the card changes that.
+            await app.answerApproval(id, true, user, undefined, true);
+            await app.moduleChanged();
+
+            const { failed, silent } = await this.#failedToStart(
+                done,
+                conversationId,
+                user.id,
+                from,
+                signal,
+            );
+
+            if (failed.length === 0) {
+                const started =
+                    done.clients.size === 0
+                        ? "None of them has a browser part."
+                        : silent.length === 0
+                          ? "Each browser part started in the tab that asked. Whether they look or work right is not known here."
+                          : `The tab that asked did not say whether the browser part of ${silent.join(", ")} started. That is not a failure: ask the owner what they see.`;
+
+                live.resolve({
+                    said: `The owner allowed it: ${undo ? `the version before of ${helper}` : helper} is live with ${done.group.members.join(", ")}, in one step.\n${started}\nOther open tabs change a moment later, each by itself. Data that they wrote is not part of it.`,
+                });
+
+                return;
+            }
+
+            // Only a change has this way back, and it goes it once: 2 versions that both fail must not take turns.
+            if (undo) {
+                throw end(
+                    `${helper} is as before its last change, but the browser part of ${failed.join(", ")} threw as it started in the tab that asked.`,
+                    " The earlier version stays live. Tell the owner, and begin a new change to mend it.",
+                );
+            }
+
+            await this.#revertGroup(done, conversationId, user.id, from, signal).catch(
+                (error: unknown) => {
+                    throw end(
+                        `${helper} changed, but the browser part of ${failed.join(", ")} threw as it started in the tab that asked, and the versions before could not come back: ${sharedHelper(key) ? describe(error) : groupProblem(error).message}.`,
+                        " Tell the owner. Read .status.json, and mend it in place.",
+                    );
+                },
+            );
+
+            throw end(
+                `${helper} changed, and is back as before with all that uses it: the browser part of ${failed.join(", ")} threw as it started in the tab that asked.`,
+                " Data that the new code wrote stays. Another apply needs a new yes from the owner.",
+            );
+        } catch (error) {
+            throw error instanceof HttpError
+                ? error
+                : end(
+                      `${helper} changed, but the app could not say so everywhere: ${sharedHelper(key) ? describe(error) : "delivery failed"}`,
+                  );
+        }
+    }
+
+    /** Load all of a change, have the tab that asked set up each browser part, and put it live as one. Or throw. */
+    async #switchGroup(
+        group: StagedGroup,
+        binding: string,
+        id: ConversationId,
+        by: string,
+        from: Turn,
+        current: () => void,
+        signal?: AbortSignal,
+    ): Promise<SwitchedGroup> {
+        const trials = new Map(
+            group.members.map((file) => [
+                file,
+                this.#trial(file, id, by, from, current, signal, group.helpers !== undefined),
+            ]),
+        );
+        let clients: ReadonlyMap<string, StagedClient> = new Map();
+
+        try {
+            const live = await this.#app.loader.applyGroup(group.helper, {
+                consent: this.#app.loader.groupConsent(group, binding),
+                binding,
+                undo: group.undo,
+                still: () => {
+                    current();
+
+                    for (const trial of trials.values()) {
+                        trial.still();
+                    }
+                },
+                attempt: async (next) => {
+                    clients = next;
+
+                    // Side by side: the tab keeps what it set up for a short time only. And each says what it lacks.
+                    const said = await Promise.allSettled(
+                        [...next].map(([file, client]) => trials.get(file)!.attempt(client)),
+                    );
+                    const refused = said.flatMap((each, at) => {
+                        if (each.status !== "rejected") {
+                            return [];
+                        }
+
+                        const file = [...next.keys()][at]!;
+
+                        if (group.helpers) {
+                            throw each.reason instanceof GroupRefusal
+                                ? each.reason
+                                : new GroupRefusal(file, "browser-prepare", "not-prepared");
+                        }
+
+                        return [`${file}: ${describe(each.reason)}`];
+                    });
+
+                    if (refused.length > 0) {
+                        throw new Error(refused.join("\n"));
+                    }
+                },
+            });
+
+            return { group: live, clients };
+        } catch (error) {
+            for (const trial of trials.values()) {
+                trial.putAway();
+            }
+
+            throw error;
+        }
+    }
+
+    /** The members whose browser part the tab that asked could not start, once they are live. Silence says nothing. */
+    async #failedToStart(
+        { clients }: SwitchedGroup,
+        id: ConversationId,
+        by: string,
+        from: Turn | undefined,
+        signal?: AbortSignal,
+    ): Promise<{ failed: string[]; silent: string[] }> {
+        const said = await Promise.all(
+            [...clients].map(
+                async ([file, client]) =>
+                    [file, await this.#started(file, id, by, client, from, signal)] as const,
+            ),
+        );
+        const those = (wanted: (each: Started) => boolean) =>
+            said.filter(([, each]) => wanted(each)).map(([file]) => file);
+
+        return {
+            failed: those((each) => each === "failed"),
+            silent: those((each) => each !== "failed" && each !== "started"),
+        };
+    }
+
+    /**
+     * A change that just went live threw as it started in the tab that asked, and that tab said so: all of it goes back,
+     * as 1 change, once, while its own loads still run and that tab is there. It brings back only what ran a moment ago,
+     * so it asks nothing.
+     */
+    async #revertGroup(
+        { group }: SwitchedGroup,
+        id: ConversationId,
+        by: string,
+        from: Turn,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        const { loader } = this.#app;
+
+        await loader.applyGroup(group.helper, {
+            binding: group.id,
+            consent: loader.groupConsent(loader.readGroup(group.helper, true), group.id),
+            undo: true,
+            reverse: group,
+            still: () => {
+                this.#still(id, by, signal);
+
+                if (this.#asker(from, signal) === undefined) {
+                    throw new Error("the tab that said so left the session");
+                }
+            },
+        });
+        await this.#app.moduleChanged();
+    }
+
+    /** Where the files are that the last staged change, or its undo, took away. */
+    #appliedFiles(file: string): string {
+        return join(this.#folder, ".staged", file.replace(/\.ts$/, ""), "applied", "files");
+    }
+
+    /** The Undo of a tap that a staged version came with. None when shared code beside it cannot be covered. */
+    #keptFirst(file: string, by: string): string | undefined {
+        try {
+            return this.#keep(file, by, dropInDigest(this.#folder, file), false);
+        } catch {
+            return undefined;
+        }
+    }
+
+    /** Off, and the files from before back, for the version `expected` only, while nobody changed anything since. */
+    async #withdraw(
+        file: string,
+        user: User,
+        expected: string | undefined,
+        still: () => void,
+    ): Promise<void> {
+        await this.#app.loader.withdrawStaged(file, {
+            ...(expected === undefined ? {} : { expected }),
+            still,
+            turnOff: () => this.#app.setExtensionEnabled(user, file, false),
+        });
+    }
+
+    /** `undo` of the staged change that turned a drop-in on. It is no way to turn anything on, so it asks nothing. */
+    async #undoFirst(
+        file: string,
+        id: ConversationId,
+        by: string,
+        signal?: AbortSignal,
+    ): Promise<string> {
+        const user = this.#app.steeringUser(id, by);
+
+        try {
+            if (user === undefined) {
+                throw new Error("the request ended first");
+            }
+
+            await this.#withdraw(file, user, undefined, () => this.#still(id, by, signal));
+        } catch (error) {
+            throw new Error(
+                `Not taken back: ${describe(error)}\n${file} is ${this.#dropIn(file)?.enabled === true ? "on" : "off"}, and newer files stay.`,
+            );
+        }
+
+        return `${file} is off, as before the staged version, and ${this.#dropIn(file) === undefined ? "its files are gone from the drop-in folder" : "its files from before are back"}. Data that it wrote stays. That version is in ${this.#appliedFiles(file)}/. To turn it on again needs a new yes of the owner.`;
+    }
+
+    #candidate(
+        file: string,
+        id: ConversationId,
+        by: string,
+        { url, replaces, title, tools, preferences }: StagedClient,
+    ): Omit<ExtensionCandidateHint, "nonce"> {
+        const module = file.replace(/\.ts$/, "");
+
+        return {
+            kind: "extension_candidate",
+            personId: by,
+            conversationId: Number(id),
+            file,
+            module,
+            entry: {
+                module,
+                title,
+                url,
+                tools,
+                reports: true,
+                ...(preferences ? { preferences: true as const } : {}),
+            },
+            replaces: replaces ?? null,
+            boot: this.#app.boot,
+        };
+    }
+
+    /** Whether the version that the tab tried did start there, now that it is live. Silence says nothing. */
+    async #started(
+        file: string,
+        id: ConversationId,
+        by: string,
+        client: StagedClient,
+        from: Turn | undefined,
+        signal?: AbortSignal,
+        check?: ViewCheck,
+    ): Promise<Started> {
+        const tab = () => (from === undefined ? undefined : this.#asker(from, signal));
+        const target = tab();
+
+        if (target === undefined) {
+            return "unknown";
+        }
+
+        const stagedProof = check && this.#stagedProof(file, client.url, check, target.connection);
+
+        return this.#answer(
+            target,
+            {
+                ...this.#candidate(file, id, by, client),
+                live: true,
+                ...(stagedProof && { stagedProof }),
+            },
+            { answers: STARTED, until: Date.now() + this.reportMs, tab, signal },
+        );
+    }
+
+    /** Show a change of `kind` in the tab that asked for it, or say why not. */
+    async apply(
+        input: CustomizationInput,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<string> {
+        const id = api.conversationId;
+
+        // What is no change that this server knows must not end as one of an extension.
+        if (!["extension", "theme", "layout"].includes(input.kind)) {
+            throw new Error("This Pi Pocket does not know that kind of change.");
+        }
+
+        const localId =
+            input.kind === "extension" && !input.action && typeof input.id === "string"
+                ? VIEW.exec(input.id)?.[1]
+                : undefined;
+        const check: ViewCheck | undefined = localId
+            ? { localId, signal: context.abortSignal }
+            : undefined;
+        const by = await this.#requester(id, context, check);
+
+        if (input.kind === "extension" && input.id?.startsWith("view:") && !localId) {
+            throw new Error("A view check needs view:<local-id> on an extension apply.");
         }
 
         if (input.kind === "layout") {
@@ -252,9 +2042,11 @@ export class Customizations {
             return "Asked the owner's tab to change its layout. Only that browser knows whether it changed. Do not claim it did.";
         }
 
-        return input.kind === "theme"
-            ? this.#theme(input.id, id, by, context)
-            : this.#extension(input, api, by, context);
+        if (input.kind === "theme") {
+            return this.#theme(input.id, id, by, context);
+        }
+
+        return this.#withView(check, () => this.#extension(input, api, by, context, check));
     }
 
     async #theme(theme: string, id: ConversationId, by: string, context: Context): Promise<string> {
@@ -287,23 +2079,34 @@ export class Customizations {
     }
 
     async #extension(
-        { file, summary }: Extract<CustomizationInput, { kind: "extension" }>,
+        { file, summary, action }: Extract<CustomizationInput, { kind: "extension" }>,
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         by: string,
         context: Context,
+        check?: ViewCheck,
     ): Promise<string> {
-        const app = this.#app;
         const id = api.conversationId;
+
+        if (FILE.test(file) && this.#builtIn(file) !== undefined) {
+            return action === undefined
+                ? this.#edit(file, summary, api, by, context, check)
+                : this.#backFor(file, action, id, by, context);
+        }
+
         const module = FILE.test(file) ? this.#dropIn(file) : undefined;
 
-        if (module === undefined) {
+        if (action !== undefined) {
             throw new Error(
-                `There is no drop-in extension ${file} in ${this.#folder}, or it has a built-in one's name`,
+                "undo and original are for an edit of a built-in module. For a drop-in, put its files back.",
             );
         }
 
+        if (module === undefined) {
+            throw new Error(`There is no drop-in extension ${file} in ${this.#folder}`);
+        }
+
         if (module.enabled) {
-            return this.#again(file, id, by, context);
+            return this.#again(file, id, by, context, check);
         }
 
         if (fromGallery(this.#folder, file)) {
@@ -312,26 +2115,47 @@ export class Customizations {
             );
         }
 
-        const line = summaryLine(summary);
+        const refusal = await this.#askToTurnOn(
+            { file, digest: dropInDigest(this.#folder, file), check },
+            {
+                title: module.title,
+                line: summaryLine(summary),
+                reason: "It runs in Pi Pocket with your rights, and later edits of it go live.",
+            },
+            api,
+            by,
+            context,
+        );
 
+        return refusal ?? this.#state(file, "The owner turned it on.", context, check);
+    }
+
+    /** The card “Turn on …?”, for the version that `asked` names. What Pi hears when the owner declined, else none. */
+    async #askToTurnOn(
+        asked: Asked,
+        { title, line, reason }: { title: string; line: string; reason: string },
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        by: string,
+        context: Context,
+    ): Promise<string | undefined> {
+        const { file } = asked;
         const approval = `${api.taskId}:${api.callId}`;
-        const asked: Asked = { file, digest: dropInDigest(this.#folder, file) };
 
         this.#asked.set(approval, asked);
 
         try {
-            const answer = await app.approvals.request(
+            const answer = await this.#app.approvals.request(
                 {
                     id: approval,
-                    conversationId: id,
+                    conversationId: api.conversationId,
                     taskId: api.taskId,
                     callId: api.callId,
                     tool: CUSTOMIZATION_TOOL,
                     ownerOnly: true,
                     subject: `Turn on ${file}: ${line}`,
-                    reason: "It runs in Pi Pocket with your rights, and later edits of it go live.",
-                    createdAt: app.now(),
-                    customization: { file, title: module.title, summary: line },
+                    reason,
+                    createdAt: this.#app.now(),
+                    customization: { file, title, summary: line },
                 },
                 context,
             );
@@ -349,20 +2173,33 @@ export class Customizations {
             }
         }
 
-        return this.#state(file, "The owner turned it on.", context);
+        return undefined;
     }
 
     /** A drop-in that is on: what is on disk now runs, and the tab that asked chooses its views. */
-    async #again(file: string, id: ConversationId, by: string, context: Context): Promise<string> {
-        // Not when the folder's watcher comes to it: the hint names the version that runs.
-        await this.#app.reloadExtension(file).catch((error: unknown) => {
-            throw new Error(`${describe(error)}. A version that ran before still runs.`);
-        });
+    async #again(
+        file: string,
+        id: ConversationId,
+        by: string,
+        context: Context,
+        check?: ViewCheck,
+    ): Promise<string> {
+        // Not when the folder's watcher comes to it: the hint names the version that runs. When that is the one on disk,
+        // it stays, with what the owner does on its pages.
+        const found = this.#app.loader.reapply(file);
+
+        if (found === "edited") {
+            await this.#app.moduleChanged();
+        } else if (found === undefined) {
+            await this.#app.reloadExtension(file).catch((error: unknown) => {
+                throw new Error(`${describe(error)}. A version that ran before still runs.`);
+            });
+        }
 
         const tab = await this.#tab(id, by, context);
 
         if (tab === undefined) {
-            return this.#state(file, this.#notShown(file), context);
+            return this.#state(file, this.#notShown(file), context, check);
         }
 
         const before = this.#turnedOn.get(file);
@@ -373,12 +2210,16 @@ export class Customizations {
             undo = this.#keep(file, by, dropInDigest(this.#folder, file), false);
         }
 
-        this.#send(tab, this.#hint(file, id, by, { undo }));
+        const hint = this.#hint(file, id, by, { undo });
+
+        this.#offer(hint, check, tab.connection);
+        this.#send(tab, hint);
 
         return this.#state(
             file,
             "The tab that asked was told to choose its views, with an Undo.",
             context,
+            check,
         );
     }
 
@@ -426,7 +2267,7 @@ export class Customizations {
     }
 
     /** What Pi reads of a drop-in that is on: the server's part, who loads it, and what the owner's tabs said so far. */
-    async #state(file: string, said: string, context: Context): Promise<string> {
+    async #state(file: string, said: string, context: Context, check?: ViewCheck): Promise<string> {
         const module = this.#dropIn(file);
 
         if (module?.enabled !== true) {
@@ -443,7 +2284,8 @@ export class Customizations {
             lines.push(`Other people load it too (access: ${module.web.access}).`);
         }
 
-        if (module.web?.client !== undefined) {
+        // For a targeted check only the requesting connection can speak. Never quote a sibling tab's failures.
+        if (module.web?.client !== undefined && !check) {
             const until = Date.now() + this.reportMs;
             let browser = this.#app.loader.browserStatus(file);
 
@@ -468,7 +2310,12 @@ export class Customizations {
      * The owner tapped a new drop-in's card: turn it on, and answer what this tab shows. Everything is checked again,
      * and nothing waits between the last check and the switch.
      */
-    async allow(id: string, user: User): Promise<CustomizationHint> {
+    async allow(
+        id: string,
+        user: User,
+        connection?: unknown,
+        group?: unknown,
+    ): Promise<CustomizationHint | undefined> {
         const app = this.#app;
         const request = app.approvals.all().find((each) => each.id === id);
         const asked = this.#asked.get(id);
@@ -483,8 +2330,52 @@ export class Customizations {
             throw new HttpError(403, refused ?? "Only the owner can allow this call.");
         }
 
+        // The tap says what its card showed. One of an older page shows a single extension, and says nothing: the card
+        // stays, for a page that can show it.
+        if (
+            !isDeepStrictEqual(
+                group,
+                asked.group === undefined ? undefined : { schema: "group-2", digest: asked.digest },
+            )
+        ) {
+            throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
+        }
+
+        if (
+            asked.group !== undefined &&
+            (asked.group.from.by !== user.id ||
+                this.#asker(asked.group.from, asked.group.signal) === undefined ||
+                asked.group.from.connection !== connection)
+        ) {
+            throw new HttpError(
+                409,
+                "Only the tab that asked for this can allow it, as it tries the change. If it is closed, decline this and ask again.",
+            );
+        }
+
         // One tap takes it: a second one finds nothing.
         this.#asked.delete(id);
+
+        if (asked.group !== undefined) {
+            await this.#allowGroup(id, asked, asked.group, request.conversationId, user);
+
+            return undefined;
+        }
+
+        if (asked.edit !== undefined) {
+            return this.#allowEdit(id, asked, asked.edit, request.conversationId, user, connection);
+        }
+
+        if (asked.first !== undefined) {
+            return this.#allowFirst(
+                id,
+                asked,
+                asked.first,
+                request.conversationId,
+                user,
+                connection,
+            );
+        }
 
         const { file } = asked;
 
@@ -535,15 +2426,414 @@ export class Customizations {
         const undo = this.#keep(file, user.id, asked.digest, error !== undefined);
         const hint = this.#hint(file, request.conversationId, user.id, { undo, error });
 
+        this.#offer(hint, asked.check, connection);
         // The call can be gone (Stop): the owner's tap holds all the same.
         await app.answerApproval(id, true, user, undefined, true);
 
         return hint;
     }
 
+    // ─── A built-in module, changed in place ─────────────────────────────────
+
+    #builtIn(file: string) {
+        return this.#app.loader
+            .list()
+            .find((each) => each.file === file && each.source === "built-in");
+    }
+
+    /** Make a version of the draft, ask when the owner has to, and run it. */
+    async #edit(
+        file: string,
+        summary: string,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        by: string,
+        context: Context,
+        check?: ViewCheck,
+    ): Promise<string> {
+        const app = this.#app;
+        const edits = app.moduleEdits;
+        const id = api.conversationId;
+        const line = summaryLine(summary);
+        const next = edits.prepare(file, line);
+        const before = edits.running(file)?.revision;
+        const choice = edits.choice(file);
+        const { title, enabled } = this.#builtIn(file)!;
+
+        if (next.revision === before) {
+            return `${title} already runs this version. Change the files in ${edits.draft(file)}/ first.`;
+        }
+
+        // A change over an update conflict needs a fresh yes, even if this module ran an edit before.
+        const held = edits.reapplying(file, next);
+
+        if (
+            held === undefined &&
+            choice !== undefined &&
+            enabled &&
+            (choice.reach.server || !next.server)
+        ) {
+            try {
+                await this.#run(file, next, before, choice.reach, by);
+            } catch (error) {
+                throw this.#notRun(file, error);
+            }
+
+            const tab = await this.#tab(id, by, context);
+
+            if (tab !== undefined) {
+                const hint = this.#editHint(file, next.revision, before, id, by);
+
+                this.#offer(hint, check, tab.connection);
+                this.#send(tab, hint);
+            }
+
+            return this.#editState(
+                file,
+                next.revision,
+                "It took the place of the version before.",
+                context,
+            );
+        }
+
+        const approval = `${api.taskId}:${api.callId}`;
+        const edit: NonNullable<Asked["edit"]> = { next, before, held };
+        const asked: Asked = { file, digest: next.revision, edit, check };
+
+        this.#asked.set(approval, asked);
+
+        try {
+            const answer = await app.approvals.request(
+                {
+                    id: approval,
+                    conversationId: id,
+                    taskId: api.taskId,
+                    callId: api.callId,
+                    tool: CUSTOMIZATION_TOOL,
+                    ownerOnly: true,
+                    subject: `Change ${title}: ${line}`,
+                    reason:
+                        (held
+                            ? `Reapply after an update? This replaces the installed version, not your data. `
+                            : "") +
+                        `${
+                            next.server
+                                ? `It changes what the server runs for ${title}, with your rights`
+                                : `It changes the screens of ${title}`
+                        }, for everyone who uses it. Later changes of it go live.`,
+                    createdAt: app.now(),
+                    customization: {
+                        file,
+                        title,
+                        summary: line,
+                        edit: { files: [...next.files] },
+                    },
+                },
+                context,
+            );
+
+            if (asked.ended !== undefined) {
+                throw new Error(asked.ended);
+            }
+
+            if (!answer.allow || answer.userId !== by) {
+                return `${title} stays as it is: the owner declined. Do not ask again unless they bring it up.`;
+            }
+        } finally {
+            if (this.#asked.get(approval) === asked) {
+                this.#asked.delete(approval);
+            }
+        }
+
+        if (edit.error !== undefined) {
+            throw this.#notRun(file, edit.error);
+        }
+
+        return this.#editState(file, next.revision, "The owner allowed it.", context);
+    }
+
+    /** Run a version, and choose it in the same step. */
+    async #run(
+        file: string,
+        next: ModuleEdit,
+        before: string | undefined,
+        allowed: ModuleReach,
+        by: string,
+        held?: string,
+    ): Promise<void> {
+        const edits = this.#app.moduleEdits;
+
+        await this.#app.loader.edit(file, next, {
+            expected: before,
+            allowed,
+            choose: () => {
+                const choice = edits.choice(file);
+
+                if (
+                    held !== undefined &&
+                    (choice?.held === undefined || choice.revision !== held)
+                ) {
+                    throw new HttpError(409, CHANGED);
+                }
+
+                return edits.select(file, next, allowed, by);
+            },
+        });
+        edits.prune(file);
+        await this.#app.moduleChanged();
+    }
+
+    #notRun(file: string, error: unknown): Error {
+        const edits = this.#app.moduleEdits;
+        const why = describe(error);
+
+        edits.failed(file, why);
+
+        return new Error(
+            `The new version did not load: ${why}\nWhat ran before still runs. Mend the files in ${edits.draft(file)}/, then call this again.`,
+        );
+    }
+
+    async #allowEdit(
+        id: string,
+        card: Asked,
+        asked: NonNullable<Asked["edit"]>,
+        conversationId: ConversationId,
+        user: User,
+        connection: unknown,
+    ): Promise<CustomizationHint> {
+        const app = this.#app;
+        const edits = app.moduleEdits;
+        const { file } = card;
+        const { next, before, held } = asked;
+        let turnedOn = false;
+        let error: string | undefined;
+
+        if (!edits.confirms(file, next, held)) {
+            card.ended = CHANGED;
+            app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+
+            throw new HttpError(409, CHANGED);
+        }
+
+        try {
+            // Off until now: the installed version first, as what the edit may reach is measured by it.
+            if (this.#builtIn(file)?.enabled !== true) {
+                await app.setExtensionEnabled(user, file, true, "customization");
+                turnedOn = true;
+            }
+
+            const known = edits.allowed(file);
+
+            if (known === undefined) {
+                throw new Error(
+                    "the installed version did not load, so there is nothing to go back to",
+                );
+            }
+
+            const allowed = { ...known, server: next.server || known.server };
+
+            // Their yes holds for the versions that mend this one, too.
+            edits.allow(file, allowed, user.id);
+            await this.#run(file, next, before, allowed, user.id, held);
+        } catch (failure) {
+            asked.error = error = describe(failure);
+        }
+
+        const hint = this.#editHint(file, next.revision, before, conversationId, user.id, error);
+
+        if (turnedOn && error === undefined) {
+            this.#turnedOnFor.set(file, next.revision);
+        }
+
+        if (error === undefined) {
+            app.notice(
+                "info",
+                `${user.name} changed ${this.#builtIn(file)!.title}.`,
+                undefined,
+                user.id,
+            );
+        }
+
+        this.#offer(hint, card.check, connection);
+        await app.answerApproval(id, true, user, undefined, true);
+
+        return hint;
+    }
+
+    #editHint(
+        file: string,
+        revision: string,
+        before: string | undefined,
+        id: ConversationId,
+        by: string,
+        error?: string,
+    ): CustomizationHint {
+        return {
+            personId: by,
+            conversationId: Number(id),
+            title: this.#builtIn(file)?.title ?? file,
+            kind: "extension",
+            file,
+            module: file.replace(/\.ts$/, ""),
+            url: error === undefined ? this.#url(file) : null,
+            turnedOn: false,
+            ...(error === undefined
+                ? { edit: { revision, first: before === undefined } }
+                : { error }),
+        };
+    }
+
+    /** What Pi reads of a version that runs: whether it stayed, once a tab said how its browser part did. */
+    async #editState(
+        file: string,
+        revision: string,
+        said: string,
+        context: Context,
+    ): Promise<string> {
+        const edits = this.#app.moduleEdits;
+        const until = Date.now() + this.reportMs;
+        const waits = () =>
+            edits.running(file)?.revision === revision && edits.choice(file)?.trial === true;
+
+        while (waits() && Date.now() < until) {
+            await sleep(100, undefined, { signal: context.abortSignal });
+        }
+
+        if (edits.running(file)?.revision !== revision) {
+            const error = edits.info(file)?.error;
+
+            return `This version of ${file} does not run any more: ${error ?? "it was taken back"}\nThe version before runs again. Its files are still in ${edits.draft(file)}/.`;
+        }
+
+        return [
+            said,
+            "Its server part and browser part run in the place of the installed module, with the same stored data.",
+            this.#builtIn(file)?.web?.client === undefined
+                ? "It has no browser part."
+                : waits()
+                  ? "No tab of the owner's has reported on its browser part yet. If it does not start there, both parts go back."
+                  : "Its browser part started in a tab of the owner's. Whether it draws right is not known here.",
+        ].join("\n");
+    }
+
+    /** `action` of the tool: the owner asks Pi to take an edit back. */
+    async #backFor(
+        file: string,
+        action: "undo" | "original",
+        id: ConversationId,
+        by: string,
+        context: Context,
+    ): Promise<string> {
+        const user = this.#app.steeringUser(id, by);
+        const revision = this.#app.moduleEdits.choice(file)?.revision;
+
+        context.abortSignal?.throwIfAborted();
+
+        if (user === undefined || revision === undefined) {
+            throw new Error(`${file} runs as installed: there is no edit to take back.`);
+        }
+
+        await this.back(user, file, action, revision);
+
+        return this.#app.moduleEdits.running(file) === undefined
+            ? `${file} runs as installed again. Its stored data stays.`
+            : `The version of ${file} before the last one runs again. Its stored data stays.`;
+    }
+
+    /** The owner goes back from `revision`: one version (`undo`), or to the installed one. */
+    async back(
+        user: User,
+        file: string,
+        action: "undo" | "original",
+        revision: unknown,
+    ): Promise<void> {
+        const app = this.#app;
+        const edits = app.moduleEdits;
+        const choice = edits.choice(file);
+
+        if (user.role !== "owner") {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        if (choice?.revision === undefined || choice.revision !== revision) {
+            throw new HttpError(409, `${file} changed since, so it stays as it is.`);
+        }
+
+        const module = this.#builtIn(file);
+        const running = edits.running(file)?.revision;
+        // One that is held does not run: Undo then forgets it, as the installed version runs already.
+        const to = action === "undo" && running !== undefined ? edits.before(file) : undefined;
+
+        if (running === undefined || module?.enabled !== true) {
+            edits.back(file, to, false);
+        } else {
+            await app.loader.edit(file, to, {
+                expected: running,
+                choose: () => edits.back(file, to, false),
+            });
+        }
+
+        edits.failed(file, undefined);
+        edits.resetDraft(file);
+        edits.prune(file, choice.previousHeld);
+        await app.moduleChanged();
+
+        // The owner's yes to that version turned the module on, too.
+        if (to === undefined && this.#turnedOnFor.get(file) === revision) {
+            await app.setExtensionEnabled(user, file, false);
+        }
+
+        this.#turnedOnFor.delete(file);
+        app.notice(
+            "info",
+            `${user.name} put ${module?.title ?? file} back${to === undefined ? " as installed" : " one version"}.`,
+        );
+    }
+
+    /** A version's browser part never started in the owner's tab: both parts go back, and Pi can mend the draft. */
+    async editFailed(file: string, revision: string, why: string): Promise<void> {
+        const app = this.#app;
+        const edits = app.moduleEdits;
+        const to = edits.before(file);
+
+        try {
+            await app.loader.edit(file, to, {
+                expected: revision,
+                choose: () => edits.back(file, to, true),
+            });
+        } catch (error) {
+            // Another version came meanwhile, or the module went off: this report is about neither.
+            if (!(error instanceof HttpError && error.status === 409)) {
+                app.ownerNotice("error", `${file} could not go back: ${describe(error)}`);
+            }
+
+            return;
+        }
+
+        edits.failed(file, why);
+        await app.moduleChanged();
+        app.ownerNotice(
+            "warning",
+            `The change of ${this.#builtIn(file)?.title ?? file} did not start in your tab, so the version before runs again.`,
+        );
+    }
+
     /** Someone turned a module on or off: an Undo from before is over. */
     switched(file: string): void {
+        for (const pending of this.#receipts.values()) {
+            if (pending.file === file) {
+                pending.cancel();
+            }
+        }
+
+        for (const pending of this.#checks.values()) {
+            if (pending.file === file) {
+                pending.stop();
+            }
+        }
+
         this.#turnedOn.delete(file);
+        this.#turnedOnFor.delete(file);
     }
 
     /** Undo of a tap that turned a drop-in on: off again, unless it was switched or edited since. */

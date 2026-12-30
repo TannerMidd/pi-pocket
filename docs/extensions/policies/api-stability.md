@@ -67,6 +67,7 @@ The host's members do not change while modules reload. A new member comes only a
 ### 4. `web`
 
 - `api`, `module`, `route`, `conversationRoute` (since 0.16.0), `client`, `command`, `send`, `error`, and `onDispose`.
+- `records`, `adoptRecords`, `RecordVersion`, `RecordSnapshot`, `ConversationRecords` and `AdoptedRecords` (unreleased, experimental: [Versioned records](../records.md)).
 - `provide`, `use`, `onService`, `settings`, `setting`, and `onSettings` (experimental, since 0.22.0: [Events, services, and settings](../services-settings.md)).
 - `publicPage` and `links` (experimental, since 0.22.0): pages at `/l/<token>` for anyone with a module's link, what a page handler gets (`PublicPageRequest`), and what its answer does ([Public pages](../public-pages.md)).
 - `presentEntry` (experimental, since 0.28.0), with `PresentEntry`: how an input this module sends shows in the transcript. The model still reads that message in full ([Adding to the app](../app.md)).
@@ -88,7 +89,7 @@ The host's members do not change while modules reload. A new member comes only a
 - The pieces `Icon`, `Loader`, `Spinner`, `Markdown`, and `Switch`, with the props that [pocket](../reference/pocket.md) gives.
 - The runtime name in `pocket.host` and the shared components in `pocket.ui` (experimental since 1.0.0, with `PortableProps` and `PortableUI`: [Portable components](../browser-modules.md#portable-components)).
 - `api`, `on`, `rail`, `menu`, `launcher`, `page`, `sheet`, `toolCall`, `openPage`, `closePage`, `openSheet`, `closeSheet`, `notify`, `me`, `conversationId`, `openConversation` (since 0.16.0; its `options.artifact` and `options.version` are experimental, since 0.29.0), `style`, and `onDispose`.
-- What a page's or a sheet's component gets: `pocket`, `close`, and a sheet's `props`.
+- What a page's or a sheet's component gets: `pocket`, `close`, and a sheet's `props`. The `draftVersion` and `useDraft` of a page, sheet or panel are experimental since 1.0.0 ([Keep an open draft](../browser-modules.md#keep-an-open-draft)). So are those of a step extra, a view and a layer, unreleased ([A draft in a step](../browser-modules.md#a-draft-in-a-step), [in a view or layer](../browser-modules.md#a-draft-in-a-view-or-layer)).
 - The icon names that [pocket](../reference/pocket.md) lists. Other icon names can go. An unknown name shows `grid`, so a module does not fail.
 - Safe mode: `?noext=1` and `?noext=0` on the app's address.
 

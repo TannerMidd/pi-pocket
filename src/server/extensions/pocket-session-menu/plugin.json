@@ -1,0 +1,11 @@
+{
+    "title": "Session menu",
+    "order": 56,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "more",
+        "line": "Choose what the menu of a session offers you.",
+        "order": 255
+    }
+}

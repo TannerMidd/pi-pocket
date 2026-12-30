@@ -25,6 +25,7 @@ import {
     usePulse,
     watchModels,
 } from "../pocket-models.js";
+import { ownBody } from "../screen-view.js";
 import { speechAvailable } from "../speech.js";
 import { SpeechSwitch } from "../pip-settings.js";
 import { closeSheet, openSheet, store } from "../store.js";
@@ -1109,25 +1110,37 @@ export function ModelsSheet({ focus = null }) {
         guardModel === "ready",
     ].filter(Boolean).length;
     const cards = { owner, confirm, setConfirm };
+    // It turns the guard on and off: with a person's own view of the rest, it stays the app's, after the view.
+    const own = ownBody("models");
+    const lancet = html`<${LancetCard} ...${cards} />`;
+
+    const heading = html`<div class="models-head">
+            <h3>Models</h3>
+            <span class="small muted">
+                ${owner ? `${count} of 4 set up · on this server` : "The owner sets these up"}
+            </span>
+        </div>`;
+    const models = html`<section class="models-cards" aria-label="Models">
+            <${ExtensionCard} id="hush" ...${cards} />
+            <${ExtensionCard} id="pippen" ...${cards} />
+            <${PulseCard} ...${cards} />
+            ${!own && lancet}
+        </section>`;
 
     return html`<${Sheet}
         title="Pocket Models"
         eyebrow="App settings"
         onClose=${closeSheet}
         className="models-sheet"
-    >
-        <${AssistantHero} owner=${owner} focus=${focus} />
-        <div class="models-head">
-            <h3>Models</h3>
-            <span class="small muted">
-                ${owner ? `${count} of 4 set up · on this server` : "The owner sets these up"}
-            </span>
-        </div>
-        <section class="models-cards" aria-label="Models">
-            <${ExtensionCard} id="hush" ...${cards} />
-            <${ExtensionCard} id="pippen" ...${cards} />
-            <${PulseCard} ...${cards} />
-            <${LancetCard} ...${cards} />
-        </section>
-    <//>`;
+        sections=${[
+            ["Assistant", html`<${AssistantHero} owner=${owner} focus=${focus} />`],
+            ["Heading", heading],
+            ["Models", models],
+            [
+                null,
+                own &&
+                    html`<section class="models-cards" aria-label="Lancet Guard">${lancet}</section>`,
+            ],
+        ]}
+    />`;
 }

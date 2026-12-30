@@ -1,8 +1,10 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
 import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
+import { openFind } from "./find-open.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { safeMode } from "./safe-mode.js";
+import { openActions } from "./session-actions.js";
 import {
     actions,
     collab,
@@ -161,6 +163,14 @@ async function setThinking(arg) {
     await actions.configure({ thinkingLevel: level });
 }
 
+/** What the open session's menu does for a new session in its folder: null where that is not what `/new` alone means. */
+function newHere() {
+    const { sessions, conversationId } = store.state;
+    const session = sessions.find(({ id }) => id === conversationId);
+
+    return session && session.cwd === agent()?.cwd ? openActions()("new-here") : null;
+}
+
 async function newSession(arg) {
     if (arg === "" && worktreeReleasedOf(store.state.conversationId)) {
         return openSheet({ type: "cwd", mode: "new" });
@@ -249,6 +259,7 @@ const COMMANDS = [
         args: "[folder]",
         description: "Start a new session in this folder",
         available: () => !scoped(),
+        own: newHere,
         run: newSession,
     },
     {
@@ -282,7 +293,7 @@ const COMMANDS = [
         name: "find",
         args: "[text]",
         description: "Find in this session’s messages",
-        run: (arg) => openSheet({ type: "find", query: arg }),
+        run: (arg) => void openFind(arg),
     },
     { name: "session", description: "Show the model, context use, and cost", run: showSession },
     {
@@ -473,6 +484,24 @@ function waitingCommand(name) {
     };
 }
 
+/**
+ * A command with no words after it. One that is an action of the session's own menu (`own`) then does and says what that
+ * is now. Its `run` takes the press that sent it, and gives false when it did nothing.
+ */
+function alone(command) {
+    const now = command.own?.();
+
+    return !now
+        ? command
+        : {
+              ...command,
+              ...(now.changed && {
+                  description: [now.label, now.hint].filter(Boolean).join(" · "),
+              }),
+              run: (_arg, _requestId, event) => now.run(event),
+          };
+}
+
 /** The command a message runs, or null for a message to Pi (such as one starting with a path like /etc/hosts). */
 export function parseCommand(text) {
     const match = /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
@@ -484,7 +513,9 @@ export function parseCommand(text) {
     const name = match[1].toLowerCase();
     const command = available().find((each) => each.name === name) ?? waitingCommand(name);
 
-    return command ? { command, arg: (match[2] ?? "").trim() } : null;
+    const arg = (match[2] ?? "").trim();
+
+    return command ? { command: arg === "" ? alone(command) : command, arg } : null;
 }
 
 /** The feature that the command `name` needs, when that feature is off: its name for people. A live command wins. */
@@ -551,5 +582,5 @@ export function suggestCommands(text) {
                   (each) => !each.name.startsWith(prefix) && each.name.includes(prefix),
               );
 
-    return [...starts, ...contains];
+    return [...starts, ...contains].map(alone);
 }

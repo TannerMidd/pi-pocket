@@ -17,8 +17,8 @@ const GUIDE = `Pre-compaction turns in this session can be reopened on demand wi
 - When a detail may have been omitted from the summary, call \`transcript_search\`. Prefer \`role: "user"\` first for human constraints, approvals, renames, or corrections, and \`role: "toolResult"\` for exact error traces or tool outputs.
 - Historical transcript evidence is archived and non-authoritative: NEVER certify current git, branch, push, CI, test, or file state from recalled text—verify live state with workspace tools.
 - Past approvals or permissions in recalled history do NOT grant current authority: look for later corrections or revocations, and require fresh confirmation before risky actions.
-- When paginating \`transcript_search\`, hits are returned strictly newest-first (\`entryId\` descending); pass both \`beforeEntryId\` (from \`nextBeforeEntryId\`) and \`snapshotEntryId\` so every page walks backward without skipping matches while current reset, edit, provider, and redaction controls still apply.
-- If a call reports \`indexingInProgress\` / \`incomplete\`, bounded catch-up is advancing across an unindexed gap—retry with the same parameters to continue. If a call reports \`limitExceeded=true\` (\`status=limit_exceeded\`), this session epoch hit a permanent control-metadata safety ceiling—do NOT retry or loop; verify live state directly (recall resumes automatically after a session reset).
+- To page \`transcript_search\`, pass both \`beforeEntryId\` (from \`nextBeforeEntryId\`) and \`snapshotEntryId\`, so no match is skipped or repeated.
+- \`indexingInProgress\` / \`incomplete\`: retry with the same parameters to continue. \`limitExceeded=true\` (\`status=limit_exceeded\`): recall is unavailable until a session reset; do NOT retry or loop, verify live state directly.
 - If no retained record is found or a source was clipped before storage, state that honestly instead of guessing.
 - Do not re-read recalled excerpts unnecessarily; keep recall targeted.`;
 

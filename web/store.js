@@ -4,7 +4,15 @@
 // `auth-flow.js`. This module keeps the account, the connection to the server, and the routes, and re-exports the rest:
 // every other module imports the store from here. They load in the order imported below, which keeps the order of their
 // store subscribers and listeners.
-import { goHome, onRoute, popRoute, pushRoute, routeState, routeUnder } from "./back.js";
+import {
+    goHome,
+    onRoute,
+    popRoute,
+    pushRoute,
+    routeState,
+    routeUnder,
+    shownRoute,
+} from "./back.js";
 import { hostCan, onPageVisibility, pageVisible } from "./host.js";
 import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { moment } from "./clock.js";
@@ -1229,7 +1237,7 @@ export function navigate(
 
     // A new route says what it is over; the same route keeps what its entry already says.
     const route =
-        location.pathname !== path ||
+        shownRoute() !== path ||
         store.state.conversationId !== conversationId ||
         store.state.family?.scope !== family?.scope ||
         (!!family && store.state.family?.key !== family.key);

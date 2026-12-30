@@ -47,8 +47,10 @@ All the numbers that limit a module, in one place. Each group links to the guide
 
 - **A file that a browser module serves:** 8 MB at most.
 - **Files that count for a new version:** the first 2000 served files, in 500 folders at most. An edit past these does not load the module again.
+- **Browser files kept in memory:** 32 MB for all modules together. Past it, Pi Pocket serves a file from disk, and only while it is unchanged. A [staged version](../customize.md#change-several-files-as-one) must fit in what is left while a tab tries it.
 - **Folders that Pi Pocket watches for edits:** the first 64. It sees an edit deeper at its next look.
 - **Calls to `pocket` in one task:** past 1000, over more than 1 s, the module stops in that browser.
+- **A page's piece of the address:** 256 UTF-16 code units, no control characters. The web app waits up to 5 seconds for an addressed page and session at arrival. [Pages with an address](../browser-modules.md#pages-with-an-address)
 - **Pages and sheets that a module opens or closes:** past 300 in 1 s, the module stops. With no task between them, it stops past 1000, or at 5 or more over more than 1 s.
 - **Redraws in a hidden tab:** by a timer of 100 ms, which the browser can make slower.
 - **Notices from `pocket.notify`:** 5 every 5 s for a module, for all its versions together. The app drops the rest.
@@ -57,7 +59,11 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **A count on a rail button:** a count past 99, and `Infinity`, shows "99+".
 - **Text on a rail button:** past 24 characters, it is cut to 23 characters and "…". A panel's badge is the same.
 - **Text of a status item:** past 40 characters, `text` and `short` are cut to 39 characters and "…".
+- **A behavior of the session menu**: up to 12 groups and 32 rows of its own, and 40 characters for a label or a title. `attentionCandidates` has no limit of its own. [Change what the session menu does](../points.md#change-what-the-session-menu-does)
+- **A rule for Find** (`data.match`): 16 parts at most, with its inner rules. A `prefix` has 1 to 24 characters. Past 12 words typed, the rest counts as one phrase. It has 1 to 3 switches, or none: an `id` of 1 to 24 small letters, digits and `-`, and a `label` of 1 to 24 characters. [Change how Find matches](../points.md#change-how-find-matches)
+- **[Command destinations](../points.md#change-command-destinations)** (`data.bindings`): 1 to 32 bindings. Screen names use the existing module and item id limits. A page with `address: true` can list 1 to 32 distinct `commandPieces`: 1 to 64 lowercase ASCII letters and separators (`-` or `/` between words). No other arguments.
 - **Swipe back on a page:** on touch screens up to 699 px wide.
+- **Live Changes list:** up to 64 [`onChanges`](pocket.md#filesservice) listeners share 1 check in a tab. Listen once per visible view.
 
 ## The session list and message boxes
 
@@ -110,6 +116,15 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - **The data of one event:** 256 KB of JSON at most.
 - **Events that a version of a module sends:** 100 each second at most, and 1 MB of them. The rest of that second's events are dropped.
 - **A tab that falls behind:** Pi Pocket cuts it off when it is more than 8 MB behind and takes nothing for 30 s. It also cuts off a tab that is more than 128 MB behind. The tab then connects again, with no old events.
+
+## Versioned records
+
+[Versioned records](../records.md)
+
+- One named set per drop-in file. At most 32 versions and 32 fields, and 4,096 bytes of compact UTF-8 JSON for the complete history including name and defaults. Set and field names start with an ASCII letter, then letters, digits, `_` or `-`. No names from `Object.prototype` or `prototype`.
+- All fields are required. Use strings up to 4,096 UTF-8 bytes, booleans or finite numbers other than negative zero. Each row's fields must fit in 4,096 bytes of compact UTF-8 JSON, not counting added fields equal to their migration defaults. Hidden fields count too.
+- Up to 1,000 rows per conversation, 8 MiB of record document JSON, 1 to 1,000 changes per save. Normal HTTP body limits still apply.
+- `adoptRecords` uses the same limits instead of a second set. The complete history includes mode and primary kind. The original list and the sidecar must each fit the document limit. The fields limit applies to the joined row, excluding its lowercase UUID v4 id.
 
 ## Events, services, and settings
 

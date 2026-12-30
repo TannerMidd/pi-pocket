@@ -41,10 +41,13 @@ import {
     SheetInfo,
     Slide,
     Spinner,
+    ResetView,
     timeAgo,
     usePresence,
     useSlide,
 } from "./ui.js";
+import { screenBody } from "./screen-view.js";
+import { screenInfo } from "./screens.js";
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 
@@ -1598,6 +1601,15 @@ export function PeoplePanel({ leaving = false }) {
         answeredAsk = peopleAsk.n;
     });
 
+    // Docked or not, it is the one screen: a person's own frame around it shows in both.
+    const screen = screenInfo("core", "sheet", "chat");
+    const people = html`<${PeopleTabs}
+        key=${`${conversationId}:${peopleAsk.n}`}
+        ask=${peopleAsk}
+        focus=${focus}
+        leaving=${leaving}
+    />`;
+
     return html`<section
         class=${`people window ${leaving ? "leaving" : ""}`}
         data-part="people-panel"
@@ -1609,6 +1621,7 @@ export function PeoplePanel({ leaving = false }) {
         <header class="people-head">
             <h2>People</h2>
             <span class="people-count">${store.state.presence.length}</span>
+            <${ResetView} type="chat" />
             <button
                 class="icon-button"
                 aria-label="Close the People panel"
@@ -1619,12 +1632,15 @@ export function PeoplePanel({ leaving = false }) {
             </button>
         </header>
         <div class="sheet-body">
-            <${PeopleTabs}
-                key=${`${conversationId}:${peopleAsk.n}`}
-                ask=${peopleAsk}
-                focus=${focus}
-                leaving=${leaving}
-            />
+            ${screenBody(screen, () => people, {
+                module: "core",
+                kind: "sheet",
+                id: "chat",
+                title: screen.title,
+                close: closeFromPanel,
+                instance: peopleAsk,
+                current: () => store.state.peopleOpen && store.state.peopleAsk === peopleAsk,
+            })}
         </div>
     </section>`;
 }

@@ -1,9 +1,17 @@
 // Appearance → Layout and the owner's in-chat choice use the same views and Undo. Nothing here opens a sheet.
-import { childViewSlots } from "./extension-ui.js";
+import { childViewSlots, chosenViews, screenChoices } from "./extension-ui.js";
 import { layoutItems, move, setShown, SLOTS } from "./slots.js";
 import { store } from "./store.js";
 import { prefs, setPrefs } from "./theme.js";
-import { refreshViewChoices, setViewChoices, viewChoice, viewChoices } from "./view-choices.js";
+import {
+    chooseViews,
+    conflicts,
+    refreshViewChoices,
+    rivals,
+    setViewChoices,
+    viewChoice,
+    viewChoices,
+} from "./view-choices.js";
 import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "./views.js";
 
 /** Layout lists the shell. A request for one module also takes its first usable view of each child slot and tool key. */
@@ -23,7 +31,8 @@ export function moduleLayouts(requested) {
                 parts: [],
             };
 
-            if (whole.views[slot] === undefined) {
+            // Where a single provider may give a rule OR a drawing, take its first usable one as before.
+            if (whole.views[slot] === undefined && !conflicts(slot, option.id, whole.views)) {
                 whole.views[slot] = option.id;
                 whole.parts.push(label);
             }
@@ -35,8 +44,13 @@ export function moduleLayouts(requested) {
     return modules;
 }
 
+/** What Layout lists after the app's own parts: the screens with another view, and the smaller views in use. */
+export const moreViews = () => ({ ...screenChoices(), ...chosenViews() });
+
+const allViews = () => Object.keys({ ...LAYOUT_VIEWS, ...moreViews() });
+
 /** This person's layout as it stands: who draws each part, what the parts hold, and the rail's pins. */
-function arrangement(slots = Object.keys(LAYOUT_VIEWS)) {
+function arrangement(slots) {
     const { layout, railPins } = prefs();
     const views = Object.fromEntries(slots.map((id) => [id, viewChoice(id)]));
 
@@ -57,8 +71,10 @@ function refresh() {
 }
 
 /** The sheet can undo the latest change. A notice can undo only the change it announced. */
-export function changeLayout(run, slots) {
+export function changeLayout(run, only) {
     refresh();
+    // The same slots before and after: a chosen view leaves the list with its choice, and Undo must still know it.
+    const slots = only ?? allViews();
     const before = arrangement(slots);
 
     run();
@@ -74,10 +90,10 @@ export function changeLayout(run, slots) {
 }
 
 /** A whole layout changes only its own parts, not the viewers chosen for file types. */
-export function setLayoutViews(views) {
+export function setLayoutViews(views, resetMore = false) {
     const choices = viewChoices();
 
-    for (const slot of Object.keys(LAYOUT_VIEWS)) {
+    for (const slot of resetMore ? allViews() : Object.keys(LAYOUT_VIEWS)) {
         if (views[slot]) {
             choices[slot] = views[slot];
         } else {
@@ -103,6 +119,16 @@ function restoreViews({ before, after }) {
         }
     }
 
+    const next = { ...viewChoices(), ...restored };
+
+    for (const [slot, id] of Object.entries(restored)) {
+        if (conflicts(slot, id, next)) {
+            // A newer choice of the other kind must not be displaced by Undo.
+            delete restored[slot];
+            fresh = false;
+        }
+    }
+
     if (Object.keys(restored).length > 0) {
         setViewChoices({ ...viewChoices(), ...restored });
     }
@@ -118,10 +144,11 @@ export function chooseModuleViews(module) {
         return null;
     }
 
-    const choice = changeLayout(
-        () => setViewChoices({ ...viewChoices(), ...layout.views }),
-        Object.keys(layout.views),
-    );
+    // What the choice puts away on the same screen is part of it, so Undo gives that back too.
+    refreshViewChoices();
+    const choices = viewChoices();
+    const slots = Object.keys(layout.views).flatMap((slot) => [slot, ...rivals(slot, choices)]);
+    const choice = changeLayout(() => chooseViews(layout.views), [...new Set(slots)]);
 
     if (!choice) {
         return null;

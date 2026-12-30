@@ -12,7 +12,11 @@
     "useTabs": false,
     "overrides": [
         {
-            "files": ["web/**/*.js", "site/**/*.js"],
+            "files": [
+                "web/**/*.js",
+                "site/**/*.js",
+                "contrib/live-text/examples/{dispatch,agenda}/index.js"
+            ],
             "options": {
                 "embeddedLanguageFormatting": "off"
             }

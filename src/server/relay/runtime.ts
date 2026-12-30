@@ -8,7 +8,7 @@ import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { InboxApi } from "../host.ts";
+import type { InboxDelivery } from "../inbox.ts";
 import type { SurfacesRelayApi } from "../surfaces/relay.ts";
 import { MAX_REPLY_BYTES } from "./files.ts";
 import { recoverRelay } from "./recovery.ts";
@@ -411,10 +411,27 @@ async function within(promise: Promise<unknown>, ms: number): Promise<void> {
 const backoff = (failures: number, min: number, max: number): number =>
     Math.min(max, min * 2 ** Math.max(0, failures - 1)) * (1 + Math.random() * 0.2);
 
+/** Only the runtime can attach this proof. It is not part of the public inbox or connector payload. */
+export interface RelayInputProof {
+    signal: AbortSignal;
+    kind: string;
+    text: string;
+    current(): boolean;
+}
+
 interface RelayOptions {
     policy: RelayPolicy;
     folder: string;
-    inbox: () => { deliver: NonNullable<InboxApi["deliverCurrent"]> } | undefined;
+    inbox: () =>
+        | {
+              deliver(
+                  target: ConversationId,
+                  delivery: InboxDelivery,
+                  current: () => void,
+                  proof?: RelayInputProof,
+              ): Promise<{ sent: boolean }>;
+          }
+        | undefined;
     /** Cards Pi shows in a chat (`surfaces/relay.ts`): a message that acts on one is answered here and not sent to Pi. */
     surfaces?: () => SurfacesRelayApi | undefined;
     log: (line: string) => void;
@@ -1317,6 +1334,32 @@ export class Relay {
                     signal.throwIfAborted();
                     this.#signal(config);
                 },
+                trusted && event.channel && typeof event.text === "string" && config.revision
+                    ? {
+                          signal,
+                          kind: config.kind,
+                          text: event.text.slice(0, 6000),
+                          current: () => {
+                              if (
+                                  !this.current(config) ||
+                                  signal.aborted ||
+                                  !isOwnerAccount(config.ownerIds, account) ||
+                                  this.kind(config.kind)?.authenticatedAuthors !== true
+                              ) {
+                                  return false;
+                              }
+
+                              // A fast tool can start before deliver() moves this event to recent.
+                              const heard = this.heard(config, reference);
+
+                              return heard
+                                  ? heard.author === account &&
+                                        heard.authenticatedAccount === account
+                                  : state.pending.includes(event) &&
+                                        state.pendingAccounts?.[reference] === account;
+                          },
+                      }
+                    : undefined,
             );
 
             return finish("delivered");

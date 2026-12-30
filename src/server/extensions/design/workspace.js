@@ -487,6 +487,17 @@ export function createWorkspace(env) {
         </div>`;
     }
 
+    // The same choice as the Size control. A deck uses the slide preset instead of desktop.
+    function deviceOf(s, deck, width) {
+        const chosen = resolveDevice(s.device, width);
+
+        return deck && chosen === "desktop"
+            ? "slide"
+            : !deck && chosen === "slide"
+              ? "desktop"
+              : chosen;
+    }
+
     function Workspace() {
         const s = useStore(pocket, store);
         const list = useArtifacts(s.conversation);
@@ -606,13 +617,7 @@ export function createWorkspace(env) {
 
         // A deck is shown at slide size by default, and a page is never shown at it.
         const deck = design?.kind === "deck" || s.deck !== null;
-        const chosen = resolveDevice(s.device, store.get().width || width);
-        const device =
-            deck && chosen === "desktop"
-                ? "slide"
-                : !deck && chosen === "slide"
-                  ? "desktop"
-                  : chosen;
+        const device = deviceOf(s, deck, store.get().width || width);
         const size = sizeOf(device, s.custom);
         const latest = design ? latestOf(design) : 1;
         const shown = design
@@ -787,5 +792,12 @@ export function createWorkspace(env) {
         </div>`;
     }
 
-    return { Workspace };
+    function previewDevice() {
+        const s = store.get();
+        const design = s.view === "canvas" && !s.present && s.artifact && env.current();
+
+        return design ? deviceOf(s, design.kind === "deck" || s.deck !== null, s.width) : "none";
+    }
+
+    return { Workspace, previewDevice };
 }

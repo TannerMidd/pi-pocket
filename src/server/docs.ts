@@ -301,6 +301,19 @@ export const WidgetLayoutsDoc = defineDoc<{
     initial: () => ({ users: {} }),
 });
 
+/** Admission receipts for indirect private work. No message, external ID or credential. A fork inherits none. */
+export const PrivateInputsDoc = defineDoc<{
+    items: Record<string, { sources: number[] } | { relay: string }>;
+}>({
+    kind: "pocket.private-inputs",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
+});
+
 /**
  * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A fork starts with
  * none, so it leaves the team: the addresses in the history it inherited do not resolve there.

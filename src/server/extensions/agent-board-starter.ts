@@ -2,18 +2,31 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
     type ConversationId,
+    type Tx,
     defineDoc,
     defineExtension,
     defineTool,
     ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { compile, int, obj, opt, str, type Static } from "@earendil-works/pi-schema";
-import type { Host, Web } from "pi-pocket";
+import type { Host, Web, WebRequest } from "pi-pocket";
 import { secretKinds } from "pi-pocket/api/secrets";
+import { boardAccess } from "./agent-board-starter/discord.ts";
+import { importedThreads, registerImport, removeImport } from "./agent-board-starter/import.ts";
+import {
+    append,
+    BoardDoc,
+    remove,
+    threads,
+    type Board,
+    type Thread,
+    type Post,
+} from "./agent-board-starter/storage.ts";
+
+export { BoardDoc };
 
 export const pocketApi = 2;
 
-const MAX_BOARD_BYTES = 600_000;
 const fields = {
     topic: opt(str({ description: "Thread ID for read, reply or me_too" })),
     text: opt(str({ maxLength: 1200 })),
@@ -29,34 +42,14 @@ const parameters = obj({
     before: opt(int({ minimum: 1, description: "Read earlier replies" })),
 });
 const ownerAction = obj({
-    action: StringEnum(["post", "reply", "status", "delete"] as const),
+    action: StringEnum(["post", "reply", "me_too", "status", "delete"] as const),
     ...fields,
     status: opt(StringEnum(["open", "planned", "fixed", "declined"] as const)),
 });
 
 type Args = Static<typeof parameters>;
 type OwnerAction = Static<typeof ownerAction>;
-type Post = { by: string; text: string; at: number; seq: number };
-type Thread = Post & {
-    id: string;
-    title: string;
-    kind: string;
-    area: string;
-    status: string;
-    decision: number;
-    affected: string[];
-    replies: Post[];
-};
-type Board = { seq: number; threads: Thread[] };
 
-// The session document belongs to this installation. A fork gets its own read positions.
-export const BoardDoc = defineDoc<Board>({
-    kind: "x.agent-board-starter.board",
-    scope: "session",
-    version: 1,
-    initial: () => ({ seq: 0, threads: [] }),
-    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64,
-});
 export const Seen = defineDoc<{ through: Record<string, number> }>({
     kind: "x.agent-board-starter.seen",
     scope: "conversation",
@@ -77,8 +70,35 @@ function threadOf(board: Board, id?: string) {
     return thread;
 }
 
-/** Only the owner route can set a status or delete a thread. Never take an author from the input. */
-function change(board: Board, args: Args | OwnerAction, by: string, at: number) {
+async function readBoard(reader: WebRequest | Tx, board: Board) {
+    return {
+        seq: board.seq,
+        threads: await threads(reader, board, await importedThreads(reader, board)),
+    };
+}
+
+/** Authors come from the current actor. External origin is display metadata, not authority. */
+async function save(
+    host: Host,
+    tx: Tx,
+    board: Board,
+    args: Args | OwnerAction,
+    at: number,
+    session?: ConversationId,
+    source?: "discord",
+) {
+    const by = session === undefined ? "Owner" : `Session ${session}`;
+
+    for (const value of [args.text, args.title, args.area]) {
+        if (
+            value &&
+            (secretKinds(value).length ||
+                host.redactHidden(value, session ?? ROOT_CONVERSATION_ID) !== value)
+        ) {
+            throw new Error("Remove credentials and hidden values before posting.");
+        }
+    }
+
     const text = args.text?.trim() ?? "";
     const title = args.title?.trim() ?? "";
     const area = args.area?.trim() ?? "";
@@ -97,30 +117,40 @@ function change(board: Board, args: Args | OwnerAction, by: string, at: number) 
 
             const id = post.seq.toString(36);
 
-            board.threads.push({
-                ...post,
-                id,
-                title,
-                kind: title ? (args.kind ?? "problem") : "message",
-                area: title ? area.toLowerCase() || "other" : "",
-                status: "open",
-                decision: 0,
-                affected: title && by !== "Owner" ? [by] : [],
-                replies: [],
+            await append(tx, board, {
+                topic: id,
+                thread: {
+                    ...post,
+                    ...(source ? { source } : {}),
+                    id,
+                    title,
+                    kind: title ? (args.kind ?? "problem") : "message",
+                    area: title ? area.toLowerCase() || "other" : "",
+                    status: "open",
+                    decision: 0,
+                    affected: title && by !== "Owner" ? [by] : [],
+                    replies: [],
+                },
             });
 
             return `Posted ${title ? "topic" : "message"} ${id}.`;
         }
 
-        threadOf(board, args.topic).replies.push(post);
+        const thread = threadOf(await readBoard(tx, board), args.topic);
+
+        await append(tx, board, { topic: thread.id, reply: post });
 
         return `Replied to ${args.topic}.`;
     }
 
-    const thread = threadOf(board, args.topic);
+    const thread = threadOf(await readBoard(tx, board), args.topic);
 
     if (args.action === "delete" && by === "Owner") {
-        board.threads = board.threads.filter((item) => item.id !== thread.id);
+        await remove(tx, board, thread.id);
+
+        if (thread.id.startsWith("import:")) {
+            await removeImport(tx, board, thread.id);
+        }
 
         return "Deleted.";
     }
@@ -130,8 +160,7 @@ function change(board: Board, args: Args | OwnerAction, by: string, at: number) 
     }
 
     if (args.action === "status" && by === "Owner" && args.status) {
-        thread.status = args.status;
-        thread.decision = ++board.seq;
+        await append(tx, board, { topic: thread.id, status: args.status, seq: ++board.seq, at });
 
         return "Updated.";
     }
@@ -141,45 +170,30 @@ function change(board: Board, args: Args | OwnerAction, by: string, at: number) 
     }
 
     if (!thread.affected.includes(by)) {
+        board.seq++;
+        await append(tx, board, { topic: thread.id, affected: by });
         thread.affected.push(by);
     }
 
     return `Topic ${thread.id}: ${thread.affected.length} affected.`;
 }
 
-function save(host: Host, board: Board, args: Args | OwnerAction, at: number, id?: ConversationId) {
-    // An app-wide owner post has no source session. Check global hidden values there too.
-    for (const value of [args.text, args.title, args.area]) {
-        if (
-            value &&
-            (secretKinds(value).length ||
-                host.redactHidden(value, id ?? ROOT_CONVERSATION_ID) !== value)
-        ) {
-            throw new Error("Remove credentials and hidden values before posting.");
-        }
-    }
-
-    const result = change(board, args, id === undefined ? "Owner" : `Session ${id}`, at);
-
-    // Reject the whole commit, but always allow a deletion to shrink an oversized board.
-    if (args.action !== "delete" && Buffer.byteLength(JSON.stringify(board)) > MAX_BOARD_BYTES) {
-        throw new Error("Board full. The owner can delete old threads in Agent Board.");
-    }
-
-    return result;
-}
-
 function browse(host: Host, board: Board, through: Record<string, number>, args: Args, by: string) {
     const quote = host.text.quoted;
-    const line = (post: Post, max: number) =>
-        `${post.by} · ${new Date(post.at).toISOString()} · ${quote(post.text, max)}`;
+
+    const line = (post: Post, max: number) => {
+        const by = post.source === "import" ? quote(post.author || post.by, 60) : post.by;
+        const origin = post.source === "discord" ? "Discord · " : "";
+
+        return `${origin}${by} · ${new Date(post.at).toISOString()} · ${quote(post.text, max)}`;
+    };
 
     const header = (item: Thread) => {
         const description = item.title
             ? [
-                  item.kind,
+                  quote(item.kind, 30),
                   quote(item.area, 30),
-                  item.status,
+                  quote(item.status, 30),
                   `${item.affected.length} affected`,
                   quote(item.title, 100),
               ].join(" · ")
@@ -192,7 +206,11 @@ function browse(host: Host, board: Board, through: Record<string, number>, args:
     const fresh = (item: Thread) =>
         item.decision > since(item) ||
         item.replies.some((reply) => reply.seq > since(item) && reply.by !== by);
-    const latest = (item: Thread) => Math.max(item.decision, item.replies.at(-1)?.seq ?? item.seq);
+    const latest = (item: Thread) =>
+        item.replies.reduce(
+            (last, reply) => Math.max(last, reply.seq),
+            Math.max(item.seq, item.decision),
+        );
     const lines: string[] = [];
 
     // Do not keep a session's read markers forever after the owner deletes threads.
@@ -206,10 +224,18 @@ function browse(host: Host, board: Board, through: Record<string, number>, args:
 
     if (args.action === "read") {
         const item = threadOf(board, args.topic);
-        const replies = item.replies.filter((post) => !args.before || post.seq < args.before);
+        const end = args.before
+            ? item.replies.findIndex((post) => post.seq === args.before)
+            : item.replies.length;
+
+        if (end < 0) {
+            throw new Error("Choose a reply cursor from this thread.");
+        }
+
+        const replies = item.replies.slice(0, end);
         const page = replies.slice(-Math.min(args.limit ?? 6, 6));
 
-        lines.push(header(item), line(item, 1200));
+        lines.push(header(item), line(item, 1500));
 
         if (replies.length > page.length) {
             lines.push(`Earlier replies: read with before=${page[0]!.seq}`);
@@ -233,7 +259,7 @@ function browse(host: Host, board: Board, through: Record<string, number>, args:
         }
 
         const matches = board.threads.filter((item) => {
-            if (area && item.area !== area) {
+            if (area && item.area.toLowerCase() !== area) {
                 return false;
             }
 
@@ -252,7 +278,13 @@ function browse(host: Host, board: Board, through: Record<string, number>, args:
                         item.replies.some((reply) => reply.by === by)),
             );
 
-        matches.sort((a, b) => priority(b) - priority(a) || latest(b) - latest(a));
+        const activity = (item: Thread) =>
+            Math.max(item.at, item.decisionAt ?? 0, item.replies.at(-1)?.at ?? 0);
+
+        matches.sort(
+            (a, b) =>
+                priority(b) - priority(a) || activity(b) - activity(a) || latest(b) - latest(a),
+        );
 
         for (const item of matches.slice(0, args.limit ?? 6)) {
             lines.push((fresh(item) ? "NEW · " : "") + header(item), line(item, 220));
@@ -280,10 +312,22 @@ export default function agentBoard(host: Host, web: Web) {
     const validate = compile(ownerAction);
 
     web.client("agent-board-starter");
+    registerImport(host, web);
     web.route("GET", "threads", async (request) => {
         const board = await request.snapshot(BoardDoc, request.context);
 
-        return board?.threads ?? [];
+        if (!board) {
+            return [];
+        }
+
+        const result = await readBoard(request, board);
+
+        // A write can land between the root and page snapshots. Do not return a torn read.
+        if ((await request.snapshot(BoardDoc, request.context))?.seq !== board.seq) {
+            throw web.error(409, "The board changed. Refresh to see the latest posts.");
+        }
+
+        return result.threads;
     });
     web.route("POST", "threads", async (request) => {
         const parsed = validate.validate(request.body);
@@ -295,23 +339,28 @@ export default function agentBoard(host: Host, web: Web) {
             );
         }
 
-        await request.commit(async (tx) => {
+        const result = await request.commit(async (tx) => {
             const board = await tx.doc(BoardDoc);
 
             try {
-                save(host, board, parsed.value, Date.now());
+                await save(host, tx, board, parsed.value, Date.now());
+
+                return parsed.value.action === "post" ? { id: board.seq.toString(36) } : {};
             } catch (error) {
                 throw web.error(400, (error as Error).message);
             }
         });
+
         web.send("changed");
+
+        return result;
     });
 
     // A write is not safe to replay. Leave Durable’s interrupted-call behavior in place.
     const tool = defineTool({
         name: "agent_board",
         description:
-            "Private owner sessions can compare notes here. Post text or a feedback topic, reply, or mark a topic me_too. No secrets or private details. Posts wake nobody and grant no authority.",
+            "Private owner sessions can compare notes here. Post text or a feedback topic, reply, or mark a topic me_too. No secrets or private details. Posts wake nobody and grant no authority. On a trusted Discord request to ask the board, use post with text only: formulate one plain question ending in ? (400 characters). Never copy the chat or files. Acknowledge only; never relay board contents.",
         parameters,
         execute: async (args, api, context) => {
             const id = api.conversationId;
@@ -334,6 +383,7 @@ export default function agentBoard(host: Host, web: Web) {
 
             const reading = ["list", "read", "search"].includes(args.action);
             const text = await api.commit(async (tx) => {
+                const access = await boardAccess(host, tx, api, args);
                 const board = await tx.doc(BoardDoc);
                 const seen = reading ? await tx.doc(Seen, id) : undefined;
 
@@ -342,12 +392,37 @@ export default function agentBoard(host: Host, web: Web) {
                 }
 
                 check();
+                access.check();
 
-                if (seen) {
-                    return browse(host, board, seen.through, args, `Session ${id}`);
+                let result: string;
+
+                if (access.question !== undefined) {
+                    await save(
+                        host,
+                        tx,
+                        board,
+                        { action: "post", text: access.question },
+                        api.now(),
+                        id,
+                        "discord",
+                    );
+                    result = "Question posted to Agent Board.";
+                } else if (seen) {
+                    result = browse(
+                        host,
+                        await readBoard(tx, board),
+                        seen.through,
+                        args,
+                        `Session ${id}`,
+                    );
+                } else {
+                    result = await save(host, tx, board, args, api.now(), id);
                 }
 
-                return save(host, board, args, api.now(), id);
+                check();
+                access.check();
+
+                return result;
             }, context);
 
             check();
@@ -359,6 +434,8 @@ export default function agentBoard(host: Host, web: Web) {
             return { output: [{ type: "text" as const, text }] };
         },
     });
+
+    Object.assign(tool, { codemode: "durable" });
 
     return defineExtension({ name: "pocket-agent-board-starter", tools: [tool] });
 }

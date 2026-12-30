@@ -1,0 +1,42 @@
+.dispatch-note {
+    padding: 1rem;
+    width: 100%;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.dispatch-note h3,
+.dispatch-note p {
+    margin: 0 0 0.75rem;
+}
+.dispatch-note textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0.5rem 0 1rem;
+    padding: 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--text);
+    background: var(--bg);
+    font: inherit;
+    line-height: 1.5;
+    resize: vertical;
+}
+.dispatch-note textarea:focus {
+    outline: 2px solid var(--accent);
+}
+.dispatch-note button {
+    min-height: 44px;
+    margin-bottom: 0.75rem;
+}
+.dispatch-note pre {
+    white-space: pre-wrap;
+    font: inherit;
+    border-left: 3px solid var(--warn);
+    padding-left: 0.75rem;
+}
+.dispatch-note label {
+    display: block;
+    border-top: 1px solid var(--line);
+    padding-top: 1rem;
+}

@@ -2,6 +2,7 @@
 // paths, picker refs or send callbacks. A public view can arrange them, not duplicate them.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { chatUnread } from "./chat.js";
+import { listRow, screenRows, sheetBody } from "./screen-view.js";
 import { layoutItems, slotMore } from "./slots.js";
 import { closeSheet, collab, openSheet, store } from "./store.js";
 import { html, Icon, modelLabel, Sheet, shortModelName } from "./ui.js";
@@ -324,38 +325,56 @@ export function ComposerMoreSheet() {
         return null;
     }
 
+    const run = (id) => {
+        const action = live().find((entry) => entry.id === id);
+
+        if (action) {
+            closeSheet();
+            action.run();
+        }
+    };
+
+    const row = (entry) =>
+        listRow(
+            entry.id,
+            html`<button
+                key=${entry.id}
+                type="button"
+                class="list-item more-item"
+                data-item=${entry.id}
+                aria-label=${
+                    !entry.toggle && entry.badge
+                        ? `${entry.name}, ${entry.badge}`
+                        : !entry.toggle && entry.on
+                          ? `${entry.name}, on`
+                          : entry.name
+                }
+                aria-pressed=${entry.toggle ? (entry.on ? "true" : "false") : undefined}
+                onClick=${() => run(entry.id)}
+            >
+                <span>
+                    <${Icon} name=${entry.icon} path=${entry.iconPath} size=${18} />
+                    ${entry.name}
+                </span>
+                <${State} entry=${entry} />
+            </button>`,
+        );
+
+    const describe = () => {
+        const { list, parts, required, name } = screenRows(
+            "item",
+            entries,
+            (entry) => ({ id: entry.id, label: entry.name, on: Boolean(entry.on) }),
+            row,
+            (entry) => [entry.name],
+        );
+
+        return { model: { items: list }, actions: { run }, parts, required, name };
+    };
+
     return html`<${Sheet} title="More actions" onClose=${close} className="more-sheet">
         <div class="more-list" data-part="composer-more-sheet">
-            ${entries.map(
-                (entry) => html`<button
-                    key=${entry.id}
-                    type="button"
-                    class="list-item more-item"
-                    data-item=${entry.id}
-                    aria-label=${
-                        !entry.toggle && entry.badge
-                            ? `${entry.name}, ${entry.badge}`
-                            : !entry.toggle && entry.on
-                              ? `${entry.name}, on`
-                              : entry.name
-                    }
-                    aria-pressed=${entry.toggle ? (entry.on ? "true" : "false") : undefined}
-                    onClick=${() => {
-                        const action = live().find(({ id }) => id === entry.id);
-
-                        if (action) {
-                            closeSheet();
-                            action.run();
-                        }
-                    }}
-                >
-                    <span>
-                        <${Icon} name=${entry.icon} path=${entry.iconPath} size=${18} />
-                        ${entry.name}
-                    </span>
-                    <${State} entry=${entry} />
-                </button>`,
-            )}
+            ${sheetBody(sheet, "More actions", close, entries.map(row), describe)}
         </div>
     <//>`;
 }

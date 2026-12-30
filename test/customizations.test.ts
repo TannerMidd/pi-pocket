@@ -15,15 +15,29 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
-import type { CustomizationHint } from "../src/server/customizations.ts";
+import type {
+    CustomizationHint,
+    ExtensionCandidateHint,
+    ExtensionCheckHint,
+} from "../src/server/customizations.ts";
 import { dropInDigest } from "../src/server/dropin-digest.ts";
+import createCustomization from "../src/server/extensions/customization.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const data = join(root, "data");
@@ -74,6 +88,7 @@ async function post(path: string, body: unknown, token = app.config.ownerToken) 
         status: response.status,
         body: (await response.json()) as {
             error?: string;
+            current?: boolean;
             customization?: Extract<CustomizationHint, { kind: "extension" }>;
         },
     };
@@ -494,10 +509,19 @@ test("what is on already shows in the tab that sent the message, and in no other
         (await post("extensions/shown.ts/browser", { url: hint.url, problem: "loaded" })).status,
         200,
     );
+
+    // Asked again with the same bytes, also once they are saved again: what runs stays, with what its tab reported.
+    write("shown");
     await submit(id, extension("shown"), tab.client.id);
     await says(id, /Its browser part started in a tab of the owner's/);
     await ready();
     assert.equal(hints(tab).length, 3);
+
+    const again = hints(tab)[2]!;
+
+    assert.ok(again.kind === "extension");
+    assert.equal(again.url, hint.url, "the page is not loaded again");
+    assert.equal(app.loader.browserStatus("shown.ts")?.state, "loaded");
 
     // No tab, a tab that is not there, and one that has gone to another session: ready, and shown nowhere.
     for (const from of [undefined, "gone", watching[2]!.client.id]) {
@@ -527,6 +551,768 @@ test("what is on already shows in the tab that sent the message, and in no other
     for (const each of [tab, ...watching]) {
         app.detach(each.client);
     }
+});
+
+test("one owner receipt is bound to the exact submit, version and file; it is not a loader report", async (t) => {
+    const id = await newSession(app);
+    const tab = await open(id);
+    const other = await open(id);
+    const { connection } = tab.client;
+    const file = "evidence.ts";
+    const path = `extensions/${file}/browser`;
+
+    const ask = async () => {
+        const request = { kind: "extension", file, id: "view:piece", summary: "Change the title" };
+        const sent = await post(`c/${id}/submit`, {
+            text: `apply ${JSON.stringify(request)}`,
+            requestId: crypto.randomUUID(),
+            tab: tab.client.id,
+            connection,
+        });
+
+        assert.equal(sent.status, 200);
+    };
+
+    const done = () => until(() => !app.isBusy(id), "the view result");
+
+    const next = async () => {
+        const count = hints(tab).length;
+
+        await ask();
+        await until(() => hints(tab).length > count, "targeted hint");
+        const hint = hints(tab).at(-1);
+
+        assert.ok(hint?.kind === "extension");
+
+        return hint;
+    };
+
+    const previous = app.customizations.reportMs;
+
+    t.after(() => {
+        app.customizations.reportMs = previous;
+        app.detach(tab.client);
+        app.detach(other.client);
+    });
+    app.customizations.reportMs = 3000;
+    write("evidence");
+    await submit(
+        id,
+        `apply ${JSON.stringify({ kind: "extension", file, id: "view:bad name", summary: "Bad id" })}`,
+        tab.client.id,
+    );
+    await says(id, /A view check needs/);
+    await done();
+    assert.equal(waiting(id), undefined);
+    assert.equal(enabled("evidence"), false);
+    await ask();
+    await until(() => !!waiting(id), "the approval");
+    const approved = await post(`approvals/${encodeURIComponent(waiting(id)!.id)}`, {
+        source: "app",
+        allow: true,
+        customization: true,
+        connection: other.client.connection,
+    });
+
+    assert.equal(approved.status, 200, "a second owner tab can still approve");
+    assert.ok(enabled("evidence"));
+    assert.equal(approved.body.customization?.nonce, undefined);
+    await done();
+    await says(id, /view check: unknown/);
+    const status = () => readFileSync(join(dropIns, ".status.json"), "utf8");
+    const address = () =>
+        app.webs.clients(owner(app)).find((row) => row.module === "evidence")?.url;
+
+    await until(() => !!JSON.parse(status()).extensions[file]?.triedAt, "approval load");
+    const before = status();
+    const loaded = address();
+    const hint = await next();
+
+    // The same bytes again: no load, so the page and what is known of it stay.
+    assert.ok(loaded);
+    assert.equal(hint.url, loaded);
+    assert.equal(address(), loaded);
+    assert.equal(status(), before);
+
+    assert.equal(hint.proveView, "piece");
+    assert.ok(hint.nonce);
+    assert.deepEqual(hints(other), []);
+    const proof = { nonce: hint.nonce, outcome: "rendered" };
+    const scoped = app.config.addUser("Scoped", "guest", [String(id)]);
+
+    assert.equal((await post(path, proof, scoped.token)).status, 403);
+
+    for (const role of ["guest", "viewer", "owner"] as const) {
+        const invited = app.config.addUser(
+            "Restricted",
+            role,
+            role === "owner" ? [String(id)] : undefined,
+        );
+
+        assert.equal((await post(path, proof, invited.token)).status, 403);
+    }
+
+    const second = app.config.addUser("Another", "owner");
+
+    assert.equal((await post(path, proof, second.token)).body.current, false);
+    assert.equal((await post("extensions/desk.ts/browser", proof)).body.current, false);
+    assert.equal((await post(path, { ...proof, outcome: "secret" })).status, 400);
+
+    for (const key of ["url", "problem", "part", "error", "file", "line", "extra"]) {
+        assert.equal((await post(path, { ...proof, [key]: "private" })).status, 400);
+    }
+
+    const discover = () =>
+        execFileSync(process.execPath, ["docs/extensions/discover.mjs", "--status", file], {
+            input: status(),
+            encoding: "utf8",
+        });
+
+    const beforeDiscovery = discover();
+
+    assert.equal((await post(path, proof)).body.current, true);
+    assert.equal((await post(path, proof)).body.current, false, "single use");
+    await done();
+    await says(id, /view check: rendered/);
+    assert.equal(app.loader.browserStatus(file), undefined, "cannot confirm startup");
+    assert.equal(status(), before);
+    assert.equal(discover(), beforeDiscovery);
+    assert.ok(!(await modelTexts(app, id)).join("").includes(hint.nonce));
+
+    await submit(
+        id,
+        `apply ${JSON.stringify({ kind: "extension", file, id: "view:piece", summary: "Legacy sender" })}`,
+        tab.client.id,
+    );
+    await done();
+    assert.ok(
+        !("nonce" in hints(tab).at(-1)!),
+        "old clients that send only a tab id receive no proof request",
+    );
+    app.customizations.reportMs = 500;
+    const stale = await next();
+
+    assert.ok(stale.nonce);
+    write("evidence", "changed browser bytes");
+    await app.reloadExtension(file);
+    assert.notEqual(address(), stale.url);
+    assert.equal((await post(path, { ...proof, nonce: stale.nonce })).body.current, false);
+    await done();
+    const expired = await next();
+
+    assert.ok(expired.nonce);
+    await done();
+    assert.equal((await post(path, { ...proof, nonce: expired.nonce })).body.current, false);
+    const retired = await next();
+
+    assert.ok(retired.nonce);
+    app.switchTo(owner(app), connection, undefined, undefined, 1);
+    app.switchTo(owner(app), connection, id, undefined, 2);
+    assert.equal((await post(path, { ...proof, nonce: retired.nonce })).body.current, false);
+    await done();
+    const twin = fakeTab(id, owner(app));
+
+    twin.client = { ...twin.client, id: tab.client.id };
+    await app.attach(twin.client);
+    await ask();
+    await done();
+    assert.equal(hints(twin).length, 1, "the legacy hint path is unchanged");
+    assert.ok(!("nonce" in hints(twin)[0]!));
+    app.detach(tab.client);
+    await ask();
+    await done();
+    assert.ok(
+        !("nonce" in hints(twin).at(-1)!),
+        "a reconnect cannot borrow the original connection",
+    );
+    app.detach(twin.client);
+});
+
+test("a check of a running drop-in only looks, and takes 1 answer from the tab that asked", async (t) => {
+    const id = await newSession(app);
+    const tab = await open(id);
+    const other = await open(id);
+    const file = "looked.ts";
+    const path = `extensions/${file}/browser`;
+    const status = () => readFileSync(join(dropIns, ".status.json"), "utf8");
+    const address = () => app.webs.clients(owner(app)).find((row) => row.module === "looked")?.url;
+    const checks = (from = tab) =>
+        from.events
+            .filter(
+                ({ event, data }) => event === "customization" && data.kind === "extension_check",
+            )
+            .map(({ data }) => data as unknown as ExtensionCheckHint);
+    const previous = app.customizations.reportMs;
+
+    t.after(() => {
+        app.customizations.reportMs = previous;
+        app.detach(tab.client);
+        app.detach(other.client);
+    });
+
+    /** What Pi hears of 1 call. `during` runs once the tab was asked. */
+    const ask = async (
+        during?: (hint: ExtensionCheckHint) => unknown,
+        args: object = { file },
+        from: object = { checks: true },
+    ) => {
+        const heard = (await modelTexts(app, id)).length;
+        const asked = checks().length;
+        const sent = await post(`c/${id}/submit`, {
+            text: `apply ${JSON.stringify({ kind: "extension_check", ...args })}`,
+            requestId: crypto.randomUUID(),
+            tab: tab.client.id,
+            connection: tab.client.connection,
+            ...from,
+        });
+
+        assert.equal(sent.status, 200);
+
+        if (during !== undefined) {
+            await until(() => checks().length > asked, "the question");
+            await during(checks().at(-1)!);
+        }
+
+        await until(() => !app.isBusy(id), "the check");
+
+        return (await modelTexts(app, id)).slice(heard).join("\n");
+    };
+
+    const answer = (hint: ExtensionCheckHint, outcome: string, token?: string) =>
+        post(path, { nonce: hint.nonce, outcome }, token);
+    const current = async (hint: ExtensionCheckHint, outcome: string) =>
+        assert.equal((await answer(hint, outcome)).body.current, true);
+
+    write("looked");
+    assert.match(await ask(), /needs a drop-in extension that is on/);
+    assert.equal(enabled("looked"), false);
+    assert.equal(waiting(id), undefined, "a check asks for no approval");
+    await app.setExtensionEnabled(owner(app), file, true);
+    assert.match(await ask(undefined, { file, id: "view:x" }), /nothing else/);
+    assert.match(await ask(undefined, { file, summary: "x" }), /nothing else/);
+    assert.match(await ask(undefined, { file: "session-tags.ts" }), /needs a drop-in/);
+    assert.match(await ask(undefined, { file: "../looked.ts" }), /needs a drop-in/);
+    writeFileSync(join(dropIns, "serveronly.ts"), "export default () => [];\n");
+    await app.setExtensionEnabled(owner(app), "serveronly.ts", true);
+    assert.match(await ask(undefined, { file: "serveronly.ts" }), /no browser part/);
+    assert.deepEqual(checks(), []);
+    await until(() => status().includes("serveronly.ts"), "the status file");
+
+    const before = { status: status(), address: address() };
+
+    app.customizations.reportMs = 3000;
+
+    const ready = await ask(async (hint) => {
+        assert.deepEqual(hint, {
+            kind: "extension_check",
+            personId: owner(app).id,
+            conversationId: Number(id),
+            file,
+            module: "looked",
+            url: before.address,
+            boot: app.boot,
+            nonce: hint.nonce,
+        });
+
+        const guest = app.config.addUser("Glen", "guest");
+        const second = app.config.addUser("Olive", "owner");
+        const scoped = app.config.addUser("Sol", "owner", [String(id)]);
+
+        assert.equal((await answer(hint, "ready", guest.token)).status, 403);
+        assert.equal((await answer(hint, "ready", scoped.token)).status, 403);
+        assert.equal((await answer(hint, "ready", second.token)).body.current, false);
+        assert.equal((await answer(hint, "rendered")).body.current, false, "a view's answer");
+        assert.equal((await answer(hint, "fine")).status, 400);
+        assert.equal((await post(path, { ...hint, outcome: "ready" })).status, 400);
+        assert.equal(
+            (await post("extensions/desk.ts/browser", { nonce: hint.nonce, outcome: "ready" })).body
+                .current,
+            false,
+        );
+        await current(hint, "ready");
+        assert.equal((await answer(hint, "ready")).body.current, false, "once");
+    });
+
+    assert.match(ready, /extension check: ready: At both looks/);
+    assert.ok(!ready.includes(checks().at(-1)!.nonce) && !ready.includes(app.boot));
+    assert.doesNotMatch(ready, /\/x\//);
+    assert.deepEqual(checks(other), []);
+    assert.deepEqual(
+        hints(tab).filter(({ kind }) => kind === "extension"),
+        [],
+    );
+
+    for (const outcome of ["not_ready", "wrong_url", "not_applied", "unknown"]) {
+        assert.match(
+            await ask((hint) => current(hint, outcome)),
+            new RegExp(`extension check: ${outcome}: `),
+        );
+    }
+
+    assert.deepEqual({ status: status(), address: address() }, before);
+    assert.equal(app.loader.browserStatus(file), undefined, "no report of a load");
+
+    // A save between the 2 looks, whatever the tab says. Nothing watches here, so nothing goes live by itself.
+    const page = join(dropIns, "looked", "index.js");
+    const was = readFileSync(page);
+    const saved = await ask(async (hint) => {
+        writeFileSync(page, "export default () => {}; // newer\n");
+        await current(hint, "ready");
+    });
+
+    assert.match(saved, /extension check: stale: /);
+    const count = checks().length;
+
+    assert.match(await ask(), /extension check: stale: /);
+    assert.equal(checks().length, count, "a tab is not asked about files that do not run");
+    assert.equal(address(), before.address, "a check publishes nothing");
+    writeFileSync(page, was);
+
+    // Another visit, a switch off, and no answer (a tab from before this kind) are never ready.
+    const { connection } = tab.client;
+    const left = await ask(async (hint) => {
+        app.switchTo(owner(app), connection, undefined, undefined, 1);
+        app.switchTo(owner(app), connection, id, undefined, 2);
+        assert.equal((await answer(hint, "ready")).body.current, false);
+        await app.setExtensionEnabled(owner(app), file, false);
+        await app.setExtensionEnabled(owner(app), file, true);
+    });
+
+    assert.match(left, /extension check: unknown: /);
+    app.customizations.reportMs = 100;
+    assert.match(await ask(() => {}), /unknown: .*requesting tab unverified/);
+
+    // Stop while the tab is asked: nothing is read after it.
+    const probe = t.mock.method(app.loader, "probe");
+
+    app.customizations.reportMs = 3000;
+    await ask(async () => {
+        assert.equal((await post(`c/${id}/abort`, {})).status, 200);
+    });
+    assert.equal(probe.mock.callCount(), 1);
+    probe.mock.resetCalls();
+
+    // With nobody to answer, no file is read: an older tab, one that sends no connection, and 2 tabs with 1 id.
+    const asked = checks().length;
+
+    assert.match(await ask(undefined, { file }, {}), /extension check: unknown: /);
+
+    await submit(id, `apply ${JSON.stringify({ kind: "extension_check", file })}`, tab.client.id);
+    await until(() => !app.isBusy(id), "the check");
+    const twin = fakeTab(id, owner(app));
+
+    twin.client = { ...twin.client, id: tab.client.id };
+    await app.attach(twin.client);
+    assert.match(await ask(), /extension check: unknown: /);
+    app.detach(twin.client);
+    assert.equal(checks().length, asked);
+    assert.deepEqual(checks(twin), []);
+    assert.equal(probe.mock.callCount(), 0);
+});
+
+test("a staged version goes live only by the word of the tab that asked, and back only by its word too", async (t) => {
+    const id = await newSession(app);
+    const tab = await open(id);
+    const other = await open(id);
+    const file = "staged.ts";
+    const files = join(dropIns, ".staged", "staged", "files");
+    const page = join(dropIns, "staged", "index.js");
+    const address = () => app.webs.clients(owner(app)).find((row) => row.module === "staged")?.url;
+    const asked = (from = tab) =>
+        from.events
+            .filter(
+                ({ event, data }) =>
+                    event === "customization" && data.kind === "extension_candidate",
+            )
+            .map(({ data }) => data as unknown as ExtensionCandidateHint);
+    const previous = app.customizations.reportMs;
+
+    t.after(() => {
+        app.customizations.reportMs = previous;
+        app.detach(tab.client);
+        app.detach(other.client);
+    });
+    app.customizations.reportMs = 3000;
+
+    /** What Pi hears of 1 call. `answers`: what is done at each question to the tab. */
+    const stage = async (
+        action: string,
+        answers: ((hint: ExtensionCandidateHint) => unknown)[] = [],
+        from: object = { connection: tab.client.connection },
+        name = file,
+    ) => {
+        const heard = (await modelTexts(app, id)).length;
+        const count = asked().length;
+        const sent = await post(`c/${id}/submit`, {
+            text: `apply ${JSON.stringify({ kind: "extension_staged", file: name, action })}`,
+            requestId: crypto.randomUUID(),
+            tab: tab.client.id,
+            ...from,
+        });
+
+        assert.equal(sent.status, 200);
+
+        for (const [at, answer] of answers.entries()) {
+            await until(() => asked().length > count + at, "the question");
+            await answer(asked()[count + at]!);
+        }
+
+        await until(() => !app.isBusy(id), "the call");
+        assert.equal(asked().length, count + answers.length, "no other question");
+
+        return (await modelTexts(app, id)).slice(heard).join("\n");
+    };
+
+    const path = `extensions/${file}/browser`;
+    const say = (outcome: string, detail?: unknown) => async (hint: ExtensionCandidateHint) =>
+        assert.equal(
+            (await post(path, { nonce: hint.nonce, outcome, detail })).body.current,
+            true,
+            outcome,
+        );
+    const edit = (text: string) =>
+        writeFileSync(join(files, "staged", "index.js"), `export default () => {}; // ${text}\n`);
+
+    write("staged");
+    assert.match(
+        await stage("apply"),
+        /Say in summary/,
+        "off: `first-dropins.test.ts` has its card",
+    );
+    assert.equal(waiting(id), undefined);
+    assert.match(await stage("begin", [], undefined, "session-tags.ts"), /Only a drop-in/);
+    await app.setExtensionEnabled(owner(app), file, true);
+    assert.match(await stage("apply"), /Nothing is staged/);
+    assert.match(await stage("hide"), /begin, apply or undo/);
+    writeFileSync(join(dropIns, "staged.gallery.json"), "{}");
+    assert.match(await stage("begin"), /from the gallery/);
+    rmSync(join(dropIns, "staged.gallery.json"));
+    assert.match(await stage("begin"), /Copied 2 files/);
+    edit("two");
+
+    const first = address();
+    const was = readFileSync(page, "utf8");
+
+    const same = () => {
+        assert.equal(address(), first);
+        assert.equal(readFileSync(page, "utf8"), was);
+    };
+
+    // No tab that can answer, one that refuses, one that is silent, and one that goes to another session.
+    assert.match(await stage("apply", [], {}), /Not applied: the tab that asked did not say/);
+    same();
+
+    for (const [word, why] of [
+        ["import", /did not import/],
+        ["registration", /declares something/],
+        ["not_applied", /left the session/],
+        ["unknown", /did not say in time/],
+    ] as const) {
+        assert.match(await stage("apply", [say(word)]), why);
+        same();
+    }
+
+    // What the tab says of a refusal is looked up, and a name is told only when the staged code has it.
+    edit("const contracts = { 1: { pin: true } };");
+
+    const secret = "hunter2";
+
+    for (const [word, detail, why] of [
+        [
+            "registration",
+            { code: "mapping", version: 1, method: "pin", position: 2 },
+            /does not map the method pin in the accepts of contract 1\. Give it/,
+        ],
+        [
+            "registration",
+            { code: "mapping", version: 90210, method: secret, position: 2 },
+            /does not map method 2 in the order of that contract in the accepts of an older contract/,
+        ],
+        ["registration", { code: "member", member: "page" }, /pocket\.page refused what/],
+        ["registration", { code: secret, member: secret }, /declares something/],
+        [
+            "setup",
+            { code: "threw", error: "TypeError", after: "page", message: secret, stack: secret },
+            /with a TypeError\. The last thing it added before that was pocket\.page\. What it threw is not shown/,
+        ],
+        ["setup", { code: "threw", error: secret, after: secret }, /asked\. What it threw is not/],
+        ["setup", secret, /threw as it was tried/],
+        ["blocked", { member: "use" }, /called a method of what pocket\.use gave/],
+        ["waits", { member: "api" }, /was of pocket\.api, which comes only once/],
+        ["waits", { member: secret }, /did not finish in time/],
+    ] as const) {
+        const said = await stage("apply", [say(word, detail)]);
+
+        assert.match(said, why);
+        assert.doesNotMatch(said, /hunter2|90210/);
+        same();
+    }
+
+    assert.doesNotMatch(readFileSync(join(dropIns, ".status.json"), "utf8"), /hunter2|90210/);
+
+    // A tab from before a trial had a setup says `ready`: that is no answer now.
+    app.customizations.reportMs = 300;
+    assert.match(
+        await stage("apply", [
+            async ({ nonce }) =>
+                assert.equal((await post(path, { nonce, outcome: "ready" })).body.current, false),
+        ]),
+        /did not say in time/,
+    );
+    same();
+    edit("two");
+    app.customizations.reportMs = 100;
+    assert.match(await stage("apply", [() => {}]), /did not say in time/);
+    same();
+    app.customizations.reportMs = 3000;
+    assert.match(
+        await stage("apply", [
+            async (hint) => {
+                app.switchTo(owner(app), tab.client.connection, undefined, undefined, 1);
+                app.switchTo(owner(app), tab.client.connection, id, undefined, 2);
+                assert.equal(
+                    (await post(path, { nonce: hint.nonce, outcome: "prepared" })).body.current,
+                    false,
+                );
+                await app.setExtensionEnabled(owner(app), file, false);
+                await app.setExtensionEnabled(owner(app), file, true);
+            },
+        ]),
+        /Not applied/,
+    );
+    assert.equal(readFileSync(page, "utf8"), was);
+
+    // Stop while the tab tries it.
+    const running = address();
+
+    await stage("apply", [async () => assert.equal((await post(`c/${id}/abort`, {})).status, 200)]);
+    assert.equal(address(), running);
+    assert.equal(readFileSync(page, "utf8"), was);
+
+    // Only that tab's person, with a word that fits the question, for this file.
+    const live = await stage("apply", [
+        async (hint) => {
+            const guest = app.config.addUser("Gus", "guest");
+            const second = app.config.addUser("Opal", "owner");
+            const { nonce, ...rest } = hint;
+
+            assert.deepEqual(rest, {
+                kind: "extension_candidate",
+                personId: owner(app).id,
+                conversationId: Number(id),
+                file,
+                module: "staged",
+                entry: {
+                    module: "staged",
+                    title: "staged",
+                    url: hint.entry.url,
+                    tools: [],
+                    reports: true,
+                },
+                replaces: running,
+                waitMs: 3000,
+                boot: app.boot,
+            });
+            assert.doesNotMatch(hint.entry.url, new RegExp(app.boot));
+            assert.equal(
+                (await post(path, { nonce, outcome: "prepared" }, guest.token)).status,
+                403,
+            );
+            assert.equal(
+                (await post(path, { nonce, outcome: "prepared" }, second.token)).body.current,
+                false,
+            );
+            assert.equal(
+                (await post(path, { nonce, outcome: "started" })).body.current,
+                false,
+                "the word of the other question",
+            );
+            assert.equal((await post(path, { nonce, outcome: "fine" })).status, 400);
+            assert.equal((await post(path, { nonce, outcome: "started", detail: {} })).status, 400);
+            await say("prepared")(hint);
+            assert.equal((await post(path, { nonce, outcome: "prepared" })).body.current, false);
+        },
+        async (hint) => {
+            assert.equal(hint.live, true);
+            assert.equal(hint.entry.url, address(), "what it tried is live");
+            await say("started")(hint);
+        },
+    ]);
+
+    assert.match(live, /is live, in one step: staged\/index\.js\.\\nIts browser part started/);
+    assert.match(readFileSync(page, "utf8"), /two/);
+    assert.deepEqual(asked(other), []);
+    assert.deepEqual(
+        hints(tab).filter(({ kind }) => kind === "extension"),
+        [],
+        "it chooses no view, and ends no Undo",
+    );
+
+    // Each version that the tab set up and that did not go live is put away there. One that is live is not.
+    const ends = () =>
+        tab.events.filter(({ data }) => data?.kind === "extension_candidate_end").length;
+    const ended = ends();
+
+    assert.ok(ended > 0);
+
+    // Silence once it is live is no failure. Neither is what another tab says.
+    await stage("begin");
+    edit("three");
+    app.customizations.reportMs = 300;
+
+    const silent = await stage("apply", [
+        say("prepared"),
+        async (hint) => {
+            const said = await post(path, { url: hint.entry.url, problem: "setup" });
+
+            assert.equal(said.body.current, true, "a report of any tab of the owner's");
+        },
+    ]);
+
+    assert.match(silent, /did not say whether its browser part started. That is not a failure/);
+    assert.match(readFileSync(page, "utf8"), /three/);
+    app.customizations.reportMs = 3000;
+
+    // Its own word brings both parts back, but not over a save that came since.
+    await stage("begin");
+    edit("four");
+    assert.match(
+        await stage("apply", [say("prepared"), say("failed")]),
+        /Applied, and taken back: .*threw as it started/,
+    );
+    assert.match(readFileSync(page, "utf8"), /three/);
+    assert.equal(ends(), ended, "none for a version that went live");
+
+    // The live files change between the tab's word and the switch.
+    await stage("begin");
+    edit("drift");
+    assert.match(
+        await stage("apply", [
+            async (hint) => {
+                writeFileSync(page, readFileSync(page, "utf8").replace("three", "3"));
+                await say("prepared")(hint);
+            },
+        ]),
+        /Not applied: The live files changed since/,
+    );
+    assert.equal(ends(), ended + 1);
+    writeFileSync(page, readFileSync(page, "utf8").replace("3", "three"));
+    await until(() => app.loader.reapply(file) === "same", "the live files to settle");
+    rmSync(files, { recursive: true, force: true });
+    await stage("begin");
+    edit("five");
+    assert.match(
+        await stage("apply", [
+            say("prepared"),
+            async (hint) => {
+                writeFileSync(page, "// newer\n");
+                await say("failed")(hint);
+            },
+        ]),
+        /could not come back: The live files changed since/,
+    );
+    assert.equal(readFileSync(page, "utf8"), "// newer\n");
+});
+
+test("a server that cannot check a drop-in is never asked to, and takes no unknown kind for a change", async () => {
+    const calls: unknown[] = [];
+
+    const schema = (host: object) => {
+        const [tool] = (
+            createCustomization(host as never) as unknown as {
+                tools: {
+                    parameters: { required: string[]; properties: { kind: { enum: string[] } } };
+                    execute: (...args: unknown[]) => Promise<unknown>;
+                }[];
+            }
+        ).tools;
+
+        return tool!;
+    };
+
+    const applyCustomization = async (change: unknown) => (calls.push(change), "applied");
+    const older = schema({ applyCustomization });
+    const newer = schema({ applyCustomization, checkExtension: async () => "looked" });
+    const check = { kind: "extension_check", file: "desk.ts" };
+
+    assert.deepEqual(older.parameters.properties.kind.enum, ["extension", "theme", "layout"]);
+    assert.ok(older.parameters.required.includes("summary"));
+    await assert.rejects(async () => older.execute(check, {}, context), /cannot check/);
+    assert.ok(newer.parameters.properties.kind.enum.includes("extension_check"));
+    assert.deepEqual(await newer.execute(check, {}, context), {
+        output: [{ type: "text", text: "looked" }],
+    });
+    await assert.rejects(
+        async () => newer.execute({ kind: "extension", file: "desk.ts" }, {}, context),
+        /summary/,
+    );
+
+    const staged = { kind: "extension_staged", file: "desk.ts", action: "apply" };
+    const newest = schema({ applyCustomization, stageExtension: async () => "staged" });
+
+    await assert.rejects(async () => newer.execute(staged, {}, context), /cannot stage/);
+    assert.ok(!newer.parameters.properties.kind.enum.includes("extension_staged"));
+    assert.ok(newest.parameters.properties.kind.enum.includes("extension_staged"));
+    assert.deepEqual(await newest.execute(staged, {}, context), {
+        output: [{ type: "text", text: "staged" }],
+    });
+    await assert.rejects(
+        async () => newest.execute({ ...staged, action: "hide" }, {}, context),
+        /begin, apply or undo/,
+    );
+    const group = { ...staged, kind: "extension_group", file: "_clock.ts", summary: "Together" };
+    const accepted: unknown[] = [];
+    const joined = schema({
+        applyCustomization,
+        stageExtension: async () => "single",
+        stageGroup: async (target: unknown) => (accepted.push(target), "group"),
+    });
+
+    assert.ok(!newest.parameters.properties.kind.enum.includes("extension_group"));
+    await assert.rejects(async () => newest.execute(group, {}, context), /cannot change/);
+    await assert.rejects(
+        async () => joined.execute({ ...group, id: "view:clock" }, {}, context),
+        /extension_group takes/,
+    );
+    await assert.rejects(
+        async () => joined.execute({ ...group, kind: "extension_future" }, {}, context),
+        /does not know/,
+    );
+    assert.deepEqual(await joined.execute(group, {}, context), {
+        output: [{ type: "text", text: "group" }],
+    });
+    const target = { schema: "group-2", members: ["desk.ts", "title.ts"], helpers: [] };
+    const exact = { kind: "extension_group", action: "begin", ...target };
+
+    assert.deepEqual(await joined.execute(exact, {}, context), {
+        output: [{ type: "text", text: "group" }],
+    });
+    await assert.rejects(async () => newest.execute(exact, {}, context), /cannot change/);
+
+    for (const invalid of [
+        { ...exact, schema: "group-1" },
+        { ...exact, schema: undefined },
+        { ...exact, helpers: undefined },
+        { ...exact, file: "_words.ts" },
+        { ...exact, kind: "extension_staged" },
+        { ...exact, kind: "extension" },
+    ]) {
+        await assert.rejects(async () => joined.execute(invalid, {}, context), /extension_group/);
+    }
+
+    assert.deepEqual(accepted, ["_clock.ts", target]);
+    assert.deepEqual(await joined.execute(staged, {}, context), {
+        output: [{ type: "text", text: "single" }],
+    });
+    assert.deepEqual(calls, []);
+    await assert.rejects(
+        app.customizations.apply(
+            { ...check, summary: "x" } as never,
+            { conversationId: await newSession(app) } as never,
+            context,
+        ),
+        /does not know that kind/,
+    );
 });
 
 test("a layout request goes only to the submitting owner tab and makes no claim about its result", async () => {

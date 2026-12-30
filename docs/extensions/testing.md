@@ -2,9 +2,11 @@
 
 Test a module before you turn it on for everyone, and before you share it. Do not test on the data of the Pi Pocket that people use. This page gives 3 ways: a test, a throwaway copy, and your own server.
 
+**From an installed package**, use [the standalone author commands](authoring.md): `pi-pocket plugin new my-title`, then `pi-pocket plugin test my-title --browser`. They do not need a checkout, a package install, or an owner profile.
+
 ## Write a test
 
-A test runs Pi Pocket on a temporary data folder, with a scripted model. Nothing goes to a real model provider, and nothing touches your data. Pi Pocket's own test helpers (`test/helpers.ts`) do the work.
+In a checkout, a test runs Pi Pocket on a temporary data folder, with a scripted model. Nothing goes to a real model provider, and nothing touches your data. Pi Pocket's own test helpers (`test/helpers.ts`) do the work.
 
 Put the test beside the module in the drop-in folder, with a name that ends in `.test.ts`. Pi Pocket does not load such a file as a module. This test is for the module of [Your first extension](first-extension.md):
 

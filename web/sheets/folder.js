@@ -19,6 +19,8 @@ import {
     worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
+import { listRow, sheetBody } from "../screen-view.js";
+import { rowNames } from "../screens.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
 import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 import { crumbsOf, joined, nameOf, notThere, typedPath } from "./paths.js";
@@ -118,6 +120,9 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
         (worktreeReleasedOf(conversationId) || (!changing && alwaysDefault && server?.defaultCwd)
             ? (server?.defaultCwd ?? "~")
             : (view.agent?.cwd ?? server?.defaultCwd ?? "~"));
+    const [opening] = useState(() => store.state.sheet);
+    const keys = useRef(null);
+    const [loading, setLoading] = useState(true);
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
     // The folder a click selected (mouse only): Open takes it over the one you are in.
@@ -137,6 +142,7 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
     const [making, setMaking] = useState(null);
     const [saving, setSaving] = useState(false);
     const list = useRef(null);
+    const previousList = useRef(null);
     const crumbsBox = useRef(null);
     // Only the latest read shows: a slow one answering after a later click is dropped.
     const asked = useRef(0);
@@ -165,6 +171,8 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
     const load = (path, { showHidden = hidden, select = null } = {}) => {
         const ask = ++asked.current;
 
+        setLoading(true);
+
         return api(`fs?path=${encodeURIComponent(path)}${showHidden ? "&hidden=1" : ""}`).then(
             (result) => {
                 if (ask !== asked.current) {
@@ -179,6 +187,7 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                     live.current.ready = false;
                 }
 
+                setLoading(false);
                 setListing(result);
                 setFailed(null);
                 setSelected(nextSelected);
@@ -190,6 +199,8 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                 if (ask !== asked.current) {
                     return;
                 }
+
+                setLoading(false);
 
                 // A favorite that does not open, however, gets the banner, which can remove it.
                 if (notThere(error, path) || store.state.folderFavorites.includes(path)) {
@@ -230,6 +241,24 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
             list.current?.focus({ preventScroll: true });
         }
     }, [folder]);
+
+    // Selecting a screen or taking it back can remount Entries without changing the folder.
+    // Restore its keys only when that move dropped focus, never over a field or another sheet.
+    useLayoutEffect(() => {
+        if (
+            previousList.current &&
+            previousList.current !== list.current &&
+            document.activeElement === document.body &&
+            store.state.sheet === opening &&
+            !touch &&
+            !naming &&
+            editing === null
+        ) {
+            list.current?.focus({ preventScroll: true });
+        }
+
+        previousList.current = list.current;
+    });
 
     useEffect(() => {
         if (selected) {
@@ -570,19 +599,12 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
         </div>`;
     };
 
-    return html`<${Sheet}
-        title=${
-            picking
-                ? "Add a folder"
-                : changing
-                  ? "Move this session: pick a folder"
-                  : "New session: pick a folder"
-        }
-        onClose=${close}
-        wide=${true}
-        size="wide"
-        className="folder-sheet"
-    >
+    const title = picking
+        ? "Add a folder"
+        : changing
+          ? "Move this session: pick a folder"
+          : "New session: pick a folder";
+    const toolbar = html`
         <div class="fp-bar">
             <button
                 type="button"
@@ -693,60 +715,73 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                 </span>
             </div>`
         }
-        <div class="fp-main">
-            <nav class="fp-places" aria-label="Places">
-                ${places.map((each) => place(each.path, each.name, each.icon, null, each.pin))}
-                ${favorites.length > 0 && html`<div class="fp-places-title">Favorites</div>`}
-                ${favorites.map((path, index) =>
-                    place(
-                        path,
-                        favoriteLabels[index],
-                        "star",
-                        !changing && !touch && index < 9
-                            ? `${APPLE ? "⌘" : "Ctrl+"}${index + 1}`
-                            : null,
-                    ),
-                )}
-                ${recent.length > 0 && html`<div class="fp-places-title">Recent</div>`}
-                ${recent.map((path, index) => place(path, labels[index], "folder"))}
-                ${
-                    !changing &&
-                    !picking &&
-                    piSessionsAvailable() &&
+    `;
+    const placesPane = html`
+        <nav class="fp-places" aria-label="Places">
+            ${places.map((each) => place(each.path, each.name, each.icon, null, each.pin))}
+            ${favorites.length > 0 && html`<div class="fp-places-title">Favorites</div>`}
+            ${favorites.map((path, index) =>
+                place(
+                    path,
+                    favoriteLabels[index],
+                    "star",
+                    !changing && !touch && index < 9
+                        ? `${APPLE ? "⌘" : "Ctrl+"}${index + 1}`
+                        : null,
+                ),
+            )}
+            ${recent.length > 0 && html`<div class="fp-places-title">Recent</div>`}
+            ${recent.map((path, index) => place(path, labels[index], "folder"))}
+            ${
+                !changing &&
+                !picking &&
+                piSessionsAvailable() &&
+                html`<button
+                    type="button"
+                    class="link small fp-pi"
+                    onClick=${() => openSheet({ type: "pi-sessions" })}
+                >
+                    Continue a Pi session…
+                </button>`
+            }
+        </nav>
+    `;
+
+    // A directory id belongs only to this listing. The current folder is separate from its entries.
+    if (keys.current?.listing !== listing) {
+        keys.current = { listing, prefix: uid() };
+    }
+
+    const idOfDir = (index) => `${keys.current.prefix}:${index + 1}`;
+
+    const entriesPane = html`
+        <div
+            class="fp-list"
+            ref=${list}
+            role="listbox"
+            aria-label="Folders"
+            tabindex="0"
+            onKeyDown=${onKeyDown}
+        >
+            ${
+                naming &&
+                html`<${LineInput}
+                    class="fp-naming"
+                    placeholder="Folder name"
+                    label="The new folder's name"
+                    onSubmit=${(name) => make(joined(folder, name))}
+                    onCancel=${() => {
+                        setNaming(false);
+                        list.current?.focus({ preventScroll: true });
+                    }}
+                />`
+            }
+            ${failed && html`<p class="fp-note">${failed}</p>`}
+            ${!listing && !failed && html`<p class="fp-note">Opening…</p>`}
+            ${dirs.map((dir, index) =>
+                listRow(
+                    idOfDir(index),
                     html`<button
-                        type="button"
-                        class="link small fp-pi"
-                        onClick=${() => openSheet({ type: "pi-sessions" })}
-                    >
-                        Continue a Pi session…
-                    </button>`
-                }
-            </nav>
-            <div
-                class="fp-list"
-                ref=${list}
-                role="listbox"
-                aria-label="Folders"
-                tabindex="0"
-                onKeyDown=${onKeyDown}
-            >
-                ${
-                    naming &&
-                    html`<${LineInput}
-                        class="fp-naming"
-                        placeholder="Folder name"
-                        label="The new folder's name"
-                        onSubmit=${(name) => make(joined(folder, name))}
-                        onCancel=${() => {
-                            setNaming(false);
-                            list.current?.focus({ preventScroll: true });
-                        }}
-                    />`
-                }
-                ${failed && html`<p class="fp-note">${failed}</p>`}
-                ${!listing && !failed && html`<p class="fp-note">Opening…</p>`}
-                ${dirs.map(
-                    (dir) => html`<button
                         key=${dir.path}
                         type="button"
                         tabindex="-1"
@@ -772,10 +807,12 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                         <span class="fp-name">${dir.name}</span>
                         ${touch && html`<${Icon} name="chevron" size=${14} class="fp-chev" />`}
                     </button>`,
-                )}
-                ${listing && dirs.length === 0 && html`<p class="fp-note">No folders in here.</p>`}
-            </div>
+                ),
+            )}
+            ${listing && dirs.length === 0 && html`<p class="fp-note">No folders in here.</p>`}
         </div>
+    `;
+    const footer = html`
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>
@@ -857,5 +894,109 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                 </button>
             </div>
         </div>
+    `;
+    const original = html`<div class="fp-main">${placesPane}${entriesPane}</div>${footer}`;
+
+    // Keep every path, including the path being edited, on this side of the screen boundary.
+    const describe = () => {
+        const { prefix } = keys.current;
+        const byId = new Map();
+        let targetId = folder !== null && target === folder ? prefix : null;
+        const entries = dirs.map((dir, index) => {
+            const id = idOfDir(index);
+
+            byId.set(id, dir.path);
+
+            if (dir.path === target) {
+                targetId = id;
+            }
+
+            return Object.freeze({ id, position: index + 1 });
+        });
+
+        const available = () => {
+            const now = store.state;
+            const { turns, conversation } = now.view;
+
+            return (
+                !!me &&
+                now.me?.role === me.role &&
+                canSteer() &&
+                !scoped() &&
+                !loading &&
+                !busy &&
+                !starting.current &&
+                !naming &&
+                editing === null &&
+                missing === null &&
+                !failed &&
+                listing !== null &&
+                now.sheet === opening &&
+                (!changing ||
+                    (!now.missing &&
+                        conversation?.id === conversationId &&
+                        (!turns?.on || turns.driver === now.me.id) &&
+                        !worktreeReleasedOf(conversationId) &&
+                        now.view.workspaceUnavailable == null))
+            );
+        };
+
+        const canOpen = () =>
+            available() &&
+            targetId !== null &&
+            !here &&
+            !worktreeBlocked &&
+            (!worktree || store.state.server?.worktreesEnabled !== false);
+        const canFavorite = () =>
+            available() &&
+            targetId !== null &&
+            !saving &&
+            store.state.folderFavorites === favorites;
+
+        return {
+            model: {
+                entries: Object.freeze(entries),
+                targetId,
+                canOpen: canOpen(),
+                canGoUp: available() && !!listing?.parent,
+                canFavorite: canFavorite(),
+                starred,
+            },
+            parts: { Places: () => placesPane, Entries: () => entriesPane, Footer: () => footer },
+            name: rowNames(dirs.map((dir, index) => [idOfDir(index), dir.name])),
+            actions: {
+                enter(id) {
+                    if (available() && byId.has(id)) {
+                        load(byId.get(id));
+                    }
+                },
+                up() {
+                    if (available()) {
+                        up();
+                    }
+                },
+                open(id) {
+                    if (id === targetId && canOpen() && live.current.target === target) {
+                        use();
+                    }
+                },
+                toggleFavorite(id) {
+                    if (id === targetId && canFavorite() && live.current.target === target) {
+                        toggleFavorite();
+                    }
+                },
+            },
+        };
+    };
+
+    return html`<${Sheet}
+        title=${title}
+        onClose=${close}
+        wide=${true}
+        size="wide"
+        className="folder-sheet"
+    >
+        ${toolbar}
+        ${sheetBody(opening, title, close, original, describe)}
     <//>`;
 }

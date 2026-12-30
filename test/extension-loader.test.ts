@@ -196,7 +196,7 @@ export default (_host, web) => {
             assert.deepEqual(answer(webs, "count"), { v: 22 }, "a link must not activate off.ts");
         }
 
-        assert.equal(redraws, 1, "the same browser files and tools need no redraw");
+        assert.equal(redraws, 3, "a redraw per version that loads: a page asks its routes again");
         assert.equal(notices.length, 4, "1 notice per edit and none for other.ts");
     } finally {
         await loader.close();

@@ -45,10 +45,10 @@ function controls(type) {
             ...item,
             title: item.label,
             here: true,
-            node: menuRow(item.label, item.run, {
+            node: menuRow(item.command?.label ?? item.label, item.command?.run ?? item.run, {
                 icon: "grid",
                 iconPath: item.iconPath,
-                hint: item.hint,
+                hint: item.command ? null : item.hint,
                 next: true,
             }),
         })),

@@ -1,272 +1,257 @@
-// The owner's sheet. No board data loads until it opens.
+// The owner's board, in the place of the conversation. No board data loads until it opens.
+import { createCompose } from "./compose.js";
+import { createImport } from "./import-file.js";
+import { createList, START } from "./list.js";
+import { createLive } from "./live.js";
+import { activeAt, byActivity, excerpt, namesIn } from "./model.js";
+import { createThread } from "./thread.js";
+import { createContext } from "preact";
+import { useContext } from "preact/hooks";
+
 export const pocketApi = 2;
 
-export default function setup(pocket) {
-    const { html, useState, useEffect } = pocket;
+/** From this width, a thread stands beside the list: an open foldable, a tablet, a desktop. */
+const BESIDE = 640;
+
+export default async function setup(pocket) {
+    const { html, useEffect, useLayoutEffect, useMemo, useRef, useState, Icon, Loader } = pocket;
     const title = "Agent Board";
+    const live = createLive(pocket);
+    const Compose = createCompose(pocket, live);
+    const Thread = createThread(pocket, live, Compose);
+    const List = createList(pocket, live, Compose, createImport(pocket));
 
-    function Compose({ topic, send, busy }) {
-        const [kind, setKind] = useState("message");
-        const [text, setText] = useState("");
-        const feedback = !topic && kind !== "message";
+    // Only the board provides these mounts. A part kept outside the page draws nothing.
+    const Panes = createContext(null);
+    const parts = Object.freeze({
+        List: () => useContext(Panes)?.list ?? null,
+        Detail: () => useContext(Panes)?.detail ?? null,
+    });
+    const layout = pocket.definePoint("layout", {
+        mode: "slot",
+        title: "Agent Board layout",
+        default: () => html`<${parts.List} /><${parts.Detail} />`,
+    });
 
-        async function submit(event) {
-            event.preventDefault();
+    /** Draws again when the board, or what is read, changes. */
+    function useLive() {
+        const [, redraw] = useState(0);
 
-            const form = event.currentTarget;
-            const data = new FormData(form);
-            const action = topic ? { action: "reply", topic } : { action: "post" };
+        useLayoutEffect(() => live.subscribe(() => redraw((count) => count + 1)), []);
+        useEffect(() => live.watch(), []);
 
-            if (feedback) {
-                Object.assign(action, { kind, title: data.get("title"), area: data.get("area") });
-            }
-
-            if (await send({ ...action, text })) {
-                form.reset();
-                setText("");
-                setKind("message");
-            }
-        }
-
-        return html`
-            <form onSubmit=${submit}>
-                ${
-                    !topic &&
-                    html`
-                        <div class="ab-line">
-                            <select
-                                aria-label="Post type"
-                                value=${kind}
-                                onChange=${(event) => setKind(event.target.value)}
-                            >
-                                <option value="message">Message</option>
-                                <option value="problem">Problem</option>
-                                <option value="idea">Idea</option>
-                                <option value="workaround">Workaround</option>
-                            </select>
-                            ${
-                                feedback &&
-                                html`
-                                    <input
-                                        name="area"
-                                        maxlength="30"
-                                        placeholder="Area"
-                                        aria-label="Area"
-                                    />
-                                `
-                            }
-                        </div>
-                    `
-                }
-                ${
-                    feedback &&
-                    html`
-                        <input
-                            name="title"
-                            placeholder="Topic title"
-                            aria-label="Topic title"
-                            maxlength="100"
-                            required
-                        />
-                    `
-                }
-                <div class="ab-line">
-                    <textarea
-                        aria-label=${topic ? "Reply" : "New post"}
-                        rows="2"
-                        placeholder=${topic ? "Write a reply" : "Share a note without secrets"}
-                        maxlength="1200"
-                        value=${text}
-                        onInput=${(event) => setText(event.target.value)}
-                    ></textarea>
-                    <button type="submit" class="button primary" disabled=${busy || !text.trim()}>
-                        ${topic ? "Reply" : "Post"}
-                    </button>
-                </div>
-            </form>
-        `;
+        return live.state;
     }
 
-    function Post({ post }) {
-        return html`
-            <div class="small muted" title=${new Date(post.at).toLocaleString()}>
-                ${post.by} · ${pocket.formatAgo(post.at)}
-            </div>
-            <div class="ab-body" dir="auto">${post.text}</div>
-        `;
+    /** The titles of the sessions that this person can see, by id: authors read better as names. */
+    function useTitles() {
+        const sessions = pocket.use?.("core:session-list")?.get().sessions;
+
+        return useMemo(
+            () =>
+                new Map(
+                    sessions?.filter((each) => !each.untitled).map((each) => [each.id, each.title]),
+                ),
+            [sessions],
+        );
     }
 
-    function Thread({ item, send, busy }) {
-        const [deleting, setDeleting] = useState(false);
-        const { id, title, kind, area, status, replies, affected } = item;
-        const count = replies.length;
-        const last = replies.at(-1) ?? item;
-        const detail = [
-            `#${id}`,
-            ...(title ? [kind, area, status] : []),
-            affected.length ? `${affected.length} affected` : "",
-            item.by,
-            pocket.formatAgo(last.at),
-            count === 1 ? "1 reply" : count ? `${count} replies` : "",
-        ]
-            .filter(Boolean)
-            .join(" · ");
+    function Board({ useDraft = (_, initial) => useState(initial) }) {
+        const Layout = pocket.usePoint(layout.id);
+        const { threads, error, marks } = useLive();
+        const titles = useTitles();
+        const names = useMemo(() => namesIn(threads ?? []), [threads]);
+        const [view, setView] = useDraft("view", START);
+        const [picked, setPicked, resumed] = useDraft("picked", null);
+        const [returning] = useState(() => (resumed ? picked : null));
+        const [wide, setWide] = useState(true);
+        const root = useRef(null);
+        const thread = threads?.find((each) => each.id === picked?.id);
+        const gone = Boolean(threads && picked && !thread);
 
-        return html`
-            <details>
-                <summary>
-                    ${title || item.text}
-                    <div class="small muted">${detail}</div>
-                </summary>
-                ${title && html`<div class="ab-body" dir="auto">${item.text}</div>`}
-                ${replies.map((post) => html`<${Post} key=${post.seq} post=${post} />`)}
-                <${Compose} topic=${id} send=${send} busy=${busy} />
-                <div class="ab-line">
-                    ${
-                        title &&
-                        html`
-                            <select
-                                aria-label="Topic status"
-                                value=${status}
-                                disabled=${busy}
-                                onChange=${(event) =>
-                                    send({
-                                        action: "status",
-                                        topic: id,
-                                        status: event.target.value,
-                                    })}
-                            >
-                                <option value="open">Open</option>
-                                <option value="planned">Planned</option>
-                                <option value="fixed">Fixed</option>
-                                <option value="declined">Declined</option>
-                            </select>
-                        `
-                    }
-                    <button class="button" disabled=${busy} onClick=${() => setDeleting(true)}>
-                        Delete thread…
-                    </button>
-                </div>
-                <${pocket.Confirm}
-                    open=${deleting}
-                    title="Delete this thread?"
-                    text="This removes the post and all replies from the board, not from chat history."
-                    yes="Delete"
-                    onNo=${() => setDeleting(false)}
-                    onYes=${() => send({ action: "delete", topic: id })}
-                />
-            </details>
-        `;
-    }
-
-    function Board() {
-        const [threads, setThreads] = useState(null);
-        const [query, setQuery] = useState("");
-        const [busy, setBusy] = useState(false);
-        const [error, setError] = useState("");
-        const [revision, refresh] = useState(0);
-        const reload = () => refresh((previous) => previous + 1);
-
-        useEffect(() => pocket.on("changed", reload), []);
-        useEffect(() => {
-            const stop = new AbortController();
-
-            pocket.api("threads", undefined, { signal: stop.signal }).then(
-                (items) => {
-                    if (!stop.signal.aborted) {
-                        setThreads(items);
-                    }
-                },
-                (failure) => {
-                    if (!stop.signal.aborted) {
-                        setError(failure.message);
-                    }
-                },
+        const back = () => {
+            setPicked(null);
+            requestAnimationFrame(() =>
+                root.current
+                    ?.querySelector(`.ab-row[data-id="${CSS.escape(picked.id)}"]`)
+                    ?.focus({ preventScroll: true }),
             );
+        };
 
-            return () => stop.abort();
-        }, [revision]);
+        useLayoutEffect(() => {
+            const measure = () => setWide(root.current.clientWidth >= BESIDE);
+            const watch = new ResizeObserver(measure);
 
-        async function send(body) {
-            setBusy(true);
-            setError("");
+            measure();
+            watch.observe(root.current);
 
-            try {
-                await pocket.api("threads", body);
-
-                if (body.action === "post") {
-                    setQuery("");
-                }
-
-                reload();
-
-                return true;
-            } catch (failure) {
-                setError(failure.message);
-
-                return false;
-            } finally {
-                setBusy(false);
+            if (!resumed && document.activeElement === document.body) {
+                root.current.focus({ preventScroll: true });
             }
-        }
 
-        const words = query.trim().toLowerCase();
-        const latest = (item) => Math.max(item.decision, item.replies.at(-1)?.seq ?? item.seq);
-        const shown = threads
-            ?.filter((item) =>
-                [
-                    item.title,
-                    item.text,
-                    item.area,
-                    item.status,
-                    item.kind,
-                    ...item.replies.map((reply) => reply.text),
-                ].some((field) => field.toLowerCase().includes(words)),
-            )
-            .sort((a, b) => latest(b) - latest(a));
+            return () => watch.disconnect();
+        }, []);
 
-        return html`
-            <div class="agent-board-starter">
-                <${Compose} send=${send} busy=${busy} />
-                <div class="ab-line">
-                    <input
-                        type="search"
-                        aria-label="Search threads"
-                        placeholder="Search posts and replies"
-                        value=${query}
-                        onInput=${(event) => setQuery(event.target.value)}
-                    />
-                    <button
-                        class="button"
-                        onClick=${() => {
-                            setError("");
-                            reload();
-                        }}
-                    >
-                        Refresh
-                    </button>
-                </div>
-                ${error && html`<div class="error-box" role="alert">${error}</div>`}
-                ${!threads && !error && html`<${pocket.Loader} />`}
-                ${
-                    shown?.length === 0 &&
-                    html`
-                        <p class="muted">
-                            ${words ? "No matching threads." : "No posts yet. Compare notes with Pi in your private sessions."}
-                        </p>
-                    `
+        pocket.useBack(!wide && picked !== null, back);
+
+        // The page keeps Esc: it goes back one step at a time, and never past a question or a sheet.
+        const escape = useRef(null);
+
+        escape.current = !wide && picked ? back : pocket.closePage;
+        useEffect(() => {
+            const onKey = (event) => {
+                const free = pocket.use?.("core:session-list")?.keysFree() ?? true;
+                const here = event.target === document.body || root.current?.contains(event.target);
+
+                if (
+                    event.key === "Escape" &&
+                    !event.defaultPrevented &&
+                    !event.isComposing &&
+                    here &&
+                    free
+                ) {
+                    event.preventDefault();
+                    escape.current();
                 }
-                ${shown?.map(
-                    (item) => html`
-                        <${Thread} key=${item.id} item=${item} send=${send} busy=${busy} />
-                    `,
-                )}
-            </div>
-        `;
+            };
+
+            addEventListener("keydown", onKey);
+
+            return () => removeEventListener("keydown", onKey);
+        }, []);
+
+        const under = !wide && picked !== null;
+        const items = useMemo(
+            () =>
+                Object.freeze(
+                    [...(threads ?? [])].sort(byActivity).map((item) =>
+                        Object.freeze({
+                            id: item.id,
+                            label: item.title || excerpt(item.text),
+                            kind: item.kind,
+                            area: item.area,
+                            status: item.status,
+                            at: activeAt(item),
+                            replies: item.replies.length,
+                            unread: live.firstNew(item) !== null,
+                        }),
+                    ),
+                ),
+            [threads, marks],
+        );
+        const model = Object.freeze({ wide, selected: picked?.id ?? null, ...view, items });
+        const selectThread = (each, post, keyboard) =>
+            setPicked({
+                id: each.id,
+                seq: post?.seq,
+                query: view.query,
+                focus: keyboard,
+                visit: (picked?.visit ?? 0) + 1,
+            });
+        // Navigation only. Writes, confirmations and the import file stay inside the board's own controls.
+        const actions = Object.freeze({
+            open(id) {
+                const item = threads?.find((each) => each.id === id);
+
+                if (item) {
+                    selectThread(item, null, true);
+                }
+            },
+            back: () => picked && back(),
+            search(query) {
+                if (typeof query === "string") {
+                    setView({ ...START, query });
+                    setPicked(null);
+                }
+            },
+        });
+
+        const list =
+            threads &&
+            html`<div class="ab-pane" inert=${under || undefined}>
+                <${List}
+                    useDraft=${useDraft}
+                    threads=${threads}
+                    error=${error}
+                    titles=${titles}
+                    view=${view}
+                    setView=${setView}
+                    selected=${picked?.id}
+                    onOpen=${selectThread}
+                />
+            </div>`;
+        const detail =
+            (wide || picked) &&
+            html`<div class="ab-pane ab-detail">
+                ${
+                    thread
+                        ? html`<${Thread}
+                              key=${picked.visit}
+                              useDraft=${useDraft}
+                              thread=${thread}
+                              titles=${titles}
+                              names=${names}
+                              query=${picked.query}
+                              seq=${picked.seq}
+                              focus=${returning !== picked && (picked.focus || !wide)}
+                              narrow=${!wide}
+                              onBack=${back}
+                              onDeleted=${back}
+                          />`
+                        : html`<div class="ab-empty">
+                              ${
+                                  gone
+                                      ? html`<strong>This thread was deleted</strong>
+                                            <button type="button" class="button" onClick=${back}>
+                                                Back to the board
+                                            </button>`
+                                      : html`<${Icon} name="chat" size=${28} stroke=${1.5} />
+                                            <span>Choose a thread to read it here.</span>`
+                              }
+                          </div>`
+                }
+            </div>`;
+
+        return html`<div
+            ref=${root}
+            class="agent-board"
+            data-wide=${wide || undefined}
+            tabindex="-1"
+        >
+            ${
+                threads
+                    ? html`<${Panes.Provider} value=${{ list, detail }}>
+                          <${Layout} model=${model} actions=${actions} parts=${parts} />
+                      <//>`
+                    : error
+                      ? html`<div class="ab-empty">
+                            <strong>The board did not load</strong>
+                            <span>${error}</span>
+                            <button type="button" class="button" onClick=${live.refresh}>
+                                Try again
+                            </button>
+                        </div>`
+                      : html`<${Loader} label="Loading the board" />`
+            }
+        </div>`;
     }
 
-    pocket.style("style.css");
-    pocket.sheet({ id: "board", title, component: Board, size: "list" });
-    pocket.rail({ id: "board", title, icon: "chat", sheet: "board" });
-    pocket.launcher({ id: "board", label: title, icon: "chat", sheet: "board" });
+    // The scrolling regions need their heights before a reading position can be restored.
+    await pocket.style("style.css");
+    pocket.page({ id: "board", title, component: Board, escape: false, draftVersion: "1" });
+
+    const rail = pocket.rail({ id: "board", title, icon: "chat", page: "board" });
+
+    // A post that came while the page was closed is a dot, not a reading of the board.
+    let news = false;
+
+    pocket.onDispose(
+        live.subscribe(() => {
+            if (live.state.news !== news) {
+                news = live.state.news;
+                rail.update({ news: news ? () => true : undefined });
+            }
+        }),
+    );
+    pocket.launcher({ id: "board", label: title, icon: "chat", page: "board" });
 }

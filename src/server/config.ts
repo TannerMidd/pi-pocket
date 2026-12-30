@@ -38,6 +38,40 @@ export function dataDir(): string {
 /** owner: everything. guest: steers Pi (which can run commands here). viewer: reads, chats, and reacts, never steers. */
 export type Role = "owner" | "guest" | "viewer";
 
+/** Whom a module reaches, and the names it has. An edit of it gets no more without the owner's yes (`module-edits.ts`). */
+export interface ModuleReach {
+    /** By method and path: `GET tags`. */
+    routes: Record<string, "owner" | "steer" | "view">;
+    client?: "owner" | "steer" | "view";
+    /** It draws public pages. */
+    page: boolean;
+    pip: boolean;
+    /** Those that guests can run too: `conversation /name`. */
+    commands: string[];
+    extensions: string[];
+    tools: string[];
+    /** Edits of what the server runs, not only of the browser's part. */
+    server: boolean;
+}
+
+/** The owner's edit of one of the app's own modules (`module-edits.ts`): having one is their yes to it. */
+export interface ModuleEditChoice {
+    /** The digest of what runs; absent while the installed version does. */
+    revision?: string;
+    /** The edited versions before it, oldest first. */
+    undo: string[];
+    /** Saved source of the last edit that had to be reapplied. Not a runnable Undo target. */
+    previousHeld?: string;
+    reach: ModuleReach;
+    /** Who allowed it, and when it was chosen. */
+    by: string;
+    at: number;
+    /** No tab of the owner has loaded its browser part yet. */
+    trial?: true;
+    /** Why the installed version runs all the same. */
+    held?: string;
+}
+
 type ModuleSettings = Record<string, Record<string, string | number | boolean>>;
 
 export interface User {
@@ -154,6 +188,8 @@ interface PocketConfig {
     disabledExtensions?: string[];
     /** Extension modules enabled at profile creation or by the owner; overrides the loader's defaults. */
     enabledExtensions?: string[];
+    /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
+    moduleEdits?: Record<string, ModuleEditChoice>;
     /**
      * True in profiles made since 0.37.0: a module with no saved choice is off, also a built-in one that a later version
      * adds. Absent in older profiles, where the loader's defaults apply.
@@ -650,6 +686,24 @@ export class ConfigStore {
         return this.#config.cleanSlate === true && !shippedPlugins.startsOn(file, true)
             ? false
             : undefined;
+    }
+
+    get moduleEdits(): Readonly<Record<string, ModuleEditChoice>> {
+        return this.#config.moduleEdits ?? {};
+    }
+
+    setModuleEdit(file: string, choice: ModuleEditChoice | undefined): void {
+        const before = { ...this.#config };
+        const { [file]: _, ...others } = this.moduleEdits;
+        const edits = choice === undefined ? others : { ...others, [file]: choice };
+
+        if (Object.keys(edits).length === 0) {
+            delete this.#config.moduleEdits;
+        } else {
+            this.#config.moduleEdits = edits;
+        }
+
+        this.#saveOrRestore(before);
     }
 
     setExtensionEnabled(file: string, enabled: boolean): void {

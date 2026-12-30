@@ -32,7 +32,7 @@ function titleOf({ scope, project, kept, room }) {
     return `${name} · ${kept} of ${room}`;
 }
 
-export function createLessons({ html, useEffect, useRef, useState }) {
+export function createLessons({ html, Loader, useEffect, useRef, useState }) {
     /** Which lessons it lists, and where a new one goes. Each says how many it holds, and how many wait. */
     function Scopes({ model, choose }) {
         return html`<div class="segmented memory-scope" role="radiogroup" aria-label="Lessons for">
@@ -284,6 +284,18 @@ export function createLessons({ html, useEffect, useRef, useState }) {
 
     return function Lessons({ model, actions, parts }) {
         const { pendingOnly, scope, project, waiting, lessons, error } = model;
+
+        if (!model.loaded) {
+            return error
+                ? html`<div class="error-box small memory-error" role="alert">
+                      <span>${error}</span>
+                      <button type="button" class="button small" onClick=${actions.retry}>
+                          Retry
+                      </button>
+                  </div>`
+                : html`<${Loader} label="Loading memories" />`;
+        }
+
         const toApprove =
             waiting.length > 0 &&
             html`<${Group} title=${`To approve · ${waiting.length}`}>

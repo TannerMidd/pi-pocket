@@ -30,12 +30,14 @@ const host = (version: number) => `export default (pocket) => {
 	const Row = ({ name }) => h("i", null, "own " + name + " v${version}");
 
 	pocket.definePoint("row", { mode: "slot", title: "Row", default: Row });
+	pocket.definePoint("note", { mode: "slot", title: "Task note", default: () => "own note" });
 	pocket.definePoint("action", { mode: "list", title: "Action" });
 	pocket.definePoint("cell", { mode: "keyed", title: "Cell" });
 	pocket.contribute("tasks.cell", { id: "text", title: "Text", key: "text", component: () => "text" });
 	pocket.provide({ version: ${version} });
 	pocket.page({ id: "tasks", title: "Tasks", component: function Tasks() {
 		const TaskRow = pocket.usePoint("tasks.row");
+		const TaskNote = pocket.usePoint("tasks.note");
 		const actions = pocket.usePoint("tasks.action");
 		const cells = pocket.usePoint("tasks.cell");
 		const Cell = cells.get("text");
@@ -44,6 +46,7 @@ const host = (version: number) => `export default (pocket) => {
 
 		return h("div", { class: "tasks" },
 			h("p", { class: "row" }, h(TaskRow, { name: "one" })),
+			h("p", { class: "note" }, h(TaskNote)),
 			h("p", { class: "cell" }, h(Cell)),
 			actions.map(({ id, title, run }) => h("button", { key: id, onClick: () => run("one") }, title)));
 	} });
@@ -59,6 +62,7 @@ const GUEST = `export default (pocket) => {
 
 		return h("b", null, "bold " + name + " ", h(BuiltIn));
 	} });
+	pocket.contribute("tasks.note", { id: "note", title: "Short", component: () => "short note" });
 	pocket.contribute("tasks.action", { id: "done", title: "Done", run: (name) => { globalThis.did = name; } });
 	pocket.contribute("tasks.cell", { id: "cell", title: "Cell", key: ["text", "csv"], component: () => "theirs" });
 	globalThis.heard = [];
@@ -192,6 +196,275 @@ test(
         assert.equal(shown.id, Number(session));
         assert.equal(shown.owner, true);
         assert.equal("home" in shown, false);
+    },
+);
+
+test("Layout lists only the inner views in use, and resets each one alone", real, async () => {
+    const both = { "tasks.note": "ext:guest:note", "tasks.row": "ext:guest:row" };
+    const file = { "file:csv": "ext:tables:table" };
+    const choices = () =>
+        inPage<object>(`return JSON.stringify((await import("/view-choices.js")).viewChoices())`);
+
+    /** The rows of the module's points in the open sheet, each with what it says. */
+    const rows = async (expected: string[], what: string) => {
+        let seen: string[] = [];
+
+        await until(async () => {
+            seen = await inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll('.layout-area[data-area^="tasks."] .layout-area-head')].map((each) => [...each.querySelectorAll("span")].map((one) => one.textContent).join(": ")))`,
+            );
+
+            return JSON.stringify(seen) === JSON.stringify(expected);
+        }, what).catch(() => assert.deepEqual(seen, expected, what));
+    };
+
+    const press = async (selector: string, words = "") => {
+        const found = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((each) => each.textContent.includes(${JSON.stringify(words)}))`;
+
+        await until(() => inPage<boolean>(`return JSON.stringify(Boolean(${found}))`), words);
+        await inPage(`${found}.click(); return "null"`);
+    };
+
+    await inPage(`globalThis.breakRow = false; return "null"`);
+    await app.setExtensionEnabled(owner(app), "guest.ts", true);
+    await inPage(`
+        (await import("/view-choices.js")).setViewChoices(${JSON.stringify(file)});
+        globalThis.tasksPocket.openPage("tasks");
+        return "null"
+    `);
+    await shows(".tasks .note", "own note");
+    await inPage(`
+        (await import("/store.js")).openSheet({ type: "appearance", tab: "layout" });
+        return "null"
+    `);
+    await until(
+        () =>
+            inPage<boolean>(
+                `return JSON.stringify(Boolean(document.querySelector(".layout-areas")))`,
+            ),
+        "Layout",
+    );
+    await rows([], "a point that nobody chose for has no row");
+
+    await inPage(`
+        (await import("/view-choices.js")).setViewChoices(${JSON.stringify({ ...file, ...both })});
+        return "null"
+    `);
+    await rows(["Task note: Short", "Row: Bold"], "a row for each choice");
+    await shows(".tasks .row", "bold one own one v2");
+    await shows(".tasks .note", "short note");
+
+    // 1 back, the other as it was. Undo knows the one that left the list.
+    await press('[data-area="tasks.row"] .layout-area-head');
+    await press('[data-area="tasks.row"] .layout-actions button', "Reset");
+    await rows(["Task note: Short"], "the row went with its choice");
+    assert.deepEqual(await choices(), { ...file, "tasks.note": both["tasks.note"] });
+    await shows(".tasks .row", "own one v2");
+    await shows(".tasks .note", "short note");
+    await press(".layout-label button", "Undo");
+    await rows(["Task note: Short", "Row: Bold"], "Undo brings it back");
+    assert.deepEqual(await choices(), { ...file, ...both });
+
+    // A later choice of the same view is not Undo's to take.
+    await press('[data-area="tasks.note"] .layout-area-head');
+    await press('[data-area="tasks.note"] .layout-actions button', "Reset");
+    await choose("tasks.note", "ext:guest:note");
+    await until(
+        () =>
+            inPage<boolean>(
+                `return JSON.stringify(![...document.querySelectorAll(".layout-label button")].some((each) => each.textContent === "Undo"))`,
+            ),
+        "no Undo after a newer choice",
+    );
+
+    // Reset all takes them too, not a file viewer.
+    await press(".layout-label button", "Reset all");
+    await rows([], "Reset all");
+    assert.deepEqual(await choices(), file);
+    await press(".layout-label button", "Undo");
+    await rows(["Task note: Short", "Row: Bold"], "Undo of Reset all");
+
+    // A choice whose module is off draws nothing: it waits, with no row.
+    await app.setExtensionEnabled(owner(app), "guest.ts", false);
+    await rows([], "the module is off");
+    assert.deepEqual(await choices(), { ...file, ...both });
+    await app.setExtensionEnabled(owner(app), "guest.ts", true);
+    await rows(["Task note: Short", "Row: Bold"], "the module is back");
+
+    // One that throws is still the choice: its row says so, and gives the way back.
+    await inPage(
+        `globalThis.breakRow = true; (await import("/store.js")).store.set((s) => ({ extensionsRev: s.extensionsRev + 1 })); return "null"`,
+    );
+    await rows(["Task note: Short", "Row: Bold failed"], "the failure");
+    await press('[data-area="tasks.row"] .layout-area-head');
+    await press('[data-area="tasks.row"] .layout-actions button', "Reset");
+    await rows(["Task note: Short"], "the failed one is reset");
+    await inPage(`
+        (await import("/view-choices.js")).setViewChoices({});
+        (await import("/store.js")).closeSheet();
+        return "null"
+    `);
+});
+
+test(
+    "Layout resets a chosen place of the app and each tool card, and lists no other",
+    real,
+    async () => {
+        const long = "server__a_tool_with_a_long_name_and_no_place_to_break_it_anywhere";
+        const tool = (name: string) => `pocket-transcript.tool/${name}`;
+        const wanted = {
+            "core:artifacts": "ext:cards:list",
+            [tool("*")]: "ext:cards:card",
+            [tool("read")]: "ext:cards:card",
+            [tool(long)]: "ext:cards:card",
+        };
+        // Not Layout's to list a second time, or at all.
+        const others = {
+            // It has its row among the parts of the app.
+            "core:navigation-menu": "ext:cards:menu",
+            // It goes with the session list, and nobody can choose it.
+            "core:session-index": "ext:cards:index",
+            // The module's own tool: the card shows with no choice.
+            [tool("cards_look")]: "ext:cards:card",
+            // Another card is there, this one is not.
+            [tool("write")]: "ext:cards:gone",
+            [tool("bash")]: "ext:away:card",
+            // The file viewer has its own choice.
+            "file:csv": "ext:cards:csv",
+        };
+
+        writeFileSync(
+            join(dropIns, "cards.ts"),
+            `/** cards */
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+
+export default (_host, web) => {
+    web.client("cards.js");
+
+    return defineExtension({ name: "test-cards", tools: [defineTool({
+        name: "cards_look", description: "Look", parameters: obj({}), execute: async () => ({ output: [] }),
+    })] });
+};
+`,
+        );
+        writeFileSync(
+            join(dropIns, "cards.js"),
+            `export default ({ contribute }) => {
+    const component = ({ BuiltIn }) => BuiltIn && null;
+
+    contribute("core:artifacts", { id: "list", title: "Short list", component });
+    contribute("core:navigation-menu", { id: "menu", title: "Menu", component });
+    contribute("core:session-index", { id: "index", title: "Index", component });
+    contribute("core:memory", { id: "memory", title: "Lessons", component });
+    contribute("pocket-files.viewer", { id: "csv", title: "Table", key: "csv", data: { reads: "text" }, component });
+    contribute("pocket-transcript.tool", {
+        id: "card", title: "Calm card", key: ["read", "write", "cards_look", "${long}", "*"], component,
+    });
+};
+`,
+        );
+        await app.loader.reload("cards.ts");
+        await app.setExtensionEnabled(owner(app), "cards.ts", true);
+
+        const choices = () =>
+            inPage<Record<string, string>>(
+                `return JSON.stringify((await import("/view-choices.js")).viewChoices())`,
+            );
+        const more = () =>
+            inPage<Record<string, string>>(
+                `return JSON.stringify((await import("/layout-choices.js")).moreViews())`,
+            );
+
+        /** A control as the keyboard uses it. */
+        const enter = async (selector: string, words = "") => {
+            const found = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((each) => each.textContent.includes(${JSON.stringify(words)}))`;
+
+            await until(
+                () => inPage<boolean>(`return JSON.stringify(Boolean(${found}))`),
+                selector,
+            );
+            await inPage(`${found}.focus(); return "null"`);
+            await page.press("Enter");
+        };
+
+        const titles = {
+            "core:artifacts": "Artifact lists",
+            [tool("*")]: "Tool cards: all others",
+            [tool("read")]: "Tool cards: read",
+            [tool(long)]: `Tool cards: ${long}`,
+        };
+
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify((await import("/views.js")).viewOptions("core:artifacts").some(({ id }) => id === "ext:cards:list"))`,
+                ),
+            "the module",
+        );
+        assert.deepEqual(await more(), {}, "what a module offers is no row");
+        await inPage(`
+        (await import("/view-choices.js")).setViewChoices(${JSON.stringify({ ...wanted, ...others })});
+        (await import("/store.js")).openSheet({ type: "appearance", tab: "layout" });
+        return "null"
+    `);
+        assert.deepEqual(await more(), titles);
+        await until(
+            () =>
+                inPage<boolean>(
+                    `return JSON.stringify(Boolean(document.querySelector('[data-area="core:artifacts"]')))`,
+                ),
+            "Layout",
+        );
+        assert.equal(
+            await inPage<number>(
+                `return JSON.stringify(document.querySelectorAll('[data-area="core:navigation-menu"]').length)`,
+            ),
+            1,
+        );
+
+        // The narrowest phone: a long tool name breaks, and its state stays beside it.
+        await page.setViewport({ width: 344, height: 740, scale: 2, mobile: true });
+        await until(
+            () =>
+                inPage<boolean>(`
+                const head = document.querySelector('[data-area="${tool(long)}"] .layout-area-head');
+                const [name, state] = head.querySelectorAll("span");
+                const box = head.getBoundingClientRect();
+
+                return JSON.stringify(
+                    box.right <= innerWidth && box.height >= 44 && head.scrollWidth <= head.clientWidth &&
+                    name.scrollWidth <= name.clientWidth + 1 && state.scrollWidth <= state.clientWidth + 1 &&
+                    name.getBoundingClientRect().right <= state.getBoundingClientRect().left,
+                );
+            `),
+            "the row to fit",
+        );
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+
+        for (const slot of [tool("read"), "core:artifacts"]) {
+            const { [slot]: _, ...left } = { ...wanted, ...others } as Record<string, string>;
+
+            await enter(`[data-area="${slot}"] .layout-area-head`);
+            await enter(`[data-area="${slot}"] .layout-actions button`, "Reset");
+            await until(async () => !(slot in (await choices())), `${slot} to be reset`);
+            assert.deepEqual(await choices(), left);
+            await enter(".layout-label button", "Undo");
+            await until(async () => slot in (await choices()), `${slot} to be back`);
+            assert.deepEqual(await choices(), { ...wanted, ...others });
+        }
+
+        // Reset all takes what Layout lists. What it never listed stays.
+        const { "core:navigation-menu": _, ...unlisted } = others;
+
+        await enter(".layout-label button", "Reset all");
+        await until(async () => Object.keys(await more()).length === 0, "Reset all");
+        assert.deepEqual(await choices(), unlisted);
+        await inPage(`
+        (await import("/view-choices.js")).setViewChoices({});
+        (await import("/store.js")).closeSheet();
+        return "null"
+    `);
     },
 );
 

@@ -1,11 +1,10 @@
-// Code blocks in replies that show more than code: an HTML page previewed (and run, on a tap), an SVG image, a diff
-// in the diff viewer. ui.js draws every code block as code; this module gives `Markdown` the component for these when
-// it loads (`setRichBlock`), so ui.js does not import it.
+// Code blocks in replies that show more than code: an HTML page previewed (and run, on a tap), or an SVG image. ui.js
+// draws every code block as code; this module gives `Markdown` the component for these when it loads (`setRichBlock`),
+// so ui.js does not import it.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderView } from "./views.js";
 import { featureOn } from "./store-state.js";
-import { DiffBlock } from "./diff.js";
 import { highlight, langOf } from "./highlight.js";
 import { RunFrame, useFitHeight } from "./run-frame.js";
 import { notify, openSheet, store } from "./store.js";
@@ -159,7 +158,7 @@ export function HtmlPreview({ source, title = "Preview" }) {
 
 // ─── Blocks ───────────────────────────────────────────────────────────────────────
 
-const VIEW_NAMES = { html: "Preview", svg: "Image", diff: "Diff" };
+const VIEW_NAMES = { html: "Preview", svg: "Image" };
 
 /** An SVG as an image: as an image, it runs no scripts and loads nothing. Tap it to see it full screen. */
 function SvgImage({ source }) {
@@ -178,11 +177,11 @@ function SvgImage({ source }) {
 }
 
 /**
- * A code block that shows more than code: what it draws (a page, an image, a diff) with its code a tab away. While
- * the reply is still being written it shows the code, as the page or diff is not whole yet. A page's scripts run only
- * on a tap of Run, in the artifacts' sandbox. `artifact` (`{ id, title, version }`) makes it an artifact's card in the
- * reply (`InlineArtifact`): named by the artifact and its version, with a button for the viewer, and its page, once run,
- * gets the artifact's saved state as the viewer gives it.
+ * A code block that shows more than code: what it draws (a page or an image) with its code a tab away. While the reply
+ * is still being written it shows the code, as the page or image is not whole yet. A page's scripts run only on a tap
+ * of Run, in the artifacts' sandbox. `artifact` (`{ id, title, version }`) makes it an artifact's card in the reply
+ * (`InlineArtifact`): named by the artifact and its version, with a button for the viewer, and its page, once run, gets
+ * the artifact's saved state as the viewer gives it.
  */
 function RichBlock({ kind, lang, source, streaming, artifact = null }) {
     const [view, setView] = useState("shown");
@@ -218,10 +217,8 @@ function RichBlock({ kind, lang, source, streaming, artifact = null }) {
                   from=${artifact ? `the artifact “${artifact.title}”` : undefined}
               />`
             : html`<${HtmlPreview} source=${source} />`;
-    } else if (kind === "svg") {
-        body = html`<${SvgImage} source=${source} />`;
     } else {
-        body = html`<${DiffBlock} text=${source} />`;
+        body = html`<${SvgImage} source=${source} />`;
     }
 
     const Run = () => html`<button

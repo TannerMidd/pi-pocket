@@ -1,7 +1,7 @@
 // `core:artifacts`. A module chooses an HTML artifact and a version. The app chooses the address and owns the frame,
 // its sandbox, the first-page handshake, and all access to saved state and the message box.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { useArtifactBridge } from "./artifact-bridge.js";
+import { useArtifactBridge, useBoundFrame } from "./artifact-bridge.js";
 import { shownArtifacts } from "./artifact-service.js";
 import { provideCore } from "./points.js";
 import { canSteer, openSheet, store } from "./store.js";
@@ -129,10 +129,16 @@ function Page({ item, person, src, options }) {
         },
     });
 
+    const frameSrc = useBoundFrame(frame, src, { enabled: mode === "interactive" });
+
+    if (!frameSrc) {
+        return null;
+    }
+
     return html`<iframe
         ref=${frame}
         class=${options.class}
-        src=${src}
+        src=${frameSrc}
         sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
         allow="fullscreen; clipboard-write; accelerometer; gyroscope"
         title=${options.title ?? title}

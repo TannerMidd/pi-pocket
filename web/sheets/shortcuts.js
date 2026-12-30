@@ -5,6 +5,7 @@ import { heldShortcut, plainShortcut } from "../pip-settings.js";
 import { boxKeyRows } from "../box-keys.js";
 import { settingsRows } from "../settings-rows.js";
 import { actionKeys, keyNames, keyText, recordAction, withKey } from "../keys.js";
+import { screenRows } from "../screen-view.js";
 import { closeSheet } from "../store.js";
 import { changeKeys, prefs } from "../theme.js";
 import { html, Keys, Sheet } from "../ui.js";
@@ -295,38 +296,62 @@ export function ShortcutsSheet() {
         );
     };
 
+    const drawGroup = ([title, rows]) => html`<div class="group" key=${title}>
+        <div class="group-title">${title}</div>
+        <dl class="shortcuts">${rows.map(draw)}</dl>
+    </div>`;
+    const canReset = Object.keys(prefs().keys ?? {}).length > 0;
+
+    // On the press, an open row keeps the focus: it would close, and move the button from under the pointer.
+    const hold = (event) => event.preventDefault();
+
+    const resetAll = () => {
+        // A button for it goes with the last change: the focus stays in the sheet.
+        document.querySelector(".shortcuts-sheet")?.focus();
+        changeKeys(() => ({}));
+    };
+
+    const footer = html`<p class="muted small">
+            Launcher prefixes: <kbd>></kbd> actions, <kbd>@</kbd> sessions, <kbd>#</kbd> themes.
+        </p>
+        <p class="muted small shortcut-foot">
+            Press an outlined key to change it in this browser.
+            ${
+                canReset &&
+                html`<button
+                    type="button"
+                    class="button small ghost"
+                    onMouseDown=${hold}
+                    onClick=${resetAll}
+                >
+                    Reset all
+                </button>`
+            }
+        </p>`;
+
+    // A group's id is its title in small letters: "folder-picker". A key records only in the app's own row.
+    const describe = () => {
+        const { list, parts, required } = screenRows(
+            "group",
+            groups,
+            ([title]) => ({ id: title.toLowerCase().replace(/[^a-z]+/g, "-"), title }),
+            drawGroup,
+        );
+
+        return {
+            model: { groups: list, canReset },
+            actions: { resetAll: () => canReset && resetAll() },
+            parts: { ...parts, Footer: () => footer },
+            required,
+        };
+    };
+
     return html`<${Sheet}
         title="Keyboard shortcuts"
         onClose=${closeSheet}
         className="shortcuts-sheet"
+        describe=${describe}
     >
-        <div class="shortcut-groups">
-            ${groups.map(
-                ([title, rows]) => html`<div class="group" key=${title}>
-                    <div class="group-title">${title}</div>
-                    <dl class="shortcuts">${rows.map(draw)}</dl>
-                </div>`,
-            )}
-            <p class="muted small">
-                Launcher prefixes: <kbd>></kbd> actions, <kbd>@</kbd> sessions, <kbd>#</kbd> themes.
-            </p>
-            <p class="muted small shortcut-foot">
-                Press an outlined key to change it in this browser.
-                ${
-                    Object.keys(prefs().keys ?? {}).length > 0 &&
-                    html`<button
-                        type="button"
-                        class="button small ghost"
-                        onClick=${(event) => {
-                            // It goes with the last change: the focus stays in the sheet.
-                            event.currentTarget.closest(".sheet").focus();
-                            changeKeys(() => ({}));
-                        }}
-                    >
-                        Reset all
-                    </button>`
-                }
-            </p>
-        </div>
+        <div class="shortcut-groups">${groups.map(drawGroup)} ${footer}</div>
     <//>`;
 }

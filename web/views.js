@@ -3,8 +3,11 @@
 // chose nothing, the place's named default draws, and without it what the place itself gives.
 // extension-ui.js owns registrations and their lifetimes. It supplies the lookup so that core views need not import it.
 import { createContext, h } from "preact";
-import { useContext, useLayoutEffect, useMemo, useReducer, useState } from "preact/hooks";
-import { CORE_POINTS } from "./points.js";
+import { useContext, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
+import { acceptedData, CORE_POINTS } from "./points.js";
+import { Meanwhile, ownedPlace, resume, ScreenDraft, useDraftMounts } from "./screen-draft.js";
+import { behaviorSlot, drawingSlot, layerSlot } from "./screens.js";
+import { store } from "./store-state.js";
 import { viewChoice } from "./view-choices.js";
 
 export const VIEW_SLOTS = Object.freeze({
@@ -39,6 +42,10 @@ export const LAYOUT_VIEWS = Object.freeze({
 
 let source;
 const failed = new WeakSet();
+/** What each `RowName` on the page says now: its element, and the row that it names. */
+const named = new WeakMap();
+/** Its words, in a closed shadow root: the element that an author can reach has no text. */
+const words = new WeakMap();
 /** The views being drawn around a component, innermost first: `{ scope, spec, up }`. */
 const Drawing = createContext(null);
 /** How deep a view may draw its own place: a tree's rows do, and one that never ends must. */
@@ -85,7 +92,7 @@ function active(slot) {
         return keyed.chosen ?? null;
     }
 
-    const id = viewChoice(slot);
+    const id = viewChoice(drawingSlot(slot));
     const view = id && source?.find(id);
 
     if (view && view.point === slot && !failed.has(view.spec)) {
@@ -114,11 +121,112 @@ export const hasView = (slot) => {
 
 export const viewKey = (slot) => (active(slot) ?? standard(slot))?.key ?? "";
 
+/** The layers that this person has on a screen now, in the modules' order. One that failed there is not among them. */
+export const activeLayers = (target) =>
+    (source?.layers?.(target) ?? []).filter(
+        ({ id, spec }) => viewChoice(layerSlot(target, id)) === id && !failed.has(spec),
+    );
+
+export const hasLayers = (target) => activeLayers(target).length > 0;
+
+/** The version of the screen's contract that the view there asks for (`contract`): undefined when it asks for none. */
+export const viewContract = (slot) => active(slot)?.spec.contract;
+
 /** A keyed point can give the same drawing to `usePoint`, never the model or parts of a core mount. */
 export const viewId = (slot) => (active(slot) ?? standard(slot))?.id;
 
+/**
+ * One requested contribution, in this tab, from the instant before the choice. Nothing is remembered between
+ * requests. Only a NEW mount which passed the parts check and still stands can count. Never retain a model or DOM.
+ */
+let checking;
+
+export function checkView(id) {
+    // A view stands in 1 place, and a layer on each screen that it names.
+    const find = () => [source?.find(id) ?? source?.layer?.(id) ?? []].flat();
+    const chosen = ({ layer, point }) =>
+        layer ? viewChoice(layerSlot(point, id)) === id : viewId(point) === id;
+    const views = find();
+    const specs = new Set(views.map(({ spec }) => spec));
+    const unavailable = !views.some(({ component, spec }) => component && !failed.has(spec));
+    const check = { specs, newMounts: new WeakSet(), valid: new WeakSet(), count: 0 };
+
+    checking = check;
+
+    return {
+        // Only count mounts that passed the guard before the first frame and survived until the next.
+        seal() {
+            check.sealed = true;
+        },
+        finish(afterFrame) {
+            if (checking !== check) {
+                return "not_applied";
+            }
+
+            checking = undefined;
+
+            const now = find();
+
+            if (
+                unavailable ||
+                now.length !== specs.size ||
+                !now.every(({ spec }) => specs.has(spec))
+            ) {
+                return "not_applied";
+            }
+
+            if (now.some(({ spec }) => failed.has(spec))) {
+                return "fallback";
+            }
+
+            if (!now.some(chosen)) {
+                return "not_applied";
+            }
+
+            return afterFrame && check.count > 0 ? "rendered" : "not_shown";
+        },
+    };
+}
+
 /** Read the effective contribution's metadata, for places with an opt-in layout contract. */
 export const viewData = (slot) => (active(slot) ?? standard(slot))?.spec.data;
+
+/** A rule's identity and its accepted copy. Never use the drawer's id, or read the author's data during a search. */
+export function viewRules(target) {
+    const view = active(behaviorSlot(target));
+    const data = acceptedData(view?.spec);
+
+    return data && { id: view.id, data };
+}
+
+/**
+ * What decides in a screen that takes a `behavior`: `read` gets the function of the person's choice for `slot`
+ * (`behaviorSlot`), or of the default while they have none. Gives `{ key, value }`, the key naming that version. Null
+ * when there is none, and when it fails: then the app decides, never another module.
+ */
+export function readBehavior(slot, read) {
+    const view = viewChoice(slot) ? active(slot) : standard(slot);
+
+    if (!view?.spec.behavior) {
+        return null;
+    }
+
+    try {
+        return { key: view.key, value: read(view.spec.behavior) };
+    } catch (error) {
+        failed.add(view.spec);
+        source.failed(view, error);
+
+        return null;
+    }
+}
+
+/** The version that decides now, as `readBehavior` names it: null for the app's own. */
+export const behaviorKey = (slot) => {
+    const view = viewChoice(slot) ? active(slot) : standard(slot);
+
+    return view?.spec.behavior ? view.key : null;
+};
 
 /**
  * Each mount gets stable, zero-prop components. They draw with the latest core callbacks, without exposing those
@@ -127,6 +235,7 @@ export const viewData = (slot) => (active(slot) ?? standard(slot))?.spec.data;
  */
 function composition() {
     const instances = new Map();
+    const names = new Set();
     const scope = { mounted: false, pending: false, parts: {} };
 
     function conflict(names, name) {
@@ -186,6 +295,11 @@ function composition() {
                 }
             }
 
+            if (checking && !checking.sealed && checking.newMounts.delete(scope)) {
+                checking.valid.add(scope);
+                checking.count++;
+            }
+
             // A move where the old position disappeared after the new one began to draw.
             for (const [retry, part] of instances) {
                 if (part.waiting) {
@@ -211,6 +325,57 @@ function composition() {
                 retry();
             }
         }
+
+        // Also a name in a drawing that the author kept: it never says a row that changed or went.
+        for (const name of names) {
+            say(name);
+        }
+    }
+
+    function say(name) {
+        const id = name.row === undefined ? scope.data.row?.id : name.row;
+        const text = (typeof id === "string" && scope.data.name?.(id)) || "";
+
+        if (!words.has(name.node)) {
+            // `bdi`: a name can run the other way.
+            const line = document.createElement("bdi");
+
+            name.node.attachShadow({ mode: "closed" }).append(line);
+            words.set(name.node, line);
+        }
+
+        const line = words.get(name.node);
+
+        if (line.textContent !== text) {
+            line.textContent = text;
+        }
+
+        named.set(name.node, text === "" ? null : id);
+    }
+
+    /**
+     * The name of a row, as the row itself shows it. The author gives a public id, or nothing beside a row, and gets no
+     * text: not in a prop, a node to draw, or the element. It is for the person who looks.
+     */
+    function RowName({ row }) {
+        let around = useContext(Drawing);
+        const node = useRef(null);
+        const name = useMemo(() => ({}), []);
+
+        while (around && around.scope !== scope) {
+            around = around.up;
+        }
+
+        useLayoutEffect(() => {
+            if (node.current) {
+                Object.assign(name, { row, node: node.current });
+                names.add(name);
+                say(name);
+            }
+        });
+        useLayoutEffect(() => () => names.delete(name), []);
+
+        return around && h("span", { class: "row-name", ref: node });
     }
 
     function part(name) {
@@ -258,8 +423,14 @@ function composition() {
         };
     }
 
-    return Object.assign(scope, { check, part, refresh, BuiltIn: part("BuiltIn") });
+    return Object.assign(scope, { check, part, refresh, RowName, BuiltIn: part("BuiltIn") });
 }
+
+/** The rows that the names in `node` say now: null for one whose row is gone. */
+export const rowsNamed = (node) =>
+    [node, ...node.querySelectorAll(".row-name")]
+        .filter((each) => named.has(each))
+        .map((each) => named.get(each));
 
 /** Whether this draws inside a view of `point`: what the view goes around must not go through the point again. */
 export function useInside(point) {
@@ -273,7 +444,7 @@ export function useInside(point) {
 }
 
 /** Between the extension error boundary and the provider, including the optional custom-only frame. */
-function Provided({ view, original, describe, wrap, stands, broken }) {
+function Provided({ view, original, describe, wrap, stands, broken, useDraft }) {
     const { spec, pocket } = view;
     const up = useContext(Drawing);
     const scope = useMemo(composition, []);
@@ -281,7 +452,10 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
     const data = describe();
     const model = data.model ?? {};
     // A retained action follows new handlers for this target only. A switch away and back also retires it.
-    const target = useMemo(() => ({}), [model.conversationId, model.activeId, model.id, model.key]);
+    const target = useMemo(
+        () => ({}),
+        [model.conversationId, model.activeId, model.id, model.key, data.instance],
+    );
     const parts = {};
     const actions = {};
     // The same object for this mount's life: a new one would draw every place inside this one again, at each draw.
@@ -292,8 +466,16 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
     useLayoutEffect(() => {
         scope.mounted = true;
 
+        if (checking && !checking.sealed && checking.specs.has(spec)) {
+            checking.newMounts.add(scope);
+        }
+
         return () => {
             scope.mounted = false;
+
+            if (checking?.valid.delete(scope)) {
+                checking.count--;
+            }
         };
     }, []);
     useLayoutEffect(scope.check);
@@ -356,28 +538,33 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
         };
     }
 
-    // A module's point gives its props as they are; the app's places give a model, actions, and parts.
+    // A module's point gives its props as they are; the app's places give a model, actions, and parts. A layer is beside
+    // the body: it gets neither the body nor a part of it.
     const given = data.props ?? {
         model: Object.freeze(model),
         actions: Object.freeze(actions),
-        parts: Object.freeze(parts),
+        ...(!view.layer && { parts: Object.freeze(parts) }),
+        ...(data.row && { row: data.row }),
+        ...(data.name && { RowName: scope.RowName }),
     };
     const node = h(view.component, {
         ...given,
         pocket,
         slot: view.point,
-        BuiltIn: scope.BuiltIn,
+        ...(!view.layer && { BuiltIn: scope.BuiltIn }),
+        ...(useDraft && { useDraft }),
     });
 
     return h(Drawing.Provider, { value: here }, wrap ? wrap(node) : node);
 }
 
-/** One view in its place, `original` when it fails. `find` says which view stands there now. */
-function place(Boundary, view, find, original, describe, wrap) {
+/** One view in its place, `original` when it fails. `find` says which view stands there now. `draft` is its own alone. */
+function place(Boundary, view, find, original, describe, wrap, draft) {
     const stands = () => find()?.spec === view.spec;
 
     const broken = (error) => {
         if (stands()) {
+            draft?.end();
             failed.add(view.spec);
             source.failed(view, error);
         }
@@ -391,7 +578,15 @@ function place(Boundary, view, find, original, describe, wrap) {
             recover: original,
             onError: broken,
         },
-        h(Provided, { view, original, describe, wrap, stands, broken }),
+        h(Provided, {
+            view,
+            original,
+            describe,
+            wrap,
+            stands,
+            broken,
+            useDraft: draft?.useDraft,
+        }),
     );
 }
 
@@ -422,11 +617,174 @@ export function listViews(point, tool) {
         });
 }
 
-export function renderContribution(entry, original, describe) {
+/** For a component that draws `listViews`: what `renderContribution` needs to keep the drafts of this mount. */
+export const useContributionDrafts = (conversationId, target) =>
+    useDraftMounts(conversationId, target, source?.waits ?? (() => false));
+
+/**
+ * With `drafts`, a contribution that opted in (`draftVersion`) gets `useDraft`. Its frame is outside the guard, which is
+ * new for each version. Without, it draws as ever.
+ */
+export function renderContribution(entry, original, describe, drafts) {
     const find = contributions.get(entry);
     const view = find?.();
 
-    return view ? place(source.Guard, view, find, original, describe) : original();
+    if (!view) {
+        return original();
+    }
+
+    const draw = (draft) => place(source.Guard, view, find, original, describe, undefined, draft);
+
+    if (!drafts || !view.draftVersion) {
+        return draw();
+    }
+
+    const { key, body, opening } = drafts(entry.id, view.point, describe().instance);
+
+    return h(ScreenDraft, {
+        key,
+        kind: "contribution",
+        body,
+        opening,
+        record: view.record,
+        schema: view.draftVersion,
+        draw: (useDraft) =>
+            h(
+                "div",
+                { ref: body, style: "display: contents" },
+                draw({ useDraft, end: opening.end }),
+            ),
+    });
+}
+
+/** Which part of the app has what keeps a draft: a sheet and the launcher take the keyboard from what is under them. */
+const kindOf = (opening) =>
+    opening === "launcher"
+        ? "launcher"
+        : opening && opening === store.state.sheet
+          ? "sheet"
+          : "contribution";
+
+/**
+ * For the component that draws layers in one place of a screen: what `renderLayer` needs to keep their drafts. `at` is
+ * that place, with the id of the row beside it.
+ */
+export const useLayerDrafts = (target, at) =>
+    useDraftMounts(
+        store.state.conversationId,
+        `${target} ${at}`,
+        (id, point) => viewChoice(layerSlot(target, id)) === id && source.waits(id, point),
+    );
+
+/**
+ * One of `activeLayers(target)`, for the host to draw beside the body or a row. Each has a guard of its own, so one that
+ * fails, changes or goes takes nothing else with it. `wrap` puts the app's own element around it: with `drafts`, that is
+ * also what a layer that opted in owns.
+ */
+export function renderLayer(target, view, describe, wrap, drafts) {
+    const now = () => activeLayers(target).find(({ id }) => id === view.id);
+    const draw = (around, draft) =>
+        place(source.Guard, view, now, () => null, describe, around, draft);
+
+    if (!drafts || !view.draftVersion) {
+        return draw(wrap);
+    }
+
+    const { opening: screen, row } = describe();
+    const { key, body, opening } = drafts(view.id, target, screen);
+
+    return h(ScreenDraft, {
+        key,
+        kind: kindOf(screen),
+        moves: row !== undefined,
+        body,
+        opening,
+        record: view.record,
+        schema: view.draftVersion,
+        draw: (useDraft) => draw((node) => wrap(node, body), { useDraft, end: opening.end }),
+    });
+}
+
+/** The layers that last kept a draft beside the rows of a screen, by its name: ids only. */
+const rowKeepers = new Map();
+
+/**
+ * Whether what stands beside each row of a screen stays in its place: with one of `list` to draw, or while one that kept
+ * a draft there has a new version on its way. The rows are the same ones. One that failed, is off or has no choice now
+ * is on no way.
+ */
+export function keepsBeside(target, list) {
+    const coming = (rowKeepers.get(target) ?? []).filter(
+        (id) =>
+            !list.some((each) => each.id === id) &&
+            viewChoice(layerSlot(target, id)) === id &&
+            source.waits(id, target),
+    );
+    const here = list.filter(({ draftVersion }) => draftVersion).map(({ id }) => id);
+
+    rowKeepers.set(target, [...here, ...coming]);
+
+    return list.length > 0 || coming.length > 0;
+}
+
+/**
+ * The view that kept a draft where this person's choice draws now, and that choice: names only. So the place knows what
+ * it waits for while the view has no version, and stays the same one until then.
+ */
+const keepers = new Map();
+
+function keeps(slot, view) {
+    const choice = viewChoice(drawingSlot(slot));
+
+    if (view?.draftVersion) {
+        keepers.set(slot, { id: view.id, choice });
+    } else if (view || keepers.get(slot)?.choice !== choice) {
+        keepers.delete(slot);
+    }
+
+    return keepers.has(slot);
+}
+
+const NOTHING_WAITS = () => false;
+
+/** A place whose view opted in: it holds the draft, above the view's guard, for as long as the app draws the place. */
+function KeptPlace({ slot, view, usual, describe, wrap }) {
+    const { model, props, opening: screen } = describe();
+    const about = model ?? props?.model ?? {};
+    const drafts = useDraftMounts(
+        about.conversationId ?? store.state.conversationId,
+        `${slot} ${about.id} ${about.key}`,
+        NOTHING_WAITS,
+        ownedPlace,
+    );
+    const { id } = keepers.get(slot);
+
+    if (!view) {
+        const mount = source.waits(id, slot) ? drafts(id, slot, screen) : undefined;
+
+        return h(Meanwhile, { key: "usual", mount }, usual());
+    }
+
+    const mount = drafts(id, slot, screen);
+    const { body, opening } = mount;
+
+    resume(mount);
+
+    return h(ScreenDraft, {
+        key: "view",
+        kind: kindOf(screen),
+        body,
+        opening,
+        record: view.record,
+        schema: view.draftVersion,
+        draw: (useDraft) =>
+            body.mark(
+                place(source.Guard, view, () => active(slot), usual, describe, wrap, {
+                    useDraft,
+                    end: opening.end,
+                }),
+            ),
+    });
 }
 
 /** The same guarded default as BuiltIn for an individual part, never the surrounding override. */
@@ -449,12 +807,19 @@ export function renderDefault(slot, original, describe) {
  *
  * `describe` gives `model`, `actions` and `parts`. A long list also gives its rows' parts as `steady`: each one keeps
  * its function for as long as the row shows the same, so the others do not draw as one grows.
+ *
+ * A screen can separately read its rule (`viewRules`). No component of the rule's module gets that drawing.
+ *
+ * A view that opted in (`draftVersion`) keeps its draft in the place. Not with `own: false`, where a module draws it.
  */
-export function renderView(slot, original, describe, wrap) {
+export function renderView(slot, original, describe, wrap, { own = true } = {}) {
     const chosen = active(slot);
     const usual = () => renderDefault(slot, original, describe);
+    const view = chosen?.component && chosen.spec !== standard(slot)?.spec ? chosen : null;
 
-    return chosen && chosen.spec !== standard(slot)?.spec
-        ? place(source.Guard, chosen, () => active(slot), usual, describe, wrap)
-        : usual();
+    if (own && keeps(slot, view)) {
+        return h(KeptPlace, { key: `place:${slot}`, slot, view, usual, describe, wrap });
+    }
+
+    return view ? place(source.Guard, view, () => active(slot), usual, describe, wrap) : usual();
 }

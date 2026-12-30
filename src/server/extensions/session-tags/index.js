@@ -228,68 +228,115 @@ export default function setup(pocket) {
 
     // ─── The filter ──────────────────────────────────────────────────────────
 
-    function FilterSheet({ close }) {
+    // Only the visible choices go out. A tag's name stays here, never in the key of its part.
+    function useFilter({ close }) {
         useTags();
 
         const [query, setQuery] = useState("");
+        const [prefix] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join("-"));
+        const ids = useRef(new Map()).current;
         const all = vocabulary();
         const needle = query.trim().toLowerCase();
         const shown = all.filter(([name]) => needle === "" || name.includes(needle));
+        const byId = new Map();
+        const rows = shown.map(([name, count]) => {
+            if (!ids.has(name)) {
+                ids.set(name, `${prefix}:${ids.size + 1}`);
+            }
 
-        return html`<div class="tags-sheet">
-            ${
-                all.length > SEARCH_FROM &&
-                html`<input
-                    class="tags-input"
-                    type="search"
-                    placeholder="Search tags"
-                    aria-label="Search tags"
-                    value=${query}
-                    onInput=${(event) => setQuery(event.currentTarget.value)}
-                />`
+            const id = ids.get(name);
+
+            byId.set(id, { name, count });
+
+            return { id, count, selected: chosen.has(name) };
+        });
+        const clear = () => setChosen(new Set());
+
+        const toggle = (id) => {
+            const name = byId.get(id)?.name;
+
+            if (name !== undefined) {
+                choose(name, !chosen.has(name));
             }
-            ${
-                loaded && all.length === 0
-                    ? html`<p class="muted">
-                          No tags yet. Hold a session's row, or select sessions, and choose Edit
-                          tags.
-                      </p>`
-                    : html`<div class="tags-choices" role="group" aria-label="Tags">
-                          ${shown.map(
-                              ([name, count]) =>
-                                  html`<label key=${name} class="tags-choice">
-                                      <input
-                                          type="checkbox"
-                                          checked=${chosen.has(name)}
-                                          onChange=${(event) => choose(name, event.currentTarget.checked)}
-                                      />
-                                      <span class="tags-name">${name}</span>
-                                      <span class="muted small">${count}</span>
-                                  </label>`,
-                          )}
-                          ${
-                              shown.length === 0 &&
-                              all.length > 0 &&
-                              html`<p class="muted small">No tags match.</p>`
-                          }
-                      </div>`
-            }
-            <p class="muted small">
+        };
+
+        const Search = () =>
+            html`<input
+                id="session-tags-search"
+                class="tags-input"
+                type="search"
+                placeholder="Search tags"
+                aria-label="Search tags"
+                value=${query}
+                onInput=${(event) => setQuery(event.currentTarget.value)}
+            />`;
+        const Empty = () =>
+            all.length === 0
+                ? html`<p class="muted">
+                      No tags yet. Hold a session's row, or select sessions, and choose Edit tags.
+                  </p>`
+                : html`<p class="muted small">No tags match.</p>`;
+
+        const tag = (id) => {
+            const { name, count } = byId.get(id);
+
+            return html`<label key=${id} class="tags-choice">
+                <input
+                    type="checkbox"
+                    checked=${chosen.has(name)}
+                    onChange=${(event) => choose(name, event.currentTarget.checked)}
+                />
+                <span class="tags-name">${name}</span>
+                <span class="muted small">${count}</span>
+            </label>`;
+        };
+
+        const Summary = () =>
+            html`<p class="muted small">
                 ${
                     chosen.size === 0
                         ? "Matches sessions with all selected tags."
                         : `Showing sessions tagged ${[...chosen].join(" and ")}.`
                 }
-            </p>
-            <div class="tags-buttons dialog-bar">
-                ${
-                    chosen.size > 0 &&
-                    html`<button class="button" onClick=${() => setChosen(new Set())}>
-                        Clear
-                    </button>`
-                }
+            </p>`;
+        const Footer = () =>
+            html`<div class="tags-buttons dialog-bar">
+                ${chosen.size > 0 && html`<button class="button" onClick=${clear}>Clear</button>`}
                 <button class="button primary" onClick=${close}>Done</button>
-            </div>
+            </div>`;
+
+        return {
+            model: { tags: rows, selected: chosen.size },
+            actions: { toggle, clear: chosen.size > 0 ? clear : undefined },
+            name: (id) => byId.get(id)?.name,
+            parts: {
+                Search: all.length > SEARCH_FROM ? Search : undefined,
+                Empty: rows.length === 0 && (loaded || all.length > 0) ? Empty : undefined,
+                tag,
+                Summary,
+                Footer,
+            },
+        };
+    }
+
+    function FilterSheet(props) {
+        const { model, parts, Row } = props.screen ?? useFilter(props);
+
+        return html`<div class="tags-sheet">
+            ${parts.Search?.()}
+            ${
+                parts.Empty && !parts.Search
+                    ? parts.Empty()
+                    : html`<div class="tags-choices" role="group" aria-label="Tags">
+                          ${model.tags.map(({ id }) =>
+                              Row
+                                  ? html`<${Row} key=${id} id=${id}>${parts.tag(id)}<//>`
+                                  : parts.tag(id),
+                          )}
+                          ${parts.Empty?.()}
+                      </div>`
+            }
+            ${parts.Summary()} ${parts.Footer()}
         </div>`;
     }
 
@@ -305,20 +352,20 @@ export default function setup(pocket) {
         </span>`;
     }
 
-    function EditSheet({ close, sessions }) {
+    function EditSheet({ close, sessions, useDraft = (_, initial) => useState(initial) }) {
         useTags();
 
         const ids = useMemo(() => (Array.isArray(sessions) ? sessions : []), [sessions]);
-        const [adding, setAdding] = useState([]);
-        const [removing, setRemoving] = useState(() => new Set());
-        const [text, setText] = useState("");
+        const input = useRef(null);
+        const [adding, setAdding] = useDraft("adding", []);
+        const [removing, setRemoving] = useDraft("removing", () => new Set());
+        const [text, setText, resumed] = useDraft("text", "", input);
         const [error, setError] = useState(null);
         const [saving, setSaving] = useState(false);
-        const input = useRef(null);
 
         // Ready to type with a keyboard; a phone's keyboard waits for a tap, so it does not cover the sheet.
         useEffect(() => {
-            if (!matchMedia("(pointer: coarse)").matches) {
+            if (!resumed && !matchMedia("(pointer: coarse)").matches) {
                 input.current?.focus();
             }
         }, []);
@@ -483,8 +530,24 @@ export default function setup(pocket) {
         </div>`;
     }
 
+    const filterParts = ["Search", "Empty", "tag:<tags>", "Summary", "Footer"];
+
     pocket.style("style.css");
-    pocket.sheet({ id: "filter", title: "Filter by tag", component: FilterSheet, size: "form" });
+    pocket.sheet({
+        id: "filter",
+        title: "Filter by tag",
+        component: FilterSheet,
+        size: "form",
+        screen: {
+            version: 1,
+            model: { tags: { list: { count: "number", selected: "flag" } }, selected: "number" },
+            actions: { toggle: [{ row: "tags" }], clear: [] },
+            rows: "tags",
+            parts: filterParts,
+            required: filterParts,
+            use: useFilter,
+        },
+    });
     pocket.launcher({
         id: "filter",
         label: "Filter sessions by tag",
@@ -494,7 +557,13 @@ export default function setup(pocket) {
     });
 
     // Viewers see tags, and filter by them; people who steer edit them (the app shows the action to them alone).
-    pocket.sheet({ id: "edit", title: "Edit tags", component: EditSheet, size: "form" });
+    pocket.sheet({
+        id: "edit",
+        title: "Edit tags",
+        component: EditSheet,
+        size: "form",
+        draftVersion: "1",
+    });
     pocket.sessionAction({ id: "edit", label: "Edit tags", iconPath: TAG_PATH, sheet: "edit" });
 
     if (pocket.me()?.role !== "viewer") {

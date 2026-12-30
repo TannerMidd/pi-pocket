@@ -1,10 +1,19 @@
 // Only the tab that tapped Turn on, or sent the message, receives the server's choice. Never choose from the list
 // of installed modules itself: every tab gets that list. Follow a single request only until its exact version loads.
-import { browserModuleState } from "./extension-ui.js";
+import {
+    browserModuleCheck,
+    browserModuleState,
+    checkCandidate,
+    importedIn,
+    onPromotion,
+    STARTUP_MS,
+} from "./extension-ui.js";
 import { changeLayoutItem, chooseModuleViews } from "./layout-choices.js";
+import { contributionId } from "./points.js";
 import { safeMode } from "./safe-mode.js";
 import { api, attempt, dismiss, notify, onCustomization, store } from "./store.js";
 import { choosePersonalTheme } from "./theme.js";
+import { checkView } from "./views.js";
 
 const ownerHere = ({ personId }) =>
     !safeMode() && store.state.me?.role === "owner" && store.state.me.id === personId;
@@ -43,8 +52,9 @@ function ready(hint, seen) {
         return seen ? null : undefined;
     }
 
-    if (entry.url !== hint.url) {
-        return null;
+    if (entry.url !== hint.url || (hint.edit && entry.edit?.revision !== hint.edit.revision)) {
+        // An edit replaces an existing URL. The approval reply can beat the matching hello.
+        return hint.edit && !seen ? undefined : null;
     }
 
     const loaded = browserModuleState(hint.module, hint.url);
@@ -71,16 +81,267 @@ function waitForChoice(hint) {
 
             if (result !== undefined) {
                 finish(result);
-            } else if (store.state.server?.ui?.some((each) => each.module === hint.module)) {
+            } else if (
+                store.state.server?.ui?.some(
+                    (each) => each.module === hint.module && each.url === hint.url,
+                )
+            ) {
                 seen = true;
             }
         };
 
         const stop = store.subscribe(check);
         const timer = setTimeout(
-            () => finish({ error: "It did not load in this browser." }),
+            () => finish(hint.edit && !seen ? null : { error: "It did not load in this browser." }),
             15000,
         );
+
+        check();
+    });
+}
+
+/** Only this connection received the nonce. No URL, error, view name or tab id travels back. */
+function receipt(hint, outcome) {
+    const { me } = store.state;
+
+    if (
+        hint?.kind === "extension" &&
+        hint.nonce &&
+        hint.proveView &&
+        me?.role === "owner" &&
+        !me.sessions &&
+        me.id === hint.personId
+    ) {
+        api(`extensions/${encodeURIComponent(hint.file)}/browser`, {
+            nonce: hint.nonce,
+            outcome,
+        }).catch(() => {});
+    }
+}
+
+/** One short check across the choice and its commit, not an inventory or a listener for later visits. */
+function checkChoice(hint, current) {
+    if (document.visibilityState !== "visible") {
+        receipt(hint, "not_shown");
+
+        return;
+    }
+
+    const check = checkView(contributionId(hint.module, hint.proveView));
+    const { streamId } = store.state;
+
+    const finish = (afterFrame) => {
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        const outcome = check.finish(afterFrame && document.visibilityState === "visible");
+
+        if (store.state.streamId === streamId) {
+            receipt(hint, current() && ready(hint, true)?.reports ? outcome : "not_applied");
+        }
+    };
+
+    // A hidden tab may get no frame. A timer alone cannot confirm a mount.
+    const timer = setTimeout(() => finish(false), 500);
+    let frame = requestAnimationFrame(() => {
+        check.seal();
+        frame = requestAnimationFrame(() => finish(true));
+    });
+}
+
+/** A staged mount counts only on the prepared record, now public. A cold load at the same URL is not proof. */
+function stagedCheck(hint, current) {
+    const { module, stagedProof } = hint;
+    const url = hint.entry?.url ?? hint.url;
+    const proof = { ...hint, kind: "extension", url, ...stagedProof };
+    const until = performance.now() + stagedProof.waitMs;
+    const valid = () =>
+        performance.now() < until &&
+        current() &&
+        here(hint) &&
+        ready(proof, true)?.reports &&
+        importedIn(url, stagedProof.boot) &&
+        browserModuleCheck(module, url, true) === "ready";
+
+    const observe = () => {
+        // An optional observation must not interrupt promotion of the rest of the list or a first choice.
+        try {
+            if (valid()) {
+                checkChoice(proof, valid);
+
+                return;
+            }
+        } catch {
+            // No usable record for a proof.
+        }
+
+        receipt(proof, "not_applied");
+    };
+
+    if (hint.kind === "extension") {
+        // A first activation: the tab with the owner's tap is about to choose its views.
+        observe();
+    } else if (!onPromotion(module, url, observe)) {
+        // The list beat the live question, or this tab lost the trial. Do not count an old mount or try later.
+        receipt(proof, "not_applied");
+    }
+}
+
+/**
+ * The server asks how this tab stands with a drop-in that runs. Only a look and 1 answer: no choice, notice, or Undo
+ * changes, and nothing here waits for a version to come.
+ */
+function answerCheck(hint) {
+    const { me } = store.state;
+
+    // Another person's tab, or one invited to a session, has nothing to say.
+    if (me?.role !== "owner" || me.sessions || me.id !== hint.personId) {
+        return;
+    }
+
+    let outcome = "not_applied";
+
+    if (here(hint)) {
+        const entry = store.state.server?.ui?.find((each) => each.module === hint.module);
+
+        if (entry && entry.url !== hint.url) {
+            outcome = "wrong_url";
+        } else if (!entry?.reports || document.visibilityState !== "visible") {
+            outcome = "not_ready";
+        } else {
+            outcome = browserModuleCheck(hint.module, hint.url);
+
+            // A page from before a restart stays open. Nobody can say then that its files are the ones there are now.
+            if (outcome === "ready" && !importedIn(hint.url, hint.boot)) {
+                outcome = "unknown";
+            }
+        }
+    }
+
+    api(`extensions/${encodeURIComponent(hint.file)}/browser`, {
+        nonce: hint.nonce,
+        outcome,
+    }).catch(() => {});
+}
+
+/** The last staged version that this tab tried of each module: a newer one, leaving, or the server ends it. */
+const candidates = new Map();
+
+/**
+ * The server has a staged version of a drop-in that is not live, and asks this tab to set its browser module up apart
+ * from the one that runs (`checkCandidate`). Once the version is live, the server asks again whether it started. No
+ * choice, notice, or Undo changes.
+ */
+async function tryCandidate(hint) {
+    const { me, streamId } = store.state;
+    const { entry } = hint;
+
+    if (me?.role !== "owner" || me.sessions || me.id !== hint.personId) {
+        return;
+    }
+
+    const listed = () => store.state.server?.ui?.find((each) => each.module === hint.module)?.url;
+    // The second question is about the version that this very page tried, from the same run of the server.
+    const known = () =>
+        here(hint) && store.state.streamId === streamId && store.state.server?.boot === hint.boot;
+    let outcome = "not_applied";
+    let detail;
+
+    if (known() && hint.live) {
+        if (hint.stagedProof) {
+            const previous = latest.extension;
+
+            stagedCheck(hint, () => known() && latest.extension === previous);
+        }
+
+        outcome = await startedHere(entry, known);
+    } else if (known() && (listed() ?? null) === hint.replaces) {
+        candidates.get(hint.module)?.mine.abort();
+
+        const mine = new AbortController();
+        // The server waits no longer than this. Nothing starts after it.
+        const waitMs = Math.min(Math.max(Number(hint.waitMs) || 0, 0), STARTUP_MS);
+        const stop = store.subscribe(() => {
+            const url = listed() ?? null;
+
+            if (known() && url === entry.url) {
+                // Live: from here it is a version like any other.
+                end();
+            } else if (!known() || url !== hint.replaces) {
+                mine.abort();
+            }
+        });
+        let timer = setTimeout(() => mine.abort(), waitMs);
+
+        const end = () => {
+            stop();
+            clearTimeout(timer);
+
+            if (candidates.get(hint.module)?.mine === mine) {
+                candidates.delete(hint.module);
+            }
+        };
+
+        mine.signal.addEventListener("abort", end, { once: true });
+        candidates.set(hint.module, { mine, url: entry.url });
+        ({ outcome, detail } = await checkCandidate(entry, {
+            replaces: hint.replaces,
+            signal: mine.signal,
+            within: waitMs * 0.8,
+        }));
+
+        if (mine.signal.aborted || !known()) {
+            mine.abort();
+            outcome = "not_applied";
+            detail = undefined;
+        } else if (outcome === "prepared") {
+            clearTimeout(timer);
+            timer = setTimeout(() => mine.abort(), STARTUP_MS);
+        } else {
+            end();
+        }
+    }
+
+    api(`extensions/${encodeURIComponent(hint.file)}/browser`, {
+        nonce: hint.nonce,
+        outcome,
+        ...(detail && { detail }),
+    }).catch(() => {});
+}
+
+/** The server does not put a version live that this tab set up: it goes. */
+function dropCandidate({ module, url }) {
+    const tried = candidates.get(module);
+
+    if (tried?.url === url) {
+        tried.mine.abort();
+    }
+}
+
+/** `started` or `failed`, once this tab has a word for that exact version. */
+function startedHere({ module, url }, known) {
+    return new Promise((resolve) => {
+        const check = () => {
+            const loaded = browserModuleState(module, url);
+
+            if (!known()) {
+                finish("not_applied");
+            } else if (loaded?.timedOut) {
+                finish("unknown");
+            } else if (loaded?.status === "ready") {
+                finish("started");
+            } else if (loaded?.status === "failed") {
+                finish("failed");
+            }
+        };
+
+        const finish = (outcome) => {
+            stop();
+            clearTimeout(timer);
+            resolve(outcome);
+        };
+
+        const stop = store.subscribe(check);
+        const timer = setTimeout(() => finish("unknown"), STARTUP_MS);
 
         check();
     });
@@ -91,7 +352,37 @@ const latest = { extension: null, theme: null, layout: null };
 
 /** The approval response and the targeted live event take the same path. Neither opens a sheet nor changes route. */
 export async function applyCustomization(hint) {
+    if (hint?.kind === "extension_check") {
+        answerCheck(hint);
+
+        return;
+    }
+
+    if (hint?.kind === "extension_candidate") {
+        await tryCandidate(hint);
+
+        return;
+    }
+
+    if (hint?.kind === "extension_candidate_end") {
+        dropCandidate(hint);
+
+        return;
+    }
+
     if (!hint || !Object.hasOwn(latest, hint.kind) || ready(hint, false) === null) {
+        receipt(hint, "not_applied");
+
+        return;
+    }
+
+    // An already running module can still be listed at the old URL. Wait for a matching
+    // revision before retiring a current notice: a late reply cannot steal a newer Undo.
+    const edit = hint.edit && (await waitForChoice(hint));
+
+    if (hint.edit && (!edit || ready(hint, true) === null)) {
+        receipt(hint, "not_applied");
+
         return;
     }
 
@@ -105,15 +396,32 @@ export async function applyCustomization(hint) {
         dismiss(previous.notice);
     }
 
-    const target = await waitForChoice(hint);
+    const target = edit || (await waitForChoice(hint));
 
     if (!target || !current() || !here(hint) || (!target.error && !ready(hint, true))) {
+        receipt(hint, "not_applied");
+
         return;
     }
 
     let error = target.error;
     let message = `${hint.title} is on.`;
     let undo;
+
+    if (hint.kind === "extension" && hint.stagedProof && !store.state.me.sessions) {
+        stagedCheck(hint, () => current() && !request.undone);
+    } else if (
+        hint.kind === "extension" &&
+        hint.nonce &&
+        hint.proveView &&
+        !store.state.me.sessions
+    ) {
+        if (target.reports && !error) {
+            checkChoice(hint, () => current() && !request.undone);
+        } else {
+            receipt(hint, "not_applied");
+        }
+    }
 
     if (hint.kind === "layout") {
         undo = changeLayoutItem(hint);
@@ -137,6 +445,14 @@ export async function applyCustomization(hint) {
         } else {
             undo = choice.undo;
         }
+    } else if (hint.kind === "extension" && hint.edit) {
+        // The installed module changed in place. Do not enable or select its other views.
+        message = `${hint.title} changed.`;
+        undo = () =>
+            api(`extensions/${encodeURIComponent(hint.file)}`, {
+                edit: "undo",
+                revision: hint.edit.revision,
+            });
     } else if (hint.kind === "extension") {
         const restore = !error && hint.url !== null ? chooseModuleViews(hint.module) : null;
         const disable = hint.turnedOn && hint.undo;
@@ -159,7 +475,13 @@ export async function applyCustomization(hint) {
     request.notice = notify(
         error ? "error" : "info",
         error ? `${hint.title}: ${error}` : message,
-        undo ? () => current() && attempt(undo) : undefined,
+        undo
+            ? () => {
+                  request.undone = true;
+
+                  return current() && attempt(undo);
+              }
+            : undefined,
         undo ? "Undo" : undefined,
     );
 }

@@ -78,11 +78,13 @@ Renderer output is not safe markup. Bound the input and output. Sanitize SVG wit
 
 ## New versions
 
-When you save a file that the folder serves, the browser module gets a new address, and the tabs load it again. This also applies to a folder that you make in it later.
+When you save a file that the folder serves, the browser module gets a new address, and the tabs load it again. This also applies to a folder that you make in it later. It also gets a new address each time that the module's server part loads. While a change of the server part waits to load, or did not load, a change of the browser module waits too ([Loading it again](modules.md#loading-it-again)).
 
 - Only the types that the folder serves count. A `.log` or `.txt` file does not count, so a write to one loads nothing again. A `.json` file or an image counts.
-- The version in the address is only for this. Each version serves the files as they are now.
-- Only a [limited number](reference/limits.md#browser-modules) of files and folders count. An edit past those gives no new address, so open tabs keep their version until the page loads again.
+- A restart of the server with the same files mostly keeps the address, so an open page stays as it is. Do not count on it: keep unsaved text with `useDraft`.
+- Each version serves the files as they were when it went live, not as they are on disk. Only the address of the version that runs works. An older one gives a 404, so do not keep an address: make it from `import.meta.url`.
+- Pi Pocket keeps these files in memory, up to a [limit](reference/limits.md#browser-modules). Past it, it serves a file from disk, and only while the file is unchanged. A changed file gives a 404 until its version goes live.
+- Only a [limited number](reference/limits.md#browser-modules) of files and folders count. An edit past those gives no new address, so open tabs keep their version until the page loads again. Files past those are served as they are on disk.
 - Pi Pocket watches a [limited number](reference/limits.md#browser-modules) of folders. It sees an edit in a deeper folder at its next look: when something that it watches changes, or when the module loads again.
 
 ## Rail buttons, menu rows, and launcher actions
@@ -106,6 +108,8 @@ App menu rows show in the menu without a session. Session menu rows show only in
 
 ## Pages and sheets
 
+To change the body of an existing page, sheet or panel, check [its screen target](points.md#existing-screens) first. The calls below add screens of your own.
+
 **`page({ id, title, component, escape, swipe })`** shows in the place of the conversation, as the subagents board does, with its title and a close button. On a phone, it fills the screen.
 
 - Esc and back close it. Esc never closes it while an input method composes a character.
@@ -121,6 +125,114 @@ The components of pages and sheets get `pocket` and `close`. A sheet's component
 - A page or sheet with an `id` that the module never added says that the module no longer has it.
 
 Use [`pocket.Confirm`](reference/pocket.md#confirm) for a destructive action in the sheet. It focuses Keep it, handles Escape and Back, and restores focus. It only calls your handlers: it cannot approve a tool or grant access.
+
+### Keep an open draft
+
+An edit replaces the component, not the opening. So does another arrangement of the window around it. To keep unsaved work, opt in with `draftVersion` on `pocket.page`, `pocket.sheet` or `pocket.panel` (experimental since 1.0.0). For each piece that should survive the change, use the same name in both versions:
+
+```js
+function Name({ useDraft = (_, initial) => pocket.useState(initial) }) {
+    const field = pocket.useRef(null);
+    const [name, change, resumed] = useDraft("name", "", field);
+
+    return pocket.html`<input
+        ref=${field}
+        aria-label="Project name"
+        value=${name}
+        onInput=${(event) => change(event.currentTarget.value)}
+    />`;
+}
+
+pocket.sheet({ id: "name", title: "Name a project", draftVersion: "1", component: Name });
+```
+
+- `useDraft` is like `useState`. Use each name once, in your component or its own children. A detail editor should include the item id in the name and mount with that key. Keep only small, cloneable data here. Never put secrets, callbacks, requests, or an instruction to save or send in it. There is no storage or sync. The next version of **this module** can read what you kept. A wrapper gets none of it.
+- For 1 text that several people type in at the same time, a new drop-in can copy the optional [live-text helper](../../contrib/live-text/README.md). It is for text that is shared on purpose, not for a private draft.
+- `resumed` is true for a value carried across a change, including Undo. Skip any initial focus in that case. On the web, pass a ref to a plain text field, textarea or scrolling region mounted with the hook. The host can keep its scroll position. For a field it can also keep focus and selection if the person did not move away. Without a ref the data still works.
+- Give `change` the value of each `input` event, also while an input method composes a word (`event.isComposing`). An edit waits for the end of that word. Another arrangement of the window ends it: the words that you reported stay, and the person goes on after them.
+- With `frame: "own"`, draw one `data-dock` root. Only refs inside that root can keep position. A separate overlay, sibling or a screen wrapper's controls are not part of the dock.
+- The draft ends when the page, sheet or panel closes, the person, role or session changes, or the shape changes. Another piece of the same [page with an address](#pages-with-an-address) keeps it: a draft for one item needs that item's id in its name. Give `draftVersion` a new id when you change what the data means. Settings and locked modules do not get the hook. Other clients may not have it either.
+
+#### A draft in a step
+
+A [`pocket-transcript.step-extra`](views.md#individual-steps) can opt in the same way (experimental, unreleased). Put `draftVersion` beside its `component`, which then gets `useDraft`:
+
+```js
+function Note({ useDraft = (_, initial) => pocket.useState(initial) }) {
+    const field = pocket.useRef(null);
+    const [note, change] = useDraft("note", "", field);
+
+    return pocket.html`<input
+        ref=${field}
+        aria-label="Note"
+        value=${note}
+        onInput=${(event) => change(event.currentTarget.value)}
+    />`;
+}
+
+pocket.contribute("pocket-transcript.step-extra", {
+    id: "note",
+    title: "Note",
+    key: "read",
+    draftVersion: "1",
+    component: Note,
+});
+```
+
+- Each step on the screen has its own draft. The name `"note"` is enough: do not add the id of the call.
+- It goes on through a new version of this module, also an Undo, while the step stays on the screen. Opening or closing the detail of that step does not end it.
+- It ends when the step goes from the screen: its group folds, or the person opens another session. It also ends when the person or role changes, the shape changes, the module goes off, or the component or a new setup fails. Nothing brings it back. Save what must last with [your own route](routes.md) when the person asks for it.
+- A setup that takes time leaves nothing to draw. The words come back with the new version, but a word of an input method ends there.
+- Only what you give to `useDraft` stays. `useState`, a request on its way and what you fetched start again, so show that they load.
+- Other list points, and a component that another module draws through `pocket.usePoint`, do not get the hook.
+
+#### A draft in a view or layer
+
+A [view](views.md) and a [layer](points.md#layers) that the app draws can opt in too (experimental, unreleased). Put `draftVersion` in the spec of `pocket.contribute`, `pocket.view` or `pocket.layer`. The component gets the same `useDraft`:
+
+```js
+pocket.layer({
+    id: "mark",
+    title: "Marks",
+    screens: ["screen:queue:sheet:queue"],
+    contracts: { "screen:queue:sheet:queue": 1 },
+    place: "row",
+    draftVersion: "1",
+    component: Note,
+});
+```
+
+- Each place has its own draft: a view in its part of the app, or a layer on 1 screen. With `place: "row"`, each row has 1. It goes with its row when the order changes, so the name `"note"` is enough. A module that draws its own rows gives `screen.Row` a `key` with the id. Without it, the draft ends when the order changes.
+- It goes on through a new version of your module. A new version of the screen's own module, or of another author's view there, does not end the draft of a layer.
+- It is for the person and the session that show. A `workspace` view stays when the person opens another session, but its draft starts empty there, and is not back later.
+- When 1 view of yours draws inside another, such as `conversation` in `workspace`, give both a `draftVersion`. A new version of the outer one mounts the inner one again, and only a place that keeps a draft hands over the drafts inside it.
+- It ends when the place goes: the row, the sheet or page, or the part of the app. It also ends with Reset view, when the module goes off, when the shape changes, and when the component or a new setup fails.
+- While a setup takes time, the app's own drawing shows in the place of a view, and nothing in that of a layer. The words come back after it, if the place is still there: the same row, on the same open screen.
+- A view gets an empty `<template>` before and after what it draws. A layer gets no other element.
+- What a module draws itself (`pocket.usePoint`), and what Pi Pocket ships, do not get the hook.
+
+### Pages with an address
+
+On the web, a page can opt into links, reload, Back and Forward (experimental since 1.0.0). Its address belongs to Home or to the session already open, for example `/s/12#x/inbox/list/unread`. This is not a public link. A person must already have access to the session and module. If either is unavailable, only the underlying app shows. An ordinary page remains a temporary layer.
+
+```js
+pocket.page({
+    id: "list",
+    title: "Inbox",
+    address: true,
+    component({ piece }) {
+        const filter = piece === "unread" ? "unread" : "all";
+
+        return pocket.html`<a href=${pocket.pageHref("list", "unread")}>Unread</a>
+            <button onClick=${() => pocket.openPage("list")}>All</button>
+            <${List} filter=${filter} />`;
+    },
+});
+```
+
+Use `pocket.openPage("list", { piece: "unread" })` for a step, and `replace: true` in the same options for a correction. `pageHref` takes only a page registered by your module. It returns a relative link, not authority to open another session. Check `typeof pocket.pageHref === "function"` on older clients.
+
+**Only public, non-sensitive UI state.** Addresses stay in history, bookmarks and copies. Use fixed tab names or public item keys, never tokens, secrets, names, session contents or prose. A piece is at most 256 UTF-16 code units, with no control characters. Treat every piece as untrusted: choose from known values, otherwise show the start. Never perform a write because of an address. The host encodes the piece for you.
 
 ### Desktop dialogs
 

@@ -34,6 +34,8 @@ import type {
 import type { ToolOptions as RealToolOptions } from "../src/server/extensions/subagents.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type {
+    FindRule,
+    SessionMenuRow,
     ToolOptions,
     Command,
     CommandContext,
@@ -65,6 +67,7 @@ import type {
     PublicPageRequest,
     Web,
     WebRequest,
+    ModelScreen,
 } from "../types/pocket.d.ts";
 
 // There is exactly one plugin-facing host. No exception list and no Pick that hides extra members.
@@ -158,6 +161,67 @@ export const compactionBack = (types: Compaction): RealCompaction => types;
 
 // `pocket` has no types in the code, so what an author writes against them is checked here to compile as it should.
 export const across = ({ model }: ViewProps<"navigation">): boolean => model.across;
+// @ts-expect-error nothing can follow a rename
+export const renameThen: SessionMenuRow = { intent: "rename", after: { open: "home" } };
+export const sessionMenu = (pocket: Pocket) =>
+    pocket.contribute("screen:core:sheet:session", {
+        id: "next",
+        title: "Next",
+        behavior: ({ stock, attentionCandidates: [next] }) => [
+            {
+                items: [
+                    next && { intent: "archive", after: { open: { sessionId: next.id } } },
+                    { intent: "fork", id: "fork:pin", after: { pin: "top", open: "stay" } },
+                    { intent: "rename", label: "Name it" },
+                    { id: "share" },
+                ],
+            },
+            ...stock,
+        ],
+    });
+export const findWords = (pocket: Pocket) =>
+    pocket.contribute<object, FindRule>("screen:core:sheet:find", {
+        id: "words",
+        title: "Every word",
+        data: {
+            match: {
+                every: { prefix: "-", then: { not: { text: "part" } }, else: { text: "word" } },
+            },
+        },
+    });
+export const findCase = (pocket: Pocket) =>
+    pocket.contribute<object, FindRule>("screen:core:sheet:find", {
+        id: "case",
+        title: "Match case",
+        data: {
+            match: {
+                toggles: [{ id: "case", label: "Match case" }],
+                rule: {
+                    when: "case",
+                    then: { text: "part", case: "exact" },
+                    else: { text: "part" },
+                },
+            },
+        },
+    });
+/** A layer beside a row gets that row with the fields of its own screen, and only a component for its name. */
+export const beside = (pocket: Pocket): object =>
+    pocket.layer<ModelScreen>({
+        id: "deep",
+        title: "Think hard",
+        screens: ["screen:core:sheet:model"],
+        place: "row",
+        component: ({ row, actions, RowName }) => {
+            const level: string | undefined = row?.levels.at(-1);
+
+            if (row && level) {
+                actions.choose(row.id, level);
+            }
+
+            // @ts-expect-error No name comes to a module.
+            return RowName && row?.name ? pocket.h(RowName, { row: row.id }) : null;
+        },
+    });
 export const goHome = (pocket: Pocket): void => pocket.openHome();
 
 /** A module written against the public types is one the loader takes. */

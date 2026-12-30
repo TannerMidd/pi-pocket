@@ -27,6 +27,7 @@ Start a coding session on your computer, check its diff on your phone, and invit
 - **Memory.** Save short lessons for a project, a session, PiP, or everywhere. Pi proposes lessons when asked or when you state a standing rule; nothing takes effect until the owner approves it.
 - **Multiplayer.** Invite teammates to watch or steer. See who is in the session, take turns driving, queue follow-ups, quote replies, or talk in a side chat Pi does not see.
 - **Browser, artifacts, and themes.** Watch Pi test a page in Chromium or open versioned HTML, Markdown, and SVG artifacts beside the chat. Fork any reply into a git worktree. Pick from **Pocket**, **Lantern**, any Omarchy palette, or your own CSS theme.
+- **[Mesh Architecture](docs/architecture.md#mesh-architecture).** Web extensions can extend each other. The Workbench example puts sessions side by side. A second extension, Next up, adds a panel to Workbench that shows which sessions need you.
 
 ## Quick start
 

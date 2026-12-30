@@ -26,6 +26,16 @@ Since 0.14.0 · Stable
 
 The version of the extension API that the browser module needs. An app with an older version does not set it up. The app reads it after it imports the module, so keep the module's top level to declarations. [API versions](api-versions.md) tells you more.
 
+### `pocketService`
+
+```ts
+pocketService?: object;
+```
+
+Unreleased · Experimental
+
+An optional named export, typed with [`BrowserService`](#browserservice). It belongs to this browser module. A reader asks for a specific version with [`resolveService`](#resolveservice). It does not register a service with `provide`.
+
 ## About the module
 
 ### `version`
@@ -577,6 +587,8 @@ Calls one of the module's own routes, and gives the JSON that it returns.
 - `signal` stops the call.
 - When the server answers with an error, the promise rejects with an error that has the server's words and its `status`.
 - It rejects at once for a path out of the module's routes: a path with a `.` or `..` part, a leading `//`, or a scheme such as `https:`.
+- A version that has gone cannot start a call against its replacement. This does not cancel a call already sent.
+- When another version went live [as one change](../customize.md#change-several-files-as-one), a page that still has the one before gets an error with `status` 409, and its call reaches no route. The page changes a moment later.
 
 ### `on`
 
@@ -819,7 +831,7 @@ fence(spec: FenceSpec): Added<FenceSpec>;
 
 Since 0.28.0 · Experimental
 
-Registers a component for one or more fenced-code languages. The app renders it with exactly `{ source, lang, streaming }`: the code text, the language label from the fence, and whether the Markdown is still streaming. The component uses the app's Preact and can use the Preact functions in `pocket`. Language matching ignores case. When registrations match the same language, the first one in server module order, then registration order, wins. See [`FenceSpec`](#fencespec), [`FenceProps`](#fenceprops), and [`Added`](#added).
+Registers a component for one or more fenced-code languages. The app renders it with exactly `{ source, lang, streaming }`: the code text, the language label from the fence, and whether the Markdown is still streaming. The component uses the app's Preact and can use the Preact functions in `pocket`. Language matching ignores case. When registrations match the same language, the first one in server module order, then registration order, wins, except that migrated shipped defaults (`pocket-diff-fences` for `diff` and `patch`) yield to ordinary registrations. See [`FenceSpec`](#fencespec), [`FenceProps`](#fenceprops), and [`Added`](#added).
 
 ### `surfaceComponent`
 
@@ -915,6 +927,10 @@ contribute(
     point: "core:suggest-mentions",
     spec: ContributionSpec<object, unknown, SuggestMentionsInput>,
 ): Added<ContributionSpec<object, unknown, SuggestMentionsInput>>;
+contribute(
+    point: "screen:core:sheet:session",
+    spec: SessionMenuBehavior,
+): Added<SessionMenuBehavior>;
 contribute<P extends object = object, D = unknown, I = unknown>(
     point: string,
     spec: ContributionSpec<P, D, I>,
@@ -923,7 +939,27 @@ contribute<P extends object = object, D = unknown, I = unknown>(
 
 Since 1.0.0 · Experimental
 
-Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a point that is not there yet. See [Points and services](../points.md).
+Contributes to a point: another module's (`<module>.<id>`), one of the app's own views (`home`), or an [existing screen](../points.md#existing-screens) (`screen:<module>:<kind>:<id>`). It waits for a point that is not there yet. See [Points and services](../points.md).
+
+### `layer`
+
+```ts
+layer<S = ScreenBody>(spec: LayerSpec<S>): Added<LayerSpec<S>>;
+```
+
+Unreleased · Experimental
+
+Adds something beside the body, or beside each row, of each [existing screen](../points.md#existing-screens) that it names, whoever draws them. Layers of other modules stay. It shows on a screen where the person chose it: [apply the drop-in](../customize.md). See [Layers](../points.md#layers) and [`LayerSpec`](#layerspec).
+
+### `screen`
+
+```ts
+screen(target: string): ScreenContract | null;
+```
+
+Unreleased · Experimental
+
+The [contract](#screencontract) of a screen that a module in this tab publishes now, such as `screen:tasks:page:tasks`, or null. It has no live data. On an older Pi Pocket, `pocket.screen` is missing.
 
 ### `usePoint`
 
@@ -978,6 +1014,20 @@ onService(service: string, run: () => void): () => void;
 Since 1.0.0 · Experimental
 
 Calls `run` when a service comes, changes, or goes. Returns how to stop. See [Points and services](../points.md).
+
+### `resolveService`
+
+```ts
+resolveService<Name extends string, Version extends number, Methods>(
+    module: Name,
+    version: Version,
+    methods: { [M in keyof Methods]-?: true },
+): ServiceResolution<Methods>;
+```
+
+Unreleased · Experimental
+
+Name a browser module (not a `core:` service), a positive integer version and every method the reader needs. `Methods` must contain only methods. Look up a fresh result when drawing. See [Versioned browser services](../points.md#versioned-browser-services) and [`ServiceResolution`](#serviceresolution).
 
 ### `view`
 
@@ -1043,12 +1093,22 @@ A module opens and closes only its own pages and sheets. A version that is gone,
 ### `openPage`
 
 ```ts
-openPage(id: string): void;
+openPage(id: string, options?: { piece?: string; replace?: boolean }): void;
 ```
 
 Since 0.14.0 · Stable
 
-Opens the module's page with this `id`. A sheet or the launcher over the page closes.
+Opens the module's page with this `id`. A sheet or the launcher over the page closes. For `address: true` (experimental since 1.0.0), `piece` defaults to `""`. `replace: true` corrects the current entry rather than adding a step. Use only public, non-sensitive values, as for `pageHref`.
+
+### `pageHref`
+
+```ts
+pageHref(id: string, piece?: string): string;
+```
+
+Since 1.0.0 · Experimental
+
+A same-site link to a [page with an address](../browser-modules.md#pages-with-an-address) on Home or the current session. Throws for an invalid piece or a page not registered by this module with `address: true`. A link confers no access.
 
 ### `closePage`
 
@@ -1364,7 +1424,11 @@ An action in the launcher.
 interface PageSpec {
     id: string;
     title: string;
-    component: ComponentType<PageProps>;
+    component: ComponentType<PageProps & { screen?: ScreenHere }>;
+    draftVersion?: string;
+    screen?: ScreenSpec<PageProps>;
+    address?: boolean;
+    commandPieces?: readonly string[];
     escape?: boolean;
     swipe?: boolean;
 }
@@ -1377,6 +1441,10 @@ A page in the place of the session. It has its title and a close button. On a ph
 - `id`: the page's id in the module.
 - `title`: the page's title.
 - `component`: what the page shows. It gets [`PageProps`](#pageprops).
+- `draftVersion` (since 1.0.0 · experimental): a stable id for the shape of the page's unsaved work. Gives the component `useDraft` on this client. Change it when older drafts no longer fit. Not for protected modules.
+- `screen` (unreleased · experimental): what this page publishes for add-ons, a [`ScreenSpec`](#screenspec). Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
+- `address`: opt in to links, reload, Back and Forward on the web (experimental since 1.0.0). Back returns to the previous address, which can be another view of this page.
+- `commandPieces` (since 1.0.0 · experimental): for an addressable page only, [declare](../points.md#change-command-destinations) 1 to 32 distinct public views an owner can choose as command destinations. Use fixed, non-sensitive names, never identifiers or queries. This does not limit ordinary links.
 - `escape`: with `false`, the page keeps Esc for itself. Esc still closes a sheet, the launcher, or PiP over the page. The close button and back still close the page.
 - `swipe`: with `false`, no swipe on the page goes back, also at the screen's edge.
 
@@ -1388,7 +1456,9 @@ Esc and back close a page. Esc does not close it while an input method composes 
 interface SheetSpec<P extends object = object> {
     id: string;
     title: string;
-    component: ComponentType<SheetProps<P>>;
+    component: ComponentType<SheetProps<P> & { screen?: ScreenHere }>;
+    draftVersion?: string;
+    screen?: ScreenSpec<SheetProps<P>>;
     wide?: boolean;
     size?: "small" | "form" | "list" | "wide";
     settings?: boolean;
@@ -1402,6 +1472,8 @@ A sheet, as the app's own sheets.
 - `id`: the sheet's id in the module.
 - `title`: the sheet's title.
 - `component`: what the sheet shows. It gets [`SheetProps`](#sheetprops).
+- `draftVersion` (since 1.0.0 · experimental): a stable id for the shape of the sheet's unsaved work. Gives the component `useDraft` on this client. Change it when older drafts no longer fit. Not for settings or protected modules.
+- `screen` (unreleased · experimental): what this sheet publishes for add-ons, a [`ScreenSpec`](#screenspec). Not with `settings`. Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
 - `wide`: with `true`, the sheet is wider.
 - `size` (since 0.35.0 · experimental): its width on a desktop (960 px and wider, with a mouse or trackpad), for what it holds. `small` is 520 px: a confirm, or 1 or 2 fields. `form` is 680 px: settings and forms. `list` is 880 px: a list or a manager of items. `wide` is 1080 px: a list at the left and a detail at the right, for many items (about 8 or more) or a detail that fills the pane. A dialog is never mostly empty. Another value is `form`. On a desktop it takes the place of `wide`. The dialog is as tall as its content, up to 80% of the screen; `list` and `wide` have a minimum height. Phones and tablets show the sheet as before. [Desktop dialogs](../browser-modules.md#desktop-dialogs) has the classes for its rows and actions.
 - `settings` (since 0.34.0 · experimental): with `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
@@ -1415,7 +1487,9 @@ interface PanelSpec extends DockControls {
     frame?: "own";
     id: string;
     title: string;
-    component: ComponentType<PanelProps>;
+    component: ComponentType<PanelProps & { screen?: ScreenHere }>;
+    draftVersion?: string;
+    screen?: ScreenSpec<PanelProps>;
     icon?: string;
     iconPath?: string;
     badge?: number | string | null | false;
@@ -1430,6 +1504,8 @@ A panel beside the conversation.
 - `id`: the panel's id in the module.
 - `title`: the panel's title, and the label of its buttons.
 - `component`: what the panel shows. It gets [`PanelProps`](#panelprops). The panel's body scrolls unless it supplies its own frame.
+- `draftVersion` (since 1.0.0 · experimental): a stable id for [a local draft](../browser-modules.md#keep-an-open-draft). For an owned frame, keep the named refs inside one `data-dock` root. Each session starts fresh.
+- `screen` (unreleased · experimental): what this panel publishes for add-ons, a [`ScreenSpec`](#screenspec). Not with a `frame` of its own. Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
 - `frame` (since 1.0.0 · experimental): `"own"` draws the whole panel. Give the root `data-dock`, `tabindex="-1"` and a close button. When it covers the session, give it `role="dialog"`, `aria-modal="true"` and an accessible name. Call `pocket.useBack(!beside && !leaving, close)`. During exit set `inert` and the `leaving` class. The host supplies a way to close a failed frame.
 - See [DockControls](#dockcontrols) for custom controls.
 - `icon`, `iconPath`: the icon of its buttons, as for a rail button.
@@ -1601,6 +1677,18 @@ Since 1.0.0 · Experimental
 
 A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, `"activity"`, `"composer"`, `"work"`, `"links"`, `"running"`, `"subagents"`, or `"peeks"`.
 
+### `BrowserService`
+
+Unreleased · Experimental
+
+`BrowserService<Contracts, Current>` types the `pocketService` export. `Contracts` maps version numbers to method signatures. `version` is the current number. `contracts` lists method names for each version as `name: true`. `methods` implements the current methods, taking `pocket` first. `accepts` maps each older number to a complete set of `{ to, args, result? }` mappings, or `null` to withdraw that version. See [Versioned browser services](../points.md#versioned-browser-services).
+
+### `ServiceResolution`
+
+Unreleased · Experimental
+
+`ServiceResolution<Methods>` has a `status`. `unavailable` means no such versioned provider is running here, or the reader's visit ended. `incompatible` means a provider runs but does not offer this version and all requested methods. Only `ready` has `service` (a frozen object with the requested methods) and `refresh()` (a new resolution for the same request and visit). Stale methods throw with `code: "SERVICE_UNAVAILABLE"` before dispatch. Do not retry failures automatically.
+
 ### `ViewSpec`
 
 ```ts
@@ -1609,6 +1697,7 @@ interface ViewSpec<S extends ViewSlot = ViewSlot> {
     slot: S;
     title: string;
     component: ComponentType<ViewProps<S>>;
+    draftVersion?: string;
 }
 ```
 
@@ -1618,6 +1707,7 @@ Since 1.0.0 · Experimental
 - `slot`: the part of the app. It does not change later.
 - `title`: its name in Appearance → Layout.
 - `component`: what draws the part. It gets [`ViewProps`](#viewprops).
+- `draftVersion` (unreleased): a stable id for [the shape of its unsaved work](../browser-modules.md#a-draft-in-a-view-or-layer). Gives it `useDraft`. Change it when older drafts no longer fit.
 
 ### `ViewProps`
 
@@ -1627,6 +1717,7 @@ type ViewProps<S extends ViewSlot = ViewSlot> = {
         readonly pocket: Pocket;
         readonly slot: K;
         readonly BuiltIn: FunctionComponent;
+        readonly useDraft?: PageProps["useDraft"];
     };
 }[S];
 ```
@@ -1637,6 +1728,7 @@ What a view's component gets: the `model`, `actions`, and `parts` of its slot, a
 
 - `BuiltIn`: the whole built-in part. Render it, or `parts`, not both.
 - `slot`, `pocket`: the slot's name, and the `pocket` of this version.
+- `useDraft` (unreleased): with `draftVersion`, the same hook as [a page gets](#pageprops). It keeps [unsaved work in this place](../browser-modules.md#a-draft-in-a-view-or-layer).
 
 ### `PointMode`
 
@@ -1699,6 +1791,8 @@ interface ContributionSpec<P extends object = object, D = unknown, I = unknown> 
     before?: string;
     after?: string;
     component?: ComponentType<PointProps<P>>;
+    contract?: number;
+    draftVersion?: string;
     run?(input: I): unknown;
     data?: D;
 }
@@ -1708,6 +1802,9 @@ Since 1.0.0 · Experimental
 
 What a module contributes to a point.
 
+- `contract` (unreleased): with a `component` for the screen of another module, the version of its [`ScreenContract`](#screencontract) that this view is for. Without it, the view gets the plain model and draws `BuiltIn` once.
+
+- `draftVersion` (unreleased): for a `component` that the app draws, as [a view](../browser-modules.md#a-draft-in-a-view-or-layer) or [in a step](../browser-modules.md#a-draft-in-a-step), a stable id for the shape of its unsaved work. Gives it `useDraft`. Change it when older drafts no longer fit. Other lists do not use it yet.
 - `key`: one key or up to 32. For [tool cards](../points.md#tool-cards) and step extras, `*` matches any tool.
 - `before`: Its place in a `list`: before this contribution (`ext:<module>:<id>`).
 - `after`: Its place in a `list`: after this contribution.
@@ -1720,6 +1817,7 @@ type PointProps<P extends object = object> = P & {
     readonly pocket: Pocket;
     readonly slot: string;
     readonly BuiltIn: FunctionComponent;
+    readonly useDraft?: PageProps["useDraft"];
 };
 ```
 
@@ -1730,6 +1828,7 @@ The props of a contribution's component: what the point's owner gives it, and th
 - `pocket`: the `pocket` of the module that contributed it.
 - `slot`: the point's full name. On a transcript tool card this includes `/<tool>`, even for a `*` card.
 - `BuiltIn`: what would draw without this one.
+- `useDraft` (unreleased): with `draftVersion`, in [a view](../browser-modules.md#a-draft-in-a-view-or-layer) or [a step extra](../browser-modules.md#a-draft-in-a-step) that the app draws, the same hook as [a page gets](#pageprops). Not there anywhere else: check for it.
 
 ### `PointEntry`
 
@@ -2141,13 +2240,17 @@ type PlanDraft = ViewData<
     },
     never
 > & {
-    readonly parts: { readonly Text?: FunctionComponent; readonly Approve?: FunctionComponent };
+    readonly parts: {
+        readonly Text?: FunctionComponent;
+        readonly Approve?: FunctionComponent;
+        readonly Copy?: FunctionComponent;
+    };
 };
 ```
 
 Since 1.0.0 · Experimental
 
-What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts` has them: a person approves what they read.
+What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts` has them: a person approves what they read. With `data: { toolbar: true }`, `Copy` leaves the header and is yours to place.
 
 - `message`: why there is no plan to read (yet), or null.
 - `request`: puts words that ask for a change in the message box.
@@ -2239,6 +2342,7 @@ type MemorySheet = ViewData<
     {
         conversationId: number;
         pendingOnly: boolean;
+        loaded: boolean;
         project: string | null;
         scope: "project" | "everywhere" | "session" | null;
         scopes: readonly Readonly<{
@@ -2278,6 +2382,7 @@ Since 1.0.0 · Experimental
 What the point `core:memory` gives, in the sheet of lessons. For the owner, `parts` has `lesson:<id>` for each lesson in `waiting`, with its words, Approve and Discard: mount them all.
 
 - `pendingOnly`: it is the queue of what waits, across every project and session.
+- `loaded`: false before the first lessons are here. Only a view with `data: { loading: true }` gets that state, to draw the wait and, with `error`, the failure. The lists are empty then, and only `retry` does something.
 - `scope`: the scope that shows. Null in the queue.
 - `kept`: the lessons in this scope, of `room`.
 - `draft`: words to begin a new lesson with.
@@ -2630,7 +2735,7 @@ The app's service `core:session-list`: what a session list shows, and what it ca
 - `filter`: whether the filters that are on keep a session. Null when none is on.
 - `Draft`: says that a session has an unsent message here. The module never gets the text.
 - `Person`: the picture of someone else in a session.
-- `Ask`: the call that a session waits on, with its answers for who can give them. The app draws it: the module gets neither.
+- `Ask`: the call that a session waits on, with its answers for who can give them. The app draws it: the module gets neither. Put `Ask` and the row button **side by side in a wrapper with `position: relative`**, never one inside the other. Leave room at the right of the button (for example, `padding-right: 84px`) for the app's absolutely positioned **Review** or **View** pill.
 - `menu`: opens a session's menu, at a point for a pointer. `selection`: what its Select starts.
 - `archive`: each action leaves out ids that are not in the person's list, and does nothing for who may not do it.
 - `index`: opens an index: all, at work, needing attention, or one session's family. Back gives the focus to `from`.
@@ -2698,7 +2803,7 @@ A visible [thought](../views.md#individual-steps) for `pocket-transcript.thought
 
 Since 1.0.0 · Experimental
 
-An addition to one [tool step](../views.md#individual-steps), for `pocket-transcript.step-extra`. Its model carries the call identity, tool, state and disclosure. `parts` and `actions.open` depend on the display requested with `data`.
+An addition to one [tool step](../views.md#individual-steps), for `pocket-transcript.step-extra`. Its model carries the call identity, tool, state and disclosure. `parts` and `actions.open` depend on the display requested with `data`. With `data: { needs: "File" }`, only a press on your contribution can call `actions.open()` for that edit or write. The action takes no path and returns no data.
 
 ### `SubagentFacts`
 
@@ -2940,6 +3045,628 @@ interface PipStrip {
 Since 1.0.0 · Experimental
 
 What the point [`core:pip-strip`](../points.md#pip) gives a strip over PiP's message box: the `id` of PiP's conversation, and `before()`, which closes the panel ahead of a sheet. It does nothing where PiP is in the session's place.
+
+### `ScreenBody`
+
+```ts
+type ScreenBody<Model = unknown, Actions = unknown, Parts extends string = never> = ViewData<
+    {
+        module: string;
+        kind: "page" | "sheet" | "panel";
+        id: string;
+        title: string;
+        conversationId: number | null;
+        /** A sheet that opened for sessions. */
+        sessions?: readonly number[];
+        /** A panel: beside the conversation, and on its way out. */
+        beside?: boolean;
+        leaving?: boolean;
+    } & Model,
+    { close(): void } & Actions,
+    Parts
+> & {
+    readonly RowName?: RowName;
+};
+```
+
+Since 1.0.0 · Experimental
+
+What a contribution to an [existing screen](../points.md#existing-screens) gets. Draw `BuiltIn` once, unless the screen has parts of its own. The frame, its title, and Back stay the app's. [`RowName`](#rowname) (unreleased) is there on a screen with rows.
+
+### `LayerSpec`
+
+```ts
+interface LayerSpec<S = ScreenBody> {
+    id: string;
+    title: string;
+    screens: readonly string[];
+    place?: "above" | "below" | "row";
+    contracts?: Readonly<Record<string, number>>;
+    draftVersion?: string;
+    component: ComponentType<LayerProps<S>>;
+}
+```
+
+Unreleased · Experimental
+
+What `pocket.layer` takes.
+
+- **`id`**: one of the module's own. A contribution of the module cannot have it too.
+- **`title`**: what Layout and a screen reader call it.
+- **`screens`**: the full names of the screens, such as `screen:core:sheet:find`. There are no patterns. Each counts as one call to `pocket`.
+- **`place`**: `above` the body, `below` it, or once beside each [`row`](../points.md#beside-each-row) that the person sees. Without it, `above`. A screen with no rows does not take `row`.
+- **`contracts`**: by screen, the version of its [`ScreenContract`](#screencontract) that this layer is for. Without it, the layer gets only the plain model of a module's screen, and `row` draws nothing there.
+- **`draftVersion`**: a stable id for [the shape of its unsaved work](../browser-modules.md#a-draft-in-a-view-or-layer). Gives the component `useDraft`. Change it when older drafts no longer fit.
+- **`component`**: gets [`LayerProps`](#layerprops).
+
+### `LayerProps`
+
+```ts
+type LayerProps<S = ScreenBody> = S extends { model: infer Model; actions: infer Actions }
+    ? {
+          readonly model: Model;
+          readonly actions: Actions;
+          readonly pocket: Pocket;
+          readonly slot: string;
+          readonly row?: LayerRow<Model>;
+          readonly RowName?: RowName;
+          readonly useDraft?: PageProps["useDraft"];
+      }
+    : never;
+```
+
+Unreleased · Experimental
+
+What a [layer](../points.md#layers) gets: the `model` and `actions` of the screen that it is on now, named in `slot`. Never the body, a part of it, or another layer. Each action works on a press in the layer. With `place: "row"`, `row` is the row that it is beside, as `model` has it. [`RowName`](#rowname) is there on a screen with rows. With `draftVersion`, `useDraft` keeps [unsaved work](../browser-modules.md#a-draft-in-a-view-or-layer) of this layer, and beside this row.
+
+### `RowName`
+
+```ts
+type RowName = FunctionComponent<{
+    /** The `id` of a row in `model`. Without it, the row that the layer is beside. */
+    row?: string | null;
+}>;
+```
+
+Unreleased · Experimental
+
+Says 1 public row in the words that the row itself shows, such as `h("button", { onClick }, "Use ", h(RowName, { row: model.activeId }))`. The app paints them for the person. Your module does not get them. See [Say which row](../points.md#say-which-row).
+
+### `ScreenValue`
+
+```ts
+type ScreenValue =
+    "text" | "flag" | "number" | { readonly one: readonly string[] } | { readonly row: string };
+```
+
+Unreleased · Experimental
+
+A kind of value in a [`ScreenContract`](#screencontract). `{ one }` is one of those words. `{ row }` is the id of a row that the list of that name in the model has now.
+
+### `ScreenContract`
+
+```ts
+interface ScreenContract {
+    readonly version: number;
+    readonly accepts?: readonly number[];
+    readonly model?: Readonly<
+        Record<string, ScreenValue | { readonly list: Readonly<Record<string, ScreenValue>> }>
+    >;
+    readonly actions?: Readonly<Record<string, readonly ScreenValue[]>>;
+    readonly parts?: readonly string[];
+    readonly required?: readonly string[];
+    readonly rows?: string;
+}
+```
+
+Unreleased · Experimental
+
+What a module publishes of its own page, sheet or panel: [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
+
+- **`version`**: a whole number from 1.
+- **`accepts`**: the versions before it that still fit.
+- **`model`**: public facts. The app adds `id` and `position` to each row of a list. In a model, a `{ row }` can also be null.
+- **`actions`**: what each takes, in order: `[]` for nothing.
+- **`parts`**: pieces that the module draws: `"Field"`, or `"note:<tasks>"` for each row of the list `tasks`.
+- **`required`**: the parts that a view must draw when it leaves `BuiltIn` out, as `parts` has them. `"note:<tasks>"` is that part of each row there is now. Without it, `["BuiltIn"]`.
+- **`rows`**: the list whose rows are the screen's own. [Layers beside a row](../points.md#rows-of-your-own) stand at `screen.Row` in the module's own body, and in a view with the first of `parts` for this list.
+
+Names are letters, digits, `_` and `-`, and start with a letter. The app's own (`id`, `title`, `close`, `BuiltIn` and the others of [`ScreenBody`](#screenbody)) cannot be used.
+
+### `ScreenData`
+
+```ts
+interface ScreenData {
+    model?: object;
+    actions?: Readonly<Record<string, ((...args: never[]) => unknown) | null | undefined>>;
+    parts?: Readonly<Record<string, ((id: string) => ComponentChildren) | null | undefined>>;
+    name?(id: string): string;
+}
+```
+
+Unreleased · Experimental
+
+What `use` returns at each draw. Leave out an action or a part that there is not now. Anything else in it is for the module's own component alone.
+
+- **`model`**: exactly the declared fields. With one more, also in a row, nothing goes out.
+- **`actions`**: they run as the module, for a press in an add-on. No result or error goes back.
+- **`name`**: the words that a row of `rows` shows. The app draws them, as [`RowName`](#rowname) of the add-ons. No add-on gets them. Without it, there is no `RowName` on this screen.
+
+### `ScreenHere`
+
+```ts
+interface ScreenHere extends ScreenData {
+    readonly Row: FunctionComponent<{ id: string; children?: ComponentChildren }>;
+}
+```
+
+Unreleased · Experimental
+
+The `screen` that the module's own component gets: all that `use` returned, and `Row`. The parts are your functions as they are, so call them: `screen.parts.Field()`.
+
+- **`Row`**: goes around 1 row of `rows` in your own body. What others add beside that row stands there. It adds no element. A list drawn without it takes nothing beside its rows. See [Rows of your own](../points.md#rows-of-your-own).
+
+### `ScreenSpec`
+
+```ts
+type ScreenSpec<P extends object = PageProps> = ScreenContract & {
+    use(props: P): ScreenData;
+};
+```
+
+Unreleased · Experimental
+
+The `screen` of a page, sheet or panel: its contract, and the hook `use`, which gets the props of the component. The app runs it above the body, so its state stays when a view of another module comes, fails or goes.
+
+### `ScreenOf`
+
+```ts
+type ScreenOf<C extends ScreenContract> = ScreenBody<
+    { readonly [K in keyof C["model"]]: ScreenValueOf<C["model"][K]> },
+    {
+        readonly [K in keyof C["actions"]]?: C["actions"][K] extends readonly unknown[]
+            ? (...args: ScreenArgs<C["actions"][K]>) => void
+            : never;
+    },
+    C["parts"] extends readonly (infer Name)[] ? Extract<ScreenPart<Name>, string> : never
+>;
+```
+
+Unreleased · Experimental
+
+The props of a view or a layer, from a contract declared `as const`: `pocket.contribute<ScreenOf<typeof tasks>>(…)`. An action can be missing.
+
+### `LauncherScreen`
+
+```ts
+type LauncherScreen = ScreenBody<
+    {
+        /** Null when the keyboard is on a command that stays outside the view. */
+        activeId: string | null;
+        results: readonly {
+            readonly id: string;
+            readonly kind: "session" | "widget" | "action" | "theme";
+            readonly position: number;
+        }[];
+    },
+    { choose(id: string): void; clear(): void },
+    `result:${string}`
+>;
+```
+
+Since 1.0.0 · Experimental
+
+The rearrangeable results of the [launcher](../points.md#existing-screens), `screen:core:panel:launcher`. Mount `BuiltIn` or every `parts["result:" + id]` once. The app keeps all labels, the query, restricted commands and keyboard control. Only a press can choose a visible result, clear search or close.
+
+### `OpenCommand`
+
+```ts
+type OpenCommand =
+    | "core:find"
+    | "core:artifacts"
+    | "core:all-artifacts"
+    | "core:widgets"
+    | "core:background"
+    | "core:schedules"
+    | `screen:${string}:${"page" | "sheet" | "panel"}:${string}`;
+```
+
+Since 1.0.0 · Experimental
+
+A host open or a [drop-in screen](../points.md#change-command-destinations) with a listed, static launcher action that opens it by `page`, `sheet` or `panel`. Name the screen, not the action. `core:widgets` is the library, not Next widget. `core:background` and `core:schedules` open lists; they cannot start or schedule anything.
+
+### `CommandBindings`
+
+```ts
+interface CommandBindings<Piece extends string = string> {
+    bindings: readonly {
+        from: OpenCommand;
+        to: OpenCommand | { page: `screen:${string}:page:${string}`; piece: Piece };
+        when?: {
+            layout?: "phone" | "wide";
+            context?: "home" | "session";
+            surface?: "launcher" | "menu" | "places" | "tools" | "activity";
+        };
+    }[];
+}
+```
+
+Since 1.0.0 · Experimental
+
+The owner's [command destinations](../points.md#change-command-destinations). Contribute `data` only to `screen:core:panel:launcher`, separately from its view. Give 1 to 32 entries. The first match wins. Both commands must be available. The app shows both names and opens only `to`. For a deep destination (since 1.0.0 · experimental), `page` is an eligible drop-in page and `piece` must match its current `commandPieces` exactly. Use `CommandBindings<"review/pending" | "review/done">` to check your names in TypeScript. There is no other argument.
+
+### `FindScreen`
+
+```ts
+type FindScreen = ScreenBody<
+    {
+        /** The result that the keyboard is on. */
+        activeId: string | null;
+        results: readonly {
+            readonly id: string;
+            readonly role: "user" | "assistant" | "other";
+            readonly position: number;
+        }[];
+    },
+    { jump(id: string): void; clear(): void },
+    `result:${string}`
+>;
+```
+
+Since 1.0.0 · Experimental
+
+The body of Find ([`screen:core:sheet:find`](../points.md#existing-screens)). Draw `BuiltIn`, or `parts["result:" + id]` once for each result. `position` starts at 1. An `id` is good while this sheet is open. Use the current search's actions on a press. Another module can supply the [rule](#findrule).
+
+### `FindMatch`
+
+```ts
+type FindMatch =
+    | { text: "part" | "start" | "word"; case?: "ignore" | "exact" }
+    | { speaker: "part" | "start" | "word"; case?: "ignore" | "exact" }
+    | { role: "user" | "assistant" | "other" }
+    | { every: FindMatch }
+    | { some: FindMatch }
+    | { all: readonly FindMatch[] }
+    | { any: readonly FindMatch[] }
+    | { not: FindMatch }
+    | { prefix: string; then: FindMatch; else: FindMatch }
+    | { when: string; then: FindMatch; else: FindMatch };
+```
+
+Since 1.0.0 · Experimental
+
+How Find decides what matches, as plain data that the app runs. The app's own Find is `{ text: "part" }`. [Change how Find matches](../points.md#change-how-find-matches) says what each one does, with its [limits](limits.md#browser-modules).
+
+### `FindToggle`
+
+```ts
+interface FindToggle {
+    id: string;
+    label: string;
+    default?: boolean;
+}
+```
+
+Since 1.0.0 · Experimental
+
+A switch that the app draws under the search field. A rule asks for it with `{ when: id, then, else }`. `default` is how it starts: off without it. [Switches in Find](../points.md#switches-in-find)
+
+### `FindRule`
+
+```ts
+interface FindRule {
+    match: FindMatch | { toggles: readonly FindToggle[]; rule: FindMatch };
+}
+```
+
+Since 1.0.0 · Experimental
+
+Another way for Find to match, with no component or callback: `pocket.contribute<object, FindRule>("screen:core:sheet:find", { id, title, data: { match } })`. The app runs the rule and draws its switches. A different module can lay out the results. This rule hears nothing of them.
+
+### `SessionMenuRow`
+
+```ts
+type SessionMenuRow =
+    | {
+          intent: "archive";
+          id?: string;
+          label?: string;
+          /** Where to go when the open session was archived. One of `attentionCandidates`, or Home. */
+          after?: { open?: "home" | { sessionId: number } };
+      }
+    | {
+          intent: "fork" | "new-here";
+          id?: string;
+          label?: string;
+          /** Pin the new session, and open it or stay. */
+          after?: { pin?: "end" | "top"; open?: "created" | "stay" };
+      }
+    | {
+          intent:
+              | "open-tab"
+              | "copy-link"
+              | "copy-folder"
+              | "rename"
+              | "pin"
+              | "unpin"
+              | "pin-first"
+              | "pin-last"
+              | "mark-read"
+              | "mark-unread"
+              | "unarchive";
+          id?: string;
+          label?: string;
+          after?: never;
+      }
+    | { id: string; intent?: never };
+```
+
+Since 1.0.0 · Experimental
+
+A row of a session's menu, as data. `intent` says what the app does, and `after` what follows once that worked. The `id` is the intent, or `<intent>:<name>` for a second row of one. A row of the app or of another module (`share`, `select`, `extension:…`) has only its `id`. [Change what the session menu does](../points.md#change-what-the-session-menu-does) has the rules.
+
+### `SessionMenuGroup`
+
+```ts
+interface SessionMenuGroup {
+    readonly title?: string | null;
+    readonly items: readonly (SessionMenuRow | false | null | undefined)[];
+}
+```
+
+Since 1.0.0 · Experimental
+
+A group of rows of a session's menu. Its title shows in the sheet on a phone.
+
+### `SessionMenuInput`
+
+```ts
+interface SessionMenuInput {
+    readonly session: Readonly<{
+        id: number;
+        archived: boolean;
+        pinned: boolean;
+        pinFirst: boolean;
+        pinLast: boolean;
+        /** Marked, finished and not seen, or with unread chat. */
+        unread: boolean;
+        busy: boolean;
+        waiting: boolean;
+        /** It, its subagents, or its commands work. */
+        active: boolean;
+        /** Its worktree was released: read-only. */
+        released: boolean;
+    }>;
+    /** The session that this tab shows. */
+    readonly openSessionId: number | null;
+    readonly canSteer: boolean;
+    readonly canStart: boolean;
+    readonly collab: boolean;
+    /** How many sessions are selected in the list that opened the menu. 0 where no list did. */
+    readonly selectedCount: number;
+    /** Every other session that wants the person, newest first: it waits, failed, or has something not seen. */
+    readonly attentionCandidates: readonly Readonly<{
+        id: number;
+        waiting: boolean;
+        busy: boolean;
+        unread: boolean;
+    }>[];
+    /** The app's own menu for this session and person now. It cannot be changed: make a new list from it. */
+    readonly stock: readonly SessionMenuGroup[];
+}
+```
+
+Since 1.0.0 · Experimental
+
+What a behavior of a session's menu gets. Frozen, and with no title, folder or words of a session.
+
+### `SessionMenuBehavior`
+
+```ts
+interface SessionMenuBehavior {
+    id: string;
+    title: string;
+    behavior(input: SessionMenuInput): readonly SessionMenuGroup[];
+}
+```
+
+Since 1.0.0 · Experimental
+
+What a session's menu does, apart from who draws it: `pocket.contribute("screen:core:sheet:session", { id, title, behavior })`. `behavior` returns the rows at once, and is called as the menu draws. The open session's title, the launcher and `/new` do what it says too. Only an owner's runs.
+
+### `FolderScreen`
+
+```ts
+type FolderScreen = ScreenBody<
+    {
+        /** The folders listed now. An id is for this listing alone. */
+        entries: readonly { readonly id: string; readonly position: number }[];
+        /** The chosen folder, or the one listed. */
+        targetId: string | null;
+        canOpen: boolean;
+        canGoUp: boolean;
+        canFavorite: boolean;
+        starred: boolean;
+    },
+    {
+        open(id: string): void;
+        enter(id: string): void;
+        up(): void;
+        toggleFavorite(id: string): void;
+    },
+    "Places" | "Entries" | "Footer"
+>;
+```
+
+Since 1.0.0 · Experimental
+
+The body of the folder picker ([`screen:core:sheet:folder`](../points.md#existing-screens)).
+
+### `ModelScreen`
+
+```ts
+type ModelScreen = ScreenBody<
+    {
+        activeId: string | null;
+        models: readonly {
+            readonly id: string;
+            readonly position: number;
+            readonly current: boolean;
+            readonly favorite: boolean;
+            /** The thinking levels that `choose` takes. */
+            readonly levels: readonly string[];
+        }[];
+    },
+    { choose(id: string, thinking?: string): void; toggleFavorite(id: string): void },
+    `model:${string}`
+>;
+```
+
+Since 1.0.0 · Experimental
+
+The body of a session's model picker ([`screen:core:sheet:model`](../points.md#existing-screens)).
+
+### `CoreScreens`
+
+```ts
+interface CoreScreens {
+    appearance: ScreenBody<
+        {
+            /** The colors. An id is the theme's own, so it stays the same. */
+            themes: readonly CoreScreenRow<{ name: string; light: boolean; current: boolean }>[];
+            /** The themes, by their folder's id. */
+            looks: readonly CoreScreenRow<{ name: string; usable: boolean; current: boolean }>[];
+            textSize: number;
+        },
+        {
+            chooseTheme(id: string): void;
+            chooseLook(id: string): void;
+            setTextSize(size: number): void;
+        },
+        "Themes" | "Layout" | "Conversation"
+    >;
+    shortcuts: ScreenBody<
+        { groups: readonly CoreScreenRow<{ title: string }>[]; canReset: boolean },
+        { resetAll(): void },
+        `group:${string}` | "Footer"
+    >;
+    folder: FolderScreen;
+    model: ModelScreen;
+    find: FindScreen;
+    branch: ScreenBody<
+        {
+            branches: readonly CoreScreenRow<{
+                kind: "local" | "remote" | "new";
+                current: boolean;
+                /** Another worktree has it checked out. */
+                elsewhere: boolean;
+            }>[];
+            activeId: string | null;
+            canSwitch: boolean;
+        },
+        { choose(id: string): void },
+        `branch:${string}`
+    >;
+    session: ScreenBody<
+        {
+            /** An id stays the same: `rename`, `fork`, `archive`, `extension:<module>:<id>`. */
+            items: readonly CoreScreenRow<{
+                label: string;
+                group: string | null;
+                caution: boolean;
+            }>[];
+        },
+        { run(id: string): void },
+        `item:${string}` | "Draft"
+    >;
+    usage: ScreenBody<
+        {
+            providers: readonly CoreScreenRow<{
+                state: "ok" | "low" | "limited" | "reset" | "no-data" | "not-reported";
+                current: boolean;
+            }>[];
+            canRefresh: boolean;
+        },
+        { refresh(): void },
+        `provider:${string}`
+    >;
+    notifications: SectionedScreen<"Status" | "Device" | "Kinds" | "Test">;
+    rename: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    instructions: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    compact: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    reset: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    menu: SectionedScreen<string>;
+    share: SectionedScreen<"Content" | "Note" | "New" | "Recent">;
+    worktree: SectionedScreen<"Current" | "Released" | "None" | "Settings">;
+    models: SectionedScreen<"Assistant" | "Heading" | "Models">;
+    "pi-sessions": SectionedScreen<"Intro" | "Status" | "Search" | "Results" | "Preview">;
+    workspace: SectionedScreen<"About" | "Name" | "Folders" | "Place" | "Save" | "Delete">;
+    workspaces: ScreenBody<
+        {
+            workspaces: readonly CoreScreenRow<{
+                /** The row of all sessions. */
+                all: boolean;
+                current: boolean;
+                /** How many of its sessions need this person. */
+                needs: number;
+            }>[];
+        },
+        { choose(id: string): void },
+        `workspace:${string}`
+    >;
+    "workspace-start": ScreenBody<
+        { folders: readonly CoreScreenRow<unknown>[] },
+        { choose(id: string): void },
+        `folder:${string}`
+    >;
+    "composer-more": ScreenBody<
+        { items: readonly CoreScreenRow<{ label: string; on: boolean }>[] },
+        { run(id: string): void },
+        `item:${string}`
+    >;
+    /** A section is a place, by the id it has in Appearance, or `Menu`. */
+    places: SectionedScreen<string>;
+    /** The picture is the app's: no name or address of it is here. `open` shows it in a tab of its own. */
+    image: ScreenBody<unknown, { open(): void }, "Image">;
+    "pi-session": SectionedScreen<
+        "Title" | "Facts" | "Status" | "Model" | "Continued" | "Messages" | "Continue"
+    >;
+    "widget-edit": SectionedScreen<"Details" | "Source" | "Note" | "Status" | "Save">;
+    /** An artifact's viewer. `Bar` is the view `core:artifact-viewer`, with Close. The page and its state are the app's. */
+    viewer: ScreenBody<
+        { versions: readonly CoreScreenRow<{ version: number; current: boolean }>[] },
+        { show(id: string): void; reload(): void },
+        "Bar" | "Page"
+    >;
+    /**
+     * A message's menu, and its form for **Edit and send again** (`editing`). Draw each part of `sections` once, in both.
+     * For a row, draw its part or a button of yours that calls `run`.
+     */
+    message: ScreenBody<
+        {
+            from: "person" | "pi" | "agent";
+            editing: boolean;
+            /** A new session opens now. */
+            busy: boolean;
+            sections: readonly CoreScreenRow<{ id: MessageSection }>[];
+            items: readonly CoreScreenRow<{
+                id: "fork" | "edit" | "again" | "copy";
+                label: string;
+                group: string | null;
+                usable: boolean;
+            }>[];
+        },
+        { run(id: string): void },
+        MessageSection | `item:${string}`
+    >;
+    /** People. It has no parts: draw `BuiltIn` once, with what you add around it. */
+    chat: ScreenBody;
+}
+```
+
+Since 1.0.0 · Experimental
+
+The app's own sheets with a public body, by the id in their target: `CoreScreens["branch"]` is the contract of [`screen:core:sheet:branch`](../points.md#existing-screens). A row has an `id` and a `position` from 1. A screen with `sections` has a part for each section there is now, under its id.
 
 ### `SessionInfo`
 
@@ -3311,7 +4038,13 @@ An item that has nothing to show now shows nothing, wherever it is: Changes with
 ```ts
 interface PageProps {
     pocket: Pocket;
+    readonly piece?: string;
     close(): void;
+    useDraft?<T>(
+        name: string,
+        initial: T | (() => T),
+        element?: { readonly current: HTMLElement | null },
+    ): [T, (next: T | ((previous: T) => T)) => void, boolean];
 }
 ```
 
@@ -3320,7 +4053,9 @@ Since 0.14.0 · Stable
 What the component of a page or sheet gets.
 
 - `pocket`: the `pocket` of the version that added the page or sheet.
+- `piece`: only for `address: true` (experimental since 1.0.0). The page's own untrusted piece, `""` at the start. Validate against known public values before drawing.
 - `close`: closes this page or sheet, of this version, while it shows. When you call it later, it closes nothing else. To close whichever page of the module shows, use `pocket.closePage()`.
+- `useDraft` (since 1.0.0 · experimental): with `draftVersion` on a page, sheet or panel, a hook like `useState` for one named piece of unsaved work. Its third result says whether it resumed a value. For the optional ref, see [Keep an open draft](../browser-modules.md#keep-an-open-draft). Check for the hook on other clients.
 
 ### `SheetProps`
 
@@ -3330,7 +4065,7 @@ type SheetProps<P extends object = object> = P & PageProps;
 
 Since 0.14.0 · Stable
 
-What a sheet's component gets: the fields of the `props` that `openSheet` gave, and `pocket` and `close`.
+What a sheet's component gets: the fields of the `props` that `openSheet` gave, and [`PageProps`](#pageprops).
 
 ### `SurfaceRenderSpec`
 
@@ -3464,12 +4199,13 @@ What a tool call's `component` gets.
 interface OpenFileInput {
     readonly path: string;
     readonly line?: number;
+    readonly exact?: true;
 }
 ```
 
 Since 1.0.0 · Experimental
 
-A path tap for `core:open-file`. The app expands a leading `~/` and separates the line number.
+A path tap for `core:open-file`. The app expands a leading `~/` and normally separates the line number. With `exact: true`, the whole path is a literal file name, even a trailing `:42`. Use `core:files.view(id, path)`, not `find`. If it is gone, never substitute another file.
 
 ### `SuggestMentionsInput`
 
@@ -3545,6 +4281,7 @@ interface FilesService {
         more: number;
         piOnly: { path: string; entryId: number }[];
     }>;
+    onChanges(id: number, run: () => void): () => void;
     diff(id: number, path: string): Promise<string>;
     revert(id: number, path: string): Promise<{ ok: true }>;
     reveal(id: number, path: string): Promise<{ ok: true }>;
@@ -3580,6 +4317,8 @@ interface FilesService {
 Since 1.0.0 · Experimental
 
 The app's `core:files` service. Session requests check the current person and session before and after the request. Use the current session id. A stale answer rejects with `AbortError`. The server checks access. `view` takes an exact path. `find` resolves a path from a message or reports matches or a missing path. `bytes` reads up to 25 MB. `url` builds an image or download address; it grants no access. `reveal` opens the owner's file manager. Ask first: `revert` discards uncommitted changes to the path.
+
+`onChanges(id, run)` is opt-in for the active local session of a person who can steer and is not limited to invited sessions. It calls `run()` after the first check and when the result changes (including an error or recovery). Call `changes(id)` synchronously in `run` to reuse that check. The signal itself has no payload. Return the stop function from your effect; stop when your view is hidden. Leaving the session or retiring the module stops it too. Up to 64 listeners share one check in the tab. Checks pause while the tab is hidden, unfocused or disconnected. Session activity and return to the tab prompt a check. For outside edits the fallback is **periodic refresh**, normally 30 seconds after the last check, longer on a slow folder. It sees only differences in `changes(id)`, not every file write.
 
 `list` requests the current session's names. `onList` gives a function to stop listening. Search with `suggest` when names arrive. `switchBranch` opens the picker from a selector. `keysFree` tells whether the panel can take keys. `olderTab` reads the old panel choice. Viewed marks map paths to diff fingerprints on this device. `RunPage` shows HTML in the artifact sandbox.
 

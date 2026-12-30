@@ -16,7 +16,7 @@ import {
 } from "../store.js";
 import { prefs, setPrefs } from "../theme.js";
 import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
-import { renderView } from "../views.js";
+import { renderView, viewData } from "../views.js";
 
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
 export const memoryAvailable = (id) =>
@@ -86,6 +86,8 @@ function useMemoryState(conversationId, pendingOnly = false) {
     const on = memoryAvailable(id) && (!pendingOnly || me?.role === "owner");
     const [data, setData] = useState(last?.key === key ? last : null);
     const [error, setError] = useState(null);
+    // The server said no: who may read lessons is the app's to say.
+    const [refused, setRefused] = useState(false);
     // Asked again a few times when a fetch fails (a dropped connection, a restart), rather than loading for ever.
     const [retry, setRetry] = useState(0);
     const [attemptId, setAttemptId] = useState(0);
@@ -128,6 +130,7 @@ function useMemoryState(conversationId, pendingOnly = false) {
                 if (failure?.status === undefined && retry < 3) {
                     timer = setTimeout(() => setRetry(retry + 1), 2000 * (retry + 1));
                 } else {
+                    setRefused(failure?.status >= 400 && failure.status < 500);
                     setError(failure?.message || "Could not load memories.");
                 }
             },
@@ -142,6 +145,7 @@ function useMemoryState(conversationId, pendingOnly = false) {
     return {
         data: !on ? null : data?.key === key ? data.data : last?.key === key ? last.data : null,
         error: !on ? null : error,
+        refused: on && error !== null && refused,
         reload,
     };
 }
@@ -708,13 +712,43 @@ function PlainLessons({ model, actions, children }) {
     `;
 }
 
+/** What a view gets before the first lessons are here: no fact of them, and nothing to do but ask again. */
+const unloaded = (conversationId, pendingOnly, draft, error) => ({
+    conversationId,
+    pendingOnly,
+    loaded: false,
+    project: null,
+    // Not null outside the queue, and no list is missing: a view from before `loaded` does not fail on this.
+    scope: pendingOnly ? null : "everywhere",
+    scopes: Object.freeze([]),
+    waiting: Object.freeze([]),
+    lessons: Object.freeze([]),
+    kept: 0,
+    room: null,
+    full: false,
+    maxLength: 0,
+    canAdd: false,
+    draft,
+    saving: false,
+    saved: 0,
+    error,
+});
+
+const nothing = () => {};
+
+const IDLE = Object.freeze(
+    Object.fromEntries(
+        ["choose", "add", "edit", "forget", "withdraw", "open"].map((name) => [name, nothing]),
+    ),
+);
+
 /**
  * The lessons Pi keeps: what waits for approval, this project's, everywhere's, and this session's; and one added by
  * hand. A view draws it (`core:memory`), and each lesson that waits for the owner is a part that it must show.
  */
 export function MemorySheet({ draft = "", conversationId, pendingOnly = false }) {
     const id = conversationId ?? store.state.conversationId;
-    const { data, error, reload } = useMemoryState(id, pendingOnly);
+    const { data, error, refused, reload } = useMemoryState(id, pendingOnly);
     const [scope, setScope] = useState("project");
     const [busy, setBusy] = useState(false);
     // Counts what was saved: the view clears its field, or closes an edit, when it goes up.
@@ -726,14 +760,23 @@ export function MemorySheet({ draft = "", conversationId, pendingOnly = false })
     }
 
     if (!data) {
-        return frame(
-            title,
+        const plain = () =>
             error
                 ? html`<div class="error-box small memory-error" role="alert">
                       <span>${error}</span>
                       <button type="button" class="button small" onClick=${reload}>Retry</button>
                   </div>`
-                : html`<${Loader} label="Loading memories" />`,
+                : html`<${Loader} label="Loading memories" />`;
+
+        // A view asks for this state with `data: { loading: true }`. One that does not would say that there are none.
+        return frame(
+            title,
+            !refused && viewData("core:memory")?.loading === true
+                ? renderView("core:memory", plain, () => ({
+                      model: unloaded(id, pendingOnly, draft, error),
+                      actions: { ...IDLE, retry: reload },
+                  }))
+                : plain(),
         );
     }
 
@@ -832,6 +875,7 @@ export function MemorySheet({ draft = "", conversationId, pendingOnly = false })
     const model = {
         conversationId: id,
         pendingOnly,
+        loaded: true,
         project: data.project?.name ?? null,
         scope: chosen,
         scopes: Object.freeze(

@@ -4,12 +4,14 @@
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { api, closeSheet, openSheet, serverClockOffset, store } from "../store.js";
 import { useDragToClose } from "../gestures.js";
+import { listRow, screenRows, sheetBody, useOpenSheet, useScreenIds } from "../screen-view.js";
 import {
     BOTTOM_SHEETS,
     Collapse,
     formatWhen,
     html,
     Icon,
+    ResetView,
     scrimPress,
     SheetInfo,
     useLayerViewport,
@@ -304,6 +306,8 @@ function usageAnchor() {
 /** The panel: the open session's provider, the others, and the way to Providers. */
 function Panel({ onClose }) {
     const { usage } = store.state;
+    const open = useOpenSheet("usage");
+    const idOf = useScreenIds();
     const now = serverNow();
     const id = store.state.view.agent?.model?.provider;
     const modelId = store.state.view.agent?.model?.modelId;
@@ -418,36 +422,63 @@ function Panel({ onClose }) {
     const refreshTitle =
         cooldownLeft > 0 ? `Refresh usage (ready in ${inWords(cooldownLeft)})` : "Refresh usage";
 
-    return html`<header class="usage-head">
-            <div class="grip" aria-hidden="true"></div>
-            <div class="usage-head-text">
-                <h2 id="usage-title">Usage</h2>
-                ${subtitle && html`<p>${subtitle}</p>`}
-            </div>
-            <div class="usage-head-actions">
-                ${
-                    canRefresh &&
-                    html`<button
-                        class=${`icon-button usage-refresh ${refreshing ? "spinning" : ""}`}
-                        disabled=${refreshing || cooldownLeft > 0}
-                        onClick=${() => void doRefresh(true)}
-                        aria-label=${refreshTitle}
-                        title=${refreshTitle}
-                    >
-                        <${Icon} path=${USAGE_ICONS.refresh} size=${16} />
-                    </button>`
-                }
-                <button class="icon-button" onClick=${onClose} aria-label="Close usage">
-                    <${Icon} name="close" size=${18} />
-                </button>
-            </div>
-        </header>
-        <div class="usage-list" data-scroll>
-            ${
-                current &&
-                html`<p class="usage-group">In this session</p>
-                    <${Current} view=${current} now=${now} refreshing=${refreshing} />`
-            }
+    const row = (view) =>
+        listRow(
+            idOf(view.provider.id),
+            html`<${Row}
+                key=${view.provider.id}
+                view=${view}
+                now=${now}
+                open=${expanded === view.provider.id}
+                onToggle=${() => toggle(view.provider.id)}
+                refreshing=${refreshing}
+            />`,
+        );
+    const session = (view) =>
+        listRow(
+            idOf(view.provider.id),
+            html`<${Current} key=${view.provider.id} view=${view} now=${now} refreshing=${refreshing} />`,
+        );
+
+    // A person's own view arranges the app's drawings: it gets no provider's name and no amount. The filter is of the
+    // app's own list, so all of them are here.
+    const describe = () => {
+        const { list, parts, required, name } = screenRows(
+            "provider",
+            [
+                ...(current ? [current] : []),
+                ...sortProviders(others.filter((view) => !silent(view))),
+                ...others.filter(silent),
+            ],
+            (view) => ({
+                id: idOf(view.provider.id),
+                state: view.state,
+                current: view === current,
+            }),
+            (view) => (view === current ? session(view) : row(view)),
+            ({ provider }) => [provider.name, KIND[provider.kind]],
+        );
+
+        return {
+            model: { providers: list, canRefresh: canRefresh && !refreshing && cooldownLeft === 0 },
+            actions: {
+                refresh: () => {
+                    if (store.state.me?.role === "owner" && !refreshing) {
+                        void doRefresh(true);
+                    }
+                },
+            },
+            parts,
+            required,
+            name,
+        };
+    };
+
+    const original = html`${
+        current &&
+        html`<p class="usage-group">In this session</p>
+                    ${session(current)}`
+    }
             ${
                 others.length > 0 &&
                 html`<div class="usage-others-head">
@@ -471,16 +502,7 @@ function Panel({ onClose }) {
                         }
                     </div>
                     <div class="usage-rows">
-                        ${reporting.map(
-                            (view) => html`<${Row}
-                                key=${view.provider.id}
-                                view=${view}
-                                now=${now}
-                                open=${expanded === view.provider.id}
-                                onToggle=${() => toggle(view.provider.id)}
-                                refreshing=${refreshing}
-                            />`,
-                        )}
+                        ${reporting.map(row)}
                         ${
                             none.length > 0 &&
                             html`<div class="usage-row usage-group-row" data-open=${groupOpen}>
@@ -502,16 +524,7 @@ function Panel({ onClose }) {
                                 </button>
                                 <${Collapse} open=${groupOpen} ms=${160} animateOnMount=${false}>
                                     ${() => html`<div class="usage-fold-list" id="usage-fold-list">
-                                        ${none.map(
-                                            (view) => html`<${Row}
-                                                key=${view.provider.id}
-                                                view=${view}
-                                                now=${now}
-                                                open=${expanded === view.provider.id}
-                                                onToggle=${() => toggle(view.provider.id)}
-                                                refreshing=${refreshing}
-                                            />`,
-                                        )}
+                                        ${none.map(row)}
                                     </div>`}
                                 <//>
                             </div>`
@@ -531,7 +544,35 @@ function Panel({ onClose }) {
             ${
                 usage === null &&
                 html`<p class="usage-note usage-pad"><span>No usage yet.</span></p>`
-            }
+            }`;
+
+    return html`<header class="usage-head">
+            <div class="grip" aria-hidden="true"></div>
+            <div class="usage-head-text">
+                <h2 id="usage-title">Usage</h2>
+                ${subtitle && html`<p>${subtitle}</p>`}
+            </div>
+            <div class="usage-head-actions">
+                <${ResetView} type="usage" />
+                ${
+                    canRefresh &&
+                    html`<button
+                        class=${`icon-button usage-refresh ${refreshing ? "spinning" : ""}`}
+                        disabled=${refreshing || cooldownLeft > 0}
+                        onClick=${() => void doRefresh(true)}
+                        aria-label=${refreshTitle}
+                        title=${refreshTitle}
+                    >
+                        <${Icon} path=${USAGE_ICONS.refresh} size=${16} />
+                    </button>`
+                }
+                <button class="icon-button" onClick=${onClose} aria-label="Close usage">
+                    <${Icon} name="close" size=${18} />
+                </button>
+            </div>
+        </header>
+        <div class="usage-list" data-scroll>
+            ${sheetBody(open, "Usage", onClose, original, describe)}
         </div>
         <footer class="usage-foot">
             <button class="usage-foot-link" onClick=${() => openSheet({ type: "providers" })}>

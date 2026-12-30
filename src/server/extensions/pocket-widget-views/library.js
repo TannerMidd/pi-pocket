@@ -145,6 +145,7 @@ export function createLibrary(pocket) {
                         onKeyDown=${onKey}
                         onInput=${(e) => actions.search(e.currentTarget.value)}
                     />
+                    ${parts.New && html`<${parts.New} />`}
                 </div>`
             }
             <div role="status">

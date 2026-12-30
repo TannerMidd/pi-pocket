@@ -68,7 +68,7 @@ export default async function setup(pocket) {
      * Open a file or a folder of the session: in the panel while it shows, otherwise in a sheet. Who may not read it gets
      * the server's words there.
      */
-    function open({ path, line }) {
+    function open({ path, line, exact = false }) {
         if (typeof path !== "string" || path === "" || kit.session().id === null) {
             return;
         }
@@ -77,13 +77,16 @@ export default async function setup(pocket) {
 
         if (isShown()) {
             // From Changes, back from the file goes back there.
-            state.set({ tab: "files", target: { path, line, from: state.get().tab, n: asked } });
+            state.set({
+                tab: "files",
+                target: { path, line, exact, from: state.get().tab, n: asked },
+            });
 
             return;
         }
 
         sheet.update({ title: nameOf(path) });
-        pocket.openSheet("file", { path, line, n: asked });
+        pocket.openSheet("file", { path, line, exact, n: asked });
     }
 
     /** Show the tree with a folder of the session open in it: where the viewer sends a path that is not there. */
@@ -101,9 +104,10 @@ export default async function setup(pocket) {
     const Panel = createPanel(pocket, kit, { state, changes, FilesTab, Review, hide });
 
     /** The viewer as a sheet: opened from a path in a reply, a tool card, or a mention. */
-    function FileSheet({ path, line, n }) {
+    function FileSheet({ path, line, exact, n }) {
         return html`<${FileView}
-            key=${`${pocket.conversationId()}:${path}:${line ?? ""}`}
+            key=${`${pocket.conversationId()}:${path}:${line ?? ""}:${exact}`}
+            exact=${exact}
             path=${path}
             line=${line}
             refresh=${n}

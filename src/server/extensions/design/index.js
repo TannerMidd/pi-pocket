@@ -220,12 +220,42 @@ export default function setup(pocket) {
 
     addEventListener("pocket:design-open", onOpen);
 
+    // Publish only the preset of a visible preview. The actual canvas, fields and tools stay in Panel.
+    const presets = ["mobile", "tablet", "desktop"];
+    const preview = () => ready?.previewDevice() ?? "none";
+
+    const setDevice = (device) => {
+        if (preview() !== "none") {
+            ready.setDevice(device);
+        }
+    };
+
+    function usePreview() {
+        const [device, change] = pocket.useState(preview);
+
+        pocket.useEffect(() => {
+            const update = () => change(preview());
+
+            update();
+
+            return store.subscribe(update);
+        }, []);
+
+        return { model: { device }, actions: device === "none" ? {} : { setDevice } };
+    }
+
     pocket.panel({
         id: "design",
         title: "Design",
         iconPath: DESIGN_PATH,
         component: Panel,
         wide: true,
+        screen: {
+            version: 1,
+            model: { device: { one: [...presets, "slide", "custom", "none"] } },
+            actions: { setDevice: [{ one: presets }] },
+            use: usePreview,
+        },
     });
     pocket.rail({ id: "design", title: "Design", iconPath: DESIGN_PATH, panel: "design" });
     pocket.launcher({

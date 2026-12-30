@@ -9,17 +9,23 @@ import { createHash, randomUUID } from "node:crypto";
 import {
     type Dirent,
     type FSWatcher,
+    type Stats,
     lstatSync,
     readdirSync,
     realpathSync,
     statSync,
     watch,
 } from "node:fs";
-import { extname, join } from "node:path";
+import { extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { editRefusal } from "./api/module-edits.ts";
 import type { User } from "./config.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { history } from "./record-schema.ts";
+import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
+import { RecordStores, type RecordAccess, type RecordBinding } from "./record-stores.ts";
 import { describe, HttpError } from "./errors.ts";
+import { readChecked } from "./http/io.ts";
 import type {
     CommandInfo,
     ConversationWebRequest,
@@ -96,6 +102,7 @@ const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "pocket-artifact-views",
     "pocket-automations",
     "pocket-composer",
+    "pocket-diff-fences",
     "pocket-files",
     "pocket-home",
     "pocket-navigation",
@@ -126,6 +133,11 @@ export const MAX_FILES = 2000;
 export const MAX_FOLDERS = 500;
 /** How many of a browser module's folders are watched for edits; deeper or more are seen at the module's next load. */
 const MAX_WATCHED = 64;
+/** How many versions of a browser module are told apart by `disk` alone, for each load; later ones get a number. */
+const MAX_KNOWN_VERSIONS = 64;
+
+/** The bytes of browser files kept in memory, for all modules together. Past it, a file is kept as its digest alone. */
+export const MAX_KEPT_BYTES = 4 * MAX_FILE_BYTES;
 
 /**
  * The message box's own commands: a module's command may not take their names, whether they show now or not. Keep it
@@ -226,9 +238,12 @@ function narrower(one: WebAccess, other: WebAccess): WebAccess {
     return order[Math.min(order.indexOf(one), order.indexOf(other))]!;
 }
 
-/** Whether the version that runs came from the app's own folder: where its file is says so, never its name or itself. */
+/**
+ * Whether the version that runs is the app's own: where its file is says so, never its name or itself. The owner's edit
+ * of one stays in its place (`module-edits.ts`), which only the loader says.
+ */
 function isShipped(part: WebPart): boolean {
-    return join(part.directory, part.file) === join(SHIPPED, part.file);
+    return part.edit !== undefined || join(part.directory, part.file) === join(SHIPPED, part.file);
 }
 
 /** Whether a browser module is one of the app's own screens (`SHIPPED_SCREENS`), from the app's own folder. */
@@ -239,6 +254,8 @@ function isShippedScreen(part: WebPart): boolean {
         client !== undefined &&
         SHIPPED_SCREENS.has(part.module) &&
         isShipped(part) &&
+        // The owner's own code is for people of the whole app. Someone invited to 1 session gets the app's plain screen.
+        part.edit === undefined &&
         client.name === part.module &&
         client.folder &&
         client.access === "view"
@@ -279,9 +296,60 @@ interface Client {
     folder: boolean;
     /** The entry's path in the browser module's address: `index.js` in a folder, else the file's name. */
     entry: string;
-    /** Changes with the files, so browsers import the new version. */
+    /**
+     * The version in its address: the load of the server's part that it belongs to, then `disk`, and a number when that
+     * was an address before (`#nextRev`). So browsers import it again after each load and each edit, and ask the routes
+     * of the version that runs.
+     */
     rev: string;
+    /** The one publication that installed this exact address with others, local to this run. */
+    groupId?: number;
+    /** Changes with the files on disk (`revision`); "gone" when there is nothing to serve. */
+    disk: string;
+    /** The files that belong to the running version, by their path in the address. An edit on disk can wait. */
+    files: ReadonlyMap<string, KeptFile>;
+    /** More files or folders than count for a version: those past the limits are served as they are on disk. */
+    partial: boolean;
 }
+
+/** A browser file as it was when its version went live: its bytes, or only their digest past `MAX_KEPT_BYTES`. */
+interface KeptFile {
+    file: string;
+    dev: number;
+    ino: number;
+    sha256: string;
+    bytes?: Buffer;
+}
+
+/** A browser file to serve: `bytes` when they are kept, else the file on disk, which must match `sha256` if given. */
+export interface ServedFile {
+    file: string;
+    type: string;
+    dev: number;
+    ino: number;
+    sha256?: string;
+    bytes?: Buffer;
+    /** It is of a version that is not live: no cache keeps it. */
+    tried?: boolean;
+}
+
+/**
+ * What a look at a drop-in's sources found, for `apply_customization`'s check: those on disk are the ones that run
+ * ("current"), they differ ("stale"), or it cannot tell.
+ */
+export type SourceProbe = { state: "current"; url: string } | { state: "stale" | "unknown" };
+
+/** A browser module's files as they were read (`#read`). */
+type FilesRead = Pick<Client, "disk" | "partial"> & {
+    files: Map<string, KeptFile>;
+    incomplete: boolean;
+};
+
+/** What the loader knows of an edited version: its name, and the digest of each of its files. */
+type PartEdit = { readonly revision: string; readonly hashes: ReadonlyMap<string, string> };
+
+/** The files of a version that is tried before they are in place (`staged-dropins.ts`), by path beside the module. */
+type StagedFiles = ReadonlyMap<string, Buffer>;
 
 /** What one version of a module registered. Nothing counts until the loader commits it. */
 export class WebPart {
@@ -289,7 +357,15 @@ export class WebPart {
     readonly module: string;
     readonly title: string;
     readonly directory: string;
+    /** The version of the owner's edit that this is, in the place of the installed module. */
+    readonly edit: PartEdit | undefined;
+    /** Its files, when it was made aside: its browser module is served from them until it is live. */
+    staged: StagedFiles | undefined;
+    /** The files of all modules that change in the same step as it, when there are several. */
+    readonly with: ReadonlySet<string>;
     readonly routes: Route[] = [];
+    records?: RecordBinding;
+    writes?: RawWrites;
     client: Client | undefined;
     /** What draws the module's public pages (`web.publicPage`), for anyone with one of its links. */
     page: PublicPageHandler | undefined;
@@ -323,7 +399,17 @@ export class WebPart {
     /** This second's sending, for the limit on events. */
     sending = { second: 0, events: 0, bytes: 0 };
 
-    constructor(file: string, directory: string, title: string) {
+    constructor(
+        file: string,
+        directory: string,
+        title: string,
+        edit?: PartEdit,
+        staged?: StagedFiles,
+        group: ReadonlySet<string> = new Set(),
+    ) {
+        this.with = group;
+        this.edit = edit;
+        this.staged = staged;
         this.file = file;
         this.module = moduleName(file);
         this.directory = directory;
@@ -362,6 +448,8 @@ interface Options {
     commandsChanged?: () => void;
     /** How modules show their own inputs changed: open transcripts must project again. */
     presentationsChanged?: () => void;
+    /** The most bytes of browser files to keep in memory (`MAX_KEPT_BYTES`); tests make it small. */
+    maxKeptBytes?: number;
     /** Where public links are kept (`public-links.ts`). Without it, `web.links` refuses. */
     links?: PublicLinks;
     /** The owner's values for modules' settings (config.json). Without it, every setting has its default. */
@@ -371,7 +459,10 @@ interface Options {
 export class ExtensionWebs {
     /** The web part of every module that has one, by module name. */
     readonly #parts = new Map<string, WebPart>();
+    readonly stores = new RecordStores();
+    readonly #raw = new Map<string, RawWrites>();
     #serviceOrder = 0;
+    #groupId = 0;
     readonly #identities = new WeakMap<ExtensionWeb, WebPart>();
     readonly #requests = new WeakMap<
         WebRequest,
@@ -380,6 +471,9 @@ export class ExtensionWebs {
             access: WebAccess;
             current: () => User;
             source: ConversationId | undefined;
+            // Capture the actual methods and verb before code can change request properties.
+            documents: Pick<WebRequest, "snapshot" | "context" | "commit" | "method"> &
+                Pick<RecordAccess, "primary">;
         }
     >();
     /** The installed parts' presentations, compiled once for each change of them (`#notePresentations`). */
@@ -387,6 +481,15 @@ export class ExtensionWebs {
     readonly #options: Options;
     /** Set by the loader: a browser module's files changed, so what tabs said of the version before is over. */
     clientChanged: () => void = () => {};
+    /**
+     * Set by the loader: whether the server's part that runs is the one on disk, with no load of it to come. Only then
+     * does an edit of the browser module go live by itself; otherwise it waits for that load, and goes live with it.
+     */
+    runsLatest: (file: string) => boolean = () => true;
+    /** How often each module with a browser module was installed. Kept when it goes, so no address comes back. */
+    readonly #generations = new Map<string, number>();
+    /** The versions of the present load that went live, by module, so that none gets an earlier one's address. */
+    readonly #published = new Map<string, { disks: Set<string>; again: number }>();
     #watching = false;
     #closed = false;
     readonly #timers = new Map<WebPart, NodeJS.Timeout>();
@@ -400,8 +503,15 @@ export class ExtensionWebs {
     }
 
     /** What a module registers while `file` (in `directory`) loads, and the `web` its default export gets. */
-    stage(file: string, directory: string, title: string): { part: WebPart; web: ExtensionWeb } {
-        const part = new WebPart(file, directory, title);
+    stage(
+        file: string,
+        directory: string,
+        title: string,
+        edit?: PartEdit,
+        staged?: StagedFiles,
+        group: ReadonlySet<string> = new Set(),
+    ): { part: WebPart; web: ExtensionWeb } {
+        const part = new WebPart(file, directory, title, edit, staged, group);
 
         this.#staged.add(part);
 
@@ -445,6 +555,34 @@ export class ExtensionWebs {
                 route.conversation = parameter;
                 part.routes.push(route);
             },
+            records: (name, versions) => {
+                open("records");
+
+                if (part.records) {
+                    throw new Error("web.records: declare one record set per drop-in");
+                }
+
+                part.records = { reader: history(name, versions) };
+
+                return this.stores.handle(part.module, part.records, (input, write) =>
+                    this.#recordAccess(input, web, write),
+                );
+            },
+            adoptRecords: (name, token, versions) => {
+                open("adoptRecords");
+
+                if (part.records) {
+                    throw new Error("web.adoptRecords: declare one record set per drop-in");
+                }
+
+                const binding = adoption(part.module, name, token, versions);
+
+                part.records = binding;
+
+                return this.stores.adopt(part.module, binding, (input, write) =>
+                    this.#recordAccess(input, web, write),
+                );
+            },
             client: (entry, options) => {
                 open("client");
 
@@ -453,6 +591,15 @@ export class ExtensionWebs {
                 }
 
                 part.client = checkClient(part, entry, options?.access);
+
+                if (part.staged !== undefined) {
+                    this.#keepStaged(part, part.client, part.staged);
+
+                    return;
+                }
+
+                // Now, not at the commit: what is saved while this version loads belongs to the next one.
+                this.#keep(part, part.client);
             },
             // Never throws: it is mostly called from timers, where a throw would take the whole server down. What it
             // cannot send goes to the log.
@@ -690,6 +837,27 @@ export class ExtensionWebs {
         return part.module;
     }
 
+    /** Under the module's activation fence only. Do not let a legacy commit enter after the drain starts. */
+    drainRecordWrites(part: WebPart) {
+        const previous = this.#parts.get(part.module);
+        const writes = this.#raw.get(part.module);
+
+        if (!writes || (!part.records?.token && !previous?.records?.token)) {
+            return;
+        }
+
+        writes.closed = true;
+
+        return {
+            ready: Promise.allSettled(writes.pending).then(() => {}),
+            release: () => {
+                if (this.#raw.get(part.module) === writes) {
+                    writes.closed = false;
+                }
+            },
+        };
+    }
+
     /** Only the HTTP dispatcher binds an input to the checked route and the live session. */
     bindRequest(
         input: WebRequest,
@@ -698,7 +866,40 @@ export class ExtensionWebs {
         current: () => User,
         source?: ConversationId,
     ): void {
-        this.#requests.set(input, { part, access, current, source });
+        const { snapshot, context, commit, method } = input;
+        const token = part.records?.token;
+        const primary =
+            token && source !== undefined
+                ? trackPrimary(input, source, { token, reader: part.records!.reader })
+                : undefined;
+
+        // Keep host commits on the existing records fence. Track only the raw capability exposed to handlers.
+        if (part.writes) {
+            Object.assign(input, { commit: part.writes.track(commit) });
+        }
+
+        this.#requests.set(input, {
+            part,
+            access,
+            current,
+            source,
+            documents: { snapshot, context, commit, method, primary },
+        });
+    }
+
+    #recordAccess(input: ConversationWebRequest, web: ExtensionWeb, write: boolean): RecordAccess {
+        this.request(input, write ? "steer" : "view", web);
+        const source = this.source(input);
+        const { documents } = this.#requests.get(input)!;
+
+        if (write && documents.method === "GET") {
+            throw new HttpError(
+                403,
+                "Use the module's conversation route and a non-GET request for changes.",
+            );
+        }
+
+        return { source, ...documents };
     }
 
     /** Get the actual actor, not the mutable request payload. Require both a sufficiently narrow route and current access. */
@@ -908,9 +1109,17 @@ export class ExtensionWebs {
         };
     }
 
+    /** What runs beside a version once it is live: not what goes in the same step (`with`), but what comes in it. */
+    #others(part: WebPart, beside: readonly WebPart[]): WebPart[] {
+        return [
+            ...[...this.#parts.values()].filter((other) => !part.with.has(other.file)),
+            ...beside,
+        ];
+    }
+
     /** Throw when another module has a command named `name`: the first one in keeps it. */
-    #clash(part: WebPart, name: string): void {
-        for (const other of this.#parts.values()) {
+    #clash(part: WebPart, name: string, beside: readonly WebPart[] = []): void {
+        for (const other of this.#others(part, beside)) {
             if (other.module !== part.module && other.commands.some((each) => each.name === name)) {
                 throw new Error(`web.command: ${other.file} already has a command named /${name}`);
             }
@@ -919,25 +1128,29 @@ export class ExtensionWebs {
 
     /**
      * Check a version before it installs: another module may have taken one of its commands' names while it loaded.
-     * Throws, so the version before stays.
+     * Throws, so the version before stays. `beside`: the other new versions that go live in the same step.
      */
-    check(part: WebPart): void {
+    check(part: WebPart, beside: readonly WebPart[] = []): void {
         if (part.preferences && !part.client) {
             throw new Error("web.preferences: declare a browser module with web.client");
         }
 
         for (const command of part.commands) {
-            this.#clash(part, command.name);
+            this.#clash(part, command.name, beside);
         }
 
         for (const spec of part.presentations) {
-            this.#presentationClash(part, spec);
+            this.#presentationClash(part, spec, beside);
         }
     }
 
     /** Throw when another module already presents this kind, or matches this prefix. */
-    #presentationClash(part: WebPart, spec: RegisteredPresentation): void {
-        for (const other of this.#parts.values()) {
+    #presentationClash(
+        part: WebPart,
+        spec: RegisteredPresentation,
+        beside: readonly WebPart[] = [],
+    ): void {
+        for (const other of this.#others(part, beside)) {
             if (other.module === part.module) {
                 continue;
             }
@@ -1031,57 +1244,131 @@ export class ExtensionWebs {
 
     /** The module installed, with these tools: what it registered replaces what its previous version had. */
     commit(part: WebPart, tools: readonly string[] = []): void {
-        part.sealed = true;
-        part.tools = [...tools];
-        this.#staged.delete(part);
+        this.place([{ part, tools }])((run) => run());
+    }
+
+    /**
+     * Put one or several modules that changed in one step in their places. It runs no module's code. What it gives back
+     * does: cleanups, listeners, and what tabs hear, each through `each`. So nobody can meet a new version of one beside
+     * the version before of another.
+     */
+    place(
+        versions: readonly { part: WebPart; tools: readonly string[] }[],
+    ): (each: (run: () => void) => void) => void {
+        const parts = versions.map(({ part }) => part);
+
+        for (const { part, tools } of versions) {
+            part.sealed = true;
+            part.tools = [...tools];
+            this.#staged.delete(part);
+        }
 
         // Loaded while the server stopped: it goes at once.
         if (this.#closed) {
-            void this.#dispose(part);
-
-            return;
+            return (each) => {
+                for (const part of parts) {
+                    each(() => void this.#dispose(part));
+                }
+            };
         }
 
-        const previous = this.#parts.get(part.module);
-        const changed = this.#trackProviders(previous?.capability, part.capability);
+        const groupId = parts.length > 1 ? ++this.#groupId : undefined;
+        const previous = parts.map((part) => this.#parts.get(part.module));
+        const changed = this.#trackProviders(
+            ...parts.flatMap((part, at) => [previous[at]?.capability, part.capability]),
+        );
 
-        if (part.capability !== undefined) {
-            // Keep the place of a successful reload. Changing roles queues behind the current provider.
-            part.serviceOrder =
-                previous?.capability === part.capability
-                    ? previous.serviceOrder
-                    : ++this.#serviceOrder;
+        for (const [at, part] of parts.entries()) {
+            if (part.client !== undefined) {
+                const generation = (this.#generations.get(part.module) ?? 0) + 1;
+
+                this.#generations.set(part.module, generation);
+                this.#published.set(part.module, { disks: new Set(), again: 0 });
+
+                // A staged one keeps the address where a tab tried it, so that the tab imports it once.
+                const rev = this.#nextRev(part.module, part.client.disk);
+
+                part.client.rev = part.staged === undefined ? rev : part.client.rev;
+                part.client.groupId = groupId;
+            }
+
+            if (part.capability !== undefined) {
+                const before = previous[at];
+
+                // Keep the place of a successful reload. Changing roles queues behind the current provider.
+                part.serviceOrder =
+                    before?.capability === part.capability
+                        ? before.serviceOrder
+                        : ++this.#serviceOrder;
+            }
+
+            // Old requests keep the closed gate even if the dispatcher binds them after this switch.
+            const writes = this.#raw.get(part.module);
+
+            part.writes = !writes || writes.closed ? new RawWrites() : writes;
+            this.#raw.set(part.module, part.writes);
+            // Kept even when it added nothing to the app: cleanups it adds later run when it goes.
+            this.#parts.set(part.module, part);
         }
 
-        // Kept even when it added nothing to the app: cleanups it adds later run when it goes.
-        this.#parts.set(part.module, part);
         this.#presentations = undefined;
-        this.#rewatch(part);
 
-        if (previous !== undefined) {
-            void this.#dispose(previous);
-        }
+        const listed = parts.flatMap((part, at) =>
+            clientKey(previous[at]) === clientKey(part) ? [] : [previous[at], part],
+        );
+        const pairs = parts.map((part, at) => ({ part, before: previous[at] }));
 
-        if (clientKey(previous) !== clientKey(part)) {
-            this.#changed(previous, part);
-        }
+        return (each) => {
+            for (const { part } of pairs) {
+                each(() => this.#rewatch(part));
+            }
 
-        // An edit to the fields or defaults need not change the browser file.
-        if (previous && JSON.stringify(previous.preferences) !== JSON.stringify(part.preferences)) {
-            this.preferencesChanged(part.module);
-        }
+            for (const { before } of pairs) {
+                if (before !== undefined) {
+                    each(() => void this.#dispose(before));
+                }
+            }
 
-        if ((previous?.commands.length ?? 0) > 0 || part.commands.length > 0) {
-            this.#options.commandsChanged?.();
-        }
+            if (listed.length > 0) {
+                each(() => this.#changed(...listed));
+            }
 
-        this.#notePresentations(previous?.presentations ?? [], part.presentations);
+            // An edit to the fields or defaults need not change the browser file.
+            for (const { part, before } of pairs) {
+                if (
+                    before &&
+                    JSON.stringify(before.preferences) !== JSON.stringify(part.preferences)
+                ) {
+                    each(() => this.preferencesChanged(part.module));
+                }
+            }
 
-        if (previous?.service !== undefined || part.service !== undefined) {
-            this.#serviceChanged(part.module);
-        }
+            if ([...previous, ...parts].some((part) => (part?.commands.length ?? 0) > 0)) {
+                each(() => this.#options.commandsChanged?.());
+            }
 
-        changed();
+            each(() =>
+                this.#notePresentations(
+                    previous.flatMap((part) => part?.presentations ?? []),
+                    parts.flatMap((part) => part.presentations),
+                ),
+            );
+
+            for (const { part, before } of pairs) {
+                if (before?.service !== undefined || part.service !== undefined) {
+                    each(() => this.#serviceChanged(part.module));
+                }
+            }
+
+            each(changed);
+        };
+    }
+
+    /** The version of a module that runs now. */
+    live(file: string): WebPart | undefined {
+        const part = this.#parts.get(moduleName(file));
+
+        return part?.file === file ? part : undefined;
     }
 
     /** Only notify when the selected version changes. Changes to a standby provider are invisible. */
@@ -1231,6 +1518,113 @@ export class ExtensionWebs {
         return client && narrower(client, part?.settingsAccess ?? client);
     }
 
+    /** Whom a version reaches, with the names it has. */
+    reach(part: WebPart, names: { extensions: string[]; tools: string[] }, pip: boolean) {
+        const routes: Record<string, WebAccess> = {};
+
+        for (const route of part.routes) {
+            // The names of its parameters do not tell two routes apart.
+            routes[`${route.method} ${route.path.replace(/:[^/]+/g, ":id")}`] = route.access;
+        }
+
+        return {
+            routes,
+            ...(part.client === undefined ? {} : { client: part.client.access }),
+            page: part.page !== undefined,
+            pip,
+            commands: part.commands
+                .filter((command) => command.scope === "conversation")
+                .map((command) => `/${command.name}`),
+            ...names,
+        };
+    }
+
+    /**
+     * The address of a staged version's browser module, for the owner's tab that tries it. It is the one that it has once
+     * it is live. Until then only the owner can read it, and no list names it. None when it has no browser module.
+     */
+    staged(part: WebPart): string | undefined {
+        return part.client === undefined ? undefined : addressOf(part.module, part.client);
+    }
+
+    /** Whether a file, by its path beside the module, is one that a version's browser module serves. */
+    serves(part: WebPart, path: string): boolean {
+        const { client } = part;
+
+        return (
+            client !== undefined &&
+            (client.folder
+                ? path.startsWith(`${client.name}/`) &&
+                  client.files.has(path.slice(client.name.length + 1))
+                : path === client.name)
+        );
+    }
+
+    /**
+     * The files of a staged version are in place: keep them as each other version's are. Throws when they are not the
+     * ones that were tried.
+     */
+    settle(part: WebPart): void {
+        const { client } = part;
+
+        if (client === undefined) {
+            return;
+        }
+
+        const tried = { files: client.files, partial: client.partial };
+
+        // It was made aside, and needs its files no more.
+        part.staged = new Map();
+        this.#keep(part, client);
+
+        if (!sameFiles(client, tried)) {
+            throw new HttpError(409, "The browser module's files changed meanwhile.");
+        }
+    }
+
+    /**
+     * Whether the browser module that runs is these files, by path beside the module and their digests: all that it can
+     * serve is known, and nothing newer is on disk.
+     */
+    runs(file: string, digests: Readonly<Record<string, string>>): boolean {
+        const part = this.#parts.get(moduleName(file));
+        const client = part?.client;
+
+        if (client === undefined) {
+            return part === undefined || part.file === file;
+        }
+
+        const under = client.folder ? `${client.name}/` : "";
+        const known = Object.keys(digests).filter(
+            (path) =>
+                (client.folder ? path.startsWith(under) : path === client.name) &&
+                WEB_FILE_TYPES[extname(path).toLowerCase()] !== undefined,
+        );
+
+        return (
+            part!.file === file &&
+            !client.partial &&
+            known.length === client.files.size &&
+            known.every(
+                (path) => client.files.get(path.slice(under.length))?.sha256 === digests[path],
+            )
+        );
+    }
+
+    /**
+     * Whether a call comes from a page of another load of the module than the one that answers. `load` is what the page
+     * says of itself: it is no authority, and an older client says nothing. Only a version that went live as a whole
+     * asks: after a save, a page can go on with the new routes as before.
+     */
+    outdated(part: WebPart, load: unknown): boolean {
+        return (
+            part.staged !== undefined &&
+            part.client !== undefined &&
+            typeof load === "string" &&
+            load !== part.client.rev.split("-", 1)[0]
+        );
+    }
+
     /** The module failed to load: what it registered goes, and the version before stays. */
     discard(part: WebPart): void {
         part.sealed = true;
@@ -1313,7 +1707,10 @@ export class ExtensionWebs {
         module: string;
         title: string;
         url: string;
+        groupId?: number;
         shipped?: true;
+        locked?: true;
+        edit?: { revision: string };
         preferences?: boolean;
     }[] {
         return [...this.#parts.values()]
@@ -1321,8 +1718,14 @@ export class ExtensionWebs {
             .map((part) => ({
                 module: part.module,
                 title: part.title,
-                url: `/x/${part.module}/${part.client!.rev}/${part.client!.entry}`,
+                url: addressOf(part.module, part.client!),
+                ...(part.client!.groupId && { groupId: part.client!.groupId }),
                 ...(isShipped(part) ? { shipped: true as const } : {}),
+                // Its screens and code stay as installed (`EDIT_LOCKED`).
+                ...(isShipped(part) && editRefusal(part.file) !== undefined
+                    ? { locked: true as const }
+                    : {}),
+                ...(part.edit ? { edit: { revision: part.edit.revision } } : {}),
                 ...(part.preferences && mayUse(user, part.client!.access)
                     ? { preferences: true }
                     : {}),
@@ -1333,21 +1736,33 @@ export class ExtensionWebs {
      * A file of a module's browser module that someone may load, by its path under the module's address, with its type;
      * none for anything else. A folder serves its own regular files of the web types, never hidden ones or
      * `node_modules`, and nothing reached through a link: a link could lead to a file those rules leave out, or out of
-     * the folder.
+     * the folder. It is the file that belongs to the running version, also when the disk has a newer one. With `rev`,
+     * only at the address of that version.
      */
     file(
         module: string,
         path: readonly string[],
         user: Pick<User, "role" | "sessions">,
-    ): { file: string; type: string; dev: number; ino: number } | undefined {
-        const part = this.#parts.get(module);
+        rev?: string,
+    ): ServedFile | undefined {
+        const tried =
+            rev === undefined || user.role !== "owner" || user.sessions !== undefined
+                ? undefined
+                : [...this.#staged].find(
+                      (each) =>
+                          each.module === module &&
+                          each.staged !== undefined &&
+                          each.client?.rev === rev,
+                  );
+        const part = tried ?? this.#parts.get(module);
         const client = part?.client;
 
         if (
             part === undefined ||
             client === undefined ||
             !mayUseClient(part, user) ||
-            path.length === 0
+            path.length === 0 ||
+            (rev !== undefined && rev !== client.rev)
         ) {
             return undefined;
         }
@@ -1374,6 +1789,17 @@ export class ExtensionWebs {
             return undefined;
         }
 
+        const kept = client.files.get(path.join("/"));
+
+        if (kept?.bytes !== undefined) {
+            return { ...kept, type, ...(tried === undefined ? {} : { tried: true }) };
+        }
+
+        // Never what is on disk in its place.
+        if (tried !== undefined) {
+            return undefined;
+        }
+
         try {
             // The file or folder itself, right beside the module, then the file in it, with no link on the way.
             const root = join(realpathSync(part.directory), client.name);
@@ -1384,9 +1810,38 @@ export class ExtensionWebs {
 
             // The file as checked, which the one opened must be: a folder on the way swapped for a link after this check
             // would lead to another file.
-            return isItself(part.directory, client) && file === wanted && stats.isFile()
-                ? { file, type, dev: stats.dev, ino: stats.ino }
-                : undefined;
+            if (!isItself(part.directory, client) || file !== wanted || !stats.isFile()) {
+                return undefined;
+            }
+
+            const found = { file, type, dev: stats.dev, ino: stats.ino };
+
+            // Of an edit, only the bytes that the owner allowed.
+            if (part.edit !== undefined) {
+                const name = client.folder ? [client.name, ...path].join("/") : client.name;
+                const sha256 = part.edit.hashes.get(name);
+
+                return sha256 === undefined ? undefined : { ...found, sha256 };
+            }
+
+            // A disk that ignores case (macOS, Windows) finds a file by another spelling of its name too.
+            const known =
+                kept ??
+                client.files.get(
+                    relative(realpathSync.native(client.root), realpathSync.native(file))
+                        .split(sep)
+                        .join("/"),
+                );
+
+            if (known !== undefined) {
+                return known.bytes === undefined
+                    ? { ...found, sha256: known.sha256 }
+                    : { ...known, type };
+            }
+
+            // One that no version has: past the limits, or too large, which the answer then says. Any other is new on
+            // disk, and waits for its version.
+            return client.partial || stats.size > MAX_FILE_BYTES ? found : undefined;
         } catch {
             return undefined;
         }
@@ -1442,6 +1897,8 @@ export class ExtensionWebs {
             }
 
             this.#timers.clear();
+        } else {
+            this.#recheckAll();
         }
     }
 
@@ -1451,6 +1908,24 @@ export class ExtensionWebs {
 
         for (const part of this.#parts.values()) {
             this.#rewatch(part);
+        }
+
+        this.#recheckAll();
+    }
+
+    /** What changed while nobody looked: tabs get the files that are kept, not those on disk. */
+    #recheckAll(): void {
+        for (const part of this.#parts.values()) {
+            this.#recheck(part);
+        }
+    }
+
+    /** The loader is done with a module: an edit of its browser module that waited, or came meanwhile, can go live. */
+    look(file: string): void {
+        const part = this.#parts.get(moduleName(file));
+
+        if (part?.file === file) {
+            this.#recheck(part);
         }
     }
 
@@ -1521,8 +1996,262 @@ export class ExtensionWebs {
         }
     }
 
+    /** Keep the browser module's files as they are now, for the version that goes live with them. */
+    #keep(part: WebPart, client: Client): void {
+        // A version of the owner's edit has its own digests, and its files never change.
+        if (part.edit !== undefined) {
+            client.disk = revision(client.root, client.folder).disk;
+
+            return;
+        }
+
+        const room = (this.#options.maxKeptBytes ?? MAX_KEPT_BYTES) - this.#keptBytes(part.module);
+        const { disk, partial, files } = this.#read(part, client, room);
+
+        Object.assign(client, { disk, partial, files });
+    }
+
+    /** The same for a version whose files are not in place yet, at the address that it goes live with. */
+    #keepStaged(part: WebPart, client: Client, staged: StagedFiles): void {
+        const under = client.folder ? `${client.name}/` : "";
+        const files = new Map<string, KeptFile>();
+        let room = (this.#options.maxKeptBytes ?? MAX_KEPT_BYTES) - this.#keptBytes("");
+
+        for (const [path, bytes] of staged) {
+            if (
+                (client.folder ? path.startsWith(under) : path === client.name) &&
+                WEB_FILE_TYPES[extname(path).toLowerCase()] !== undefined
+            ) {
+                room -= bytes.length;
+                files.set(path.slice(under.length), {
+                    file: join(part.directory, ...path.split("/")),
+                    dev: 0,
+                    ino: 0,
+                    sha256: createHash("sha256").update(bytes).digest("hex"),
+                    bytes,
+                });
+            }
+        }
+
+        if (room < 0) {
+            throw new Error(
+                "its browser module is too large to try beside the one that runs: edit it in place",
+            );
+        }
+
+        // Nothing of the files is in it, and it never comes again: a tab keeps what it imported from an address.
+        const load = (this.#generations.get(part.module) ?? 0) + 1;
+
+        client.rev = `${load}-s${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+        client.files = files;
+    }
+
+    /**
+     * The browser module's files as they are on disk: the bytes of those that fit in `room`, and each one's digest.
+     * `incomplete`: one of them, or a folder, could not be read, so `files` does not say all.
+     */
+    #read(part: WebPart, client: Client, room: number): FilesRead {
+        return finish(this.#reading(part, client, room));
+    }
+
+    /** `#read`, a file at a time. `saw` gets each file's `markOf`, from before it was read. */
+    *#reading(
+        part: WebPart,
+        client: Client,
+        room: number,
+        saw: (path: string, mark: string) => void = () => {},
+    ): Generator<undefined, FilesRead> {
+        const files = new Map<string, KeptFile>();
+        let missed = false;
+
+        if (!isItself(part.directory, client)) {
+            return { disk: "gone", files, partial: false, incomplete: false };
+        }
+
+        const root = realpathSync(client.root);
+
+        const found = yield* walkFiles(client.root, client.folder, (path, stats) => {
+            const { dev, ino } = stats;
+            const inside = relative(client.root, path);
+            const file = join(root, inside);
+
+            saw(path, markOf(stats));
+
+            try {
+                // A folder on the way became a link: not one of its files.
+                if (realpathSync(path) !== file) {
+                    missed = true;
+
+                    return;
+                }
+
+                const bytes = readChecked({ file, dev, ino }, MAX_FILE_BYTES);
+                const fits = bytes.length <= room;
+
+                if (fits) {
+                    room -= bytes.length;
+                }
+
+                files.set(client.folder ? inside.split(sep).join("/") : client.entry, {
+                    file,
+                    dev,
+                    ino,
+                    sha256: createHash("sha256").update(bytes).digest("hex"),
+                    ...(fits ? { bytes } : {}),
+                });
+            } catch {
+                // Gone or replaced since: its version is another one, which the next look finds.
+                missed = true;
+            }
+        });
+
+        return { ...found, files, incomplete: found.incomplete || missed };
+    }
+
+    /**
+     * Whether the files on disk are those of the version that runs, at the address `url`. It only reads: no watch, no
+     * timer, no address, and nothing kept changes. "unknown" when it cannot tell, or a look at them is still to come.
+     * Others can work between its steps: a file that changed after its bytes were compared counts as "stale".
+     */
+    *probing(file: string): Generator<undefined, SourceProbe> {
+        const part = this.#parts.get(moduleName(file));
+        const client = part?.client;
+
+        if (part === undefined || client === undefined || !this.#tracked(part, file)) {
+            return { state: "unknown" };
+        }
+
+        const { rev } = client;
+        const marks = new Map<string, string>();
+        const now = yield* this.#reading(part, client, 0, (path, mark) => marks.set(path, mark));
+
+        if (now.incomplete || now.partial) {
+            return { state: "unknown" };
+        }
+
+        // The bytes kept can be another version's by now: `rev` says so.
+        if (client.rev === rev && !sameFiles(now, client)) {
+            return { state: "stale" };
+        }
+
+        let moved = false;
+        let found = 0;
+        const again = yield* walkFiles(client.root, client.folder, (path, stats) => {
+            found++;
+            moved ||= marks.get(path) !== markOf(stats);
+        });
+
+        if (again.incomplete || again.partial) {
+            return { state: "unknown" };
+        }
+
+        if (moved || found !== marks.size || client.rev !== rev) {
+            return { state: "stale" };
+        }
+
+        return this.#tracked(part, file) && !this.#timers.has(part)
+            ? { state: "current", url: addressOf(part.module, client) }
+            : { state: "unknown" };
+    }
+
+    /** Whether `part` is the version of a drop-in that runs, all of it tracked, with no other on its way. */
+    #tracked(part: WebPart, file: string): boolean {
+        return (
+            !this.#closed &&
+            !this.#paused &&
+            part.file === file &&
+            this.#parts.get(part.module) === part &&
+            !part.disposed &&
+            part.edit === undefined &&
+            part.client?.partial === false &&
+            ![...this.#staged].some((each) => each.module === part.module)
+        );
+    }
+
+    /**
+     * Its server's part is byte for byte the one on disk, and it is applied again: "same" when its browser module is
+     * too, which then stays as it is, in the tabs too. An edit of it goes live now ("edited"). None when only a load
+     * can say what holds: it is gone, or its bytes changed with no trace in its address.
+     */
+    reapply(file: string): "same" | "edited" | undefined {
+        const part = this.#parts.get(moduleName(file));
+        const client = part?.client;
+
+        if (part?.file !== file) {
+            return undefined;
+        }
+
+        if (client === undefined) {
+            return "same";
+        }
+
+        const now = this.#read(part, client, 0);
+
+        if (!now.files.has(client.entry)) {
+            return undefined;
+        }
+
+        if (sameFiles(now, client)) {
+            // Files that were only touched, or saved as they were: the watches need no look at them either.
+            client.disk = now.disk;
+            this.#recheck(part);
+
+            return "same";
+        }
+
+        if (now.disk === client.disk) {
+            return undefined;
+        }
+
+        this.#publish(part, client);
+
+        return "edited";
+    }
+
+    /** The browser module's files on disk go live, at a new address, with the server's part that runs. */
+    #publish(part: WebPart, client: Client): void {
+        this.#keep(part, client);
+        client.rev = this.#nextRev(part.module, client.disk);
+        delete client.groupId;
+        this.clientChanged();
+        this.#changed(part);
+    }
+
+    /**
+     * The version in the address of files that go live now: the load, then `disk`. Other bytes can have the size and time
+     * of earlier ones, and a tab keeps what it imported from an address: one that this load had already, or may have
+     * had, gets a number too. So an unchanged module mostly keeps its address across a restart, and tabs their page.
+     */
+    #nextRev(module: string, disk: string): string {
+        const rev = `${this.#generations.get(module)}-${disk}`;
+        const published = this.#published.get(module)!;
+
+        if (published.disks.size < MAX_KNOWN_VERSIONS && !published.disks.has(disk)) {
+            published.disks.add(disk);
+
+            return rev;
+        }
+
+        return `${rev}-${++published.again}`;
+    }
+
+    /** The bytes kept for the other modules, also for their versions still loading. */
+    #keptBytes(except: string): number {
+        const kept = new Set<KeptFile>();
+
+        for (const part of [...this.#parts.values(), ...this.#staged]) {
+            if (part.module !== except) {
+                for (const file of part.client?.files.values() ?? []) {
+                    kept.add(file);
+                }
+            }
+        }
+
+        return [...kept].reduce((sum, file) => sum + (file.bytes?.length ?? 0), 0);
+    }
+
     #recheck(part: WebPart): void {
-        if (this.#paused) {
+        if (this.#paused || !this.#watching || part.edit !== undefined) {
             return;
         }
 
@@ -1540,8 +2269,16 @@ export class ExtensionWebs {
                 // Watch first, then look: an edit after the look is seen by the new watches.
                 this.#rewatch(part);
 
+                const whole = isItself(part.directory, client);
+                const disk = whole ? revision(client.root, client.folder).disk : "gone";
+
+                // Its server's part changed too, or did not load: the loader looks again when that part is done.
+                if (disk === client.disk || !this.runsLatest(part.file)) {
+                    return;
+                }
+
                 // Replaced by a link, or gone: nothing of it is served now, and the owner should know why.
-                if (!isItself(part.directory, client) && !part.warned.has("client gone")) {
+                if (!whole && !part.warned.has("client gone")) {
                     const message = `${part.file}: its browser module ${client.name} is gone or became a link: tabs cannot load it until it is a file or folder again`;
 
                     // The owner's notice goes to the log too: once is enough.
@@ -1554,13 +2291,7 @@ export class ExtensionWebs {
                     }
                 }
 
-                const rev = revision(client.root, client.folder);
-
-                if (rev !== client.rev) {
-                    client.rev = rev;
-                    this.clientChanged();
-                    this.#changed(part);
-                }
+                this.#publish(part, client);
             }, 150),
         );
     }
@@ -1577,6 +2308,8 @@ export class ExtensionWebs {
         if (
             !this.#watching ||
             part.disposed ||
+            // A version of an edit never changes.
+            part.edit !== undefined ||
             client?.folder !== true ||
             this.#parts.get(part.module) !== part
         ) {
@@ -1626,6 +2359,13 @@ export class ExtensionWebs {
         part.watchers.clear();
         clearTimeout(this.#timers.get(part));
         this.#timers.delete(part);
+
+        // Old code can hold on to its version for long: not to its files too.
+        part.staged &&= new Map();
+
+        if (part.client !== undefined) {
+            part.client.files = new Map();
+        }
 
         // Last registered first, as cleanups nest.
         const running = part.disposers
@@ -1758,6 +2498,16 @@ function checkClient(part: WebPart, entry: unknown, access: unknown = "owner"): 
 
     // The file or folder itself: links are not served.
     const kind = (path: string) => {
+        if (part.staged !== undefined) {
+            const name = relative(part.directory, path).split(sep).join("/");
+
+            return part.staged.has(name)
+                ? "file"
+                : [...part.staged.keys()].some((each) => each.startsWith(`${name}/`))
+                  ? "folder"
+                  : "none";
+        }
+
         try {
             const stats = lstatSync(path);
 
@@ -1799,8 +2549,28 @@ function checkClient(part: WebPart, entry: unknown, access: unknown = "owner"): 
         root,
         folder,
         entry: folder ? "index.js" : entry,
-        rev: revision(root, folder),
+        rev: "",
+        disk: "",
+        files: new Map(),
+        partial: false,
     };
+}
+
+/** The address of the version of a browser module that runs. */
+function addressOf(module: string, { rev, entry }: Client): string {
+    return `/x/${module}/${rev}/${entry}`;
+}
+
+/** Whether two looks at a browser module's files found the same ones, byte for byte. */
+function sameFiles(
+    now: Pick<Client, "files" | "partial">,
+    was: Pick<Client, "files" | "partial">,
+): boolean {
+    return (
+        now.partial === was.partial &&
+        now.files.size === was.files.size &&
+        [...now.files].every(([name, { sha256 }]) => was.files.get(name)?.sha256 === sha256)
+    );
 }
 
 /** Whether a browser module's file or folder is still itself, right beside its module: not a link, and there. */
@@ -1857,7 +2627,7 @@ function clientKey(part: WebPart | undefined): string {
 
     return client === undefined
         ? ""
-        : `${client.access}:${client.rev}:${client.entry}:${part!.tools.join(",")}:${!!part?.preferences}`;
+        : `${client.access}:${client.rev}:${client.entry}:${part!.tools.join(",")}:${!!part?.preferences}:${part!.edit?.revision ?? ""}`;
 }
 
 /** A folder and the folders in it, as `revision` walks them: not hidden ones, nor `node_modules`. */
@@ -1890,11 +2660,50 @@ function folders(root: string): string[] {
 /**
  * A browser module's version: from the sizes and times of the files it serves, so an edit to any of them gives a new
  * one. Other files (a log or a cache the module writes beside them) and links are left out, as they are not served.
+ * `each` gets every file that counts. `partial` says that there are more than count, `incomplete` that a file or folder
+ * could not be read.
  */
-function revision(root: string, folder: boolean): string {
+function revision(
+    root: string,
+    folder: boolean,
+    each: (path: string, stats: Stats) => void = () => {},
+): FilesFound {
+    return finish(walkFiles(root, folder, each));
+}
+
+interface FilesFound {
+    disk: string;
+    partial: boolean;
+    incomplete: boolean;
+}
+
+/** All the steps of `work` at once. */
+function finish<T>(work: Generator<undefined, T>): T {
+    for (;;) {
+        const step = work.next();
+
+        if (step.done) {
+            return step.value;
+        }
+    }
+}
+
+/** What tells that a file was written or replaced, also when its size and time are put back. */
+export function markOf({ dev, ino, size, mtimeMs, ctimeMs }: Stats): string {
+    return `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`;
+}
+
+/** `revision`, a file or a folder at a time. */
+function* walkFiles(
+    root: string,
+    folder: boolean,
+    each: (path: string, stats: Stats) => void,
+): Generator<undefined, FilesFound> {
     const hash = createHash("sha256");
     let files = 0;
     let folders = 0;
+    let partial = false;
+    let incomplete = false;
 
     /** Count a file, unless it is too large to serve: then it takes none of the files looked at. */
     const add = (path: string): boolean => {
@@ -1906,14 +2715,16 @@ function revision(root: string, folder: boolean): string {
             }
 
             hash.update(`${path}\0${stats.size}\0${stats.mtimeMs}\0`);
+            each(path, stats);
         } catch {
+            incomplete = true;
             hash.update(`${path}\0gone\0`);
         }
 
         return true;
     };
 
-    const walk = (directory: string) => {
+    const walk = function* (directory: string): Generator<undefined, void> {
         let entries: Dirent[];
 
         try {
@@ -1921,6 +2732,8 @@ function revision(root: string, folder: boolean): string {
                 a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
             );
         } catch {
+            incomplete = true;
+
             return;
         }
 
@@ -1935,24 +2748,30 @@ function revision(root: string, folder: boolean): string {
             if (entry.isDirectory()) {
                 if (folders < MAX_FOLDERS) {
                     folders++;
-                    walk(path);
+                    yield;
+                    yield* walk(path);
+                } else {
+                    partial = true;
                 }
-            } else if (
-                entry.isFile() &&
-                WEB_FILE_TYPES[extname(entry.name).toLowerCase()] &&
-                files < MAX_FILES &&
-                add(path)
-            ) {
-                files++;
+            } else if (entry.isFile() && WEB_FILE_TYPES[extname(entry.name).toLowerCase()]) {
+                if (files >= MAX_FILES) {
+                    partial = true;
+                } else {
+                    if (add(path)) {
+                        files++;
+                    }
+
+                    yield;
+                }
             }
         }
     };
 
     if (folder) {
-        walk(root);
+        yield* walk(root);
     } else {
         add(root);
     }
 
-    return hash.digest("hex").slice(0, 12);
+    return { disk: hash.digest("hex").slice(0, 12), partial, incomplete };
 }

@@ -30,6 +30,7 @@ import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
     AnyTask,
     CompactionResult,
+    ConversationDocToken,
     ConversationId,
     DocumentReader,
     Extension,
@@ -609,6 +610,56 @@ export interface Host {
         context: Context,
     ): Promise<string>;
     /**
+     * Looks whether a drop-in that is on runs its files as they are on disk, and whether the owner's tab that asked
+     * started that version. It changes nothing. Core makes the same checks of who asks as `applyCustomization`. The
+     * text starts with 1 of `ready`, `stale`, `not_ready`, `wrong_url`, `not_applied`, and `unknown`, after the words
+     * `Requesting tab, extension check:`. An older Pi Pocket does not have this member: look for it first, and do not
+     * apply the drop-in in its place.
+     * @since 1.0.0
+     * @experimental
+     */
+    checkExtension(file: string, call: ToolCallRef, context: Context): Promise<string>;
+    /**
+     * For several files of one drop-in, call `begin` before writing. Edit only the draft at the returned path.
+     * `apply` tries the complete draft (browser setup in the asking tab only), then puts both parts and files live
+     * together. A new or off drop-in needs `summary` and the owner's tap before evaluation. An enabled one needs no
+     * new tap and keeps its view choices. On `apply` only, optional `id: "view:<local-id>"` checks a new mount of
+     * that view or layer in the asking tab after publication, not appearance or interaction. No receipt means unknown.
+     * `undo` puts the previous files back once, not data or direct effects. Core checks who asks as for
+     * `applyCustomization`. Look for the member first: older hosts can lack it or ignore `id`.
+     * @since 1.0.0
+     * @experimental
+     */
+    stageExtension(
+        file: string,
+        action: "begin" | "apply" | "undo",
+        call: ToolCallRef,
+        context: Context,
+        summary?: string,
+        id?: string,
+    ): Promise<string>;
+    /**
+     * Change an exact sorted list of enabled drop-ins with zero or more root shared ES helpers. Give both lists;
+     * include all enabled consumers. A string names one existing helper with at least 2 consumers. `begin` copies
+     * the files into an inert draft. `apply` always waits for the owner's tap in the tab that asked, on a card that
+     * names the drop-ins and helper operations, with `summary` on it. `undo` puts all of the files from
+     * before the last `apply` back, with a card and a tap of its own. After the tap, it loads all of them, has the tab
+     * that asked try each browser part, and puts them live in one step, or changes nothing and throws. No code of the
+     * change runs before the tap. What it does by itself after it is not taken back. Core makes the same checks of who
+     * asks as `applyCustomization`. A Pi Pocket that cannot keep such a change whole does not have this member: look for
+     * it first, and never call `stageExtension` in its place.
+     * @since 1.0.0
+     * @experimental
+     */
+    stageGroup?(
+        target:
+            string | { schema: "group-2"; members: readonly string[]; helpers: readonly string[] },
+        action: "begin" | "apply" | "undo",
+        call: ToolCallRef,
+        context: Context,
+        summary?: string,
+    ): Promise<string>;
+    /**
      * Cleans up archived sessions, for the owner. Each member takes the request of an owner-only route.
      * @since 1.0.0
      * @experimental
@@ -1052,7 +1103,15 @@ export interface TranscriptRecallProvider {
  * @experimental
  */
 export type CustomizationChange = { summary: string } & (
-    | { kind: "extension"; file: string }
+    | {
+          kind: "extension";
+          /** A drop-in, or one of Pi Pocket's own modules with a draft of the owner's edit. */
+          file: string;
+          /** On apply only: `view:<local-id>` requests one mount check in the submitting owner's tab. */
+          id?: string;
+          /** Take back an edit of one of Pi Pocket's own modules: 1 version, or to the installed one. */
+          action?: "undo" | "original";
+      }
     | { kind: "theme"; id: string }
     | {
           kind: "layout";
@@ -3368,6 +3427,71 @@ export interface PresentEntry {
 }
 
 /**
+ * One complete, closed schema in the history of a drop-in's records. After v1, supply a default
+ * for each added field. Opt in to projection only for independent additions.
+ * @since unreleased
+ * @experimental
+ */
+export interface RecordVersion {
+    readonly version: number;
+    readonly fields: Readonly<Record<string, "string" | "boolean" | "number">>;
+    readonly migrate?: Readonly<Record<string, string | boolean | number>>;
+    readonly earlier?: "project" | "refuse";
+}
+
+/**
+ * A copy of this conversation's rows in the declared schema. Keep the revision that came with them.
+ * @since unreleased
+ * @experimental
+ */
+export interface RecordSnapshot {
+    revision: string;
+    rows: { id: string; fields: Record<string, string | boolean | number> }[];
+}
+
+/**
+ * Only in the declaring module's live conversation routes. A save is one transaction; await it.
+ * @since unreleased
+ * @experimental
+ */
+export interface ConversationRecords {
+    read(request: ConversationWebRequest): Promise<RecordSnapshot>;
+    save(
+        request: ConversationWebRequest,
+        revision: string,
+        changes: readonly (
+            | { add: Record<string, string | boolean | number> }
+            | { replace: string; fields: Record<string, string | boolean | number> }
+            | { remove: string }
+        )[],
+    ): Promise<RecordSnapshot>;
+}
+
+/**
+ * A bridge to this module's existing list. Pass the exact result of this request's snapshot, even if absent.
+ * A drift result permits only a separate, explicit reconciliation. Never retry automatically.
+ * @since unreleased
+ * @experimental
+ */
+export interface AdoptedRecords<T extends JsonObject> {
+    read(
+        request: ConversationWebRequest,
+        primary: Readonly<T> | undefined,
+    ): Promise<RecordSnapshot | { drift: string }>;
+    save(
+        request: ConversationWebRequest,
+        primary: Readonly<T> | undefined,
+        revision: string,
+        changes: Parameters<ConversationRecords["save"]>[2],
+    ): Promise<RecordSnapshot>;
+    reconcile(
+        request: ConversationWebRequest,
+        primary: Readonly<T> | undefined,
+        drift: string,
+    ): Promise<RecordSnapshot>;
+}
+
+/**
  * What a module adds to the app: the second argument of its default export. Register routes, the browser module,
  * commands, and presentations while the module loads. They go when this version of the module goes.
  * @since 0.14.0
@@ -3404,6 +3528,22 @@ export interface Web {
         handle: (request: ConversationWebRequest) => unknown,
         options: { conversation: string; access?: WebAccess },
     ): void;
+    /**
+     * Declare this drop-in's record set while loading. Supply all versions in order, starting with 1.
+     * @since unreleased
+     * @experimental
+     */
+    records(name: string, versions: readonly RecordVersion[]): ConversationRecords;
+    /**
+     * Opt into checked evolution of this drop-in's existing v1 list. Keep its original token and retire raw writers.
+     * @since unreleased
+     * @experimental
+     */
+    adoptRecords<T extends { rows: { id: string }[] }>(
+        name: string,
+        primary: ConversationDocToken<T>,
+        versions: readonly RecordVersion[],
+    ): AdoptedRecords<T>;
     /**
      * Sets the browser module: a `.js` file beside the module, or a folder with an `index.js`.
      * @since 0.14.0
@@ -3600,7 +3740,60 @@ export interface BrowserModule {
      * @since 0.14.0
      */
     pocketApi?: number;
+    /**
+     * Optional named export. Type it as `BrowserService<Contracts, Current>`.
+     * @since unreleased
+     * @experimental
+     */
+    pocketService?: object;
 }
+
+type ServiceMethod = (...args: never[]) => unknown;
+type ServiceNames<T> = { [M in keyof T]-?: true };
+type ServiceMapping<Old extends ServiceMethod, Now> = {
+    [M in keyof Now]: Now[M] extends ServiceMethod
+        ? { to: M; args: (...args: Parameters<Old>) => Parameters<Now[M]> } & (ReturnType<
+              Now[M]
+          > extends ReturnType<Old>
+              ? { result?: (value: ReturnType<Now[M]>) => ReturnType<Old> }
+              : { result: (value: ReturnType<Now[M]>) => ReturnType<Old> })
+        : never;
+}[keyof Now];
+
+/**
+ * A browser module's synchronous `pocketService` export. `C` maps version numbers to method signatures.
+ * @since unreleased
+ * @experimental
+ */
+export type BrowserService<
+    C extends { [V in keyof C]: { [M in keyof C[V]]: ServiceMethod } },
+    Current extends keyof C & number,
+> = {
+    version: Current;
+    contracts: { [V in keyof C]: ServiceNames<C[V]> };
+    methods: {
+        [M in keyof C[Current]]: (
+            pocket: Pocket,
+            ...args: Parameters<C[Current][M]>
+        ) => ReturnType<C[Current][M]>;
+    };
+    accepts: {
+        [V in Exclude<keyof C, Current>]:
+            | {
+                  [M in keyof C[V]]: ServiceMapping<C[V][M], C[Current]>;
+              }
+            | null;
+    };
+};
+
+/**
+ * A lookup for one version. `refresh()` asks again for the same contract in the same visit.
+ * @since unreleased
+ * @experimental
+ */
+export type ServiceResolution<Methods> =
+    | { status: "unavailable" | "incompatible" }
+    | { status: "ready"; service: Readonly<Methods>; refresh(): ServiceResolution<Methods> };
 
 /**
  * What a rail button, menu row, or launcher action does when a person uses it: exactly one of these. `panel` (since
@@ -3969,10 +4162,27 @@ export interface PageProps {
      */
     pocket: Pocket;
     /**
+     * For a page with address: true only: its untrusted, public piece of the address, empty at the start.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly piece?: string;
+    /**
      * Closes this page or sheet while it shows. Later, it closes nothing.
      * @since 0.14.0
      */
     close(): void;
+    /**
+     * With a matching `draftVersion`, like `useState` for named, transient data of a page, sheet or panel. The last
+     * return value says whether the value resumed. On the web the optional ref keeps a field or scroller's position.
+     * @since 1.0.0
+     * @experimental
+     */
+    useDraft?<T>(
+        name: string,
+        initial: T | (() => T),
+        element?: { readonly current: HTMLElement | null },
+    ): [T, (next: T | ((previous: T) => T)) => void, boolean];
 }
 
 /**
@@ -4000,7 +4210,34 @@ export interface PageSpec {
      * What the page shows.
      * @since 0.14.0
      */
-    component: ComponentType<PageProps>;
+    component: ComponentType<PageProps & { screen?: ScreenHere }>;
+    /**
+     * A stable id for the shape of this page's local draft. Gives its component `useDraft` across live edits.
+     * Do not use for secrets or saved data. Change this id if old drafts no longer fit.
+     * @since 1.0.0
+     * @experimental
+     */
+    draftVersion?: string;
+    /**
+     * What this page publishes for views and layers of other modules: nothing without it. Its component then also
+     * gets `screen`, all that `use` returned.
+     * @since unreleased
+     * @experimental
+     */
+    screen?: ScreenSpec<PageProps>;
+    /**
+     * Give the page its own address on Home or the current session. Public, non-sensitive UI state only.
+     * @since 1.0.0
+     * @experimental
+     */
+    address?: boolean;
+    /**
+     * With `address: true`, the 1 to 32 public views an owner's command can open directly.
+     * Fixed, non-sensitive names only, e.g. `review/pending`. Never identifiers or queries.
+     * @since 1.0.0
+     * @experimental
+     */
+    commandPieces?: readonly string[];
     /**
      * With `false`, Esc does not close the page.
      * @since 0.14.0
@@ -4032,7 +4269,21 @@ export interface SheetSpec<P extends object = object> {
      * What the sheet shows.
      * @since 0.14.0
      */
-    component: ComponentType<SheetProps<P>>;
+    component: ComponentType<SheetProps<P> & { screen?: ScreenHere }>;
+    /**
+     * A stable id for the shape of this sheet's local draft. Gives its component `useDraft` across live edits.
+     * Do not use for secrets, settings or saved data. Change this id if old drafts no longer fit.
+     * @since 1.0.0
+     * @experimental
+     */
+    draftVersion?: string;
+    /**
+     * What this sheet publishes for views and layers of other modules: nothing without it. Its component then also
+     * gets `screen`, all that `use` returned.
+     * @since unreleased
+     * @experimental
+     */
+    screen?: ScreenSpec<SheetProps<P>>;
     /**
      * With `true`, the sheet is wider.
      * @since 0.14.0
@@ -4158,7 +4409,22 @@ export interface PanelSpec extends DockControls {
      * @since 0.19.0
      * @experimental
      */
-    component: ComponentType<PanelProps>;
+    component: ComponentType<PanelProps & { screen?: ScreenHere }>;
+    /**
+     * A stable id for the shape of this panel's local draft. Not for secrets. With `frame: "own"`, put
+     * registered fields and scrollers inside your single `data-dock` root.
+     * @since 1.0.0
+     * @experimental
+     */
+    draftVersion?: string;
+    /**
+     * What this panel publishes for views and layers of other modules: nothing without it, and not
+     * with `frame: "own"`. Its component then also
+     * gets `screen`, all that `use` returned.
+     * @since unreleased
+     * @experimental
+     */
+    screen?: ScreenSpec<PanelProps>;
     /**
      * The name of one of the app's icons, for its buttons.
      * @since 0.19.0
@@ -5737,6 +6003,7 @@ export type TranscriptThought = TranscriptStep<
 
 /**
  * `pocket.contribute<TranscriptExtra>("pocket-transcript.step-extra", ...)`. Optional data selects a display or panel.
+ * `data: { needs: "File" }` gives a successful edit or write a press-only `actions.open()`, not its path.
  * @since 1.0.0
  * @experimental
  */
@@ -5764,6 +6031,663 @@ export type WorkspacePane = ViewData<
     { open(): void; earlier(): void },
     never
 >;
+
+/**
+ * The body of a page, sheet, or panel that is there: `pocket.contribute<ScreenBody>("screen:session-tags:sheet:edit", …)`.
+ * Draw `BuiltIn` once. The frame, its title, and Back stay the app's.
+ * @since 1.0.0
+ * @experimental
+ */
+export type ScreenBody<Model = unknown, Actions = unknown, Parts extends string = never> = ViewData<
+    {
+        module: string;
+        kind: "page" | "sheet" | "panel";
+        id: string;
+        title: string;
+        conversationId: number | null;
+        /** A sheet that opened for sessions. */
+        sessions?: readonly number[];
+        /** A panel: beside the conversation, and on its way out. */
+        beside?: boolean;
+        leaving?: boolean;
+    } & Model,
+    { close(): void } & Actions,
+    Parts
+> & {
+    /** On a screen with rows. @since unreleased @experimental */
+    readonly RowName?: RowName;
+};
+
+/**
+ * Says 1 public row, in the words that the row itself shows: `h(RowName, { row: model.activeId })`. The app paints them
+ * for the person. Your module does not get them: not in a prop, a node, or the text of an element. 2 rows with the same
+ * name also show what else tells them apart, such as the provider of a model. A row that is gone, or null, shows nothing.
+ * An action from a button with a name in it works only for the row that it names.
+ * @since unreleased
+ * @experimental
+ */
+export type RowName = FunctionComponent<{
+    /** The `id` of a row in `model`. Without it, the row that the layer is beside. */
+    row?: string | null;
+}>;
+
+/**
+ * What a layer's component gets: the `model` and `actions` of the screen that it is on now, as a view of that screen
+ * does. Never the body, a part of it, or another layer. Actions work on a press in the layer.
+ * @since unreleased
+ * @experimental
+ */
+export type LayerProps<S = ScreenBody> = S extends { model: infer Model; actions: infer Actions }
+    ? {
+          readonly model: Model;
+          readonly actions: Actions;
+          /** The `pocket` of the module that the layer is from. */
+          readonly pocket: Pocket;
+          /** The screen, as `screens` names it. */
+          readonly slot: string;
+          /** With `place: "row"`, the row that this one is beside, as `model` has it. */
+          readonly row?: LayerRow<Model>;
+          /** On a screen with rows. */
+          readonly RowName?: RowName;
+          /** With `draftVersion`: keeps unsaved work in this layer, and beside this row, through a new version. */
+          readonly useDraft?: PageProps["useDraft"];
+      }
+    : never;
+
+/** A row of the lists in `Model`. */
+type LayerRow<Model> = [ListRow<Model>] extends [never]
+    ? { readonly id: string; readonly position: number }
+    : ListRow<Model>;
+type ListRow<Model> = {
+    [K in keyof Model]: Model[K] extends readonly (infer Row)[]
+        ? Row extends { readonly id: string; readonly position: number }
+            ? Row
+            : never
+        : never;
+}[keyof Model];
+
+/**
+ * An addition beside the body or the rows of existing screens, for `pocket.layer`.
+ * @since unreleased
+ * @experimental
+ */
+export interface LayerSpec<S = ScreenBody> {
+    /** One of the module's own. A contribution of the module cannot have it too. */
+    id: string;
+    title: string;
+    /** The screens by their full names, such as `screen:core:sheet:find`. No pattern. */
+    screens: readonly string[];
+    /**
+     * Where it draws: `above` the body, `below` it, or once beside each `row` that the person sees. `above` without it. A
+     * screen with no rows does not take `row`.
+     */
+    place?: "above" | "below" | "row";
+    /**
+     * By screen, the version of its `ScreenContract` that this layer is for. Without it, only the plain model, which has
+     * no rows.
+     */
+    contracts?: Readonly<Record<string, number>>;
+    /**
+     * A stable id for the shape of its unsaved work. Gives it `useDraft`. Change this id if old drafts no longer fit.
+     */
+    draftVersion?: string;
+    component: ComponentType<LayerProps<S>>;
+}
+
+/**
+ * A kind of value in a `ScreenContract`: `{ one }` is one of those words, and `{ row }` the id of a row that the list of
+ * that name in the model has now.
+ * @since unreleased
+ * @experimental
+ */
+export type ScreenValue =
+    "text" | "flag" | "number" | { readonly one: readonly string[] } | { readonly row: string };
+
+/**
+ * What a module publishes of its own page, sheet or panel, for `pocket.contribute` and `pocket.layer` of others. Plain
+ * data that never changes for a version. Publish only what each person who can open the screen may give to an add-on.
+ * @since unreleased
+ * @experimental
+ */
+export interface ScreenContract {
+    /** A whole number from 1. A change that breaks add-ons needs a new one. */
+    readonly version: number;
+    /** The versions before it that still fit: their fields, actions and parts are all still there. */
+    readonly accepts?: readonly number[];
+    /** Public facts. A list has rows, and the app adds `id` and `position` to each. A `{ row }` can also be null. */
+    readonly model?: Readonly<
+        Record<string, ScreenValue | { readonly list: Readonly<Record<string, ScreenValue>> }>
+    >;
+    /** What each action takes, in order: `[]` for nothing. */
+    readonly actions?: Readonly<Record<string, readonly ScreenValue[]>>;
+    /** Pieces that the module draws: `"Field"`, or `"task:<tasks>"` for each row of the list `tasks`. */
+    readonly parts?: readonly string[];
+    /**
+     * The parts that a view must draw when it leaves `BuiltIn` out, as `parts` has them. `"task:<tasks>"` is that part of
+     * each row there is now. Without it `["BuiltIn"]`: a view keeps the body.
+     */
+    readonly required?: readonly string[];
+    /**
+     * The list of the model whose rows are the screen's own. Layers with `place: "row"` go beside each: in the module's
+     * own body at `screen.Row` ({@link ScreenHere}), and in a view with the first part of `parts` that is for this list.
+     */
+    readonly rows?: string;
+}
+
+/**
+ * What the module's `use` returns at each draw. Leave out an action or a part that there is not now. Anything else in it
+ * is for the module's own component alone.
+ * @since unreleased
+ * @experimental
+ */
+export interface ScreenData {
+    /** Exactly the declared fields. One more, also in a row, and nothing goes out. */
+    model?: object;
+    /** They run as the module, for a press in an add-on. Check there again what the person may do now. */
+    actions?: Readonly<Record<string, ((...args: never[]) => unknown) | null | undefined>>;
+    parts?: Readonly<Record<string, ((id: string) => ComponentChildren) | null | undefined>>;
+    /**
+     * The words that a row of `rows` shows. The app draws them for the person, as `RowName` of the add-ons. No add-on
+     * gets them. Without it, there is no `RowName` on this screen.
+     */
+    name?(id: string): string;
+}
+
+/**
+ * The `screen` that the component of a page, sheet or panel gets: all that `use` returned, and `Row`. Its parts are
+ * your functions as they are: call them, `screen.parts.Field()`.
+ * @since unreleased
+ * @experimental
+ */
+export interface ScreenHere extends ScreenData {
+    /**
+     * Goes around 1 row of `rows` in your own body: `h(screen.Row, { key: id, id }, yours)`. What others add beside that
+     * row stands there. It adds no element. A list drawn without it takes nothing beside its rows.
+     */
+    readonly Row: FunctionComponent<{ id: string; children?: ComponentChildren }>;
+}
+
+/**
+ * The `screen` of a page, sheet or panel: its contract, and `use`, a hook that gives what is there now. The app runs it
+ * above the body, so its state stays when a view of another module comes, fails or goes.
+ * @since unreleased
+ * @experimental
+ */
+export type ScreenSpec<P extends object = PageProps> = ScreenContract & {
+    use(props: P): ScreenData;
+};
+
+type ScreenValueOf<T> = T extends "text"
+    ? string
+    : T extends "flag"
+      ? boolean
+      : T extends "number"
+        ? number
+        : T extends { readonly one: readonly (infer Word)[] }
+          ? Word
+          : T extends { readonly row: string }
+            ? string | null
+            : T extends { readonly list: infer Fields }
+              ? readonly CoreScreenRow<{ readonly [K in keyof Fields]: ScreenValueOf<Fields[K]> }>[]
+              : never;
+type ScreenArgs<Takes extends readonly unknown[]> = {
+    -readonly [I in keyof Takes]: NonNullable<ScreenValueOf<Takes[I]>>;
+};
+type ScreenPart<Name> = Name extends `${infer Part}:<${string}>` ? `${Part}:${string}` : Name;
+
+/**
+ * The props of a view or a layer for a contract, from the contract itself: `ScreenOf<typeof tasks>`, where `tasks` was
+ * declared `as const`. An action that is not there now is missing.
+ * @since unreleased
+ * @experimental
+ */
+export type ScreenOf<C extends ScreenContract> = ScreenBody<
+    { readonly [K in keyof C["model"]]: ScreenValueOf<C["model"][K]> },
+    {
+        readonly [K in keyof C["actions"]]?: C["actions"][K] extends readonly unknown[]
+            ? (...args: ScreenArgs<C["actions"][K]>) => void
+            : never;
+    },
+    C["parts"] extends readonly (infer Name)[] ? Extract<ScreenPart<Name>, string> : never
+>;
+
+/**
+ * The launcher: `pocket.contribute<LauncherScreen>("screen:core:panel:launcher", …)`. Render `BuiltIn` or each
+ * `parts["result:" + id]` once. An id is opaque and valid only while its result shows in this opening.
+ * @since 1.0.0
+ * @experimental
+ */
+export type LauncherScreen = ScreenBody<
+    {
+        /** Null when the keyboard is on a command that stays outside the view. */
+        activeId: string | null;
+        results: readonly {
+            readonly id: string;
+            readonly kind: "session" | "widget" | "action" | "theme";
+            readonly position: number;
+        }[];
+    },
+    { choose(id: string): void; clear(): void },
+    `result:${string}`
+>;
+
+/**
+ * A host open or a drop-in screen with a listed, static, payload-free launcher opener. Use the
+ * screen's id, not its launcher's id. `core:widgets` is the library, not Next widget.
+ * @since 1.0.0
+ * @experimental
+ */
+export type OpenCommand =
+    | "core:find"
+    | "core:artifacts"
+    | "core:all-artifacts"
+    | "core:widgets"
+    | "core:background"
+    | "core:schedules"
+    | `screen:${string}:${"page" | "sheet" | "panel"}:${string}`;
+
+/**
+ * The owner's command destinations, independent of the launcher view. Contribute `data` only:
+ * `pocket.contribute<object, CommandBindings>("screen:core:panel:launcher", { id, title, data })`.
+ * The first match wins. Both commands must be available. The host shows both names and opens only `to`.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface CommandBindings<Piece extends string = string> {
+    /** 1 to 32 entries. Omit a condition to match either layout, either context, or all labelled surfaces. */
+    bindings: readonly {
+        from: OpenCommand;
+        /** For a deeper destination, give the exact public name declared by that page in `commandPieces`. */
+        to: OpenCommand | { page: `screen:${string}:page:${string}`; piece: Piece };
+        when?: {
+            layout?: "phone" | "wide";
+            context?: "home" | "session";
+            surface?: "launcher" | "menu" | "places" | "tools" | "activity";
+        };
+    }[];
+}
+
+/**
+ * The matches of Find: `pocket.contribute<FindScreen>("screen:core:sheet:find", …)`. Draw `BuiltIn`, or each
+ * `parts["result:" + id]` once. No words of the conversation or the search are in it. A different module can
+ * supply the matching rule. The app keeps its switches and gives this view only the usual results.
+ * @since 1.0.0
+ * @experimental
+ */
+export type FindScreen = ScreenBody<
+    {
+        /** The result that the keyboard is on. */
+        activeId: string | null;
+        results: readonly {
+            readonly id: string;
+            readonly role: "user" | "assistant" | "other";
+            readonly position: number;
+        }[];
+    },
+    { jump(id: string): void; clear(): void },
+    `result:${string}`
+>;
+
+/**
+ * How Find decides what matches, as plain data that the app runs. `text` and `speaker` look for what was typed in an
+ * entry's text or in the name of who it is from: any part, the start of a word, or whole words. Capital letters count
+ * only with `case: "exact"`. `every` and `some` ask a rule of each word typed, and `"2 words"` in quotes count as one.
+ * `prefix` asks `then` of what comes after it, or `else` without it. `when` asks `then` while the switch with that id
+ * ({@link FindToggle}) is on, or `else`. The app's own Find is `{ text: "part" }`.
+ * @since 1.0.0
+ * @experimental
+ */
+export type FindMatch =
+    | { text: "part" | "start" | "word"; case?: "ignore" | "exact" }
+    | { speaker: "part" | "start" | "word"; case?: "ignore" | "exact" }
+    | { role: "user" | "assistant" | "other" }
+    | { every: FindMatch }
+    | { some: FindMatch }
+    | { all: readonly FindMatch[] }
+    | { any: readonly FindMatch[] }
+    | { not: FindMatch }
+    | { prefix: string; then: FindMatch; else: FindMatch }
+    | { when: string; then: FindMatch; else: FindMatch };
+
+/**
+ * A switch that the app draws under the search field, for a rule that asks `when` it is on.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface FindToggle {
+    /** Small letters, digits and `-`. */
+    id: string;
+    /** What the switch says: up to 24 characters. */
+    label: string;
+    /** How it starts. Off without this. */
+    default?: boolean;
+}
+
+/**
+ * Another way for Find to match, with no component or callback:
+ * `pocket.contribute<object, FindRule>("screen:core:sheet:find", { id, title, data: { match } })`. The app runs the
+ * rule and draws its switches. A different module can lay out the results. This rule hears nothing of them.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface FindRule {
+    match: FindMatch | { toggles: readonly FindToggle[]; rule: FindMatch };
+}
+
+/**
+ * A row of a session's menu, as data. `intent` says what the app does, and `after` what follows once that worked. The
+ * `id` is the intent, or `<intent>:<name>` for a second row of one. A row of the app or of another module (`share`,
+ * `select`, `extension:…`) has only its `id`.
+ * @since 1.0.0
+ * @experimental
+ */
+export type SessionMenuRow =
+    | {
+          intent: "archive";
+          id?: string;
+          label?: string;
+          /** Where to go when the open session was archived. One of `attentionCandidates`, or Home. */
+          after?: { open?: "home" | { sessionId: number } };
+      }
+    | {
+          intent: "fork" | "new-here";
+          id?: string;
+          label?: string;
+          /** Pin the new session, and open it or stay. */
+          after?: { pin?: "end" | "top"; open?: "created" | "stay" };
+      }
+    | {
+          intent:
+              | "open-tab"
+              | "copy-link"
+              | "copy-folder"
+              | "rename"
+              | "pin"
+              | "unpin"
+              | "pin-first"
+              | "pin-last"
+              | "mark-read"
+              | "mark-unread"
+              | "unarchive";
+          id?: string;
+          label?: string;
+          after?: never;
+      }
+    | { id: string; intent?: never };
+
+/**
+ * A group of rows of a session's menu. Its title shows in the sheet on a phone.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface SessionMenuGroup {
+    readonly title?: string | null;
+    readonly items: readonly (SessionMenuRow | false | null | undefined)[];
+}
+
+/**
+ * What a behavior of a session's menu gets. Frozen, and with no title, folder or words of a session.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface SessionMenuInput {
+    readonly session: Readonly<{
+        id: number;
+        archived: boolean;
+        pinned: boolean;
+        pinFirst: boolean;
+        pinLast: boolean;
+        /** Marked, finished and not seen, or with unread chat. */
+        unread: boolean;
+        busy: boolean;
+        waiting: boolean;
+        /** It, its subagents, or its commands work. */
+        active: boolean;
+        /** Its worktree was released: read-only. */
+        released: boolean;
+    }>;
+    /** The session that this tab shows. */
+    readonly openSessionId: number | null;
+    readonly canSteer: boolean;
+    readonly canStart: boolean;
+    readonly collab: boolean;
+    /** How many sessions are selected in the list that opened the menu. 0 where no list did. */
+    readonly selectedCount: number;
+    /** Every other session that wants the person, newest first: it waits, failed, or has something not seen. */
+    readonly attentionCandidates: readonly Readonly<{
+        id: number;
+        waiting: boolean;
+        busy: boolean;
+        unread: boolean;
+    }>[];
+    /** The app's own menu for this session and person now. It cannot be changed: make a new list from it. */
+    readonly stock: readonly SessionMenuGroup[];
+}
+
+/**
+ * What a session's menu does, apart from who draws it: `pocket.contribute("screen:core:sheet:session", { id, title,
+ * behavior })`. `behavior` returns the rows at once, and is called as the menu draws. The open session's title, the
+ * launcher and `/new` do what it says too. Only an owner's runs.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface SessionMenuBehavior {
+    id: string;
+    title: string;
+    behavior(input: SessionMenuInput): readonly SessionMenuGroup[];
+}
+
+/**
+ * The folder picker: `pocket.contribute<FolderScreen>("screen:core:sheet:folder", …)`. Draw `BuiltIn`, or its 3 parts
+ * once each. No path is in it.
+ * @since 1.0.0
+ * @experimental
+ */
+export type FolderScreen = ScreenBody<
+    {
+        /** The folders listed now. An id is for this listing alone. */
+        entries: readonly { readonly id: string; readonly position: number }[];
+        /** The chosen folder, or the one listed. */
+        targetId: string | null;
+        canOpen: boolean;
+        canGoUp: boolean;
+        canFavorite: boolean;
+        starred: boolean;
+    },
+    {
+        open(id: string): void;
+        enter(id: string): void;
+        up(): void;
+        toggleFavorite(id: string): void;
+    },
+    "Places" | "Entries" | "Footer"
+>;
+
+/**
+ * A session's model picker: `pocket.contribute<ModelScreen>("screen:core:sheet:model", …)`. Draw `BuiltIn`, or each
+ * `parts["model:" + id]` once.
+ * @since 1.0.0
+ * @experimental
+ */
+export type ModelScreen = ScreenBody<
+    {
+        activeId: string | null;
+        models: readonly {
+            readonly id: string;
+            readonly position: number;
+            readonly current: boolean;
+            readonly favorite: boolean;
+            /** The thinking levels that `choose` takes. */
+            readonly levels: readonly string[];
+        }[];
+    },
+    { choose(id: string, thinking?: string): void; toggleFavorite(id: string): void },
+    `model:${string}`
+>;
+
+type CoreScreenRow<Fields> = Readonly<{ id: string; position: number } & Fields>;
+type SectionedScreen<Names extends string> = ScreenBody<
+    { sections: readonly CoreScreenRow<{ id: Names }>[] },
+    unknown,
+    Names
+>;
+
+type MessageSection =
+    | "Text"
+    | "Presentation"
+    | "Released"
+    | "Worktree"
+    | "Status"
+    /** Send again with a model of the person's choice. */
+    | "OtherModel"
+    /** The rows that modules add (`core:message`). */
+    | "Added"
+    /** From here on, the form. */
+    | "Hint"
+    | "Field"
+    | "Buttons"
+    | "Resume";
+
+/**
+ * The app's own sheets with a public body, by the id in their target:
+ * `pocket.contribute<CoreScreens["branch"]>("screen:core:sheet:branch", …)`. Draw `BuiltIn`, or each part of a row or
+ * section once.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface CoreScreens {
+    appearance: ScreenBody<
+        {
+            /** The colors. An id is the theme's own, so it stays the same. */
+            themes: readonly CoreScreenRow<{ name: string; light: boolean; current: boolean }>[];
+            /** The themes, by their folder's id. */
+            looks: readonly CoreScreenRow<{ name: string; usable: boolean; current: boolean }>[];
+            textSize: number;
+        },
+        {
+            chooseTheme(id: string): void;
+            chooseLook(id: string): void;
+            setTextSize(size: number): void;
+        },
+        "Themes" | "Layout" | "Conversation"
+    >;
+    shortcuts: ScreenBody<
+        { groups: readonly CoreScreenRow<{ title: string }>[]; canReset: boolean },
+        { resetAll(): void },
+        `group:${string}` | "Footer"
+    >;
+    folder: FolderScreen;
+    model: ModelScreen;
+    find: FindScreen;
+    branch: ScreenBody<
+        {
+            branches: readonly CoreScreenRow<{
+                kind: "local" | "remote" | "new";
+                current: boolean;
+                /** Another worktree has it checked out. */
+                elsewhere: boolean;
+            }>[];
+            activeId: string | null;
+            canSwitch: boolean;
+        },
+        { choose(id: string): void },
+        `branch:${string}`
+    >;
+    session: ScreenBody<
+        {
+            /** An id stays the same: `rename`, `fork`, `archive`, `extension:<module>:<id>`. */
+            items: readonly CoreScreenRow<{
+                label: string;
+                group: string | null;
+                caution: boolean;
+            }>[];
+        },
+        { run(id: string): void },
+        `item:${string}` | "Draft"
+    >;
+    usage: ScreenBody<
+        {
+            providers: readonly CoreScreenRow<{
+                state: "ok" | "low" | "limited" | "reset" | "no-data" | "not-reported";
+                current: boolean;
+            }>[];
+            canRefresh: boolean;
+        },
+        { refresh(): void },
+        `provider:${string}`
+    >;
+    notifications: SectionedScreen<"Status" | "Device" | "Kinds" | "Test">;
+    rename: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    instructions: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    compact: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    reset: SectionedScreen<"Hint" | "Field" | "Buttons">;
+    menu: SectionedScreen<string>;
+    share: SectionedScreen<"Content" | "Note" | "New" | "Recent">;
+    worktree: SectionedScreen<"Current" | "Released" | "None" | "Settings">;
+    models: SectionedScreen<"Assistant" | "Heading" | "Models">;
+    "pi-sessions": SectionedScreen<"Intro" | "Status" | "Search" | "Results" | "Preview">;
+    workspace: SectionedScreen<"About" | "Name" | "Folders" | "Place" | "Save" | "Delete">;
+    workspaces: ScreenBody<
+        {
+            workspaces: readonly CoreScreenRow<{
+                /** The row of all sessions. */
+                all: boolean;
+                current: boolean;
+                /** How many of its sessions need this person. */
+                needs: number;
+            }>[];
+        },
+        { choose(id: string): void },
+        `workspace:${string}`
+    >;
+    "workspace-start": ScreenBody<
+        { folders: readonly CoreScreenRow<unknown>[] },
+        { choose(id: string): void },
+        `folder:${string}`
+    >;
+    "composer-more": ScreenBody<
+        { items: readonly CoreScreenRow<{ label: string; on: boolean }>[] },
+        { run(id: string): void },
+        `item:${string}`
+    >;
+    /** A section is a place, by the id it has in Appearance, or `Menu`. */
+    places: SectionedScreen<string>;
+    /** The picture is the app's: no name or address of it is here. `open` shows it in a tab of its own. */
+    image: ScreenBody<unknown, { open(): void }, "Image">;
+    "pi-session": SectionedScreen<
+        "Title" | "Facts" | "Status" | "Model" | "Continued" | "Messages" | "Continue"
+    >;
+    "widget-edit": SectionedScreen<"Details" | "Source" | "Note" | "Status" | "Save">;
+    /** An artifact's viewer. `Bar` is the view `core:artifact-viewer`, with Close. The page and its state are the app's. */
+    viewer: ScreenBody<
+        { versions: readonly CoreScreenRow<{ version: number; current: boolean }>[] },
+        { show(id: string): void; reload(): void },
+        "Bar" | "Page"
+    >;
+    /**
+     * A message's menu, and its form for **Edit and send again** (`editing`). Draw each part of `sections` once, in both.
+     * For a row, draw its part or a button of yours that calls `run`.
+     */
+    message: ScreenBody<
+        {
+            from: "person" | "pi" | "agent";
+            editing: boolean;
+            /** A new session opens now. */
+            busy: boolean;
+            sections: readonly CoreScreenRow<{ id: MessageSection }>[];
+            items: readonly CoreScreenRow<{
+                id: "fork" | "edit" | "again" | "copy";
+                label: string;
+                group: string | null;
+                usable: boolean;
+            }>[];
+        },
+        { run(id: string): void },
+        MessageSection | `item:${string}`
+    >;
+    /** People. It has no parts: draw `BuiltIn` once, with what you add around it. */
+    chat: ScreenBody;
+}
 
 /**
  * How PiP's message box is laid out: `pocket.contribute<PipBox>("core:pip-box", …)`. `Strips` (what waits and what goes
@@ -6126,6 +7050,11 @@ export type ViewProps<S extends ViewSlot = ViewSlot> = {
         readonly pocket: Pocket;
         readonly slot: K;
         readonly BuiltIn: FunctionComponent;
+        /**
+         * With `draftVersion`: keeps unsaved work in this place through a new version of the module.
+         * @since unreleased
+         */
+        readonly useDraft?: PageProps["useDraft"];
     };
 }[S];
 
@@ -6139,6 +7068,11 @@ export interface ViewSpec<S extends ViewSlot = ViewSlot> {
     slot: S;
     title: string;
     component: ComponentType<ViewProps<S>>;
+    /**
+     * A stable id for the shape of its unsaved work. Gives it `useDraft`. Change this id if old drafts no longer fit.
+     * @since unreleased
+     */
+    draftVersion?: string;
 }
 
 /**
@@ -6193,6 +7127,12 @@ export type PointProps<P extends object = object> = P & {
     readonly slot: string;
     /** What would draw without this one. */
     readonly BuiltIn: FunctionComponent;
+    /**
+     * With `draftVersion`, in a view or a `pocket-transcript.step-extra` that the app draws: keeps unsaved work in that
+     * place through a new version of the module. Not there anywhere else, so check for it.
+     * @since unreleased
+     */
+    readonly useDraft?: PageProps["useDraft"];
 };
 
 /**
@@ -6210,6 +7150,18 @@ export interface ContributionSpec<P extends object = object, D = unknown, I = un
     /** Its place in a `list`: after this contribution. */
     after?: string;
     component?: ComponentType<PointProps<P>>;
+    /**
+     * For a `component` on a screen of another module: the version of its `ScreenContract` that this view is for. Without
+     * it, the view gets the plain model and draws `BuiltIn` once.
+     * @since unreleased
+     */
+    contract?: number;
+    /**
+     * For a `component` that the app draws, as a view or on `pocket-transcript.step-extra`: a stable id for the shape of
+     * its unsaved work. Gives it `useDraft`. Change this id if old drafts no longer fit. Other lists do not use it yet.
+     * @since unreleased
+     */
+    draftVersion?: string;
     run?(input: I): unknown;
     /** Plain data for the point's owner, who gets a copy. */
     data?: D;
@@ -6668,7 +7620,8 @@ export interface MediaViews {
         };
         parts: Partial<
             Record<
-                "Error" | "Enable" | "Ask" | `preview:${string}` | `short:${string}`,
+                /** `New` is there with `data: { toolbar: true }`: it leaves the sheet's header. */
+                "Error" | "Enable" | "Ask" | "New" | `preview:${string}` | `short:${string}`,
                 FunctionComponent
             >
         >;
@@ -6972,7 +7925,8 @@ export type PlanBar = ViewData<
 
 /**
  * What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts`
- * has them: a person approves what they read.
+ * has them: a person approves what they read. With `data: { toolbar: true }`, `Copy` leaves the header and is yours to
+ * place.
  * @since 1.0.0
  * @experimental
  */
@@ -6991,7 +7945,11 @@ export type PlanDraft = ViewData<
     },
     never
 > & {
-    readonly parts: { readonly Text?: FunctionComponent; readonly Approve?: FunctionComponent };
+    readonly parts: {
+        readonly Text?: FunctionComponent;
+        readonly Approve?: FunctionComponent;
+        readonly Copy?: FunctionComponent;
+    };
 };
 
 /**
@@ -7065,7 +8023,8 @@ export interface MemorySheetLesson {
 
 /**
  * What the point `core:memory` gives, in the sheet of lessons. For the owner, `parts` has `lesson:<id>` for each lesson
- * in `waiting`, with its words, Approve and Discard: mount them all.
+ * in `waiting`, with its words, Approve and Discard: mount them all. With `data: { loading: true }` it also draws the wait
+ * for the first lessons and a failure to load them (`loaded` is false). Without it, the app draws those.
  * @since 1.0.0
  * @experimental
  */
@@ -7074,6 +8033,8 @@ export type MemorySheet = ViewData<
         conversationId: number;
         /** It is the queue of what waits, across every project and session. */
         pendingOnly: boolean;
+        /** False before the first lessons are here, for a view with `data: { loading: true }`. `error` says why, if known. */
+        loaded: boolean;
         project: string | null;
         /** The scope that shows. Null in the queue. */
         scope: "project" | "everywhere" | "session" | null;
@@ -7398,7 +8359,7 @@ export interface SessionListService {
     readonly Draft: FunctionComponent<{ id: number; labelId?: string }>;
     /** The picture of someone else in a session. */
     readonly Person: FunctionComponent<{ id: number; size?: number }>;
-    /** The call that a session waits on, with its answers for who can give them. The app draws it: the module gets neither. */
+    /** The app draws the waiting call and answers. Put Ask beside the row button in a position: relative container. */
     readonly Ask: FunctionComponent<{
         id: number;
         open?: boolean;
@@ -7671,6 +8632,8 @@ export interface ToolCallProps<A = Record<string, unknown>> {
 export interface OpenFileInput {
     readonly path: string;
     readonly line?: number;
+    /** A literal edit target. Use files.view, never a search for a similar name. */
+    readonly exact?: true;
 }
 
 /**
@@ -7746,6 +8709,8 @@ export interface FilesService {
         more: number;
         piOnly: { path: string; entryId: number }[];
     }>;
+    /** First check, then each change of this session's list. Call changes(id) in run. Returns how to stop. */
+    onChanges(id: number, run: () => void): () => void;
     diff(id: number, path: string): Promise<string>;
     revert(id: number, path: string): Promise<{ ok: true }>;
     reveal(id: number, path: string): Promise<{ ok: true }>;
@@ -8510,10 +9475,27 @@ export interface Pocket {
         point: "core:suggest-mentions",
         spec: ContributionSpec<object, unknown, SuggestMentionsInput>,
     ): Added<ContributionSpec<object, unknown, SuggestMentionsInput>>;
+    contribute(
+        point: "screen:core:sheet:session",
+        spec: SessionMenuBehavior,
+    ): Added<SessionMenuBehavior>;
     contribute<P extends object = object, D = unknown, I = unknown>(
         point: string,
         spec: ContributionSpec<P, D, I>,
     ): Added<ContributionSpec<P, D, I>>;
+    /**
+     * Adds something beside the body, or beside each row, of each screen that it names, whoever draws them. Other modules can add theirs.
+     * It shows on a screen where the person chose it.
+     * @since unreleased
+     * @experimental
+     */
+    layer<S = ScreenBody>(spec: LayerSpec<S>): Added<LayerSpec<S>>;
+    /**
+     * The contract of a screen that a module here publishes now, such as `screen:tasks:page:tasks`, or null. No live data.
+     * @since unreleased
+     * @experimental
+     */
+    screen(target: string): ScreenContract | null;
     /**
      * A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and
      * null when no module defines it. Give the shape you expect as the type.
@@ -8553,6 +9535,20 @@ export interface Pocket {
      * @experimental
      */
     onService(service: string, run: () => void): () => void;
+    /**
+     * Look up an exact version of another browser module's `pocketService`, not a core service.
+     * @since unreleased
+     * @experimental
+     */
+    resolveService<
+        Name extends string,
+        Version extends number,
+        Methods extends { [M in keyof Methods]: ServiceMethod },
+    >(
+        module: Name,
+        version: Version,
+        methods: ServiceNames<Methods>,
+    ): ServiceResolution<Methods>;
     /**
      * Offers a replacement for one view. Only the person can select it. Missing or failed views use the built-in.
      * @since 1.0.0
@@ -8710,7 +9706,13 @@ export interface Pocket {
      * Opens one of the module's pages.
      * @since 0.14.0
      */
-    openPage(id: string): void;
+    openPage(id: string, options?: { piece?: string; replace?: boolean }): void;
+    /**
+     * The module's own addressable page at Home or the current session. Never put private data in a piece.
+     * @since 1.0.0
+     * @experimental
+     */
+    pageHref(id: string, piece?: string): string;
     /**
      * Closes the module's page that shows.
      * @since 0.14.0

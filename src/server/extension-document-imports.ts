@@ -1,15 +1,21 @@
 /**
  * Native drop-in imports retain the pre-1.4 document checkpoint default without changing Pi Durable itself, and get
  * TypeBox's `Type` from `@earendil-works/pi-ai` as before Pi 1.5. A package a drop-in does not have of its own comes
- * from Pi Pocket's, with no `node_modules` link. A drop-in's own TypeScript helpers load with its version.
+ * from Pi Pocket's, with no `node_modules` link. A drop-in's own ES helpers load with its version.
  */
 import { realpathSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
-import { dirname, join, sep } from "node:path";
+import { compileFunction } from "node:vm";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkNames } from "./dropin-digest.ts";
+import { MAX_FILES } from "./extension-web.ts";
+import { MAX_TOTAL_BYTES } from "./module-edits.ts";
 
 const compatUrl = new URL("./extension-document-compat.ts", import.meta.url).href;
 const piAiUrl = new URL("./extension-pi-ai-compat.ts", import.meta.url).href;
+/** What an edit of a built-in module gets: the real package, with a check of each document it defines. */
+const editUrl = new URL("./module-edit-documents.ts", import.meta.url).href;
 /** Pi Pocket's own package root: a package resolved from here is the very one the server runs. */
 const appUrl = new URL("../../package.json", import.meta.url).href;
 const appRequire = createRequire(appUrl);
@@ -25,9 +31,17 @@ type Scope = {
     directory: string;
     report: (message: string) => void;
     warned: Set<string>;
-    helper: (file: string, version: string, path: string) => void;
+    helper: (file: string, version: string, path: string, source?: string | Uint8Array) => void;
+    /** The folder is a version of a built-in module: it imports what the installed one does. Throws to refuse one. */
+    document?: (kind: string, version: number) => void;
 };
-type Owner = { scope: Scope; module: string; root: string; version?: string };
+type Owner = {
+    scope: Scope;
+    module: string;
+    root: string;
+    version?: string;
+    stage?: StagedSources | null;
+};
 const scopes = new Map<string, Scope>();
 const owners = new Map<string, Owner>();
 let registered = false;
@@ -63,12 +77,36 @@ export function dropInEntry(directory: string, file: string, version: string): s
     return url;
 }
 
+/** Only a root helper, never a declaration, test or extension entry. */
+export function sharedHelper(name: string): boolean {
+    return /^_[^/\\]*\.[jt]s$/.test(name) && !/\.(?:d|test)\.ts$/.test(name);
+}
+
+/** Files that can have one address per load. Edits of shipped modules keep their existing TS-only graph. */
+function sourceOf(owner: Owner, name: string): boolean {
+    const parts = name.split("/");
+
+    if (
+        !/\.m?[jt]s$/.test(name) ||
+        /\.(?:test|d)\.m?ts$/.test(name) ||
+        (owner.scope.document !== undefined && !name.endsWith(".ts")) ||
+        parts.some((part) => !part || part.startsWith(".") || part.toLowerCase() === "node_modules")
+    ) {
+        return false;
+    }
+
+    return parts.length > 1
+        ? parts[0] === owner.module
+        : sharedHelper(name) || name === `${owner.module}.ts` || name === `${owner.module}.js`;
+}
+
 /** Follow `_helper.ts`, `<module>/…`, or a cycle back to this entry. Never another module or a package. */
 function localSource(
     owner: Owner | undefined,
     parent: string | undefined,
     specifier: string,
     resolved?: string,
+    esImport = true,
 ): string | undefined {
     if (owner?.version === undefined || !/^\.\.?\//.test(specifier)) {
         return;
@@ -85,17 +123,10 @@ function localSource(
     }
 
     const path = fileURLToPath(url);
-    const name = path.slice(fileURLToPath(owner.scope.directory).length);
-    const parts = name.split(sep);
+    const name = path.slice(fileURLToPath(owner.scope.directory).length).split(sep).join("/");
     const file = `${owner.module}.ts`;
 
-    if (
-        !name.endsWith(".ts") ||
-        name.endsWith(".test.ts") ||
-        name.endsWith(".d.ts") ||
-        parts.some((part) => part.startsWith(".") || part.toLowerCase() === "node_modules") ||
-        (parts.length === 1 ? !name.startsWith("_") && name !== file : parts[0] !== owner.module)
-    ) {
+    if (!sourceOf(owner, name) || (!esImport && !name.endsWith(".ts"))) {
         return;
     }
 
@@ -110,7 +141,8 @@ function localSource(
         }
     }
 
-    if (name !== file) {
+    // For ambiguous .js, Node knows the format only after reading the source. Do not watch a CommonJS helper.
+    if (name !== file && (resolved === undefined || !name.endsWith(".js"))) {
         owner.scope.helper(file, owner.version, path);
     }
 
@@ -128,9 +160,10 @@ export function documentImports(
     directory: string,
     report: Scope["report"],
     helper: Scope["helper"],
+    document?: Scope["document"],
 ) {
     const folder = pathToFileURL(directory.endsWith(sep) ? directory : directory + sep).href;
-    const scope: Scope = { directory: folder, report, warned: new Set(), helper };
+    const scope: Scope = { directory: folder, report, warned: new Set(), helper, document };
 
     scopes.set(folder, scope);
 
@@ -146,7 +179,7 @@ export function documentImports(
                 }
 
                 if (specifier === "@earendil-works/pi-durable" && parent !== undefined) {
-                    const target = new URL(compatUrl);
+                    const target = new URL(parent.scope.document ? editUrl : compatUrl);
 
                     target.searchParams.set("folder", parent.scope.directory);
                     target.searchParams.set("module", parent.module);
@@ -154,17 +187,24 @@ export function documentImports(
                     return { url: target.href, shortCircuit: true };
                 }
 
-                if (specifier === "@earendil-works/pi-ai" && parent !== undefined) {
+                if (
+                    specifier === "@earendil-works/pi-ai" &&
+                    parent !== undefined &&
+                    parent.scope.document === undefined
+                ) {
                     return { url: piAiUrl, shortCircuit: true };
                 }
 
                 let resolved: ReturnType<typeof nextResolve>;
+                const esImport =
+                    parent?.version !== undefined &&
+                    Array.from(context.conditions).includes("import");
 
                 try {
                     resolved = nextResolve(specifier, context);
                 } catch (error) {
                     if ((error as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") {
-                        localSource(parent, context.parentURL, specifier);
+                        localSource(parent, context.parentURL, specifier, undefined, esImport);
                     }
 
                     // Where links are blocked, the drop-in folder has no `node_modules` link to Pi Pocket's packages:
@@ -187,7 +227,13 @@ export function documentImports(
                     }
                 }
 
-                const local = localSource(parent, context.parentURL, specifier, resolved.url);
+                const local = localSource(
+                    parent,
+                    context.parentURL,
+                    specifier,
+                    resolved.url,
+                    esImport && resolved.format !== "commonjs",
+                );
 
                 if (local !== undefined) {
                     return { ...resolved, url: local };
@@ -227,6 +273,33 @@ export function documentImports(
 
                 return resolved;
             },
+            load(url, context, nextLoad) {
+                const loaded = nextLoad(url, context);
+                const owner = owners.get(url);
+
+                if (
+                    owner?.version !== undefined &&
+                    loaded.format === "module" &&
+                    fileURLToPath(url).endsWith(".js")
+                ) {
+                    const source = loaded.source;
+                    const bytes =
+                        source == null || typeof source === "string"
+                            ? (source ?? undefined)
+                            : source instanceof ArrayBuffer
+                              ? new Uint8Array(source)
+                              : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+
+                    owner.scope.helper(
+                        `${owner.module}.ts`,
+                        owner.version,
+                        fileURLToPath(url),
+                        bytes,
+                    );
+                }
+
+                return loaded;
+            },
         });
         registered = true;
     }
@@ -244,6 +317,235 @@ export function documentImports(
     };
 }
 
+/** The source snapshot belongs to one attempted load, never to the current files on disk. */
+interface StagedSources {
+    files: ReadonlyMap<string, Uint8Array>;
+    covered: ReadonlySet<string>;
+    used: Set<string>;
+    addresses: number;
+    bytes: number;
+}
+
+let stagesHooked = false;
+
+/**
+ * Resolve at the real module-relative addresses, but load only the captured sources. After setup, release all the
+ * bytes. The version can still use the addresses that Node cached, never a fresh read of another version from disk.
+ */
+export function stagedEntry(
+    directory: string,
+    file: string,
+    version: string,
+    files: ReadonlyMap<string, Uint8Array>,
+    shared: ReadonlyMap<string, Uint8Array>,
+): { url: string; used: ReadonlySet<string>; stop: () => void } {
+    const url = dropInEntry(directory, file, version);
+    const owner = owners.get(url);
+
+    if (owner === undefined) {
+        throw new Error("The drop-in folder is no longer loaded.");
+    }
+
+    const used = new Set<string>();
+    const sources = new Map([...files, ...shared]);
+
+    owner.stage = {
+        files: sources,
+        covered: new Set(sources.keys()),
+        used,
+        addresses: 1,
+        bytes: 0,
+    };
+    hookStages();
+
+    return {
+        url,
+        used,
+        stop: () => {
+            // Keep a closed marker, not a source manifest, on the version's cached addresses.
+            owner.stage = null;
+        },
+    };
+}
+
+/** Respect an explicit package type in the snapshot. For ambiguous .js, check for ES syntax without running it. */
+function isModule(stage: StagedSources, name: string, source: Uint8Array): boolean {
+    if (/\.m[jt]s$/.test(name)) {
+        return true;
+    }
+
+    for (let folder = posix.dirname(name); folder !== "."; folder = posix.dirname(folder)) {
+        const manifest = stage.files.get(`${folder}/package.json`);
+
+        if (manifest) {
+            const { type } = JSON.parse(Buffer.from(manifest).toString("utf8"));
+
+            if (type === "module" || type === "commonjs") {
+                return type === "module";
+            }
+
+            break;
+        }
+    }
+
+    if (name.endsWith(".ts")) {
+        return true;
+    }
+
+    try {
+        compileFunction(Buffer.from(source).toString("utf8"), [
+            "exports",
+            "require",
+            "module",
+            "__filename",
+            "__dirname",
+        ]);
+
+        return false;
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+            throw error;
+        }
+
+        // The ES loader still checks that the module parses.
+        return true;
+    }
+}
+
+/** The hooks run before the ones above, and only from the first staged version on. */
+function hookStages(): void {
+    if (stagesHooked) {
+        return;
+    }
+
+    stagesHooked = true;
+
+    const nameIn = (owner: Owner, url: string) =>
+        relative(fileURLToPath(owner.root), fileURLToPath(url)).split(sep).join("/");
+    const late = () =>
+        new Error(
+            "Import local helpers during setup: a staged version cannot first load one later.",
+        );
+
+    registerHooks({
+        resolve(specifier, context, nextResolve) {
+            const parent =
+                context.parentURL === undefined ? undefined : owners.get(context.parentURL);
+            // The loader enters by absolute URL. From inside that graph even a known URL must not switch versions.
+            const entry = parent?.stage === undefined ? owners.get(specifier) : undefined;
+            const owner = entry ?? parent;
+
+            if (owner?.stage === undefined) {
+                return nextResolve(specifier, context);
+            }
+
+            if (isBare(specifier) || specifier.startsWith("node:")) {
+                const resolved = nextResolve(specifier, context);
+
+                // A package self-reference cannot smuggle an unversioned local source into this load.
+                if (
+                    resolved.url.startsWith(owner.root) &&
+                    !nameIn(owner, resolved.url).split("/").includes("node_modules")
+                ) {
+                    throw new Error(
+                        "Use a relative import for a staged helper, not a package alias.",
+                    );
+                }
+
+                return resolved;
+            }
+
+            if (entry === undefined && !/^\.\.?\//.test(specifier)) {
+                throw new Error("A staged local import must use ./ or ../ within the drop-in.");
+            }
+
+            const url = new URL(specifier, context.parentURL);
+            const name = nameIn(owner, url.href);
+            const stage = owner.stage;
+
+            if (entry === undefined) {
+                url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
+            }
+
+            if (stage === null) {
+                if (owners.get(url.href) !== owner) {
+                    throw late();
+                }
+            } else {
+                if (!sourceOf(owner, name) || !stage.files.has(name)) {
+                    throw new Error(
+                        "The server imports a file outside the staged ES helpers. Use relative .ts or .js imports.",
+                    );
+                }
+
+                const known = owners.get(url.href);
+
+                if (known !== undefined && known !== owner) {
+                    throw new Error("A helper address already belongs to a different load.");
+                }
+
+                if (known === undefined) {
+                    if (++stage.addresses > MAX_FILES) {
+                        throw new Error(
+                            "Too many distinct helper addresses in this staged version.",
+                        );
+                    }
+
+                    owners.set(url.href, owner);
+                }
+            }
+
+            return {
+                url: url.href,
+                format: name.endsWith("ts") ? "module-typescript" : "module",
+                shortCircuit: true,
+            };
+        },
+        load(url, context, nextLoad) {
+            const owner = owners.get(url);
+
+            if (owner?.stage === undefined) {
+                return nextLoad(url, context);
+            }
+
+            const name = nameIn(owner, url);
+            const source = owner.stage?.files.get(name);
+
+            if (owner.stage === null || source === undefined) {
+                throw late();
+            }
+
+            // Query and fragment variants can make Node load a single source many times. Count those bytes too.
+            owner.stage.bytes += source.byteLength;
+
+            if (owner.stage.bytes > MAX_TOTAL_BYTES) {
+                throw new Error("Too much helper source in this staged version.");
+            }
+
+            if (sharedHelper(name)) {
+                checkNames(
+                    name,
+                    Buffer.from(source).toString("latin1"),
+                    owner.stage.covered,
+                    owner.module,
+                );
+            }
+
+            if (!isModule(owner.stage, name, source)) {
+                throw new Error("A staged helper needs ES module syntax, not CommonJS.");
+            }
+
+            owner.stage.used.add(name);
+
+            return {
+                format: name.endsWith("ts") ? "module-typescript" : "module",
+                source,
+                shortCircuit: true,
+            };
+        },
+    });
+}
+
 /** Report each missing policy once per module and document kind in this loader. */
 export function reportCheckpointDefault(compatModule: string, kind: string): void {
     const url = new URL(compatModule);
@@ -257,4 +559,9 @@ export function reportCheckpointDefault(compatModule: string, kind: string): voi
 
     scope.warned.add(key);
     scope.report(`${module}: document ${kind} has no checkpointWhen; Pi Pocket uses deltas only`);
+}
+
+/** Throw when an edit of a built-in module may not define this document. */
+export function checkEditDocument(module: string, kind: string, version: number): void {
+    scopes.get(new URL(module).searchParams.get("folder") ?? "")?.document?.(kind, version);
 }

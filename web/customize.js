@@ -86,5 +86,9 @@ export const startCustomizing = (slot = null) =>
 /** Change one of the owner's own drop-ins, by its file (`"atlas.ts"`). */
 export const customizeExtension = (file) => start(`customize?file=${encodeURIComponent(file)}`);
 
+/** Review one held built-in edit. This only fills the message box, even if the owner allowed the old edit. */
+export const reviewHeldEdit = (file, revision) =>
+    start(`customize?file=${encodeURIComponent(file)}&held=${encodeURIComponent(revision)}`);
+
 /** Change one of the owner's own themes, by its folder name. */
 export const startThemeEdit = (id) => start(`themes/${encodeURIComponent(id)}/edit`);

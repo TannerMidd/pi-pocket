@@ -47,6 +47,7 @@ const GROUPS = {
         "pocket-composer": ["send", "Arrange suggestions and message controls to fit the screen."],
         "pocket-artifact-views": ["artifact", "Show artifact lists, cards and viewer controls."],
         "pocket-widget-views": ["widget", "Show the widget library, cards and panel controls."],
+        "pocket-session-menu": ["more", "Choose what the menu of a session offers you."],
         things: ["widget", "Make small tools you can reopen anywhere."],
         "pocket-running": ["pulse", "See what runs now, your subagents and linked sessions."],
         "pocket-peeks": ["tiles", "Watch other sessions beside the open one."],
@@ -57,6 +58,7 @@ const GROUPS = {
             "See background commands, schedules, webhooks and watches.",
         ],
         diagrams: ["grid", "Render diagrams and math in the conversation."],
+        "pocket-diff-fences": ["diff", "Render diff and patch code blocks as interactive diffs."],
         customization: ["palette", "See the app changes you ask Pi for, right away."],
     },
     "Tools & system": {

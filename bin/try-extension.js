@@ -26,19 +26,32 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-const USAGE =
-    "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
+const project = process.argv[2] === "plugin";
+const USAGE = project
+    ? `Usage: pi-pocket plugin new <folder>
+       pi-pocket plugin check <folder>  (files only)
+       pi-pocket plugin test <folder> [--browser] [--from <earlier pack>] [--pack <new folder>]
+Test runs the plugin and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
+    : "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
 let options;
 
 try {
     options = parseArgs({
         allowPositionals: true,
-        options: {
-            check: { type: "boolean", default: false },
-            browser: { type: "boolean", default: false },
-            port: { type: "string", default: "0" },
-            host: { type: "string", default: "127.0.0.1" },
-        },
+        args: process.argv.slice(project ? 3 : 2),
+        options: project
+            ? {
+                  browser: { type: "boolean" },
+                  from: { type: "string" },
+                  pack: { type: "string" },
+                  help: { type: "boolean" },
+              }
+            : {
+                  check: { type: "boolean", default: false },
+                  browser: { type: "boolean", default: false },
+                  port: { type: "string", default: "0" },
+                  host: { type: "string", default: "127.0.0.1" },
+              },
     });
 } catch (error) {
     console.error(`${error.message}\n${USAGE}`);
@@ -46,10 +59,38 @@ try {
 }
 
 const { values, positionals } = options;
-const module = resolve(positionals[0] ?? "");
-const file = basename(module);
+const [command, folder] = positionals;
 
-if (positionals.length !== 1 || !/^[A-Za-z0-9][\w-]*\.ts$/.test(file) || !existsSync(module)) {
+if (project) {
+    if (values.help) {
+        console.log(USAGE);
+        process.exit(0);
+    }
+
+    if (
+        positionals.length !== 2 ||
+        !folder ||
+        !["new", "check", "test"].includes(command) ||
+        (command !== "test" && Object.keys(values).length) ||
+        values.from === "" ||
+        values.pack === ""
+    ) {
+        console.error(USAGE);
+        process.exit(2);
+    }
+
+    Object.assign(values, { check: true, host: "127.0.0.1", port: "0" });
+}
+
+const module = resolve(positionals[0] ?? "");
+const from = project ? resolve(folder) : dirname(module);
+
+if (
+    !project &&
+    (positionals.length !== 1 ||
+        !/^[A-Za-z0-9][\w-]*\.ts$/.test(basename(module)) ||
+        !existsSync(module))
+) {
     console.error(`${positionals.length === 1 ? `No such module: ${module}\n` : ""}${USAGE}`);
     process.exit(2);
 }
@@ -78,8 +119,6 @@ if (values.browser) {
 const browserArgs = process.env.PI_POCKET_BROWSER_ARGS?.split(/\s+/).filter((flag) =>
     ["--no-sandbox", "--disable-dev-shm-usage"].includes(flag),
 );
-const from = dirname(module);
-const name = file.slice(0, -3);
 // Chromium adds its own directory and SingletonSocket under TMPDIR. Linux allows 107 path bytes.
 const prefix = browser && process.platform === "linux" ? "pp-" : "pi-pocket-try-";
 const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -180,6 +219,27 @@ if (browser && browserArgs?.length) {
     process.env.PI_POCKET_BROWSER_ARGS = browserArgs.join(" ");
 }
 
+let trial;
+
+if (project) {
+    try {
+        const { prepare } = await import("./plugin.js");
+
+        trial = await prepare(command, from, values, dropIns);
+
+        if (!trial) {
+            cleanUp();
+            process.exit(0);
+        }
+    } catch (error) {
+        console.error(error.message);
+        cleanUp();
+        process.exit(1);
+    }
+}
+
+const file = trial?.file ?? basename(module);
+const name = file.slice(0, -3);
 const [
     { PocketApp },
     { createHandler },
@@ -198,7 +258,10 @@ const model = fauxProvider({ tokensPerSecond: 400, models: [{ id: "scripted" }] 
 model.setResponses(
     Array.from({ length: 1000 }, () => () => fauxAssistantMessage([fauxText(ANSWER)])),
 );
-copy();
+
+if (!trial) {
+    copy();
+}
 
 const app = await PocketApp.open({
     dataDir: data,
@@ -234,7 +297,7 @@ await app.setExtensionEnabled(owner, file, true).catch(() => {});
 /** What the module is now, in lines a person or an agent reads; false when something is wrong. */
 function report() {
     const found = app.loader.list().find((each) => each.file === file);
-    const problems = [...(found?.error ? [found.error] : []), ...browserErrors()];
+    const problems = [...(found?.error ? [found.error] : []), ...(trial ? [] : browserErrors())];
     const web = found?.web ?? {};
     const adds = [
         ...found.extensions.flatMap((each) =>
@@ -260,11 +323,11 @@ function report() {
 
 const good = report();
 
-if (values.check && (!good || !browser)) {
+if (values.check && (!good || (!browser && !trial))) {
     await end(good ? 0 : 1);
 }
 
-if (browser && !app.loader.list().find((each) => each.file === file)?.web?.client) {
+if (browser && !trial && !app.loader.list().find((each) => each.file === file)?.web?.client) {
     console.log("No browser module to check.");
     await end(0);
 }
@@ -290,7 +353,7 @@ for (const [title, folder] of [
 
     await (await app.harness.submission(submissionId, context))?.wait(context);
 
-    if (browser) {
+    if (browser || trial) {
         sample = id;
         break;
     }
@@ -311,6 +374,16 @@ await new Promise((done, failed) => {
     await end(1);
 });
 const { port } = server.address();
+
+if (trial) {
+    try {
+        await trial.run(app, port, sample);
+        await end(0);
+    } catch (error) {
+        console.error(error.message);
+        await end(1);
+    }
+}
 
 if (browser) {
     const { checkBrowser } = await import("./try-extension-browser.js");

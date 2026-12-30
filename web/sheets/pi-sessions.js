@@ -1,6 +1,7 @@
 // Pi's sessions from the terminal, which the owner can continue here: the list, by folder, and one of them before it
 // continues, as a short conversation.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { sectionsBody, useOpenSheet } from "../screen-view.js";
 import { actions, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
 import { DESKTOP, html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
 
@@ -116,21 +117,14 @@ export function PiSessionsSheet() {
         }
     }, [any]);
 
-    return html`<${Sheet}
-        title="Continue a Pi session"
-        onClose=${closeSheet}
-        wide=${true}
-        size=${any === false ? "form" : "wide"}
-    >
-        <p class="muted small">
-            Terminal sessions on this computer. Continuing creates a new session without modifying the original file.
-        </p>
-        ${problem && html`<div class="error-box small">${problem}</div>`}
+    const status =
+        (problem || sessions === null || any === false) &&
+        html`${problem && html`<div class="error-box small">${problem}</div>`}
         ${sessions === null && problem === null && html`<${Loader} label="Finding Pi's sessions" />`}
-        ${any === false && html`<p class="muted">Pi has no sessions on this computer yet.</p>`}
-        ${
-            any === true &&
-            html`<input
+        ${any === false && html`<p class="muted">Pi has no sessions on this computer yet.</p>`}`;
+    const search =
+        any === true &&
+        html`<input
                 class="find-input"
                 type="search"
                 ref=${box}
@@ -138,9 +132,8 @@ export function PiSessionsSheet() {
                 aria-label="Search Pi's sessions: titles, folders, and messages"
                 value=${query}
                 onInput=${(event) => setQuery(event.currentTarget.value)}
-            />`
-        }
-        <div
+            />`;
+    const list = html`<div
             class="pi-results"
             ref=${results}
             style=${needle && floor > 0 ? `flex-basis:${floor}px` : ""}
@@ -172,29 +165,48 @@ export function PiSessionsSheet() {
                 sessions?.length === 0 &&
                 html`<p class="muted">No session matches “${needle}”.</p>`
             }
-        </div>
-        ${
-            preview &&
-            html`<section
+        </div>`;
+    const shown =
+        preview &&
+        html`<section
                 class="pi-preview"
                 key=${preview.path}
                 aria-label="Session preview"
                 tabindex="0"
             >
                 <${PiPreview} path=${preview.path} />
-            </section>`
-        }
-    <//>`;
+            </section>`;
+
+    return html`<${Sheet}
+        title="Continue a Pi session"
+        onClose=${closeSheet}
+        wide=${true}
+        size=${any === false ? "form" : "wide"}
+        sections=${[
+            [
+                "Intro",
+                html`<p class="muted small">
+                    Terminal sessions on this computer. Continuing creates a new session without modifying the original file.
+                </p>`,
+            ],
+            ["Status", status],
+            ["Search", search],
+            ["Results", list],
+            ["Preview", shown],
+        ]}
+    />`;
 }
 
 /** One of Pi's sessions: where it worked and with what, its last messages, and continuing it here. */
 export function PiSessionSheet({ path }) {
     return html`<${Sheet} title="Pi session" onClose=${closeSheet} wide=${true} size="form">
-        <${PiPreview} path=${path} />
+        <${PiPreview} path=${path} sheet=${true} />
     <//>`;
 }
 
-function PiPreview({ path }) {
+/** `sheet`: it is the whole body of its own sheet, not beside the list, so a person's own view can draw it. */
+function PiPreview({ path, sheet = false }) {
+    const opened = useOpenSheet("pi-session");
     const home = store.state.server?.home;
     const [info, setInfo] = useState(null);
     const [problem, setProblem] = useState(null);
@@ -235,14 +247,25 @@ function PiPreview({ path }) {
         });
     };
 
+    const draw = (sections) =>
+        sectionsBody(sheet ? opened : null, "Pi session", closeSheet, sections);
+
     if (info === null) {
-        return problem === null
-            ? html`<${Loader} label="Reading the session" />`
-            : html`<div class="error-box small">${problem}</div>`;
+        return draw([
+            [
+                "Status",
+                problem === null
+                    ? html`<${Loader} label="Reading the session" />`
+                    : html`<div class="error-box small">${problem}</div>`,
+            ],
+        ]);
     }
 
-    return html`<h3 class="pi-title">${info.title}</h3>
-        <dl class="pi-facts">
+    return draw([
+        ["Title", html`<h3 class="pi-title">${info.title}</h3>`],
+        [
+            "Facts",
+            html`<dl class="pi-facts">
             <div>
                 <dt>Folder</dt>
                 <dd class="mono">${shortPath(info.cwd, home)}</dd>
@@ -257,42 +280,51 @@ function PiPreview({ path }) {
                 <dt>Messages</dt>
                 <dd>${info.messages}</dd>
             </div>
-        </dl>
-        ${
+        </dl>`,
+        ],
+        [
+            "Status",
             !info.cwdExists &&
-            html`<div class="error-box small">Folder no longer exists; cannot continue here.</div>`
-        }
-        ${
+                html`<div class="error-box small">Folder no longer exists; cannot continue here.</div>`,
+        ],
+        [
+            "Model",
             info.model &&
-            !info.modelHere &&
-            html`<p class="muted small">Will continue with the default model.</p>`
-        }
-        ${
+                !info.modelHere &&
+                html`<p class="muted small">Will continue with the default model.</p>`,
+        ],
+        [
+            "Continued",
             info.pocket &&
-            html`<div class="pi-note">
+                html`<div class="pi-note">
                 <span>
                     ${info.pocket.behind ? "Continued here before Pi went on in the terminal." : "Already continued here."}
                 </span>
                 <button class="link" onClick=${() => open(info.pocket.id)}>Open it</button>
-            </div>`
-        }
-        ${
+            </div>`,
+        ],
+        [
+            "Messages",
             info.last.length > 0 &&
-            html`<div class="pi-convo" aria-label="Its last messages">
+                html`<div class="pi-convo" aria-label="Its last messages">
                 <div class="label">Its last messages</div>
                 ${info.last.map((line) =>
                     line.role === "user"
                         ? html`<div class="pi-ask"><div>${line.text}</div></div>`
                         : html`<div class="pi-reply">${line.text}</div>`,
                 )}
-            </div>`
-        }
-        <div class="pi-continue">
+            </div>`,
+        ],
+        [
+            "Continue",
+            html`<div class="pi-continue">
             <button class="button primary wide" disabled=${busy || !info.cwdExists} onClick=${go}>
                 ${info.pocket ? "Continue it here again" : "Continue in Pocket"}
             </button>
             <p class="muted small">
                 Imports history without re-running tools or modifying the original file.
             </p>
-        </div>`;
+        </div>`,
+        ],
+    ]);
 }

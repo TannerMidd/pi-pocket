@@ -4,7 +4,8 @@ import { insertIntoComposer } from "../composer-state.js";
 import { api, canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
 import { featureOn } from "../store-state.js";
 import { canAskForWidget } from "../media.js";
-import { renderView } from "../views.js";
+import { sectionsBody, useOpenSheet } from "../screen-view.js";
+import { renderView, viewData } from "../views.js";
 import { formatBytes, html, Loader, Sheet } from "../ui.js";
 import {
     forgetWidget,
@@ -166,6 +167,12 @@ function Library() {
         search: (text) => current() && typeof text === "string" && setQuery(text.slice(0, 200)),
     };
     const parts = {};
+    // A view with `data: { toolbar: true }` places the header's button itself. When it goes, the header has it again.
+    const placed = viewData("core:widgets")?.toolbar === true;
+
+    if (create && placed) {
+        parts.New = () => create;
+    }
 
     // A draft started at home may also create a session. Only a tap on this control may do it.
     if (found?.length === 0 && canAskForWidget()) {
@@ -218,6 +225,7 @@ function Library() {
 
     const plain = () => html`
         ${parts.Enable?.()}
+        ${parts.New?.()}
         ${parts.Error?.()}
         ${!all && !error && html`<${Loader} label="Loading widgets" />`}
         ${all && html`<input type="search" aria-label="Search widgets" value=${query} onInput=${(e) => actions.search(e.currentTarget.value)} />`}
@@ -228,12 +236,13 @@ function Library() {
         )}
     `;
 
-    return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="wide" className="widget-library" actions=${create}>
+    return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="wide" className="widget-library" actions=${!placed && create}>
         ${renderView("core:widgets", plain, describe)}
     <//>`;
 }
 
 function Editor({ sheet, perform, pending, problem }) {
+    const open = useOpenSheet("widget-edit");
     const { thing, version, write = true } = sheet;
     const [name, setName] = useState("");
     const [description, setDescription] = useState("");
@@ -287,36 +296,30 @@ function Editor({ sheet, perform, pending, problem }) {
         });
     const title = !thing ? "New widget" : `${write ? "Edit" : "Source"} · v${version}`;
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} size="wide" className="widget-editor">
-        <div class="widget-form">
-            ${
-                thing
-                    ? html`<strong>${thing.name}</strong>`
-                    : html`
-                <label>Name<input
-                    autofocus
-                    required
-                    maxlength="80"
-                    value=${name}
-                    onInput=${(e) => setName(e.currentTarget.value)}
-                /></label>
-                <label>Description (optional)<input
-                    maxlength="500"
-                    value=${description}
-                    onInput=${(e) => setDescription(e.currentTarget.value)}
-                /></label>`
-            }
-            ${
-                source !== null
-                    ? html`
-                <div class="widget-row">
+    const details = thing
+        ? html`<strong>${thing.name}</strong>`
+        : html`<label>Name<input
+                autofocus
+                required
+                maxlength="80"
+                value=${name}
+                onInput=${(e) => setName(e.currentTarget.value)}
+            /></label>
+            <label>Description (optional)<input
+                maxlength="500"
+                value=${description}
+                onInput=${(e) => setDescription(e.currentTarget.value)}
+            /></label>`;
+    const code =
+        source !== null
+            ? html`<div class="widget-row">
                     <label class="grow" for="widget-source">HTML · ${formatBytes(bytes)} / 2 MB</label>
                     ${
                         !thing &&
                         !source &&
                         html`<button class="button" onClick=${startExample}>
-                        Try a counter
-                    </button>`
+                            Try a counter
+                        </button>`
                     }
                 </div>
                 <textarea
@@ -330,34 +333,44 @@ function Editor({ sheet, perform, pending, problem }) {
                     value=${source}
                     onInput=${(e) => setSource(e.currentTarget.value)}
                 ></textarea>`
-                    : error
-                      ? html`<p class="warn">${error}
+            : error
+              ? html`<p class="warn">
+                    ${error}
                     <button class="button" onClick=${() => setRetry(retry + 1)}>Retry</button>
                 </p>`
-                      : online && html`<${Loader} label="Loading source" />`
-            }
+              : online && html`<${Loader} label="Loading source" />`;
+    const note =
+        write &&
+        html`<div class="muted small">
             ${
-                write &&
-                html`<div class="muted small">
-                ${
-                    thing
-                        ? `Saves a new version after v${thing.newestVersion}. Shared data stays live across all versions.`
-                        : "Private until you share it. The server owner also has access."
-                }
-                Scripts can reach HTTPS sites. Keep secrets out of HTML and shared data.
-            </div>`
+                thing
+                    ? `Saves a new version after v${thing.newestVersion}. Shared data stays live across all versions.`
+                    : "Private until you share it. The server owner also has access."
             }
-            ${!online && html`<div role="status">Offline. Reconnecting…</div>`}
+            Scripts can reach HTTPS sites. Keep secrets out of HTML and shared data.
+        </div>`;
+    const status =
+        (!online || large || problem) &&
+        html`${!online && html`<div role="status">Offline. Reconnecting…</div>`}
             ${large && html`<div role="alert">HTML must be 2 MB or less.</div>`}
-            ${problem}
-            ${
-                write &&
-                html`<button
-                class="button primary"
-                disabled=${pending || !online || (!thing && !name.trim()) || !source?.trim() || large}
-                onClick=${save}
-            >${pending ? "Saving…" : thing ? "Save new version" : "Create widget"}</button>`
-            }
+            ${problem}`;
+    const submit =
+        write &&
+        html`<button
+            class="button primary"
+            disabled=${pending || !online || (!thing && !name.trim()) || !source?.trim() || large}
+            onClick=${save}
+        >${pending ? "Saving…" : thing ? "Save new version" : "Create widget"}</button>`;
+
+    return html`<${Sheet} title=${title} onClose=${closeSheet} size="wide" className="widget-editor">
+        <div class="widget-form">
+            ${sectionsBody(open, title, closeSheet, [
+                ["Details", details],
+                ["Source", code],
+                ["Note", note],
+                ["Status", status],
+                ["Save", submit],
+            ])}
         </div>
     <//>`;
 }

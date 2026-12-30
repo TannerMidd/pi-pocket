@@ -1,0 +1,16 @@
+{
+    "name": "pocket-app-parts",
+    "version": "1.2.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./app-parts.d.ts",
+            "default": "./app-parts.js"
+        },
+        "./peer": {
+            "types": "./peer.d.ts",
+            "default": "./peer.js"
+        }
+    }
+}

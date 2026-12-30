@@ -23,4 +23,9 @@ if (fixed && (minor < fixed[0] || (minor === fixed[0] && patch < fixed[1]))) {
 
 // From an npm install, Node needs help to run TypeScript: strip-types.js gives it.
 await import("./strip-types.js");
-await import("../src/launcher/main.ts");
+
+if (process.argv[2] === "plugin") {
+    await import("./try-extension.js");
+} else {
+    await import("../src/launcher/main.ts");
+}

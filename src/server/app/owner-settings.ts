@@ -67,13 +67,14 @@ export async function extensions(
     const owner = user.role === "owner";
     // A load error can name the server's folders too.
     // Modules' routes are the owner's to know: others see only whose tabs load a browser module.
-    const modules = app.loader.list().map(({ path, error, web, ...module }) =>
+    const modules = app.loader.list().map(({ path, error, web, edit, ...module }) =>
         owner
             ? {
                   ...module,
                   ...(path === undefined ? {} : { path }),
                   ...(web === undefined ? {} : { web }),
                   ...(error === undefined ? {} : { error }),
+                  ...(edit === undefined ? {} : { edit }),
               }
             : {
                   ...module,
@@ -175,6 +176,28 @@ export async function setExtensionEnabled(
         undefined,
         enabled && source === "customization" ? user.id : undefined,
     );
+}
+
+/**
+ * What `setExtensionEnabled` does after a module went on, for a drop-in that already runs and is on: its first staged
+ * version took that step by itself (`applyStaged`). The owner who tapped gets a notice with Undo in that tab instead.
+ */
+export async function extensionTurnedOn(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    file: string,
+): Promise<void> {
+    const name = file.replace(/\.ts$/, "");
+
+    app.secrets.sync();
+    await internal.refreshClients();
+
+    if (app.webs.provider("cap:session-cleanup") === name) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
+    }
+
+    app.notice("info", `${user.name} turned ${name} on.`, undefined, user.id);
 }
 
 export async function reloadExtension(

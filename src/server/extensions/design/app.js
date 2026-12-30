@@ -230,7 +230,7 @@ export function createApp(pocket, store, shell) {
         },
     });
 
-    const { Workspace } = createWorkspace(env);
+    const { Workspace, previewDevice } = createWorkspace(env);
 
     let signature = "";
     let later = 0;
@@ -257,6 +257,8 @@ export function createApp(pocket, store, shell) {
 
     return {
         Workspace,
+        previewDevice,
+        setDevice: env.setDevice,
         data,
         systemData,
         stop() {

@@ -1,0 +1,352 @@
+// Author commands. Imported only after try-extension has replaced HOME and the data folder.
+import { spawnSync } from "node:child_process";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { modulesWith } from "../src/server/config.ts";
+import { writeDropInConfig } from "../src/server/dropin-config.ts";
+import { OLDEST_POCKET_API, POCKET_API } from "../src/server/extension-web.ts";
+import { fileProblem, LIMITS, NAME, sha256 } from "../src/server/gallery/entry.ts";
+import { exists, place, readInstalled, textOf } from "../src/server/gallery/files.ts";
+import { scanFiles, SCAN_FILE, stripComments } from "../src/server/gallery/reach.ts";
+import { shareDraft } from "../src/server/gallery/share.ts";
+import { moduleFiles } from "../src/server/plugin-metadata.ts";
+import { BUILT_IN_MODULES } from "../src/server/reload.ts";
+import { pocketPackage, pocketVersion } from "../src/server/versions.ts";
+import { strip } from "./strip-types.js";
+import { checkBrowser } from "./try-extension-browser.js";
+
+const packages = new Set(Object.keys(pocketPackage.dependencies));
+
+async function create(root, name) {
+    const starter = new URL("../docs/examples/plugin-starter/", import.meta.url);
+    const files = await Promise.all(
+        ["last-title.ts", "last-title.js", "plugin.test.mjs"].map(async (file) => ({
+            file: file.replace("last-title", name),
+            source: (await readFile(new URL(file, starter), "utf8")).replaceAll("last-title", name),
+        })),
+    );
+
+    await mkdir(root);
+
+    for (const { file, source } of files) {
+        await writeFile(join(root, file), source, { flag: "wx" });
+    }
+
+    writeDropInConfig(
+        root,
+        Object.fromEntries([...packages].map((key) => [key, modulesWith(key)])),
+    );
+    await writeFile(join(root, ".gitignore"), "/tsconfig.json\n/node_modules/\n", { flag: "wx" });
+    console.log(
+        `Created ${name}.ts, ${name}.js, plugin.test.mjs and local editor paths in tsconfig.json.`,
+    );
+}
+
+/** An immutable input to both the trial and its output. Run only the files Gallery would share. */
+async function inspect(root, name, packed = false) {
+    const file = `${name}.ts`;
+
+    if (!(await lstat(root)).isDirectory()) {
+        throw new Error(`Use a source folder, not a link: ${root}`);
+    }
+
+    const { entry, problems, notes } = await shareDraft({
+        root,
+        module: { file, enabled: false, extensions: [] },
+        owner: "",
+        repoUrl: null,
+        packages,
+        version: pocketVersion(),
+    });
+
+    for (const note of notes.filter((each) => each.startsWith("Left out"))) {
+        console.warn(note);
+    }
+
+    if (problems.length) {
+        throw new Error(problems.join("\n"));
+    }
+
+    const draft = join(root, "entry.json");
+    let pins;
+
+    if (packed || (await exists(draft))) {
+        const stat = await lstat(draft);
+
+        if (!stat.isFile() || stat.size > LIMITS.index) {
+            throw new Error("Use a regular Gallery draft in entry.json.");
+        }
+
+        pins = JSON.parse(await readFile(draft, "utf8"));
+
+        if (pins?.name !== name || !isDeepStrictEqual(pins.files, entry.files)) {
+            throw new Error(`Files do not match entry.json for ${name}.`);
+        }
+    }
+
+    const files = [];
+    const code = [];
+    const uses = new Set();
+
+    for (const pin of entry.files) {
+        const bytes = await readInstalled(root, name, pin.name);
+
+        if (bytes?.length !== pin.size || sha256(bytes) !== pin.sha256) {
+            throw new Error(`${pin.name} changed while checking it. Try again.`);
+        }
+
+        files.push({ name: pin.name, bytes });
+        const text = textOf(bytes);
+
+        if (
+            (text === undefined && /\.(?:[cm]?[jt]s|json|css)$/i.test(pin.name)) ||
+            /[\u202a-\u202e\u2066-\u2069]/.test(text ?? "")
+        ) {
+            throw new Error(`${pin.name}: use plain UTF-8 without direction controls.`);
+        }
+
+        if (!SCAN_FILE.test(pin.name)) {
+            continue;
+        }
+
+        code.push({ name: pin.name, text });
+        const source = stripComments(text);
+        const api = /\bexport\s+const\s+pocketApi\s*=\s*(\d+)/.exec(source)?.[1];
+
+        if (api && (+api < OLDEST_POCKET_API || +api > POCKET_API)) {
+            throw new Error(
+                `${pin.name}: pocketApi ${api} is outside ${OLDEST_POCKET_API}–${POCKET_API}.`,
+            );
+        }
+
+        if (/\.ts$/.test(pin.name)) {
+            for (const match of source.matchAll(
+                /\bweb\.(?:use|onService)\(\s*["']([^"'\n]+)["']/g,
+            )) {
+                uses.add(match[1]);
+            }
+        }
+
+        // --check on a .ts path depends on the enclosing package. Check the exact bytes as ESM.
+        let input = text;
+
+        if (/\.[cm]?ts$/i.test(pin.name)) {
+            try {
+                input = strip(text);
+            } catch (error) {
+                throw new Error(`${pin.name}: ${error.message}`);
+            }
+        }
+
+        const format = /\.c[jt]s$/i.test(pin.name) ? "commonjs" : "module";
+        const result = spawnSync(process.execPath, ["--check", `--input-type=${format}`, "-"], {
+            encoding: "utf8",
+            input,
+        });
+
+        if (result.status !== 0) {
+            throw new Error(
+                `${pin.name}: ${result.stderr?.trim() || result.error?.message || "Syntax check failed"}`,
+            );
+        }
+    }
+
+    console.log(
+        `${file}: ${files.length} Gallery files; imports checked. Literal server services: ${[...uses].join(", ") || "none"}.`,
+    );
+    console.log("Possible reach (Gallery scan, not permissions):", scanFiles(code));
+
+    return { files, entry, pins, uses };
+}
+
+/** A request to this module only, through the real HTTP handler, as a user of this trial. */
+function routes(app, port, name) {
+    const base = `http://127.0.0.1:${port}/api/x/${name}/`;
+    const tokens = new Map([
+        ["owner", app.config.ownerToken],
+        ["guest", app.config.addUser("Guest", "guest").token],
+        ["viewer", app.config.addUser("Viewer", "viewer").token],
+    ]);
+
+    return async (path, { as = "owner", method = "GET", body } = {}) => {
+        const url = new URL(path, base);
+
+        if (!url.href.startsWith(base) || !tokens.has(as)) {
+            throw new Error(
+                "Use a route in your module and the owner, guest or viewer of this trial.",
+            );
+        }
+
+        const response = await fetch(url, {
+            method,
+            headers: {
+                authorization: `Bearer ${tokens.get(as)}`,
+                "X-Pocket": "1",
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+            redirect: "error",
+            signal: AbortSignal.timeout(10000),
+        });
+
+        return { status: response.status, data: await response.json() };
+    };
+}
+
+/** Use Gallery's atomic file replacement only in try-extension's private data folder. */
+async function stage(dropIns, next, before) {
+    await place(
+        dropIns,
+        next.entry.name,
+        next.files,
+        {
+            path: join(dropIns, ".trial.json"),
+            text: JSON.stringify(next.entry.files),
+        },
+        before?.files.map(({ name }) => name) ?? [],
+    );
+}
+
+/** A new source snapshot plus the ordinary Share draft, not an install or a provenance file. */
+async function pack(folder, files, entry) {
+    await mkdir(folder);
+
+    for (const { name, bytes } of files) {
+        const path = join(folder, name);
+
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, bytes, { flag: "wx" });
+    }
+
+    await writeFile(join(folder, "entry.json"), JSON.stringify(entry, null, 4) + "\n", {
+        flag: "wx",
+    });
+    console.log(`Packed ${entry.name} and its Gallery draft in ${folder}.`);
+}
+
+export async function prepare(command, root, options, dropIns) {
+    const modules = command === "new" ? [`${basename(root)}.ts`] : moduleFiles(root);
+
+    if (modules.length !== 1) {
+        throw new Error("Use a folder with one .ts drop-in. Put its helpers in its own subfolder.");
+    }
+
+    const [file] = modules;
+    const name = file.slice(0, -3);
+
+    if (
+        !NAME.test(name) ||
+        name.startsWith("pocket-") ||
+        BUILT_IN_MODULES.has(name) ||
+        fileProblem(file, name)
+    ) {
+        throw new Error(
+            "Use a non-reserved Gallery name for the folder (2–64 lowercase letters, digits, - or _, starting with a letter or digit).",
+        );
+    }
+
+    if (command === "new") {
+        return create(root, name);
+    }
+
+    const current = await inspect(root, name);
+
+    if (command === "check") {
+        console.log(
+            "Files checked. No plugin code ran. Use plugin test for registration and actions.",
+        );
+
+        return;
+    }
+
+    const previous = options.from ? await inspect(resolve(options.from), name, true) : undefined;
+    const test = join(root, "plugin.test.mjs");
+
+    if (!(await exists(test)) || !(await lstat(test)).isFile()) {
+        throw new Error("Use a regular plugin.test.mjs file with a default test function.");
+    }
+
+    await stage(dropIns, previous ?? current);
+
+    const run = async (app, port, sample) => {
+        const checks = await import(pathToFileURL(test).href);
+
+        if (typeof checks.default !== "function") {
+            throw new Error("Export a default test function in plugin.test.mjs.");
+        }
+
+        const request = routes(app, port, name);
+        const provider = (service) => app.webs.provider(service);
+
+        const verify = async (version, phase) => {
+            const { entry, problems, declaresKnown } = await app.gallery.share(file);
+
+            if (
+                problems.length ||
+                !declaresKnown ||
+                !isDeepStrictEqual(entry.files, version.entry.files) ||
+                (version.pins && !isDeepStrictEqual(entry.declares, version.pins.declares))
+            ) {
+                throw new Error(
+                    problems.join("\n") ||
+                        `${phase}: loaded declarations or files do not match the pack.`,
+                );
+            }
+
+            console.log(
+                `${phase}: access ${entry.declares.access}, browser ${entry.declares.client ?? "none"}; routes: ${entry.declares.routes.join(", ") || "none"}.`,
+            );
+
+            for (const service of version.uses) {
+                console.log(`${service}: ${provider(service) ?? "no provider in this trial"}`);
+            }
+
+            await checks.default({
+                phase,
+                request,
+                provider,
+                declares: structuredClone(entry.declares),
+            });
+            console.log(`${phase}: plugin.test.mjs passed.`);
+
+            return entry;
+        };
+
+        if (previous) {
+            await verify(previous, "before");
+            await stage(dropIns, current, previous);
+        }
+
+        let entry;
+
+        try {
+            if (previous) {
+                await app.reloadExtension(file);
+            }
+
+            entry = await verify(current, "current");
+
+            if (
+                options.browser &&
+                (!entry.declares.client ||
+                    !(await checkBrowser(app, port, name, sample, checks.browser)))
+            ) {
+                throw new Error("Expected a working browser module.");
+            }
+        } finally {
+            if (previous) {
+                await stage(dropIns, previous, current);
+                await app.reloadExtension(file);
+                await verify(previous, "restored");
+            }
+        }
+
+        if (options.pack) {
+            await pack(resolve(options.pack), current.files, entry);
+        }
+    };
+
+    return { file, run };
+}

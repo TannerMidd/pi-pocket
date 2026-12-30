@@ -6,9 +6,11 @@ A view changes nothing by itself. In Appearance → **Layout**, each person choo
 
 When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its views in that browser, including [child slots](points.md) such as `pocket-home.welcome`. The drop-in need not replace all of Home. A new drop-in waits for the owner's tap in the conversation.
 
-Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person invited to one session can load the app's verified screens for that session, but no drop-ins.
+Views work in the web app, in any browser and as an installed app. Native Desktop needs support for the specific target and a [portable view](browser-modules.md#portable-components). A DOM view is web-only. A person invited to one session can load the app's verified screens for that session, but no drop-ins.
 
 To change the look alone, make a [theme](themes.md). To hide or move single buttons, ask Pi, use Appearance → Layout, or use [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
+
+For the body of a page, panel or sheet already in the app, use its [screen target](points.md#existing-screens) instead of opening another one.
 
 ## Add a view
 
@@ -274,6 +276,22 @@ Use `pocket.contribute` with one of the following points. Each gets `{ pocket, s
 **`pocket-transcript.thought`** ([`TranscriptThought`](reference/pocket.md#transcriptthought)). The model has `conversationId`, `label`, `streaming`, `open`, `opening` and `part`. For `"Step"`, draw `Label` with a button for `actions.toggle()`. For `"Live"` and `"Lone"` the app already owns the disclosure. Mount `Words` when given. With Show thinking off or a redacted thought, this point does not run.
 
 **`pocket-transcript.step-extra`** ([`TranscriptExtra`](reference/pocket.md#transcriptextra)). A list contribution can filter with `key` as for a card or omit it. It gets `conversationId`, `id`, `tool`, `state` and `open`. To draw only when a particular part exists, give `data: { needs: "Agent" }` for the child link beside the line, `"Images"` for images below, `"Artifact"` for the title and optional `Preview`, or `"Run"` for an authorized run link (`model.start` distinguishes a new run). Artifact and run links have `actions.open()`. `data: { panel: "my-panel" }` instead gives `actions.open()` and an optional `Address` mount only to the module that installs both this tool and an available, closed panel in Places. See the [Browser example](../../src/server/extensions/browser/index.js).
+
+A field in a step extra loses its text with each new version of the module, unless you [keep a draft](browser-modules.md#a-draft-in-a-step).
+
+For an **Open file** button even on a folded tool card, ask for `"File"`. It is offered on visible, successful `edit` and `write` steps in the active transcript, not on a partial or protected step, in older archived history, or for a viewer or session-only invite. Only a real press here works, while this step and module version still show. The app sends the exact target to the chosen [Files action](points.md#replace-the-files-actions). Your step gets no path or file contents. Do not infer a path from a label.
+
+```js
+pocket.contribute("pocket-transcript.step-extra", {
+    id: "edited-file",
+    title: "Open the edited file",
+    key: ["edit", "write"],
+    data: { needs: "File" },
+    component: ({ actions }) => pocket.html`
+        <button type="button" class="button" onClick=${actions.open}>Open file</button>
+    `,
+});
+```
 
 ### `composer`: the message box
 

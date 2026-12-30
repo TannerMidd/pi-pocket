@@ -10437,6 +10437,18 @@ div.group-head {
     white-space: nowrap;
 }
 
+/* What a row does shows whole, however long another name for it is: below it, where there is no room beside it. */
+:is(.session-menu .session-menu-item, .session-sheet-group .list-item, .list-item.says-all) {
+    flex-wrap: wrap;
+    row-gap: 1px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+:is(.session-menu-item, .session-sheet-group .list-item, .list-item.says-all) > span {
+    min-width: 0;
+}
+
 .session-menu-item:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
@@ -11104,6 +11116,56 @@ div.group-head {
 
 .sheet-body p {
     margin: 0;
+}
+
+/* A layer of an extension beside a screen's body. It draws in its own box: nothing of it can cover the frame, with Close
+   and Reset view, or the body. */
+.screen-layer {
+    flex: none;
+    min-width: 0;
+    contain: layout style;
+    overflow: clip;
+    overflow-clip-margin: 4px;
+}
+
+.screen-layer:empty {
+    display: none;
+}
+
+/* Beside each row, in the row's own list: a second column, so the rows give way by its width and keep their order. The
+   class is there 3 times to win over a list's own layout, not over a theme. */
+:has(> .row-extra.row-extra.row-extra) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(45%);
+    grid-auto-rows: max-content;
+    align-content: start;
+}
+
+:has(> .row-extra) > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+
+:has(> .row-extra) > :has(+ .row-extra) {
+    grid-column: 1;
+}
+
+:has(> .row-extra) > .row-extra {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+}
+
+.row-extra > .screen-layer {
+    max-width: 100%;
+}
+
+/* What `RowName` paints. A name with no space in it breaks rather than widens what holds it. */
+.row-name {
+    overflow-wrap: anywhere;
 }
 
 .sheet-body .small {
@@ -12965,6 +13027,51 @@ div.group-head {
     }
 }
 
+/* The page never leaves it, and never covers what is around it. */
+.viewer-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    isolation: isolate;
+}
+
+/* A person's own view of the whole viewer (`screens.js`), under the app's strip with Reset view. What it puts around the
+   page's place passes its height on, in a column unless the view says otherwise. */
+.viewer-own {
+    justify-content: flex-end;
+    min-height: 0;
+}
+
+.viewer-view,
+.viewer-view :has(.viewer-place, .viewer-gone) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.viewer-place {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* Over its place, which `useCover` reads. Hidden, not gone, while the view shows no place for it. */
+.viewer-stage[data-own] > iframe {
+    position: absolute;
+    flex: none;
+    visibility: hidden;
+}
+
+.viewer-view .viewer-head {
+    flex: none;
+    padding-top: 4px;
+}
+
 .artifact-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -13270,8 +13377,24 @@ div.group-head {
     background: #fff;
 }
 
+/* A person's own view of it (`screens.js`), under the bar: Close stays in reach. */
+.lightbox-view {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: auto;
+    cursor: default;
+}
+
+.lightbox-view img {
+    max-height: calc(100dvh - 8rem);
+}
+
 .lightbox-bar {
     position: fixed;
+    z-index: 1;
     top: 0;
     left: 0;
     right: 0;
@@ -17720,6 +17843,11 @@ textarea.notes {
     text-overflow: ellipsis;
 }
 
+.launcher-item.says-all :is(.launcher-title, .launcher-path) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .launcher-path.session-path {
     font-family: var(--mono);
 }
@@ -17941,6 +18069,21 @@ textarea.notes {
     }
 }
 
+/* The command Reset names its full scope. Give it a row below search rather than squeezing out the query. */
+@container launcher-screen (width < 560px) {
+    .launcher-input:has(> .button[aria-description]) {
+        height: auto;
+        flex-wrap: wrap;
+        row-gap: 4px;
+        padding-bottom: 8px;
+    }
+    .launcher-input > .button[aria-description] {
+        order: 1;
+        flex-basis: 100%;
+        white-space: normal;
+    }
+}
+
 /* A landscape keyboard can leave less room than the fixed controls need. Scroll everything below search together. */
 @container launcher-screen (height < 290px) {
     .launcher {
@@ -17976,12 +18119,13 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
-/* One tab at a time where there is no room for two columns. */
+/* One tab at a time where there is no room for two columns. A person's own view of the sheet (`screens.js`) has no
+   tabs: its sections all show, in its order. */
 @media (max-width: 999px) {
-    .appearance-sheet:not(.show-theme) .appearance-themes,
-    .appearance-sheet.show-theme .appearance-settings,
-    .appearance-sheet:not(.show-layout) .appearance-layout,
-    .appearance-sheet:not(.show-conversation) .appearance-conversation {
+    .appearance-sheet:not(.show-theme):has(.appearance-tabs) .appearance-themes,
+    .appearance-sheet.show-theme:has(.appearance-tabs) .appearance-settings,
+    .appearance-sheet:not(.show-layout):has(.appearance-tabs) .appearance-layout,
+    .appearance-sheet:not(.show-conversation):has(.appearance-tabs) .appearance-conversation {
         display: none;
     }
     .appearance-tabs {
@@ -18002,19 +18146,18 @@ textarea.notes {
     .appearance-tabs {
         display: none;
     }
-    .appearance-sheet .sheet-body {
+    .appearance-sheet:has(.appearance-tabs) .sheet-body {
         flex-direction: row;
         align-items: flex-start;
         column-gap: 0;
         padding: 0;
     }
-    .appearance-themes,
-    .appearance-settings {
+    .appearance-sheet:has(.appearance-tabs) :is(.appearance-themes, .appearance-settings) {
         flex: 1;
         min-width: 0;
         padding: calc(16px * var(--space-y)) calc(20px * var(--space-x)) calc(20px * var(--space-y));
     }
-    .appearance-themes {
+    .appearance-sheet:has(.appearance-tabs) .appearance-themes {
         position: sticky;
         top: 0;
         max-height: 100%;
@@ -18296,6 +18439,13 @@ textarea.notes {
 
 .layout-area-head:focus-visible {
     outline-offset: -2px;
+}
+
+/* A tool's name can be long, with no place to break. */
+.layout-area-head > span:first-child {
+    min-width: 0;
+    max-width: 70%;
+    overflow-wrap: anywhere;
 }
 
 .layout-area-head > .layout-state {
@@ -18878,6 +19028,20 @@ textarea.notes {
     min-height: 0;
     padding: 0;
     overflow: hidden;
+}
+
+.pop-menu > .sheet-reset {
+    flex: none;
+    margin: 6px;
+}
+
+/* What a person's own view puts around the chat passes its height on, so the messages scroll and the box stays. */
+.people .sheet-body :has(.people-content),
+.people-sheet .sheet-body :has(.people-content) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
 }
 
 .people-sheet {
@@ -21110,6 +21274,38 @@ textarea.notes {
     }
 }
 
+/* The switches of a rule that a person chose for Find. */
+.find-switches {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    padding-inline: 4px;
+}
+
+.find-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--text);
+    font-size: 13px;
+}
+
+.find-switch:active > .switch {
+    box-shadow: 0 0 0 3px var(--pressed);
+}
+
+@media (pointer: coarse) {
+    .find-switch {
+        min-height: 44px;
+    }
+}
+
 .find-note {
     flex: none;
     display: flex;
@@ -21619,6 +21815,18 @@ textarea.notes {
 .place-icon .browser-dot {
     top: 10px;
     right: 10px;
+}
+
+.places:has(.command-destination) .place,
+.place.command-destination {
+    min-width: 0;
+    min-height: 66px;
+    height: auto;
+}
+
+.place.command-destination .place-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .place-label {

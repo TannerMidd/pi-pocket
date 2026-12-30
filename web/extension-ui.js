@@ -14,16 +14,31 @@ import {
     useRef,
     useState,
 } from "preact/hooks";
+import { changingAccount } from "./api-client.js";
 import { useBack } from "./back.js";
+import { prepareService, resolveVersion, serviceProblem } from "./service-versions.js";
+import { pageLinks } from "./page-links.js";
 import { parseActionKey, parseKeys, setBoxKeys } from "./box-keys.js";
 import { describersChanged, setCallDescriber, setCallView } from "./calls.js";
 import { jumpToEntry } from "./chat.js";
-import { modulePresentationMode, setPresentationMode } from "./entry-presentation.js";
+import {
+    COMMAND_SCREEN,
+    COMMAND_TITLE,
+    launcherCommand,
+    readCommandPieces,
+} from "./command-bindings.js";
+import { commandRow } from "./command-open.js";
+import {
+    modulePresentationMode,
+    PRESENTATION_MODES,
+    setPresentationMode,
+} from "./entry-presentation.js";
 import { highlightLines } from "./highlight.js";
 import { markdownChanged, setFences, setMath } from "./markdown-ext.js";
 import { Confirm } from "./model-confirm.js";
 import {
     checkContribution,
+    checkLayer,
     checkPoint,
     checkService,
     contributionId,
@@ -34,9 +49,11 @@ import {
     offer,
     onService,
     pointName,
+    replaceServices,
     serviceOf,
     setPointRunner,
     toolCards,
+    versionProblem,
     withdraw,
 } from "./points.js";
 import "./artifact-frame.js";
@@ -47,6 +64,7 @@ import {
     ADAPTERS,
     CHOICES,
     DEFAULTS,
+    isDefaultFence,
     itemName,
     itemOrder,
     keyFits,
@@ -63,6 +81,21 @@ import {
 } from "./panel-dock.js";
 import { setSurfaceComponents, surfaceComponentsChanged } from "./surface-registry.js";
 import { leaveSafeMode, onSafeModeEnd, safeMode } from "./safe-mode.js";
+import { readArgs, readContract, readScreen } from "./screen-contract.js";
+import { listRow, screenBody, ScreenRow } from "./screen-view.js";
+import { draftOpening, ownedDock, ScreenDraft } from "./screen-draft.js";
+import {
+    behaviorSlot,
+    CORE_SCREENS,
+    layerOf,
+    layerSlot,
+    rowNames,
+    screenAddress,
+    screenSlot as slotOf,
+    screenSlots,
+    screenTarget,
+    separateProviders,
+} from "./screens.js";
 import {
     api,
     canSteer,
@@ -86,8 +119,15 @@ import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import { withRailPress } from "./assistant-hold.js";
-import { setViewChoice, viewChoice } from "./view-choices.js";
-import { LAYOUT_VIEWS, renderView, setViewSource, VIEW_SLOTS, viewId } from "./views.js";
+import { setChoiceLookup, setViewChoice, viewChoice, viewChoices } from "./view-choices.js";
+import {
+    LAYOUT_VIEWS,
+    renderView,
+    setViewSource,
+    VIEW_SLOTS,
+    viewId,
+    viewOptions,
+} from "./views.js";
 import {
     dragWidth,
     formatAgo,
@@ -100,6 +140,7 @@ import {
     Marked,
     PlaceTile,
     railState,
+    ResetView,
     Sheet,
     Slide,
     Spinner,
@@ -122,6 +163,7 @@ const OLDEST_POCKET_API = 1;
 const KINDS = [
     "point",
     "contribution",
+    "layer",
     "rail",
     "menu",
     "launcher",
@@ -183,6 +225,7 @@ const LEVELS = new Set(["info", "warning", "error"]);
  * for the Extensions sheet, but adds nothing more (`dead`).
  */
 const modules = new Map();
+const pages = pageLinks(modules);
 
 /** The modules' names in the order the server lists them: what they add shows in that order. */
 let order = [];
@@ -196,6 +239,28 @@ const readyRecord = (module) => {
 
     return liveRecord(record) && record.status === "ready" ? record : undefined;
 };
+
+// Command destinations use the very same records and openers as our own controls. A binding
+// can select a declared page piece but cannot supply props or callbacks. The host owns the openers.
+const commandHost = {
+    ready: readyRecord,
+    registration,
+    screen: (target) => points.definition(target),
+    open: { page: openPage, sheet: openExtensionSheet, panel: openExtPanel },
+    opened,
+};
+
+/** For the host's labelled controls only. Pins, recovery controls and module actions keep their own semantics. */
+export const boundCommand = (id, surface, label, origin) =>
+    commandRow(commandHost, id, surface, label, origin);
+
+export function commandPlace(id, place, origin) {
+    const command = boundCommand(id, store.state.sheet?.type, place.label, origin);
+
+    return command
+        ? { ...place, ...command, destination: true, on: undefined, badge: undefined, dot: false }
+        : place;
+}
 
 /** What a module gives a point: what it contributed, and what an older member of `pocket` adds there (`ADAPTERS`). */
 function contributions(record, name) {
@@ -228,21 +293,23 @@ function viewerContribution(spec) {
 const contributed = (record, spec) =>
     readyRecord(record.module) === record && contributions(record, spec.point).includes(spec);
 
+/** Points are read while the app draws: say it after. */
+const refused = (record, spec, name, error, member) =>
+    queueMicrotask(() => {
+        console.error(`${record.title}: ${name} refused ${spec.id}`, error);
+        report(record, "registration", error, member);
+        noticeFrom(
+            record,
+            "error",
+            `${record.title}: ${spec.title} does not fit ${name}: ${reason(error)}`,
+        );
+    });
+
 const points = createPoints({
     record: readyRecord,
     records: () => order.map(readyRecord).filter(Boolean),
     added: contributions,
-    // Points are read while the app draws: say it after.
-    rejected: (record, spec, error) =>
-        queueMicrotask(() => {
-            console.error(`${record.title}: ${spec.point} refused ${spec.id}`, error);
-            report(record, "registration", error, "contribute");
-            noticeFrom(
-                record,
-                "error",
-                `${record.title}: ${spec.title} does not fit ${spec.point}: ${reason(error)}`,
-            );
-        }),
+    rejected: (record, spec, error) => refused(record, spec, spec.point, error, "contribute"),
 });
 
 /** One registry walk for all the visible steps, invalidated immediately on a change, even before the next frame. */
@@ -259,7 +326,9 @@ function drawingsOf(name) {
     return drawingEntries.get(name);
 }
 
-function markdownSpecOf(kind, matches = () => true) {
+function markdownSpecOf(kind, matches = () => true, isFallback = () => false) {
+    let fallback;
+
     for (const module of order) {
         const record = modules.get(module);
 
@@ -268,13 +337,19 @@ function markdownSpecOf(kind, matches = () => true) {
         }
 
         for (const spec of record.adds[kind].values()) {
-            if (matches(spec)) {
+            if (!matches(spec)) {
+                continue;
+            }
+
+            if (!isFallback(record, spec)) {
                 return spec;
             }
+
+            fallback ??= spec;
         }
     }
 
-    return undefined;
+    return fallback;
 }
 
 setSurfaceComponents((type) => {
@@ -295,8 +370,10 @@ setSurfaceComponents((type) => {
 });
 
 setFences((lang) => {
-    const spec = markdownSpecOf("fence", (each) =>
-        each.langs.some((one) => one.toLowerCase() === lang),
+    const spec = markdownSpecOf(
+        "fence",
+        (each) => each.langs.some((one) => one.toLowerCase() === lang),
+        (record, each) => isDefaultFence(record, each.id),
     );
 
     return spec === undefined ? undefined : { ...spec, component: framedFence(spec) };
@@ -392,6 +469,8 @@ function tick(record) {
 
         if (liveRecord(record)) {
             fail(record, new Error("it redraws without end"), "was stopped", "stopped");
+        } else if (record.trial) {
+            record.trial.refusal ??= { outcome: "setup", detail: { code: "stopped" } };
         }
 
         throw stopped();
@@ -541,33 +620,125 @@ onSafeModeEnd(() => follow(store.state));
 
 // ─── Loading ─────────────────────────────────────────────────────────────────
 
+/**
+ * In which run of the server (`hello.server.boot`) this tab first imported from each version's folder, null when that is
+ * not sure. A browser never fetches an imported address again, and a restart can give other files the same one. So an
+ * entry stays as it is for the page's life, also after a reconnect or once the module went.
+ */
+const importRuns = new Map();
+const MAX_IMPORT_RUNS = 256;
+/** The folders whose first import is still under way. */
+const importing = new Set();
+/** More folders than are kept: from then on, nothing is known of any. */
+let importRunsFull = false;
+/** The run of the server that the last hello named. */
+let currentRun = null;
+
+const runOf = (server) => (typeof server?.boot === "string" && server.boot) || null;
+const folderOf = (url) => new URL(".", new URL(url, location.href)).href;
+
+/** The server started again: an import on its way can bring the files of either run. */
+function followRun(run) {
+    if (run === currentRun) {
+        return;
+    }
+
+    currentRun = run;
+
+    for (const folder of importing) {
+        importRuns.set(folder, null);
+    }
+}
+
+/** `import(url)`, for a list that came in `run`. Each import of a browser module goes through here. */
+function importModule(url, run) {
+    const folder = folderOf(url);
+
+    if (importRuns.has(folder)) {
+        return import(url);
+    }
+
+    if (importRuns.size >= MAX_IMPORT_RUNS) {
+        importRunsFull = true;
+
+        return import(url);
+    }
+
+    importRuns.set(folder, run === currentRun ? run : null);
+    importing.add(folder);
+
+    const loaded = import(url);
+    const done = () => importing.delete(folder);
+
+    loaded.then(done, done);
+
+    return loaded;
+}
+
+/** Whether all that this tab imported of the version at `url` surely came from the server's run `run`, the present one. */
+export function importedIn(url, run) {
+    return (
+        typeof run === "string" &&
+        run !== "" &&
+        run === currentRun &&
+        run === runOf(store.state.server) &&
+        !importRunsFull &&
+        importRuns.get(folderOf(url)) === run
+    );
+}
+
 /** The list the tab loaded last, as a key: the server sends hello again for many reasons. */
 let loadedKey = null;
+// A delayed service choice cannot follow another person, role, server or session, even away and back.
+let serviceVisit = {};
+
+const clientKey = (each) =>
+    `${each.module}@${each.url}@${each.groupId ?? ""}@${each.locked === true}@${each.reports === true}@${each.edit?.revision ?? ""}@${Array.isArray(each.tools) ? each.tools.join(",") : ""}`;
 
 /** Load what the server lists now, when it changed. */
 function follow(state) {
+    const run = runOf(state.server);
+
+    if (
+        serviceVisit.me !== state.me ||
+        serviceVisit.id !== state.conversationId ||
+        currentRun !== run
+    ) {
+        serviceVisit = { me: state.me, id: state.conversationId };
+    }
+
+    // Not in the key: a restart alone loads nothing again.
+    followRun(run);
+
     const listed = state.me ? state.server?.ui : [];
     const list = Array.isArray(listed) ? listed : [];
     // Signed in or not counts too: safe mode says so once someone is.
-    const key = [
-        safeMode() ? "safe" : "",
-        state.me ? "in" : "",
-        ...list.map(
-            (each) =>
-                `${each.module}@${each.url}@${Array.isArray(each.tools) ? each.tools.join(",") : ""}`,
-        ),
-    ].join("\n");
+    const key = [safeMode() ? "safe" : "", state.me ? "in" : "", ...list.map(clientKey)].join("\n");
 
-    if (key === loadedKey) {
+    if (key === loadedKey && ![...groupLoads.values()].some((group) => !group.sameVisit())) {
         return;
     }
 
     loadedKey = key;
+
+    // Close the SDK gates before later store listeners can act on a group that just went away.
+    for (const { groupId, module, url } of list) {
+        const record = modules.get(module);
+
+        if (groupId && record && record.url !== url) {
+            record.retiring = true;
+        }
+    }
+
     // Not inside the store's own round of listeners: loading changes the store too. Only a list the server sent says
     // which modules went: before it comes, a panel kept from before a reload waits for its module.
     const known = Boolean(state.me) && Array.isArray(listed);
 
-    queueMicrotask(() => sync(list, known));
+    queueMicrotask(() => {
+        if (loadedKey === key) {
+            sync(list, known, run);
+        }
+    });
 }
 
 store.subscribe(follow);
@@ -585,8 +756,224 @@ export function onExtensionsGone(listener) {
 /** New versions on their way, by module: the address of each. */
 const coming = new Map();
 
+function checkBrowserApi(loaded) {
+    const needs = loaded.pocketApi;
+
+    if (
+        needs !== undefined &&
+        !(
+            typeof needs === "number" &&
+            Number.isInteger(needs) &&
+            needs >= OLDEST_POCKET_API &&
+            needs <= POCKET_API
+        )
+    ) {
+        throw new Error(
+            typeof needs === "number" && needs < OLDEST_POCKET_API
+                ? `it was written for version ${needs} of the app's extension API, and this app loads ${OLDEST_POCKET_API} to ${POCKET_API}`
+                : `it needs version ${needs} of the app's extension API, and this app has ${POCKET_API}`,
+        );
+    }
+}
+
+// One post-commit window for the whole set, including time spent importing. A slow tab holds no other tab.
+export const STARTUP_MS = 15000;
+const groupLoads = new Map();
+
+/** Only this person's listed addresses participate. A later ordinary save has no group id. */
+function syncGroups(wanted) {
+    for (const [id, group] of groupLoads) {
+        if (!group.here()) {
+            groupLoads.delete(id);
+            group.stop();
+        }
+    }
+
+    const groups = new Map();
+
+    for (const entry of wanted.values()) {
+        const { module, groupId } = entry;
+
+        if (!groupId || groupLoads.has(groupId)) {
+            continue;
+        }
+
+        if (!groups.has(groupId)) {
+            groups.set(groupId, []);
+        }
+
+        groups.get(groupId).push(entry);
+        coming.delete(module);
+    }
+
+    for (const [id, entries] of groups) {
+        const changed = entries.filter((entry) => modules.get(entry.module)?.url !== entry.url);
+
+        if (changed.length > 0) {
+            stageGroup(id, entries.map(clientKey), changed);
+        }
+    }
+}
+
+function stageGroup(id, keys, entries) {
+    const visit = serviceVisit;
+    let { streamId } = store.state;
+    const controller = new AbortController();
+    // Not the owner's pre-commit pool: a later Apply can be trying another version already.
+    const pool = new Map();
+    const failures = new Map();
+
+    const sameVisit = () => {
+        // A fresh tab starts at /api/me. Its first event stream is not a reconnect.
+        streamId ??= store.state.streamId;
+
+        return visit === serviceVisit && streamId === store.state.streamId;
+    };
+
+    const here = () => {
+        const listed = store.state.server?.ui?.filter((entry) => entry.groupId === id);
+
+        return (
+            !safeMode() &&
+            !changingAccount &&
+            sameVisit() &&
+            listed?.length === keys.length &&
+            listed.every((entry, at) => clientKey(entry) === keys[at])
+        );
+    };
+
+    const stop = () => {
+        clearTimeout(timer);
+        controller.abort();
+
+        for (const record of pool.values()) {
+            discard(record);
+        }
+    };
+
+    const finish = () => {
+        if (controller.signal.aborted || !here()) {
+            return;
+        }
+
+        groupLoads.delete(id);
+        publishGroup(entries, pool, failures, stop);
+    };
+
+    const timer = setTimeout(finish, STARTUP_MS);
+
+    groupLoads.set(id, { here, sameVisit, stop });
+    entries.sort((a, b) => a.module.localeCompare(b.module));
+
+    // Old drawings can remain while these imports run. Their SDK calls cannot reach the new generation.
+    for (const { module } of entries) {
+        modules.get(module)?.lifetime.abort();
+    }
+
+    const prepare = async (entry) => {
+        const tried = trials.get(entry.module);
+
+        // Even a late refusal belongs to this instance. Never run a second setup to hide it.
+        if (
+            tried?.url === entry.url &&
+            tried.trial.prepared &&
+            tried.reports === (entry.reports === true)
+        ) {
+            trials.delete(entry.module);
+            pool.set(entry.module, tried);
+
+            return;
+        }
+
+        const { outcome } = await checkCandidate(entry, { signal: controller.signal, pool, here });
+
+        if (outcome !== "prepared" && outcome !== "not_applied" && outcome !== "waits") {
+            failures.set(entry.module, outcome);
+        }
+    };
+
+    void Promise.all(entries.map(prepare)).then(finish);
+}
+
+/** No callback between installing the first record and the last service, even a cleanup of an old version. */
+function publishGroup(entries, pool, failures, stop) {
+    const previous = [];
+    const next = [];
+    const queues = new Map();
+
+    for (const entry of entries) {
+        const old = modules.get(entry.module);
+        const candidate = pool.get(entry.module);
+
+        if (old) {
+            old.gone = true;
+            previous.push(old);
+        }
+
+        if (candidate?.trial?.refusal) {
+            failures.set(entry.module, candidate.trial.refusal.outcome);
+        }
+
+        const ready = candidate?.trial?.prepared && !failures.has(entry.module);
+        const record = ready ? candidate : recordFor(entry);
+
+        record.starting = true;
+        next.push(record);
+
+        if (ready) {
+            queues.set(record, install(record, entry));
+            record.status = "ready";
+        } else {
+            // A missing result at the deadline is not evidence of a startup exception.
+            record.timedOut = !failures.has(entry.module);
+            record.dead = true;
+            record.status = "failed";
+            record.how = "failed to load";
+            record.error = record.timedOut
+                ? "Startup timed out"
+                : "Could not start with the other extensions";
+            modules.set(record.module, record);
+        }
+    }
+
+    const tell = replaceServices(previous, next);
+
+    redraw();
+    stop();
+
+    for (const record of previous) {
+        teardown(record);
+    }
+
+    for (const [record, trial] of queues) {
+        announce(record);
+        settle(record, trial.queue);
+    }
+
+    tell();
+
+    for (const record of next) {
+        record.starting = false;
+        record.promoted = liveRecord(record);
+    }
+
+    for (const record of next) {
+        if (record.promoted) {
+            report(record, "loaded");
+        } else if (!queues.has(record)) {
+            const failure = failures.get(record.module);
+
+            if (failure) {
+                report(record, failure === "blocked" ? "registration" : failure);
+            }
+
+            notify("error", `${record.title} ${record.how} in this browser: ${record.error}`);
+        }
+    }
+}
+
 /** The version that runs stays until the new one is here: the module can draw the screen that a person looks at. */
-function replace(entry) {
+function replace(entry, run) {
     const { module, url } = entry;
 
     if (coming.get(module) === url) {
@@ -595,7 +982,7 @@ function replace(entry) {
 
     coming.set(module, url);
 
-    const swap = () => {
+    const swap = (candidate) => {
         // Another version came since, or the module went.
         if (coming.get(module) !== url) {
             return;
@@ -606,18 +993,54 @@ function replace(entry) {
         const record = modules.get(module);
 
         if (record) {
+            // No setup, subscriptions, or live registrations in this phase. Keep the working record
+            // and its fields when the new module cannot supply the methods that it claims.
+            if (record.versions || candidate.loaded) {
+                let step = "import";
+
+                try {
+                    if (record.versions) {
+                        if (!candidate.loaded) {
+                            throw candidate.error;
+                        }
+
+                        step = "api";
+                        checkBrowserApi(candidate.loaded);
+                        step = "default-export";
+
+                        if (typeof candidate.loaded.default !== "function") {
+                            throw new Error("it has no default export function");
+                        }
+                    }
+
+                    step = "registration";
+                    prepareService(candidate.loaded, record.versions);
+                } catch (error) {
+                    const message = `${entry.title}: ${reason(error)}. The previous browser version is still running.`;
+
+                    record.rejected = { url, error: message };
+                    report({ ...entry, reported: new Set() }, step, error);
+                    notify("error", message);
+                    redraw();
+
+                    return;
+                }
+            }
+
             unload(record);
         }
 
-        void load(entry);
+        void load(entry, run, candidate);
     };
 
-    // One that does not import says so as it loads.
-    import(url).then(swap, swap);
+    importModule(url, run).then(
+        (loaded) => swap({ loaded }),
+        (error) => swap({ error }),
+    );
 }
 
 /** Load what the server lists, and unload what it no longer does or lists at a new address (a new version). */
-function sync(list, known = true) {
+function sync(list, known, run) {
     const nextOrder = list.map((each) => each.module);
     const orderChanged =
         order.length !== nextOrder.length ||
@@ -641,14 +1064,45 @@ function sync(list, known = true) {
 
     for (const record of [...modules.values()]) {
         const entry = wanted.get(record.module);
+
+        if (entry?.groupId && entry.url !== record.url) {
+            // The whole set changes in publishGroup, never in an individual import's continuation.
+            continue;
+        }
+
         const tools = Array.isArray(entry?.tools) ? entry.tools : null;
         // A module reloaded on the server may install other tools, with the same browser module.
         const retooled = tools !== null && String(tools) !== String(record.tools);
 
+        if (entry) {
+            record.locked = entry.locked === true;
+
+            if (record.rejected?.url !== entry.url) {
+                record.rejected = undefined;
+            }
+        }
+
         // One that failed (describing a tool its server module did not have yet, say) gets another go.
-        if (entry && entry.url !== record.url && record.status === "ready") {
-            replace(entry);
-        } else if (entry?.url !== record.url || (retooled && record.dead)) {
+        // Do not keep an old browser module alive while fetching the new half of a paired edit.
+        if (entry && entry.url !== record.url && triedOf(entry)) {
+            // It is set up already, and takes the place of this one below.
+            coming.delete(record.module);
+            unload(record);
+        } else if (
+            entry &&
+            entry.url !== record.url &&
+            record.status === "ready" &&
+            !entry.edit &&
+            !record.edit
+        ) {
+            if (!record.rejected) {
+                replace(entry, run);
+            }
+        } else if (
+            entry?.url !== record.url ||
+            record.reports !== (entry.reports === true) ||
+            (retooled && record.dead)
+        ) {
             unload(record);
         } else if (retooled) {
             record.tools = tools;
@@ -656,9 +1110,17 @@ function sync(list, known = true) {
         }
     }
 
+    syncGroups(wanted);
+
     for (const entry of wanted.values()) {
-        if (!modules.has(entry.module)) {
-            void load(entry);
+        if (!entry.groupId && !modules.has(entry.module)) {
+            const tried = triedOf(entry);
+
+            if (tried) {
+                promote(tried, entry);
+            } else {
+                void load(entry, run);
+            }
         }
     }
 
@@ -747,7 +1209,7 @@ function placeOf(record, error) {
  */
 function report(record, problem, error, part) {
     // A version that was replaced has nothing more to say.
-    if (!record.reports || record.gone) {
+    if (!record.reports || record.gone || store.state.me?.role !== "owner") {
         return;
     }
 
@@ -776,14 +1238,26 @@ function report(record, problem, error, part) {
 
     record.reported.add(said);
     reporting = reporting
-        .then(() => api(`extensions/${encodeURIComponent(`${module}.ts`)}/browser`, body))
+        .then(() => {
+            const current = store.state.server?.ui?.find((entry) => entry.module === module);
+
+            if (current?.url === url && current.reports && store.state.me?.role === "owner") {
+                return api(`extensions/${encodeURIComponent(`${module}.ts`)}/browser`, body);
+            }
+        })
         .catch(() => {});
 }
 
 /** Run a registration, keeping which member of `pocket` refused it, for a module that fails to load by it. */
 function registering(record, member, run) {
     try {
-        return run();
+        const result = run();
+
+        if (record.trial) {
+            record.trial.after = member;
+        }
+
+        return result;
     } catch (error) {
         record.refused = { member, error };
 
@@ -791,8 +1265,372 @@ function registering(record, member, run) {
     }
 }
 
-async function load(entry) {
-    const record = {
+// ─── A version that is tried before it is live ───────────────────────────────
+
+/**
+ * The versions that this tab tries for the server (`checkCandidate`), by module. Each is a record of its own that is not
+ * in `modules`, so nothing that it adds shows, runs, or can be asked for. Its `trial` has:
+ *
+ * - `queue`: what it asked of the app that waits until it is live, in order. `run()` then does it. When the version goes
+ *   instead, `run()` finds a record that is not live, and settles as for any version that went.
+ * - `asked`: the last member of `pocket` that gave it a promise which cannot settle before. A setup that never ends
+ *   most likely awaits that one.
+ * - `modes`: how it chose to show its entries, which it can read back.
+ * - `after`: the last member that took what it added. `refusal`: what it asked for that cannot be prepared.
+ * - `prepared`: its setup is done. It waits for the server's list.
+ *
+ * It is no sandbox: what the module does by itself (a listener on the window, storage, a request) happens at once.
+ */
+const trials = new Map();
+
+/** Throw for a call that cannot be prepared. The version is refused then, also when it catches this. */
+function mustBeLive(record, member) {
+    if (record.trial) {
+        record.trial.refusal ??= { outcome: "blocked", detail: { member } };
+    }
+
+    if (record.trial || record.dropped || record.retiring) {
+        throw new Error(`pocket.${member}: this version is not live, so it cannot do this`);
+    }
+}
+
+/** Do it now, or once the version is live. Nothing comes back, and nothing is done for a version that went. */
+function whenLive(record, run) {
+    if (record.trial) {
+        record.trial.queue.push(() => {
+            if (liveRecord(record)) {
+                run();
+            }
+        });
+    } else if (!record.dropped && !record.retiring) {
+        run();
+    }
+}
+
+/** The same for what gives a promise. `run` must say itself what a version that went gets. */
+function later(record, member, run) {
+    if (!record.trial) {
+        return run();
+    }
+
+    const { promise, resolve, reject } = Promise.withResolvers();
+
+    record.trial.asked = member;
+    record.trial.queue.push(() => {
+        try {
+            resolve(run());
+        } catch (error) {
+            reject(error);
+        }
+    });
+
+    return promise;
+}
+
+function settle(record, queue) {
+    for (const run of queue) {
+        try {
+            run();
+        } catch (error) {
+            console.error(`${record.title}: a call that waited failed`, error);
+        }
+    }
+}
+
+/**
+ * Another module's service, for a version that is only tried: it can keep it, and see which methods there are. A call
+ * could change something, so it works only once the version is live, and then goes to the very service.
+ */
+function gatedService(record, service, provider) {
+    const calls = new Map();
+
+    const check = () => {
+        mustBeLive(record, "use");
+
+        if (provider?.retiring) {
+            throw new Error("pocket.use: this service was replaced");
+        }
+    };
+
+    const read = (key) => {
+        let holder = service;
+        let field;
+
+        while (holder !== null && field === undefined) {
+            field = Object.getOwnPropertyDescriptor(holder, key);
+            holder = Object.getPrototypeOf(holder);
+        }
+
+        const plain = field !== undefined && Object.hasOwn(field, "value");
+        const value = plain ? field.value : undefined;
+
+        if (typeof value === "function") {
+            if (!calls.has(value)) {
+                calls.set(value, (...args) => {
+                    check();
+
+                    return Reflect.apply(value, service, args);
+                });
+            }
+
+            return calls.get(value);
+        }
+
+        // A getter is the other module's code, and an object can have methods of its own.
+        if (field !== undefined && (!plain || Object(value) === value)) {
+            check();
+        }
+
+        return Reflect.get(service, key, service);
+    };
+
+    return new Proxy(Object.create(Object.getPrototypeOf(service)), {
+        get: (_, key) => read(key),
+        has: (_, key) => Reflect.has(service, key),
+        ownKeys: () => Reflect.ownKeys(service),
+        getOwnPropertyDescriptor: (_, key) =>
+            Object.hasOwn(service, key)
+                ? { value: read(key), enumerable: true, configurable: true, writable: true }
+                : undefined,
+        set: (_, key, value) => {
+            check();
+
+            return Reflect.set(service, key, value);
+        },
+        defineProperty: () => false,
+        deleteProperty: () => false,
+        setPrototypeOf: () => false,
+        preventExtensions: () => false,
+    });
+}
+
+/** The tried version that the server's list now has, set up and whole. */
+function triedOf(entry) {
+    const record = trials.get(entry.module);
+
+    if (record?.url !== entry.url || !record.trial.prepared) {
+        return undefined;
+    }
+
+    // It asked for something since that it cannot have: it starts as any version does.
+    if (record.trial.refusal || entry.edit || (entry.reports === true) !== record.reports) {
+        discard(record);
+
+        return undefined;
+    }
+
+    return record;
+}
+
+/** An enabled staged update keeps existing choices. Observe only this promotion, never a later ordinary load. */
+export function onPromotion(module, url, run) {
+    const record = trials.get(module);
+
+    if (record?.url !== url || !record.trial.prepared) {
+        return false;
+    }
+
+    record.trial.onLive = run;
+
+    return true;
+}
+
+/** The tried version is live: what it added counts from now, and what waited is done, with no second setup. */
+function promote(record, entry) {
+    const { queue, onLive } = install(record, entry);
+
+    announce(record);
+    settle(record, queue);
+
+    // What waited can have stopped it.
+    if (liveRecord(record)) {
+        record.promoted = true;
+        started(record);
+    }
+
+    redraw();
+    onLive?.();
+}
+
+/** Make registrations visible without notifying anyone yet. */
+function install(record, entry) {
+    const trial = record.trial;
+
+    if (trials.get(record.module) === record) {
+        trials.delete(record.module);
+    }
+
+    record.trial = null;
+    record.tools = Array.isArray(entry.tools) ? entry.tools : null;
+    record.locked = entry.locked === true;
+    record.shipped = entry.shipped === true;
+    modules.set(record.module, record);
+
+    return trial;
+}
+
+function announce(record) {
+    for (const kind of KINDS) {
+        if (record.adds[kind].size > 0) {
+            changedKind(kind);
+        }
+    }
+
+    if (record.calls.size > 0) {
+        describersChanged();
+    }
+}
+
+/** A tried version goes, and was never live: its cleanups run, and nothing of the app is drawn again. */
+function discard(record) {
+    if (!record.trial) {
+        return;
+    }
+
+    const { queue } = record.trial;
+
+    if (trials.get(record.module) === record) {
+        trials.delete(record.module);
+    }
+
+    record.gone = true;
+    record.dropped = true;
+    record.trial = null;
+    settle(record, queue);
+    teardown(record, false);
+}
+
+/**
+ * Try a version of a module that is not live yet: import it, check it, and run its default export 1 time, all apart from
+ * the version that runs. `entry` is the row that the server's list gets for it, at the same address. When that list
+ * comes, this very setup goes live (`promote`). Until then `signal` ends it, and its cleanups run.
+ *
+ * The answer is `{ outcome, detail }`, in words that `customizations.ts` knows. It never has what the module threw.
+ * `within` is how long the whole of it may take, in ms.
+ */
+export async function checkCandidate(entry, { replaces, signal, within, pool = trials, here }) {
+    // A post-commit group has a separate pool and one deadline covering even unfinished imports.
+    const until = within === undefined ? undefined : performance.now() + within;
+    const ended = { outcome: "not_applied" };
+    const stale = () =>
+        signal.aborted || (here && !here()) || (replaces === null && modules.has(entry.module));
+    let loaded;
+
+    if (stale()) {
+        return ended;
+    }
+
+    try {
+        loaded = await importModule(entry.url, runOf(store.state.server));
+    } catch {
+        return signal.aborted ? ended : { outcome: "import" };
+    }
+
+    // With nothing to replace, nothing may run here either.
+    if (stale()) {
+        return ended;
+    }
+
+    try {
+        checkBrowserApi(loaded);
+    } catch {
+        return { outcome: "api" };
+    }
+
+    if (typeof loaded.default !== "function") {
+        return { outcome: "default-export" };
+    }
+
+    const record = recordFor(entry);
+
+    // The same comparison as the one before a swap (`replace`), with the version that runs here now.
+    try {
+        record.versions = prepareService(loaded, readyRecord(entry.module)?.versions);
+    } catch (error) {
+        return { outcome: "registration", detail: serviceProblem(error) };
+    }
+
+    const before = pool.get(entry.module);
+
+    if (before) {
+        discard(before);
+    }
+
+    const trial = {
+        queue: [],
+        asked: undefined,
+        modes: new Map(),
+        after: undefined,
+        refusal: null,
+        prepared: false,
+    };
+
+    record.trial = trial;
+    record.pocket = pocketFor(record);
+    pool.set(entry.module, record);
+
+    const stopped = Promise.withResolvers();
+
+    const end = () => {
+        discard(record);
+        stopped.resolve(ended);
+    };
+
+    signal.addEventListener("abort", end, { once: true });
+
+    const setup = (async () => loaded.default(record.pocket))().then(
+        (dispose) => {
+            if (typeof dispose === "function") {
+                record.disposers.push(dispose);
+            }
+
+            // Refused or ended while it started: what it set up goes.
+            if (record.gone) {
+                teardown(record, false);
+            }
+
+            return { outcome: "prepared" };
+        },
+        (error) => {
+            const refused = record.refused?.error === error && record.refused;
+            const kind = ERRORS.find((each) => error instanceof each)?.name;
+
+            return refused
+                ? { outcome: "registration", detail: { code: "member", member: refused.member } }
+                : { outcome: "setup", detail: { code: "threw", error: kind, after: trial.after } };
+        },
+    );
+    const late = Promise.withResolvers();
+    const timer =
+        until === undefined
+            ? undefined
+            : setTimeout(
+                  () => late.resolve({ outcome: "waits", detail: { member: trial.asked } }),
+                  Math.max(0, until - performance.now()),
+              );
+    let said = await Promise.race([stopped.promise, setup, late.promise]);
+
+    clearTimeout(timer);
+
+    if (record.gone || signal.aborted) {
+        return ended;
+    }
+
+    said = trial.refusal ?? said;
+
+    if (said.outcome === "prepared") {
+        trial.prepared = true;
+    } else {
+        signal.removeEventListener("abort", end);
+        discard(record);
+    }
+
+    return said;
+}
+
+/** What this tab keeps of 1 version of a module. */
+function recordFor(entry) {
+    return {
         module: entry.module,
         title: entry.title,
         url: entry.url,
@@ -807,17 +1645,23 @@ async function load(entry) {
         tools: Array.isArray(entry.tools) ? entry.tools : null,
         // It comes with Pi Pocket, so the product's own choices can name it (`shipped-points.js`).
         shipped: entry.shipped === true,
+        edit: entry.edit?.revision,
+        locked: entry.locked === true,
+        lifetime: new AbortController(),
         disposers: [],
         listeners: new Set(),
         // What it offers other modules (`pocket.provide`), from when it is ready.
         service: undefined,
-        // The owner's own drop-in: the server hears how it does here (`report`).
+        // A drop-in or an edited built-in. Report only for the owner and only on the paired URL.
         reports: entry.reports === true,
         reported: new Set(),
         // The last registration that `pocket` refused, while it loads.
         refused: null,
         // Replaced or turned off.
         gone: false,
+        // Set up, but not live yet (`trials`). `dropped`: it went before it was live.
+        trial: null,
+        dropped: false,
         // Failed, or stopped: what it set up went, and what it tries later (a timer) does nothing.
         dead: false,
         // How it failed, for its page and sheets: "failed to load", or "was stopped".
@@ -825,6 +1669,10 @@ async function load(entry) {
         // Its calls in this task, and the pages and sheets it opened and closed lately (`tick`, `chargeOpen`).
         spent: spending(),
     };
+}
+
+async function load(entry, run, candidate) {
+    const record = recordFor(entry);
 
     record.pocket = pocketFor(record);
     modules.set(entry.module, record);
@@ -834,37 +1682,28 @@ async function load(entry) {
     let step = "import";
 
     try {
-        const loaded = await import(entry.url);
+        if (candidate && Object.hasOwn(candidate, "error")) {
+            throw candidate.error;
+        }
 
-        if (record.gone) {
+        const loaded = candidate ? candidate.loaded : await importModule(entry.url, run);
+
+        if (record.gone || record.retiring) {
             return;
         }
 
         step = "api";
 
-        const needs = loaded.pocketApi;
-
-        if (
-            needs !== undefined &&
-            !(
-                typeof needs === "number" &&
-                Number.isInteger(needs) &&
-                needs >= OLDEST_POCKET_API &&
-                needs <= POCKET_API
-            )
-        ) {
-            throw new Error(
-                typeof needs === "number" && needs < OLDEST_POCKET_API
-                    ? `it was written for version ${needs} of the app's extension API, and this app loads ${OLDEST_POCKET_API} to ${POCKET_API}`
-                    : `it needs version ${needs} of the app's extension API, and this app has ${POCKET_API}`,
-            );
-        }
+        checkBrowserApi(loaded);
 
         step = "default-export";
 
         if (typeof loaded.default !== "function") {
             throw new Error("it has no default export function");
         }
+
+        step = "registration";
+        record.versions = prepareService(loaded);
 
         step = "setup";
 
@@ -881,14 +1720,11 @@ async function load(entry) {
             return;
         }
 
-        record.status = "ready";
-        report(record, "loaded");
-
-        if (record.service !== undefined) {
-            offer(record, record.service);
+        if (!record.retiring) {
+            started(record);
         }
     } catch (error) {
-        if (!record.gone && !record.dead) {
+        if (!record.gone && !record.dead && !record.retiring) {
             fail(record, error, "failed to load", step);
         }
 
@@ -896,6 +1732,16 @@ async function load(entry) {
     }
 
     redraw();
+}
+
+/** A module is set up whole: it says so, and what it offers is there. */
+function started(record) {
+    record.status = "ready";
+    report(record, "loaded");
+
+    if (record.service !== undefined) {
+        offer(record, record.service);
+    }
 }
 
 /**
@@ -922,12 +1768,13 @@ function unload(record) {
     teardown(record);
 }
 
-/** Take away what a browser module added, and run its cleanups, last first. */
-function teardown(record) {
-    const hadMarkdown = record.adds.fence.size > 0 || record.adds.mathInline.size > 0;
-    const hadSurfaces = record.adds.surfaceComponent.size > 0;
-    const hadChips = record.adds.sessionChips.size > 0;
-    const hadWords = record.adds.sessionSearch.size > 0;
+/** Take away what a browser module added, and run its cleanups, last first. One that never was live showed nothing. */
+function teardown(record, shown = true) {
+    const hadMarkdown = shown && (record.adds.fence.size > 0 || record.adds.mathInline.size > 0);
+    const hadSurfaces = shown && record.adds.surfaceComponent.size > 0;
+    const hadChips = shown && record.adds.sessionChips.size > 0;
+    const hadWords = shown && record.adds.sessionSearch.size > 0;
+    const hadCalls = shown && record.calls.size > 0;
 
     for (const kind of KINDS) {
         record.adds[kind].clear();
@@ -953,12 +1800,19 @@ function teardown(record) {
     drawingEntries.clear();
     slotsChanged();
 
-    if (record.calls.size > 0) {
-        record.calls.clear();
+    record.calls.clear();
+
+    if (hadCalls) {
         describersChanged();
     }
 
+    record.lifetime.abort();
     record.listeners.clear();
+
+    // The open page and sheet still have their original styles and scroll ranges here.
+    for (const capture of record.beforeDispose ?? []) {
+        capture();
+    }
 
     for (const dispose of record.disposers.splice(0).reverse()) {
         cleanUp(record, dispose);
@@ -967,9 +1821,24 @@ function teardown(record) {
     withdraw(record);
 }
 
+// A retained provider still serves local data. It must not use the replacement's routes or events.
+function paired(record) {
+    return (
+        !record.retiring &&
+        (!(record.versions || record.rejected) ||
+            store.state.server?.ui?.some(
+                (entry) => entry.module === record.module && entry.url === record.url,
+            ))
+    );
+}
+
 // Events from the server: to the listeners of the module that sent them.
 onExtensionEvent(({ module, event, data }) => {
     const record = modules.get(module);
+
+    if (record && !paired(record)) {
+        return;
+    }
 
     for (const listener of [...(record?.listeners ?? [])]) {
         if (listener.event !== event) {
@@ -1073,11 +1942,29 @@ function check(kind, spec, module) {
         return;
     }
 
+    if (kind === "layer") {
+        spec.place ??= "above";
+        checkLayer(spec);
+        // Read once, so what is checked is what is kept.
+        spec.screens = Object.freeze([...new Set(spec.screens)]);
+        spec.contracts = spec.contracts && Object.freeze({ ...spec.contracts });
+
+        return;
+    }
+
     if (kind === "contribution") {
-        if (Object.hasOwn(VIEW_SLOTS, spec.point)) {
+        if (Object.hasOwn(VIEW_SLOTS, spec.point) || screenAddress(spec.point)) {
             text("title");
 
-            if (typeof spec.component !== "function") {
+            // A few screens take data in its place: the screen's own point says which.
+            const onlyData =
+                spec.component === undefined &&
+                spec.data !== undefined &&
+                screenAddress(spec.point);
+
+            const decides = spec.behavior !== undefined && screenAddress(spec.point);
+
+            if (typeof spec.component !== "function" && !onlyData && !decides) {
                 throw new Error(
                     `${name} ${spec.id}: give it a Preact component, not a rendered node`,
                 );
@@ -1259,7 +2146,9 @@ function check(kind, spec, module) {
 
     // A page can keep Esc and sideways swipes for itself; a sheet can be wide or act as the module's settings view; a panel can be wide.
     const flags =
-        { page: ["escape", "swipe"], sheet: ["wide", "settings"], panel: ["wide"] }[kind] ?? [];
+        { page: ["escape", "swipe", "address"], sheet: ["wide", "settings"], panel: ["wide"] }[
+            kind
+        ] ?? [];
 
     for (const field of flags) {
         if (spec[field] !== undefined && typeof spec[field] !== "boolean") {
@@ -1270,6 +2159,27 @@ function check(kind, spec, module) {
     if (kind === "page" || kind === "sheet" || kind === "panel") {
         if (typeof spec.component !== "function") {
             throw new Error(`${name} ${spec.id}: give it a component to show`);
+        }
+
+        if (spec.commandPieces !== undefined) {
+            if (kind !== "page" || spec.address !== true) {
+                throw new Error(
+                    `${name} ${spec.id}: commandPieces needs a page with address: true`,
+                );
+            }
+
+            spec.commandPieces = readCommandPieces(spec.commandPieces);
+        }
+
+        if (spec.screen !== undefined) {
+            // The app must keep Close and Reset view outside what another module can draw, and settings to their owner.
+            if (spec.frame === "own" || spec.settings) {
+                throw new Error(
+                    `${name} ${spec.id}: screen does not go with a frame of its own, or with settings`,
+                );
+            }
+
+            spec.screen = readContract(spec.screen, `${name} ${spec.id}`);
         }
 
         return;
@@ -1410,8 +2320,37 @@ const ui = Object.freeze({
     Scroll: portable("div", "portable-scroll"),
 });
 
+/** What a module added, changed, or took away of a kind shows. */
+function changedKind(kind) {
+    if (MARKDOWN_KINDS.has(kind)) {
+        markdownChanged();
+    }
+
+    if (kind === "surfaceComponent") {
+        surfaceComponentsChanged();
+    }
+
+    if (kind === "sessionChips") {
+        chipsRev++;
+    }
+
+    if (kind === "sessionSearch") {
+        wordsRev++;
+    }
+
+    redraw();
+}
+
 function pocketFor(record) {
-    const live = () => liveRecord(record);
+    const live = () => liveRecord(record) && !record.retiring;
+    // A version that is tried keeps what it adds, too. It counts only once that version is live (`promote`).
+    const keeps = () => live() || record.trial !== null;
+
+    const changed = (kind) => {
+        if (live()) {
+            changedKind(kind);
+        }
+    };
 
     // A page or sheet opened or closed shows at once: it counts toward bounds of its own.
     const change = () => live() && chargeOpen(record);
@@ -1437,7 +2376,16 @@ function pocketFor(record) {
             );
         }
 
-        if (live()) {
+        // A choice and a view check name either by `ext:<module>:<id>`.
+        const other = { layer: "contribution", contribution: "layer" }[kind];
+
+        if (other && record.adds[other].has(current.id)) {
+            throw new Error(
+                `pocket.${kind === "layer" ? kind : "contribute"} ${current.id}: a ${other} of this module has the id: give another`,
+            );
+        }
+
+        if (keeps()) {
             const before = record.adds[kind].get(current.id);
 
             if (kind === "contribution" && before && before.point !== current.point) {
@@ -1454,23 +2402,7 @@ function pocketFor(record) {
             } else {
                 record.adds[kind].set(current.id, current);
 
-                if (MARKDOWN_KINDS.has(kind)) {
-                    markdownChanged();
-                }
-
-                if (kind === "surfaceComponent") {
-                    surfaceComponentsChanged();
-                }
-
-                if (kind === "sessionChips") {
-                    chipsRev++;
-                }
-
-                if (kind === "sessionSearch") {
-                    wordsRev++;
-                }
-
-                redraw();
+                changed(kind);
             }
         }
 
@@ -1482,7 +2414,7 @@ function pocketFor(record) {
                     throw new Error(`pocket.${kind} ${current.id}: update takes an object`);
                 }
 
-                if (!live() || record.adds[kind].get(current.id) !== current) {
+                if (!keeps() || record.adds[kind].get(current.id) !== current) {
                     return;
                 }
 
@@ -1503,47 +2435,15 @@ function pocketFor(record) {
                 current = next;
                 record.adds[kind].set(current.id, current);
 
-                if (MARKDOWN_KINDS.has(kind)) {
-                    markdownChanged();
-                }
-
-                if (kind === "surfaceComponent") {
-                    surfaceComponentsChanged();
-                }
-
-                if (kind === "sessionChips") {
-                    chipsRev++;
-                }
-
-                if (kind === "sessionSearch") {
-                    wordsRev++;
-                }
-
-                redraw();
+                changed(kind);
             },
             remove() {
                 tick(record);
 
-                if (live() && record.adds[kind].get(current.id) === current) {
+                if (keeps() && record.adds[kind].get(current.id) === current) {
                     record.adds[kind].delete(current.id);
 
-                    if (MARKDOWN_KINDS.has(kind)) {
-                        markdownChanged();
-                    }
-
-                    if (kind === "surfaceComponent") {
-                        surfaceComponentsChanged();
-                    }
-
-                    if (kind === "sessionChips") {
-                        chipsRev++;
-                    }
-
-                    if (kind === "sessionSearch") {
-                        wordsRev++;
-                    }
-
-                    redraw();
+                    changed(kind);
                 }
             },
         });
@@ -1558,7 +2458,7 @@ function pocketFor(record) {
 
         const listener = { event, run: () => run() };
 
-        if (live()) {
+        if (keeps()) {
             record.listeners.add(listener);
         }
 
@@ -1603,7 +2503,7 @@ function pocketFor(record) {
         useBack,
         reservedKey,
         keyHint: (id) => keyHint(itemId(record, { id })),
-        isPanelOpen: (id) => live() && opened(record, { panel: id }),
+        isPanelOpen: (id) => keeps() && opened(record, { panel: id }),
         usePresence,
         useScrollMore,
         useSlide,
@@ -1642,11 +2542,13 @@ function pocketFor(record) {
                 throw new Error("pocket.onConversation: give it a function");
             }
 
-            if (!live()) {
+            if (!keeps()) {
                 return () => {};
             }
 
             let shown = store.state.conversationId;
+            let stopped = false;
+            let unsubscribe;
 
             const hear = (id) => {
                 try {
@@ -1656,13 +2558,24 @@ function pocketFor(record) {
                 }
             };
 
-            const stop = store.subscribe((state) => {
-                if (state.conversationId !== shown && liveRecord(record)) {
+            const changes = (state) => {
+                if (state.conversationId !== shown && live()) {
                     shown = state.conversationId;
                     hear(shown);
                 }
-            });
+            };
 
+            const stop = () => {
+                stopped = true;
+                unsubscribe?.();
+            };
+
+            whenLive(record, () => {
+                if (!stopped) {
+                    unsubscribe = store.subscribe(changes);
+                    changes(store.state);
+                }
+            });
             record.disposers.push(stop);
             hear(shown);
 
@@ -1673,7 +2586,7 @@ function pocketFor(record) {
          * up to 200), or those before the cursor `before` that a page gave. Its `before` is null at the start. Rejects
          * with `status` 409 when the cursor is stale (the context changed), and with an AbortError when `signal` aborts.
          */
-        async messages(options = {}) {
+        messages: async (options = {}) => {
             tick(record);
 
             const { before = null, limit = 50, signal } = options ?? {};
@@ -1688,46 +2601,50 @@ function pocketFor(record) {
                 );
             }
 
-            const conversationId = store.state.conversationId;
+            return later(record, "messages", async () => {
+                const conversationId = store.state.conversationId;
 
-            if (!live() || conversationId === null) {
-                return Object.freeze({ conversationId, messages: [], before: null });
-            }
+                if (!live() || conversationId === null) {
+                    return Object.freeze({ conversationId, messages: [], before: null });
+                }
 
-            const query = new URLSearchParams({ limit: String(limit) });
+                const query = new URLSearchParams({ limit: String(limit) });
 
-            if (before !== null) {
-                query.set("before", before);
-            }
+                if (before !== null) {
+                    query.set("before", before);
+                }
 
-            const page = await api(`c/${conversationId}/messages?${query}`, undefined, { signal });
-            const { view, users, me } = store.state;
-            // Who wrote each: known only while the tab still shows that session.
-            const authors = view.conversation?.id === conversationId ? view.authors : undefined;
+                const page = await api(`c/${conversationId}/messages?${query}`, undefined, {
+                    signal,
+                });
+                const { view, users, me } = store.state;
+                // Who wrote each: known only while the tab still shows that session.
+                const authors = view.conversation?.id === conversationId ? view.authors : undefined;
 
-            return Object.freeze({
-                conversationId,
-                before: page.before === null ? null : String(page.before),
-                messages: page.messages.map((entry) => {
-                    const text = writtenText(entry);
-                    const userId = authors?.[entry.id];
-                    const person = users.find((user) => user.id === userId);
+                return Object.freeze({
+                    conversationId,
+                    before: page.before === null ? null : String(page.before),
+                    messages: page.messages.map((entry) => {
+                        const text = writtenText(entry);
+                        const userId = authors?.[entry.id];
+                        const person = users.find((user) => user.id === userId);
 
-                    return Object.freeze({
-                        id: String(entry.id),
-                        text: text.slice(0, MESSAGE_TEXT),
-                        clipped: text.length > MESSAGE_TEXT,
-                        by: Object.freeze({
-                            id: userId ?? null,
-                            name:
-                                person?.name ??
-                                entry.from ??
-                                (userId === me?.id ? me?.name : null) ??
-                                null,
-                        }),
-                        at: entry.at ?? null,
-                    });
-                }),
+                        return Object.freeze({
+                            id: String(entry.id),
+                            text: text.slice(0, MESSAGE_TEXT),
+                            clipped: text.length > MESSAGE_TEXT,
+                            by: Object.freeze({
+                                id: userId ?? null,
+                                name:
+                                    person?.name ??
+                                    entry.from ??
+                                    (userId === me?.id ? me?.name : null) ??
+                                    null,
+                            }),
+                            at: entry.at ?? null,
+                        });
+                    }),
+                });
             });
         },
         /**
@@ -1744,11 +2661,11 @@ function pocketFor(record) {
                 throw new Error("pocket.reveal: give it the id of a message");
             }
 
-            if (!live() || store.state.conversationId === null) {
-                return Promise.resolve(false);
-            }
-
-            return jumpToEntry(entryId, { quiet: true });
+            return later(record, "reveal", () =>
+                live() && store.state.conversationId !== null
+                    ? jumpToEntry(entryId, { quiet: true })
+                    : Promise.resolve(false),
+            );
         },
         /**
          * How this browser shows one of this module's inputs (`web.presentEntry` on the server). `kind` is
@@ -1759,11 +2676,21 @@ function pocketFor(record) {
         entryPresentation(kind, ...mode) {
             tick(record);
 
+            const chosen = modulePresentationMode(kind, { module: record.module });
+
             if (mode.length === 0) {
-                return modulePresentationMode(kind, { module: record.module });
+                return record.trial?.modes.get(kind) ?? chosen;
             }
 
-            setPresentationMode(kind, mode[0], { module: record.module });
+            // What does not hold throws now, not once the version is live.
+            if (record.trial && PRESENTATION_MODES.includes(mode[0])) {
+                record.trial.modes.set(kind, mode[0]);
+                whenLive(record, () =>
+                    setPresentationMode(kind, mode[0], { module: record.module }),
+                );
+            } else if (!record.dropped && !record.retiring) {
+                setPresentationMode(kind, mode[0], { module: record.module });
+            }
 
             return undefined;
         },
@@ -1771,9 +2698,7 @@ function pocketFor(record) {
         openHome() {
             tick(record);
 
-            if (change()) {
-                toSessions();
-            }
+            whenLive(record, () => change() && toSessions());
         },
         /** Open through the app's normal navigation; the server checks access on connection. */
         openConversation: (id, options) => {
@@ -1790,35 +2715,39 @@ function pocketFor(record) {
             const version = options?.version;
             const dictate = options?.dictate === true;
 
-            navigate(
-                value,
-                artifact === ""
-                    ? undefined
-                    : {
-                          sheet: {
-                              type: "viewer",
-                              id: artifact,
-                              ...(Number.isSafeInteger(version) && version > 0 ? { version } : {}),
+            whenLive(record, () => {
+                navigate(
+                    value,
+                    artifact === ""
+                        ? undefined
+                        : {
+                              sheet: {
+                                  type: "viewer",
+                                  id: artifact,
+                                  ...(Number.isSafeInteger(version) && version > 0
+                                      ? { version }
+                                      : {}),
+                              },
                           },
-                      },
-            );
+                );
 
-            // The session's message box starts dictation when it shows (`voice.js`), unless the person goes elsewhere
-            // first: then the mic must not start when they come back.
-            if (dictate) {
-                const request = dictateInSession(value);
-                let arrived = store.state.conversationId === value;
-                const stop = store.subscribe((state) => {
-                    if (!request.waits()) {
-                        stop();
-                    } else if (state.conversationId === value) {
-                        arrived = true;
-                    } else if (arrived) {
-                        stop();
-                        request.cancel();
-                    }
-                });
-            }
+                // The session's message box starts dictation when it shows (`voice.js`), unless the person goes elsewhere
+                // first: then the mic must not start when they come back.
+                if (dictate) {
+                    const request = dictateInSession(value);
+                    let arrived = store.state.conversationId === value;
+                    const stop = store.subscribe((state) => {
+                        if (!request.waits()) {
+                            stop();
+                        } else if (state.conversationId === value) {
+                            arrived = true;
+                        } else if (arrived) {
+                            stop();
+                            request.cancel();
+                        }
+                    });
+                }
+            });
         },
         /**
          * Call one of the module's routes: `api("status")` gets, `api("items", { name })` posts, and
@@ -1830,7 +2759,18 @@ function pocketFor(record) {
             // the others do, so that a loop that only calls this ends too.
             tick(record);
 
-            return (async () => api(routeOf(record.module, path), body, options))();
+            return later(record, "api", () => {
+                // A retired editor must not send its old action to the next version's route.
+                if (!live() || !paired(record)) {
+                    return Promise.reject(new Error("This version of the module is not loaded"));
+                }
+
+                // The server refuses it when another version went live as a whole since: its routes can differ.
+                const moduleLoad = /^\/x\/[^/]+\/(\d+)-/.exec(record.url)?.[1];
+
+                return (async () =>
+                    api(routeOf(record.module, path), body, { ...options, moduleLoad }))();
+            });
         },
         /**
          * The module's settings (`web.settings` on the server) as the person in this tab may read them: `{ fields,
@@ -1839,7 +2779,12 @@ function pocketFor(record) {
         settings: () => {
             tick(record);
 
-            return (async () => api(`extension-settings/${encodeURIComponent(record.module)}`))();
+            return later(record, "settings", () =>
+                record.dropped || !paired(record)
+                    ? Promise.reject(new Error("This version of the module is not loaded"))
+                    : (async () =>
+                          api(`extension-settings/${encodeURIComponent(record.module)}`))(),
+            );
         },
         /** Hear when the owner changes the module's settings; returns how to stop. */
         onSettings: (run) => listen("onSettings", SETTINGS_EVENT, run),
@@ -1847,13 +2792,15 @@ function pocketFor(record) {
         preferences(change) {
             tick(record);
 
-            if (!live()) {
-                return Promise.reject(new Error("This version of the module is not loaded"));
-            }
+            return later(record, "preferences", () => {
+                if (!live() || !paired(record)) {
+                    return Promise.reject(new Error("This version of the module is not loaded"));
+                }
 
-            const path = `extension-preferences/${encodeURIComponent(record.module)}`;
+                const path = `extension-preferences/${encodeURIComponent(record.module)}`;
 
-            return change === undefined ? api(path) : api(path, change, { method: "PUT" });
+                return change === undefined ? api(path) : api(path, change, { method: "PUT" });
+            });
         },
         onPreferences: (run) => listen("onPreferences", "pocket:preferences", run),
         /** Hear an event the module sends (`web.send` on the server); returns how to stop. */
@@ -1866,7 +2813,7 @@ function pocketFor(record) {
 
             const listener = { event, run };
 
-            if (live()) {
+            if (keeps()) {
                 record.listeners.add(listener);
             }
 
@@ -1876,9 +2823,13 @@ function pocketFor(record) {
         notify(level, message) {
             tick(record);
 
-            if (live()) {
-                noticeFrom(record, LEVELS.has(level) ? level : "info", String(message));
-            }
+            const text = String(message);
+
+            whenLive(record, () => {
+                if (live()) {
+                    noticeFrom(record, LEVELS.has(level) ? level : "info", text);
+                }
+            });
         },
         // ─── Points and services, which any module can offer another (`points.js`) ───
         definePoint(id, spec) {
@@ -1887,6 +2838,32 @@ function pocketFor(record) {
             return Object.freeze({ id: pointName(record.module, id), ...handle });
         },
         contribute: (point, spec) => add("contribution", { ...spec, point }, "contribute"),
+        /** An addition beside the body of each screen that it names. It takes no view's place, and knows no other. */
+        layer(spec) {
+            // Each screen costs what a contribution of its own would, before the list is read.
+            if (Array.isArray(spec?.screens)) {
+                spec.screens.forEach(() => tick(record));
+            }
+
+            return add("layer", spec);
+        },
+        /** What the module of a screen publishes for add-ons, as it declared that: never its functions or live data. */
+        screen(target) {
+            tick(record);
+
+            const address = screenAddress(target);
+            const info = address && points.definition(target)?.info;
+
+            if (!info?.contract) {
+                return null;
+            }
+
+            const { use: _, ...contract } = readyRecord(address[1]).adds[address[2]].get(
+                address[3],
+            ).screen;
+
+            return Object.freeze(contract);
+        },
         /** A hook, so not counted as a call: a list's rows can each use it. */
         usePoint: (name) => usePoint(record, name),
         provide(service) {
@@ -1903,7 +2880,7 @@ function pocketFor(record) {
                     throw new Error("pocket.provide: a module provides one service");
                 }
 
-                if (live()) {
+                if (keeps()) {
                     record.service = service;
 
                     if (record.status === "ready") {
@@ -1919,7 +2896,66 @@ function pocketFor(record) {
                 throw new Error("pocket.use: name a module");
             }
 
-            return serviceOf(module);
+            if (record.dropped || record.retiring) {
+                return undefined;
+            }
+
+            if (!record.trial) {
+                return serviceOf(module, record.lifetime.signal);
+            }
+
+            // Its own is still that of the version that runs, which goes before this one is live.
+            const service =
+                module === record.module ? undefined : serviceOf(module, record.lifetime.signal);
+
+            return service && gatedService(record, service, modules.get(module));
+        },
+        resolveService(module, version, methods) {
+            tick(record);
+
+            if (typeof module !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(module)) {
+                throw new Error("pocket.resolveService: name a browser module");
+            }
+
+            const visit = serviceVisit;
+            // A version that is tried may see what there is. It may not call it.
+            let looking = true;
+
+            const found = resolveVersion(
+                () => {
+                    const { me, server, conversationId } = store.state;
+
+                    if (!looking) {
+                        mustBeLive(record, "resolveService");
+                    }
+
+                    if (
+                        !keeps() ||
+                        changingAccount ||
+                        safeMode() ||
+                        !me ||
+                        Array.isArray(me.sessions) ||
+                        visit !== serviceVisit ||
+                        me !== visit.me ||
+                        conversationId !== visit.id ||
+                        (!record.trial &&
+                            !server?.ui?.some((entry) => entry.module === record.module)) ||
+                        !server?.ui?.some((entry) => entry.module === module)
+                    ) {
+                        return undefined;
+                    }
+
+                    const provider = readyRecord(module);
+
+                    return provider?.retiring ? undefined : provider;
+                },
+                version,
+                methods,
+            );
+
+            looking = false;
+
+            return found;
         },
         onService(module, run) {
             tick(record);
@@ -1928,7 +2964,33 @@ function pocketFor(record) {
                 throw new Error("pocket.onService: name a module, and give a function");
             }
 
-            return live() ? onService(record, module, run) : () => {};
+            if (!keeps()) {
+                return () => {};
+            }
+
+            // Its own service: only what comes once this version is the one that runs.
+            const now = () => (module === record.module ? undefined : serviceOf(module));
+            const seen = now();
+            let stopped = false;
+            let stop;
+
+            whenLive(record, () => {
+                if (stopped) {
+                    return;
+                }
+
+                stop = onService(record, module, () => live() && run());
+
+                // It came, changed, or went while this version waited.
+                if (now() !== seen) {
+                    run();
+                }
+            });
+
+            return () => {
+                stopped = true;
+                stop?.();
+            };
         },
         // A view is a contribution to one of the app's own places.
         view(spec) {
@@ -1977,12 +3039,14 @@ function pocketFor(record) {
                 throw new Error(`pocket.insertText: give it text, up to ${INSERT_MAX} characters`);
             }
 
-            if (live() && store.state.conversationId !== null) {
-                insertIntoComposer(text, [], {
-                    inline: options?.inline === true,
-                    fileMention: options?.mention === true,
-                });
-            }
+            whenLive(record, () => {
+                if (live() && store.state.conversationId !== null) {
+                    insertIntoComposer(text, [], {
+                        inline: options?.inline === true,
+                        fileMention: options?.mention === true,
+                    });
+                }
+            });
         },
         pip: Object.freeze({
             /** Give PiP text as the person's message: in its box to review, or sent after a tap (`askPipFrom`). */
@@ -1993,14 +3057,18 @@ function pocketFor(record) {
                     throw new Error(`pocket.pip.ask: give it text, up to ${INSERT_MAX} characters`);
                 }
 
-                if (!live()) {
-                    return Promise.resolve({
-                        ok: false,
-                        reason: "This version of the module is not loaded",
-                    });
-                }
-
-                return askPipFrom(`the extension “${record.title}”`, text, options?.send === true);
+                return later(record, "pip", () =>
+                    live()
+                        ? askPipFrom(
+                              `the extension “${record.title}”`,
+                              text,
+                              options?.send === true,
+                          )
+                        : Promise.resolve({
+                              ok: false,
+                              reason: "This version of the module is not loaded",
+                          }),
+                );
             },
         }),
         /**
@@ -2012,8 +3080,11 @@ function pocketFor(record) {
 
             const current = arrangementOf(slot, arrangement);
 
-            if (live()) {
+            if (keeps()) {
                 record.arrangements.set(slot, current);
+            }
+
+            if (live()) {
                 redraw();
             }
 
@@ -2021,9 +3092,12 @@ function pocketFor(record) {
                 remove() {
                     tick(record);
 
-                    if (live() && record.arrangements.get(slot) === current) {
+                    if (keeps() && record.arrangements.get(slot) === current) {
                         record.arrangements.delete(slot);
-                        redraw();
+
+                        if (live()) {
+                            redraw();
+                        }
                     }
                 },
             });
@@ -2038,43 +3112,57 @@ function pocketFor(record) {
                 return Object.freeze({ remove() {} });
             }
 
-            if (live()) {
+            const shown = () => {
+                if (live()) {
+                    describersChanged();
+                    redraw();
+                }
+            };
+
+            if (keeps()) {
                 record.calls.set(current.tool, current);
-                describersChanged();
-                redraw();
+                shown();
             }
 
             return Object.freeze({
                 remove() {
                     tick(record);
 
-                    if (live() && record.calls.get(current.tool) === current) {
+                    if (keeps() && record.calls.get(current.tool) === current) {
                         record.calls.delete(current.tool);
-                        describersChanged();
-                        redraw();
+                        shown();
                     }
                 },
             });
         },
         // Its own page and sheet only, and only while this version is loaded: a timer that outlived it opens or closes
         // nothing, not even the page of the version after it.
-        openPage(id) {
+        pageHref(id, piece) {
+            tick(record);
+
+            if (!keeps() || !isId(id) || record.adds.page.get(id)?.address !== true) {
+                throw new Error("pocket.pageHref: give the id of your page with address: true");
+            }
+
+            return pages.href(record.module, id, piece);
+        },
+        openPage(id, options) {
             tick(record);
 
             if (!isId(id)) {
                 throw new Error("pocket.openPage: give it the id of one of its pages");
             }
 
-            if (change()) {
-                openPage(record.module, id);
-            }
+            whenLive(record, () => change() && openPage(record.module, id, options));
         },
         closePage() {
             tick(record);
 
-            if (live() && store.state.page?.module === record.module && change()) {
-                closePage();
-            }
+            whenLive(record, () => {
+                if (live() && store.state.page?.module === record.module && change()) {
+                    closePage();
+                }
+            });
         },
         openPanel(id) {
             tick(record);
@@ -2083,16 +3171,16 @@ function pocketFor(record) {
                 throw new Error("pocket.openPanel: give it the id of one of its panels");
             }
 
-            if (change()) {
-                openExtPanel(record.module, id);
-            }
+            whenLive(record, () => change() && openExtPanel(record.module, id));
         },
         closePanel() {
             tick(record);
 
-            if (live() && selectedPanel()?.module === record.module && change()) {
-                closeExtPanel();
-            }
+            whenLive(record, () => {
+                if (live() && selectedPanel()?.module === record.module && change()) {
+                    closeExtPanel();
+                }
+            });
         },
         openSheet(id, props) {
             tick(record);
@@ -2105,18 +3193,18 @@ function pocketFor(record) {
                 throw new Error("pocket.openSheet: its props are an object");
             }
 
-            if (change()) {
-                openExtensionSheet(record.module, id, props);
-            }
+            whenLive(record, () => change() && openExtensionSheet(record.module, id, props));
         },
         closeSheet() {
             tick(record);
 
-            const sheet = store.state.sheet;
+            whenLive(record, () => {
+                const sheet = store.state.sheet;
 
-            if (live() && sheet?.type === "ext" && sheet.module === record.module && change()) {
-                closeSheet();
-            }
+                if (live() && sheet?.type === "ext" && sheet.module === record.module && change()) {
+                    closeSheet();
+                }
+            });
         },
         /**
          * Load a stylesheet from the browser module's folder (`look.css`); it goes with this version. One that does
@@ -2126,7 +3214,7 @@ function pocketFor(record) {
         style(path) {
             tick(record);
 
-            if (!live()) {
+            if (!keeps()) {
                 return Promise.resolve(false);
             }
 
@@ -2149,40 +3237,46 @@ function pocketFor(record) {
                 );
             }
 
-            // In the app's own layer (index.html), after its rules: it wins and loses against them by specificity and
-            // order, as a stylesheet of its own would, and the theme's layer stays above both. The address is the URL
-            // parser's, so it holds no quote or backslash to end the string early.
-            const sheet = document.createElement("style");
+            return later(record, "style", () => {
+                if (!live()) {
+                    return Promise.resolve(false);
+                }
 
-            sheet.textContent = `@import url("${href.href.replace(/["\\\n]/g, encodeURIComponent)}") layer(pocket);`;
-            sheet.dataset.extension = record.module;
+                // In the app's own layer (index.html), after its rules: it wins and loses against them by specificity and
+                // order, as a stylesheet of its own would, and the theme's layer stays above both. The address is the URL
+                // parser's, so it holds no quote or backslash to end the string early.
+                const sheet = document.createElement("style");
 
-            return new Promise((resolve) => {
-                const settle = (event) => {
-                    sheet.removeEventListener("load", settle);
-                    sheet.removeEventListener("error", settle);
+                sheet.textContent = `@import url("${href.href.replace(/["\\\n]/g, encodeURIComponent)}") layer(pocket);`;
+                sheet.dataset.extension = record.module;
 
-                    const here = live() && sheet.isConnected;
+                return new Promise((resolve) => {
+                    const settle = (event) => {
+                        sheet.removeEventListener("load", settle);
+                        sheet.removeEventListener("error", settle);
 
-                    if (event?.type === "error" && here) {
-                        console.warn(`${record.title}: ${href.href} did not load`);
-                        noticeFrom(
-                            record,
-                            "warning",
-                            `${record.title}: its stylesheet ${String(path)} did not load`,
-                        );
-                    }
+                        const here = live() && sheet.isConnected;
 
-                    resolve(event?.type === "load" && here);
-                };
+                        if (event?.type === "error" && here) {
+                            console.warn(`${record.title}: ${href.href} did not load`);
+                            noticeFrom(
+                                record,
+                                "warning",
+                                `${record.title}: its stylesheet ${String(path)} did not load`,
+                            );
+                        }
 
-                sheet.addEventListener("load", settle);
-                sheet.addEventListener("error", settle);
-                record.disposers.push(() => {
-                    sheet.remove();
-                    settle();
+                        resolve(event?.type === "load" && here);
+                    };
+
+                    sheet.addEventListener("load", settle);
+                    sheet.addEventListener("error", settle);
+                    record.disposers.push(() => {
+                        sheet.remove();
+                        settle();
+                    });
+                    document.head.append(sheet);
                 });
-                document.head.append(sheet);
             });
         },
         /** Run `dispose` when this version goes: an edit, or the module turned off. Gone or failed already: now. */
@@ -2193,7 +3287,7 @@ function pocketFor(record) {
                 throw new Error("pocket.onDispose: give it a function");
             }
 
-            if (!live()) {
+            if (!keeps()) {
                 cleanUp(record, dispose);
 
                 return;
@@ -2411,8 +3505,14 @@ setCallView((tool) => {
  * Show a module's page in the conversation's place, where the subagents board shows. What is over that place (a sheet,
  * the launcher) closes, so that back closes first what shows on top.
  */
-export function openPage(module, id) {
+export function openPage(module, id, options) {
     if (!isId(id)) {
+        return;
+    }
+
+    if (modules.get(module)?.adds.page.get(id)?.address === true) {
+        pages.open(module, id, options?.piece, options?.replace === true);
+
         return;
     }
 
@@ -2428,34 +3528,47 @@ export function openPage(module, id) {
 
 export const closePage = () => store.set({ page: null });
 
+/** Links, Back and Forward between views of one addressed page stay in one opening, and so keep its draft. */
+const pageOpening = (page) => page?.opening ?? page;
+
+const openings = new WeakMap();
+const noOpening = draftOpening(() => false);
+
 /**
- * The `close` a page's component gets: it closes that page, of that version of its module, while it shows, and nothing
- * else (another page, the next version's) when called later.
+ * The same screen id can open again, including for a different person or session. One opening stays the same object
+ * wherever the window draws it. A closed one stays closed, also while its panel slides away.
  */
-function pageCloser(record, id) {
-    return () => {
-        const { page } = store.state;
+function openingOf(kind, instance) {
+    if (!instance) {
+        return noOpening;
+    }
 
-        if (liveRecord(record) && page?.module === record.module && page.id === id) {
-            closePage();
-        }
+    const shows = () => {
+        const { state } = store;
+
+        return kind === "panel"
+            ? state.extPanel === instance && canShowPanel(state)
+            : (kind === "page" ? pageOpening(state.page) : state[kind]) === instance;
     };
-}
 
-/** The `close` a sheet's component gets: it closes that sheet of that version while it shows, and no other sheet. */
-function sheetCloser(record, id) {
-    return () => {
-        const { sheet } = store.state;
+    const held = openings.get(instance);
 
-        if (
-            liveRecord(record) &&
-            sheet?.type === "ext" &&
-            sheet.module === record.module &&
-            sheet.sheetId === id
-        ) {
-            closeSheet();
-        }
-    };
+    if (held && (held.current() || !shows())) {
+        return held;
+    }
+
+    const { me, conversationId } = store.state;
+    const next = draftOpening(
+        () =>
+            shows() &&
+            store.state.me?.id === me?.id &&
+            store.state.me?.role === me?.role &&
+            store.state.conversationId === conversationId,
+    );
+
+    openings.set(instance, next);
+
+    return next;
 }
 
 /**
@@ -2555,6 +3668,10 @@ function openExtensionSheet(module, id, props = {}, over = false) {
  * fails, at once or later (an async one), says so in a notice.
  */
 function activate(record, spec, input, over = false) {
+    if (record?.retiring) {
+        return;
+    }
+
     const failed = (error) => {
         console.error(`${record.title}: ${spec.id} failed`, error);
         noticeFrom(record, "error", `${record.title}: ${reason(error)}`);
@@ -2706,11 +3823,43 @@ function badgeOf(badge) {
 export function browserModuleState(module, url) {
     const record = modules.get(module);
 
+    if (record?.rejected && record.rejected.url === url) {
+        return { status: "failed", error: record.rejected.error };
+    }
+
     if (record === undefined || (url !== undefined && record.url !== url)) {
         return safeMode() && order.includes(module) ? { status: "off", error: null } : undefined;
     }
 
-    return { status: record.status, error: record.error };
+    if (record.starting) {
+        return { status: "loading", error: null };
+    }
+
+    return {
+        status: record.status,
+        error: record.error,
+        ...(record.timedOut && { timedOut: true }),
+    };
+}
+
+/**
+ * How this tab's copy stands at exactly `url`, for a check that the server asks for (`live-apply.js`): `ready`,
+ * `not_ready`, or `wrong_url`. It only looks: nothing loads, draws, or is reported.
+ */
+export function browserModuleCheck(module, url, requirePromotion = false) {
+    const record = modules.get(module);
+
+    if (record !== undefined && record.url !== url) {
+        return "wrong_url";
+    }
+
+    return liveRecord(record) &&
+        record.status === "ready" &&
+        record.reports &&
+        !coming.has(module) &&
+        (!requirePromotion || record.promoted)
+        ? "ready"
+        : "not_ready";
 }
 
 /**
@@ -2916,6 +4065,7 @@ export function moduleEntryPoints(moduleName) {
             ["speech", "Speech"],
             ["fileViewer", "File viewer"],
             ["mention", "@ in the message box"],
+            ["layer", "Existing screens"],
         ];
 
         for (const [kind, where] of places) {
@@ -3003,7 +4153,7 @@ export function extensionRailItems(group = "tools") {
                 railAvailable(entry),
         )
         .sort((a, b) => railOrder(a.id) - railOrder(b.id))
-        .map(railItem);
+        .map((entry) => railItem(entry, group));
 }
 
 /** Where a rail item stands before the person moves it, and its row in Activity or Tools. */
@@ -3022,13 +4172,18 @@ const liveBadge = (spec) =>
         : badgeOf(dockValue(spec.getBadge, 0) || dockValue(spec.getBadge, ""));
 
 /** A rail button as it is now: the facts that its pin draws from (`drawPin`), and its row in a menu as `node`. */
-function railItem({ record, spec, id }) {
+function railItem({ record, spec, id }, surface) {
     const entry = { record, spec, id };
+    const command =
+        surface &&
+        record !== PLAIN &&
+        boundCommand(id, surface, spec.title, { record, spec, kind: "rail" });
+    const label = command?.label ?? spec.title;
     const own = spec.pressed !== undefined;
     const open = own
         ? dockValue(spec.pressed, false)
         : opened(record, spec) || dockValue(spec.current, false);
-    const toggles = own || spec.page !== undefined || spec.panel !== undefined;
+    const toggles = !command && (own || spec.page !== undefined || spec.panel !== undefined);
     const badge = liveBadge(spec);
     const iconPath = pathOf(spec);
     const title = dockValue(spec.getTitle, spec.title);
@@ -3085,15 +4240,15 @@ function railItem({ record, spec, id }) {
             class=${`list-item menu-row tool-row rail-button ${id.startsWith("core:") ? `rail-${id.slice(5)}` : "rail-ext"} ${open ? "open" : ""} ${lit ? "lit" : ""}`}
             data-part="rail-button"
             data-state=${railState(open, lit)}
-            title=${title}
-            aria-label=${[spec.title, hint || badge, lit && "working", news && "something new"].filter(Boolean).join(", ")}
+            title=${command?.label ?? title}
+            aria-label=${[label, hint || badge, lit && "working", news && "something new"].filter(Boolean).join(", ")}
             aria-pressed=${toggles ? open : undefined}
             onPointerDown=${onPointerDown && ((event) => onPointerDown(event))}
-            onClick=${onClick}
+            onClick=${command?.run ?? onClick}
         >
             <${Icon} path=${iconPath} size=${19} stroke=${1.65} />
             <span class=${`tool-label ${hint ? "menu-row-label" : ""}`}>
-                <span class="menu-name">${spec.title}</span>${hint && html`<small>${hint}</small>`}
+                <span class="menu-name">${label}</span>${hint && html`<small>${hint}</small>`}
             </span>
             ${badge !== "" && !hint && html`<span class="rail-count">${badge}</span>`}
             ${news && html`<span class="rail-news" aria-hidden="true"></span>`}
@@ -3176,6 +4331,13 @@ export function extensionMenuItems(group = "app") {
             id,
             // The few of the app's own modules that stand before the app's rows in their group.
             first: itemOrder(id, "menu") !== undefined,
+            command:
+                record !== PLAIN &&
+                boundCommand(id, group === "activity" ? "activity" : "menu", spec.label, {
+                    record,
+                    spec,
+                    kind: "menu",
+                }),
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: dockValue(spec.getHint, spec.hint ?? ""),
@@ -3207,7 +4369,7 @@ const typedCommand = ({ slash, ...action }) => ({
  * the key its module asks for (`keys.js` decides who gets it). Where no module gives one, as in safe mode, the plain ones
  * (`work-recovery.js`).
  */
-export function extensionLauncherItems() {
+export function extensionLauncherItems(destinations = false) {
     const list = added("launcher");
     const given = new Set(list.map(({ record, spec }) => itemId(record, spec)));
 
@@ -3215,6 +4377,14 @@ export function extensionLauncherItems() {
         .filter(({ spec }) => dockAvailable(spec))
         .map(({ record, spec }) => ({
             ...typedCommand(launcherAction(record, spec, itemId(record, spec), activate)),
+            ...(destinations && {
+                command: boundCommand(
+                    launcherCommand(itemId(record, spec)) ?? itemId(record, spec),
+                    "launcher",
+                    spec.label,
+                    { record, spec, kind: "launcher" },
+                ),
+            }),
             detail: spec.detail ?? record.title,
             iconPath: pathOf(spec),
             keywords: Array.isArray(spec.keywords) ? spec.keywords.join(" ") : "",
@@ -3897,8 +5067,8 @@ function ownPlace({ record, spec, id }) {
         order: itemOrder(id, "places"),
         available,
         news: () => dockValue(spec.news, false),
-        render: () => html`<${PlaceTile}
-            place=${{
+        render: () => {
+            const place = {
                 id: id.replace(/^core:/, ""),
                 label: spec.title,
                 iconPath: pathOf(spec),
@@ -3915,22 +5085,32 @@ function ownPlace({ record, spec, id }) {
                         activate(record, spec);
                     }
                 },
-            }}
-        />`,
+            };
+
+            const shown =
+                record === PLAIN ? place : commandPlace(id, place, { record, spec, kind: "place" });
+
+            return html`<${PlaceTile} place=${shown} />`;
+        },
     };
 }
 
 function placeTile(record, spec, action) {
-    return html`<${PlaceTile}
-        place=${{
-            id: itemId(record, spec),
-            label: spec.title,
-            iconPath: pathOf(spec),
-            badge: badgeFor(spec),
-            on: opened(record, action),
-            run: () => activate(record, action),
-        }}
-    />`;
+    const id = itemId(record, spec);
+    const place = {
+        id,
+        label: spec.title,
+        iconPath: pathOf(spec),
+        badge: badgeFor(spec),
+        on: opened(record, action),
+        run: () => activate(record, action),
+    };
+    const shown =
+        action !== spec && !spec.place
+            ? commandPlace(id, place, { record, spec, kind: "panel" })
+            : place;
+
+    return html`<${PlaceTile} place=${shown} />`;
 }
 
 /** The buttons that extensions added to the message box's row, after the app's own on its left. In a box up to 480px wide
@@ -4185,6 +5365,8 @@ function inPlaceOf(
     <//>`;
 }
 
+const toolSlotTitle = (key) => `Tool cards: ${key === "*" ? "all others" : key}`;
+
 /** Only tool cards have a choice per key here. File viewers keep their own picker and their old storage keys. */
 function toolViewSlots(module) {
     const slots = {};
@@ -4194,7 +5376,7 @@ function toolViewSlots(module) {
         for (const { record, spec } of drawingsOf(TOOL_POINT)) {
             if (record.module === module) {
                 for (const key of keysOf(spec)) {
-                    slots[`${TOOL_POINT}/${key}`] = `${point.spec.title}: ${key}`;
+                    slots[`${TOOL_POINT}/${key}`] = toolSlotTitle(key);
                 }
             }
         }
@@ -4203,18 +5385,201 @@ function toolViewSlots(module) {
     return slots;
 }
 
+/** Each layer in each place, made once for each version: what fails or changes in one screen leaves the others alone. */
+const layerSpecs = new WeakMap();
+
+function layerOn(record, layer, target) {
+    if (!layerSpecs.has(layer)) {
+        layerSpecs.set(layer, new Map());
+    }
+
+    const made = layerSpecs.get(layer);
+
+    if (!made.has(target)) {
+        made.set(
+            target,
+            Object.freeze({ ...layer, point: target, contract: layer.contracts?.[target] }),
+        );
+    }
+
+    return { ...viewOf(record, made.get(target), target), layer: true };
+}
+
+/** A screen as it is for this person now. None when its module is off or locked, it is a protected one, or it takes no layers. */
+const layered = (target) => {
+    const screen = points.definition(target);
+
+    return screen?.info?.layers.length > 0 ? screen : undefined;
+};
+
+/** Whether the screen has the layer's place. A module's own rows are only for a layer that names the contract. */
+const placed = (info, { place, contracts }, target) =>
+    (contracts?.[target] === undefined ? info : (info.contract ?? info)).layers.includes(place);
+
+/** The screens for which a layer has another version than the one there: said once for each version of either. */
+const unfit = new WeakMap();
+
+function fitting(record, spec, target) {
+    const { info } = layered(target);
+    const problem = versionProblem(info, spec.contracts?.[target]);
+
+    if (problem === null) {
+        return true;
+    }
+
+    if (!unfit.has(info)) {
+        unfit.set(info, new WeakSet());
+    }
+
+    if (!unfit.get(info).has(spec)) {
+        unfit.get(info).add(spec);
+        refused(record, spec, target, new Error(problem), "layer");
+    }
+
+    return false;
+}
+
+/** The layers of the modules that run, `{ record, spec, target }`, on the screens that are there. */
+const layersThere = () =>
+    added("layer")
+        .filter(({ record }) => readyRecord(record.module) === record)
+        .flatMap(({ record, spec }) =>
+            spec.screens
+                .filter(
+                    (target) =>
+                        layered(target) &&
+                        fitting(record, spec, target) &&
+                        placed(points.definition(target).info, spec, target),
+                )
+                .map((target) => ({ record, spec, target })),
+        );
+
+function layerSlots(module) {
+    const slots = {};
+
+    for (const { record, spec, target } of layersThere()) {
+        if (module === undefined || record.module === module) {
+            slots[layerSlot(target, contributionId(record.module, spec.id))] =
+                `${screenTitle(target)}: ${spec.title}`;
+        }
+    }
+
+    return slots;
+}
+
+/** A screen's name in Layout, with its module's when it is not the app's own. */
+function screenTitle(target) {
+    const { record: owner, spec } = points.definition(target) ?? {};
+    const title = spec?.title ?? CORE_SCREENS[target]?.title ?? target.slice("screen:".length);
+
+    return owner ? `${owner.title}: ${title}` : title;
+}
+
 /** Module drawings and opt-in core slots. Only core can make an action independently selectable. */
 export function childViewSlots(module) {
     const slots = toolViewSlots(module);
 
-    for (const { point } of readyRecord(module)?.adds.contribution.values() ?? []) {
-        const definition = points.definition(point);
+    for (const spec of readyRecord(module)?.adds.contribution.values() ?? []) {
+        const definition = points.definition(spec.point);
 
         if (
             definition?.spec.mode === "slot" &&
             (definition.record ? !definition.spec.runs : definition.spec.selectable === true)
         ) {
-            slots[point] = definition.spec.title;
+            slots[slotOf(spec)] = titleOf(spec, definition.spec);
+        }
+    }
+
+    return { ...slots, ...layerSlots(module) };
+}
+
+/** The same live targets in Appearance → Layout, including failed contributions so a choice can be reset. */
+export function screenChoices() {
+    const slots = {};
+
+    for (const { record, spec } of added("contribution")) {
+        if (record.status === "ready" && screenAddress(spec.point) && stands(record, spec)) {
+            const { record: owner, spec: slot } = points.definition(spec.point);
+
+            // What ships is no other choice: with nothing else there, there is nothing to choose.
+            if (
+                record.shipped &&
+                DEFAULTS[slotOf(spec)] === contributionId(record.module, spec.id)
+            ) {
+                continue;
+            }
+
+            slots[slotOf(spec)] = owner
+                ? `${owner.title}: ${titleOf(spec, slot)}`
+                : titleOf(spec, slot);
+        }
+    }
+
+    // An unavailable rule or drawing still has its own Reset. An old choice can be waiting for its registration.
+    for (const screen of separateProviders) {
+        for (const slot of [screen.target, ...screenSlots(screen)]) {
+            if (viewChoice(slot)) {
+                slots[slot] ??= choiceTitle(slot, screen.title);
+            }
+        }
+    }
+
+    // Even after the author turns the module off, keep a way to forget this choice.
+    if (store.state.me?.role === "owner" && viewChoice(commandSlot)) {
+        slots[commandSlot] = COMMAND_TITLE;
+    }
+
+    Object.assign(slots, layerSlots());
+
+    // A layer that is off, or whose screen is away, keeps its choice. It can still be let go here.
+    for (const slot of Object.keys(viewChoices())) {
+        const layer = layerOf(slot);
+
+        if (layer) {
+            slots[slot] ??= `${screenTitle(layer.target)}: ${layer.id.split(":")[1]}`;
+        }
+    }
+
+    return slots;
+}
+
+/** A module's own tool shows its card with no choice at all: to reset that one would change nothing. */
+function ownToolCard(key, id) {
+    const { chosen } = toolCards(drawingsOf(TOOL_POINT), key, null, null, null, new Set());
+
+    return chosen !== undefined && contributionId(chosen.record.module, chosen.spec.id) === id;
+}
+
+/**
+ * The views in use that Layout has no part of its own for: of modules' points, of the app's smaller places, and of
+ * single tools. Only a choice that stands now, also one that failed. A place that goes with another one, such as the
+ * session index with the session list, is that one's to reset, and a file viewer has its choice over the file.
+ */
+export function chosenViews() {
+    const slots = {};
+
+    for (const [slot, chosen] of Object.entries(viewChoices()).sort()) {
+        if (
+            Object.hasOwn(LAYOUT_VIEWS, slot) ||
+            !viewOptions(slot).some(({ id }) => id === chosen)
+        ) {
+            continue;
+        }
+
+        if (slot.startsWith(`${TOOL_POINT}/`)) {
+            const key = slot.slice(TOOL_POINT.length + 1);
+
+            if (!ownToolCard(key, chosen)) {
+                slots[slot] = toolSlotTitle(key);
+            }
+
+            continue;
+        }
+
+        const { record: owner, spec, info } = points.definition(slot) ?? {};
+
+        if (spec?.mode === "slot" && !info && (owner ? !spec.runs : spec.selectable === true)) {
+            slots[slot] = spec.title;
         }
     }
 
@@ -4222,24 +5587,55 @@ export function childViewSlots(module) {
 }
 
 const openViewChoices = (slot) => openSheet({ type: "appearance", tab: "layout", area: slot });
-const viewOf = (record, spec, point = spec.point) => ({
+const commandSlot = behaviorSlot(COMMAND_SCREEN);
+const choiceTitle = (slot, title) =>
+    slot === commandSlot
+        ? COMMAND_TITLE
+        : slot.startsWith("behavior:")
+          ? `${title}: rule`
+          : slot.startsWith("drawing:")
+            ? `${title}: view`
+            : title;
+const titleOf = (spec, slot) =>
+    spec.behavior ? `${slot.title}: what they do` : choiceTitle(slotOf(spec), slot.title);
+const viewOf = (record, spec, point = spec.component ? spec.point : slotOf(spec)) => ({
     id: contributionId(record.module, spec.id),
     key: `view:${revisionOf(spec)}`,
     pocket: record.pocket,
     point,
     component: spec.component,
     spec,
+    // For the app's own frame around a drawing that keeps a draft. No module gets them.
+    record,
+    draftVersion: draftSchema(record, spec),
 });
 
-/** Whether a contribution can draw in its point: one of the app's, or a module's that takes it. */
+/** Whether a new version of a module is on its way here, not one that failed or went. */
+function onItsWay(module) {
+    const record = modules.get(module);
+
+    // While one version goes and the next has not begun, there is neither.
+    return record ? record.status === "loading" : !safeMode() && order.includes(module);
+}
+
+/** Whether a contribution can draw in its point: one of the app's, or a module's that takes it. Only an owner's decides. */
 const stands = (record, spec) =>
-    Object.hasOwn(VIEW_SLOTS, spec.point) || points.takes(spec.point, record, spec);
+    ((spec.behavior === undefined && slotOf(spec) !== commandSlot) ||
+        store.state.me?.role === "owner") &&
+    (Object.hasOwn(VIEW_SLOTS, spec.point) || points.takes(spec.point, record, spec));
 
 /** A contribution by the id that choices and defaults have. */
-function findView(id) {
+function registration(id) {
     const colon = id.indexOf(":", 4);
     const record = readyRecord(id.slice(4, colon));
-    const spec = record?.adds.contribution.get(id.slice(colon + 1));
+
+    return { record, spec: record?.adds.contribution.get(id.slice(colon + 1)) };
+}
+
+setChoiceLookup((id) => registration(id).spec);
+
+function findView(id) {
+    const { record, spec } = registration(id);
 
     if (spec && stands(record, spec)) {
         return viewOf(record, spec);
@@ -4282,13 +5678,30 @@ function defaultOf(name) {
 setViewSource({
     Guard,
     Boundary,
-    list: (slot) =>
-        added("contribution")
-            .filter(
-                ({ record, spec }) =>
-                    record.status === "ready" && spec.point === slot && stands(record, spec),
-            )
-            .map(({ record, spec }) => viewOf(record, spec)),
+    list(slot) {
+        const layer = layerOf(slot);
+
+        return layer
+            ? this.layers(layer.target).filter(({ id }) => id === layer.id)
+            : added("contribution")
+                  .filter(
+                      ({ record, spec }) =>
+                          record.status === "ready" &&
+                          slotOf(spec) === slot &&
+                          stands(record, spec),
+                  )
+                  .map(({ record, spec }) => viewOf(record, spec));
+    },
+    /** Who can add to a screen, and each place of one layer. */
+    layers: (target) =>
+        layersThere()
+            .filter((each) => each.target === target)
+            .map(({ record, spec }) => layerOn(record, spec, target)),
+    layer(id) {
+        return layersThere()
+            .filter(({ record, spec }) => contributionId(record.module, spec.id) === id)
+            .map(({ record, spec, target }) => layerOn(record, spec, target));
+    },
     // A transcript asks once per visible row. Look up the one provider, not a list of all modules.
     find: findView,
     standard: defaultOf,
@@ -4338,7 +5751,9 @@ setViewSource({
                 ownsTool: record.tools?.includes(tool) === true,
             }));
     },
-    failed({ spec, pocket, point }, error) {
+    // Nothing to draw for `id` now, as it or the module with its point changes.
+    waits: (id, point) => onItsWay(id.split(":")[1]) || onItsWay(point.split(".")[0]),
+    failed({ id, spec, pocket, point, layer }, error) {
         // One failure restores all instances of this view, not the module's other drawings.
         redraw();
         queueMicrotask(() => {
@@ -4346,19 +5761,30 @@ setViewSource({
             // A point's own default is part of its definition.
             const current =
                 record?.adds.contribution.get(spec.id) === spec ||
-                record?.adds.point.get(spec.id) === spec;
+                record?.adds.point.get(spec.id) === spec ||
+                (layer && layerSpecs.get(record?.adds.layer.get(spec.id))?.get(point) === spec);
 
-            if (current) {
-                const own = Object.hasOwn(LAYOUT_VIEWS, point);
-
+            if (current && layer) {
                 report(record, "view", error, point);
                 noticeFrom(
                     record,
                     "error",
+                    `${spec.title} failed: ${reason(error)}. ${screenTitle(point)} goes on without it. Tap to choose.`,
+                    () => openViewChoices(layerSlot(point, id)),
+                );
+            } else if (current) {
+                const definition = points.definition(spec.point);
+                const own =
+                    LAYOUT_VIEWS[point] ?? (definition?.info && titleOf(spec, definition.spec));
+
+                report(record, "view", error, spec.behavior ? spec.point : point);
+                noticeFrom(
+                    record,
+                    "error",
                     own
-                        ? `${spec.title} failed: ${reason(error)}. Using the built-in ${LAYOUT_VIEWS[point]}. Tap to choose a view.`
+                        ? `${spec.title} failed: ${reason(error)}. Using the built-in ${own}. Tap to choose a view.`
                         : `${spec.title} failed: ${reason(error)}`,
-                    own ? () => openViewChoices(point) : undefined,
+                    own ? () => openViewChoices(slotOf(spec)) : undefined,
                 );
             }
         });
@@ -4390,6 +5816,9 @@ function slotComponent(name) {
                 name,
                 () => fallback,
                 () => ({ props }),
+                undefined,
+                // The module that draws this decides how long it stands.
+                { own: false },
             ),
         );
     }
@@ -4468,7 +5897,7 @@ function keyedPoint(name, owner, asker) {
             choose(key, id) {
                 tick(asker);
 
-                if (!liveRecord(asker)) {
+                if (!liveRecord(asker) || asker.retiring) {
                     return;
                 }
 
@@ -4766,8 +6195,174 @@ function componentId(component) {
     return componentIds.get(component);
 }
 
+/**
+ * Runs a module's `use` above the body of its screen, which others can draw (`screen` in its spec): so its state stays
+ * when a view comes, fails or goes. It is a neighbor of the body, not around it: a new version of the module starts again
+ * here, and what others draw there stays.
+ */
+function Published({ live, contract, props, broken }) {
+    live.given = live.open = null;
+
+    const given = contract.use(props);
+
+    live.given = given;
+
+    try {
+        live.open = readScreen(contract, given);
+    } catch (error) {
+        // The module's own drawing goes on. Nothing goes out to others.
+        broken(error);
+    }
+
+    useLayoutEffect(() => {
+        // Its own state changed: the body has not drawn that yet.
+        if (live.drawn !== given) {
+            live.redraw?.();
+        }
+    });
+
+    return null;
+}
+
+const FIELDS = 'textarea, input:not([type]), input[type="text"], input[type="search"]';
+
+/** The body beside `Published`. A field with an `id` keeps the keyboard and the caret when another view draws it. */
+class PublishedBody extends Component {
+    componentWillUnmount() {
+        this.props.live.redraw = undefined;
+    }
+
+    getSnapshotBeforeUpdate() {
+        const field = document.activeElement;
+
+        return this.props.body.current?.contains(field) && field.id && field.matches(FIELDS)
+            ? { field, range: [field.selectionStart, field.selectionEnd, field.selectionDirection] }
+            : null;
+    }
+
+    componentDidUpdate(_, __, kept) {
+        if (!kept || kept.field.isConnected) {
+            return;
+        }
+
+        const again = () => {
+            const field = this.props.body.current?.querySelector(`#${CSS.escape(kept.field.id)}`);
+
+            if (document.activeElement === document.body && field?.matches(FIELDS)) {
+                field.focus({ preventScroll: true });
+                field.setSelectionRange(...kept.range);
+            }
+        };
+
+        again();
+        // A view that failed as it drew gives its place back in the next pass.
+        requestAnimationFrame(again);
+    }
+
+    render({ live, draw }) {
+        live.redraw = () => this.setState({});
+        live.drawn = live.given;
+
+        return draw();
+    }
+}
+
+/** A part draws under its own module's name: a failure there is not the view's that placed it. */
+const PartOf = ({ draw }) => draw();
+
+/** What a module offers of its screen now, for `screenBody`: each action and part as the app hands it on. */
+function openScreen(record, kind, title, contract, live) {
+    if (!live.open) {
+        return null;
+    }
+
+    const { actions, parts, name: says, ...data } = live.open;
+    const { rows } = contract;
+    // What goes beside a row stands with 1 part of it: the first in the contract. The others are its details.
+    const whole = rows && contract.parts.find((part) => part.endsWith(`:<${rows}>`))?.split(":")[0];
+
+    const failed = (name) => (error) => {
+        console.error(`${record.title}: ${title}: ${name} failed`, error);
+        noticeFrom(record, "error", `${record.title}: ${title}: ${reason(error)}`);
+    };
+
+    // Asked again at the press: the module may have taken the action or the row away since it drew. Nothing comes back, and
+    // an error is the module's: whoever pressed does not get its words.
+    const act =
+        (name) =>
+        (...args) => {
+            const now = live.open;
+            let given = null;
+
+            if (!now?.actions[name]) {
+                return;
+            }
+
+            try {
+                given = readArgs(contract, name, args, now.model);
+            } catch (error) {
+                console.error(`${record.title}: ${title}: ${reason(error)}`);
+            }
+
+            if (given) {
+                try {
+                    Promise.resolve(now.actions[name](...given)).catch(failed(name));
+                } catch (error) {
+                    failed(name)(error);
+                }
+            }
+        };
+
+    const part = (name, draw) => {
+        const [each, id] = name.split(/:(.*)/s);
+
+        const node = html`<${Guard}
+            name=${`${title}: ${name}`}
+            reset=${live.given}
+            onError=${(error) => liveRecord(record) && report(record, kind, error)}
+        >
+            <${PartOf} draw=${draw} />
+        <//>`;
+
+        return id !== undefined && each === whole ? listRow(id, node) : node;
+    };
+
+    // Asked for all rows at once, so that 2 with the same name can be told apart. It is the module's own code: when it
+    // fails, that is not the failure of an add-on that shows a name.
+    let names;
+
+    const name = (id) => {
+        try {
+            names ??= rowNames(data.model[rows].map((row) => [row.id, String(says(row.id) ?? "")]));
+        } catch (error) {
+            names = () => "";
+
+            // Names are asked for at each draw: say it once.
+            if (!live.unnamed) {
+                live.unnamed = true;
+                console.error(`${record.title}: ${title}: name failed`, error);
+                report(record, kind, error);
+            }
+        }
+
+        return names(id);
+    };
+
+    return {
+        ...data,
+        actions: Object.fromEntries(Object.keys(actions).map((each) => [each, act(each)])),
+        parts: Object.fromEntries(
+            Object.entries(parts).map(([each, draw]) => [each, () => part(each, draw)]),
+        ),
+        ...(says && { name }),
+    };
+}
+
 /** What a page or sheet shows: its component once its module is ready, else why not. */
-function Body({ kind, record, spec, title, props, close, recover }) {
+function Body({ kind, record, spec, title, props, close, recover, instance, mark, body }) {
+    // What the module publishes of this screen now, when it does.
+    const live = useRef({}).current;
+
     if (record === undefined) {
         return html`<p class="muted">This extension is off.</p>`;
     }
@@ -4784,32 +6379,181 @@ function Body({ kind, record, spec, title, props, close, recover }) {
             : html`<${Loader} label=${`Loading ${title}`} />`;
     }
 
+    const { module } = record;
+    const { id } = spec;
+    const point = points.definition(screenTarget(module, kind, id));
+    const published = spec.screen;
+
     // A Guard that caught a failure stays with it until its component changes (the page added again, or updated).
-    return html`<${Guard}
-        key=${`${record.url}#${componentId(spec.component)}`}
-        name=${title}
-        recover=${recover}
-        onError=${(error) => liveRecord(record) && report(record, kind, error)}
-    >
-        <${Drawn}
+    const original = () => {
+        const node = html`<${Drawn}
             component=${spec.component}
-            props=${{ ...props, pocket: record.pocket, close }}
-        />
-    <//>`;
+            props=${{ ...props, pocket: record.pocket, close, ...(published && { screen: { ...live.given, Row: ScreenRow } }) }}
+        />`;
+
+        // Its `use` failed, and that Guard says so. There is nothing to draw it with.
+        if (published && !live.given) {
+            return null;
+        }
+
+        return html`<${Guard}
+            key=${`${record.url}#${componentId(spec.component)}`}
+            name=${title}
+            recover=${recover}
+            onError=${(error) => liveRecord(record) && report(record, kind, error)}
+        >
+            ${mark ? mark(node) : node}
+        <//>`;
+    };
+
+    const draw = () => {
+        if (point?.record !== record || !point.info) {
+            return original();
+        }
+
+        return screenBody(point.info, original, {
+            module,
+            kind,
+            id,
+            title,
+            close,
+            instance,
+            version: `${record.url}#${componentId(spec.component)}`,
+            current: () =>
+                liveRecord(record) &&
+                record.adds[kind].get(id) === spec &&
+                (kind === "sheet"
+                    ? store.state.sheet === instance
+                    : kind === "page"
+                      ? pageOpening(store.state.page) === instance
+                      : !props.leaving),
+            describe: () => {
+                const model = {};
+
+                if (kind === "panel") {
+                    model.beside = props.beside;
+                    model.leaving = props.leaving;
+                } else if (
+                    kind === "sheet" &&
+                    Array.isArray(props.sessions) &&
+                    props.sessions.every((each) => Number.isSafeInteger(each) && each > 0)
+                ) {
+                    model.sessions = Object.freeze([...props.sessions]);
+                }
+
+                return { model };
+            },
+            published: () => openScreen(record, kind, title, published, live),
+        });
+    };
+
+    if (!published) {
+        return draw();
+    }
+
+    const broken = (error) =>
+        queueMicrotask(() => {
+            if (!told.has(spec)) {
+                told.add(spec);
+                console.error(`${record.title}: ${title} publishes nothing now`, error);
+                report(record, kind, error);
+                noticeFrom(
+                    record,
+                    "error",
+                    `${record.title}: ${title}: ${reason(error)}. Add-ons do not show there.`,
+                );
+            }
+        });
+
+    return [
+        html`<${Guard}
+            key=${`use:${record.url}#${componentId(published.use)}`}
+            name=${title}
+            onError=${(error) => liveRecord(record) && report(record, kind, error)}
+        >
+            <${Published}
+                live=${live}
+                contract=${published}
+                props=${{ ...props, pocket: record.pocket, close }}
+                broken=${broken}
+            />
+        <//>`,
+        html`<${PublishedBody} key="body" live=${live} body=${body} draw=${draw} />`,
+    ];
+}
+
+/** Reset view, in the app's own frame around a module's screen: while the person has a view or a layer of others there. */
+function resetOf(kind, target, title) {
+    const screen = target && points.definition(screenTarget(target.module, kind, target.id));
+
+    return screen?.info && html`<${ResetView} screen=${{ target: screen.info.target, title }} />`;
+}
+
+const draftSchema = (record, spec) =>
+    !record?.locked && !spec?.settings && isId(spec?.draftVersion) && spec.draftVersion;
+
+/** Keep the lifetime of the host frame independent of the version and its guarded drawing. */
+function DraftBody({ kind, instance, body, record, spec, title, props, onClose, frame, recover }) {
+    const schema = draftSchema(record, spec);
+    const opening = openingOf(kind, instance);
+    const close = useCallback(() => {
+        if (liveRecord(record) && opening.current()) {
+            onClose();
+        }
+    }, [record, opening, onClose]);
+    // A non-participating panel can follow session changes without remounting. A participating
+    // one belongs to this opening even while its replacement is still loading.
+    const scoped = useRef(false);
+
+    if (record?.status === "ready") {
+        scoped.current = Boolean(schema);
+    }
+
+    return html`<${ScreenDraft}
+        key=${scoped.current ? componentId(opening) : undefined}
+        body=${body}
+        kind=${kind}
+        opening=${opening}
+        record=${record}
+        schema=${schema}
+        draw=${(useDraft) => {
+            const node = html`<${Body}
+                key=${schema}
+                kind=${kind}
+                instance=${instance}
+                record=${record}
+                spec=${spec}
+                title=${title}
+                props=${useDraft ? { ...props, useDraft } : (props ?? {})}
+                close=${close}
+                recover=${recover}
+                body=${body}
+                mark=${useDraft && body.mark}
+            />`;
+
+            return frame ? html`<${PanelFrame} ...${frame} body=${body}>${node}<//>` : node;
+        }}
+    />`;
 }
 
 /** An extension's page in the conversation's place: its title, a close button, and what it draws. */
 export function ExtensionPage() {
     const target = store.state.page;
     const record = modules.get(target?.module);
-    const spec = record?.adds.page.get(target?.id);
+    const spec = readyRecord(target?.module)?.adds.page.get(target?.id);
     const title = spec?.title ?? record?.title ?? "Extension";
     // A page that keeps Esc for itself (`escape: false`): read as the key comes, as it may change.
     const keepsEscape = useRef(false);
-    const close = useMemo(() => pageCloser(record, target?.id), [record, target?.id]);
+    const body = useRef(null);
+    // A `close` kept from another view of an addressed page does not close the one that shows now.
+    const close = useCallback(() => {
+        if (store.state.page === target) {
+            closePage();
+        }
+    }, [target]);
 
     keepsEscape.current = spec?.escape === false;
-    useBack(true, closePage);
+    useBack(!target?.href, closePage);
 
     // Esc closes it, as it does the subagents board, unless something over it takes Esc first, or the page keeps Esc.
     // Heard before the others (capturing): a sheet over it closes on the same key, and would be gone by the time this
@@ -4838,6 +6582,11 @@ export function ExtensionPage() {
         return () => removeEventListener("keydown", onKey, true);
     }, []);
 
+    // Never mount a different or unregistered page while a new version loads or access changes.
+    if (target?.href && !pages.available(record, target)) {
+        return null;
+    }
+
     // A page that keeps sideways swipes (`swipe: false`) starts no swipe back anywhere on it (`gestures.js`).
     return html`<section
         class="ext-page"
@@ -4855,6 +6604,7 @@ export function ExtensionPage() {
                     html`<div class="board-sub">${record.title}</div>`
                 }
             </div>
+            ${resetOf("page", target, title)}
             <button
                 class="icon-button"
                 title="Back to the conversation (Esc)"
@@ -4864,14 +6614,16 @@ export function ExtensionPage() {
                 <${Icon} name="close" />
             </button>
         </header>
-        <div class="ext-page-body">
-            <${Body}
+        <div class="ext-page-body" ref=${body}>
+            <${DraftBody}
                 kind="page"
+                instance=${pageOpening(target)}
+                onClose=${close}
+                body=${body}
                 record=${record}
                 spec=${spec}
                 title=${title}
-                props=${{}}
-                close=${close}
+                props=${target?.href ? { piece: target.piece } : {}}
             />
         </div>
     </section>`;
@@ -4880,23 +6632,27 @@ export function ExtensionPage() {
 /** An extension's sheet (`{ type: "ext", module, sheetId, props }`). */
 export function ExtensionSheet({ sheet }) {
     const record = modules.get(sheet.module);
-    const spec = record?.adds.sheet.get(sheet.sheetId);
+    const spec = readyRecord(sheet.module)?.adds.sheet.get(sheet.sheetId);
     const title = spec?.title ?? record?.title ?? "Extension";
-    const close = useMemo(() => sheetCloser(record, sheet.sheetId), [record, sheet.sheetId]);
+    const body = useRef(null);
 
     return html`<${Sheet}
         title=${title}
         onClose=${closeSheet}
         wide=${spec?.wide === true}
         size=${spec?.size}
+        bodyRef=${body}
+        actions=${resetOf("sheet", { module: sheet.module, id: sheet.sheetId }, title)}
     >
-        <${Body}
+        <${DraftBody}
             kind="sheet"
+            instance=${sheet}
+            onClose=${closeSheet}
+            body=${body}
             record=${record}
             spec=${spec}
             title=${title}
-            props=${sheet.props ?? {}}
-            close=${close}
+            props=${sheet.props}
         />
     <//>`;
 }
@@ -4920,6 +6676,8 @@ export function ExtensionPanel({ leaving = false }) {
     const spec = record?.adds.panel.get(target?.id);
     const title = spec?.title ?? record?.title ?? "Extension";
     const close = useMemo(() => panelCloser(record, target?.id), [record, target?.id]);
+    const scroller = useRef(null);
+    const dock = useMemo(ownedDock, []);
     const beside = panelsBeside();
 
     if (!dockAvailable(spec) || (leaving && !spec)) {
@@ -4927,25 +6685,43 @@ export function ExtensionPanel({ leaving = false }) {
     }
 
     const frame = { record, spec, target, title, beside, leaving };
+
     const own = spec?.frame === "own";
     const recover = () => html`<${PanelFrame} ...${frame}>
         <div class="error-box">${title} failed to open.</div>
     <//>`;
-    const body = html`<${Body}
+
+    // Legacy docks (including the separately selected Browser and Files) keep their own lifetime.
+    if (own && !draftSchema(record, spec)) {
+        return html`<${Body}
+            kind="panel"
+            instance=${record}
+            record=${record}
+            spec=${spec}
+            title=${title}
+            props=${{ beside, leaving }}
+            close=${close}
+            recover=${recover}
+        />`;
+    }
+
+    // Keep the same draft host across a loading frame, even if the next module draws its own dock.
+    return html`<${DraftBody}
         kind="panel"
+        instance=${target}
+        onClose=${closeExtPanel}
+        body=${own ? dock : scroller}
         record=${record}
-        spec=${spec}
+        spec=${record?.status === "ready" ? spec : undefined}
         title=${title}
         props=${{ beside, leaving }}
-        close=${close}
+        frame=${own ? undefined : frame}
         recover=${own ? recover : undefined}
     />`;
-
-    return own ? body : html`<${PanelFrame} ...${frame}>${body}<//>`;
 }
 
 /** Even a broken custom frame needs a close button and Back. The host draws these outside its guard. */
-function PanelFrame({ record, spec, target, title, beside, leaving, children }) {
+function PanelFrame({ record, spec, target, title, beside, leaving, body, children }) {
     useBack(!beside && !leaving, closeExtPanel);
 
     return html`<section
@@ -4980,6 +6756,7 @@ function PanelFrame({ record, spec, target, title, beside, leaving, children }) 
                     html`<div class="ext-panel-sub">${record.title}</div>`
                 }
             </div>
+            ${resetOf("panel", target, title)}
             ${
                 beside &&
                 html`<button
@@ -4993,6 +6770,6 @@ function PanelFrame({ record, spec, target, title, beside, leaving, children }) 
                 </button>`
             }
         </header>
-        <div class="ext-panel-body">${children}</div>
+        <div class="ext-panel-body" ref=${body}>${children}</div>
     </section>`;
 }

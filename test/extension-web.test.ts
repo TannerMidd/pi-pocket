@@ -334,6 +334,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
         "pocket-artifact-views",
         "pocket-automations",
         "pocket-composer",
+        "pocket-diff-fences",
         "pocket-files",
         "pocket-home",
         "pocket-navigation",

@@ -89,41 +89,50 @@ export function ShareSheet({ share }) {
             deliver(created.id);
         });
 
-    return html`<${Sheet} title="Share to Pi" onClose=${closeSheet} size="form">
-        ${share.text && html`<p class="share-text">${share.text}</p>`}
+    const steer = canSteer();
+    const content =
+        (share.text || share.files.length > 0) &&
+        html`${share.text && html`<p class="share-text">${share.text}</p>`}
         ${
             share.files.length > 0 &&
             html`<div class="attachments">
                 ${share.files.map((file) => html`<span class="chip">📎 ${file.name}</span>`)}
             </div>`
-        }
-        ${
-            !canSteer()
-                ? html`<p class="muted">You can view sessions here but not send to Pi.</p>`
-                : html`<p class="muted small">
-                    Opens as a draft — nothing sends automatically.
-                </p>
-                ${
-                    !scoped() &&
-                    html`<button class="list-item" onClick=${startNew}>
-                        <span><${Icon} name="plus" size=${15} /> New session</span>
-                        <span class="muted small mono">
-                            ${shortPath(recent[0]?.cwd ?? server?.defaultCwd, server?.home)}
-                        </span>
-                    </button>`
-                }
-                ${
-                    (!sessionsLoaded || recent.length > 0) &&
-                    html`<div class="group-title">Recent sessions</div>`
-                }
-                ${!sessionsLoaded && html`<${Loader} label="Loading sessions" />`}
-                ${recent.map(
-                    (session) =>
-                        html`<button class="list-item" onClick=${() => deliver(session.id)}>
-                            <span>${session.title ?? "New session"}</span>
-                            <span class="muted small">${timeAgo(session.updatedAt)}</span>
-                        </button>`,
-                )}`
-        }
-    <//>`;
+        }`;
+    const note = steer
+        ? html`<p class="muted small">Opens as a draft — nothing sends automatically.</p>`
+        : html`<p class="muted">You can view sessions here but not send to Pi.</p>`;
+    const fresh =
+        steer &&
+        !scoped() &&
+        html`<button class="list-item" onClick=${startNew}>
+            <span><${Icon} name="plus" size=${15} /> New session</span>
+            <span class="muted small mono">
+                ${shortPath(recent[0]?.cwd ?? server?.defaultCwd, server?.home)}
+            </span>
+        </button>`;
+    const list =
+        steer &&
+        (!sessionsLoaded || recent.length > 0) &&
+        html`<div class="group-title">Recent sessions</div>
+            ${!sessionsLoaded && html`<${Loader} label="Loading sessions" />`}
+            ${recent.map(
+                (session) =>
+                    html`<button class="list-item" onClick=${() => deliver(session.id)}>
+                        <span>${session.title ?? "New session"}</span>
+                        <span class="muted small">${timeAgo(session.updatedAt)}</span>
+                    </button>`,
+            )}`;
+
+    return html`<${Sheet}
+        title="Share to Pi"
+        onClose=${closeSheet}
+        size="form"
+        sections=${[
+            ["Content", content],
+            ["Note", note],
+            ["New", fresh],
+            ["Recent", list],
+        ]}
+    />`;
 }

@@ -3,7 +3,7 @@
  * and what the relay gives it. Import from pi-pocket/api/relay (docs/extensions/relay.md).
  */
 import type { Context } from "@earendil-works/chord/context";
-import type { ConversationId, ToolExecutionApi } from "@earendil-works/pi-durable";
+import type { ConversationId, ToolExecutionApi, Tx } from "@earendil-works/pi-durable";
 import type { Web, WebRequest } from "pi-pocket";
 
 /** A field the owner fills in for one connector of this kind. A `secret` field never leaves the server. */
@@ -372,7 +372,23 @@ export interface RelaySession extends Omit<RelayService, "api"> {
     forTool(api: ToolExecutionApi, context: Context, event?: string): Promise<RelayRoute[]>;
 }
 
+/** Evidence for one live tool. Recheck after the last await, before changing data or returning it. */
+export type OwnerInput =
+    | { readonly source: "local"; check(): void }
+    | { readonly source: "relay"; readonly key: string; check(): void };
+
 export interface RelayApi {
+    /**
+     * Classify a private owner tool's current inputs inside its commit. For an authenticated relay input require
+     * a connector kind and a request pattern, applied only to the sender's text. Not authority to send or read.
+     * @since 1.0.0
+     * @experimental
+     */
+    ownerInput(
+        tx: Tx,
+        api: ToolExecutionApi,
+        request: { kind: string; pattern: RegExp },
+    ): Promise<OwnerInput | undefined>;
     /** Once per registered Web. Replaces no peer's data; stops on module disposal. */
     open(
         web: Web,

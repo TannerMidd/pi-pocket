@@ -208,10 +208,9 @@ export function WorktreeSheet() {
     const title = worktree ? "Worktree" : owner ? "Worktrees" : "Worktree";
     const hasSessionInfo = Boolean(worktree || released);
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} size="form">
-        ${
-            worktree &&
-            html`<section class="wt-sheet-section" data-section="current-worktree">
+    const current =
+        worktree &&
+        html`<section class="wt-sheet-section" data-section="current-worktree">
                 <p>
                     Branch <span class="mono">${worktree.branch}</span>${
                         owner && worktree.source
@@ -256,11 +255,10 @@ export function WorktreeSheet() {
                               </button>
                           </div>`
                 }
-            </section>`
-        }
-        ${
-            released &&
-            html`<section class="wt-sheet-section" data-section="released-worktree">
+            </section>`;
+    const gone =
+        released &&
+        html`<section class="wt-sheet-section" data-section="released-worktree">
                 <p>This worker is finished, and its worktree folder is deleted. The chat stays.</p>
                 ${
                     released.branchWork !== "gone" &&
@@ -269,13 +267,23 @@ export function WorktreeSheet() {
                     </p>`
                 }
                 <p class="muted small">Start a new session or worker to continue.</p>
-            </section>`
-        }
-        ${
-            !hasSessionInfo &&
-            !owner &&
-            html`<p class="muted">This session does not use a worktree.</p>`
-        }
-        ${owner && html`<${OwnerWorktreeSettings} grouped=${hasSessionInfo} />`}
-    <//>`;
+            </section>`;
+
+    return html`<${Sheet}
+        title=${title}
+        onClose=${closeSheet}
+        size="form"
+        sections=${[
+            // Asked before uncommitted changes are lost: never in a view's hands.
+            [dirty ? null : "Current", current],
+            ["Released", gone],
+            [
+                "None",
+                !hasSessionInfo &&
+                    !owner &&
+                    html`<p class="muted">This session does not use a worktree.</p>`,
+            ],
+            ["Settings", owner && html`<${OwnerWorktreeSettings} grouped=${hasSessionInfo} />`],
+        ]}
+    />`;
 }

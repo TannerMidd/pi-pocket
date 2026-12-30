@@ -19,11 +19,13 @@ import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
 import { relayApi } from "./relay-api.ts";
+import { ownerOnlySession } from "./owner-input.ts";
 import { cardsApi } from "./cards-api.ts";
 import { assertCanShowCard } from "../team-tool-policy.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
 import { createPublicFetch } from "../public-fetch.ts";
 import { BUILT_IN_TOOLS } from "../reload.ts";
+import { canPrepare } from "../group-registry.ts";
 import {
     fromRelay,
     prepareRelay,
@@ -170,15 +172,7 @@ export function createPocketHost(
         fetchPublic,
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
-        ownerOnlySession: (id) => {
-            if (!Number.isSafeInteger(id) || app.sessionMeta(app.rootOf(id)) === undefined) {
-                return false;
-            }
-
-            const audience = app.config.users.filter((user) => app.canSee(user, id));
-
-            return audience.length > 0 && audience.every((user) => user.role === "owner");
-        },
+        ownerOnlySession: (id) => ownerOnlySession(app, id),
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
         canDrive: async (tx, id, personId) => {
             const turns = await tx.doc(TurnsDoc, app.rootOf(id));
@@ -250,6 +244,25 @@ export function createPocketHost(
 
             return app.customizations.apply(change, call, context);
         },
+        checkExtension: async (file, call, context) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.check(file, call, context);
+        },
+        stageExtension: async (file, action, call, context, summary, id) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.stage(file, action, call, context, summary, id);
+        },
+        ...(!canPrepare(registry)
+            ? {}
+            : {
+                  stageGroup: async (target, action, call, context, summary) => {
+                      await requireLiveTask(app, call, context);
+
+                      return app.customizations.stageGroup(target, action, call, context, summary);
+                  },
+              }),
         transcriptRecall: transcriptRecallApi(app),
         cards: cardsApi({
             get harness() {

@@ -49,6 +49,7 @@ export function createDraft({ html }) {
         }
 
         return html`
+            ${parts.Copy && html`<${parts.Copy} />`}
             <${parts.Text} />
             ${
                 model.canEdit &&

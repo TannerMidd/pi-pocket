@@ -15,6 +15,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { LIST_OVER, TOUCH_WIDE } from "./wide.js";
+import { pageAt } from "./page-address.js";
 
 /** The open layers, oldest first: `{ close, gone, shown }`. */
 const layers = [];
@@ -27,11 +28,13 @@ const SETTLE_MS = 40;
 /** How long a traversal this module asked for may take to arrive; one that cannot happen never does. */
 const TRAVERSE_MS = 500;
 
-let routeListener = () => {};
+const routeListeners = [];
+const routeListener = () => routeListeners.forEach((run) => run());
+const routeHere = () => pageAt(location)?.href ?? location.pathname;
 
-/** Hear when going back or forward changes the route: store.js shows the conversation it names. */
+/** A traversal restores the session first, then any page on that session. */
 export function onRoute(listener) {
-    routeListener = listener;
+    routeListeners.push(listener);
 }
 
 // ─── History, one step at a time ──────────────────────────────────────────────────
@@ -151,8 +154,8 @@ addEventListener("popstate", (event) => {
 
         done();
 
-        if (follow && routesWaiting === 0 && location.pathname !== shown) {
-            shown = location.pathname;
+        if (follow && routesWaiting === 0 && routeHere() !== shown) {
+            shown = routeHere();
             routeListener();
         }
 
@@ -168,10 +171,17 @@ addEventListener("popstate", (event) => {
     // The person went back or forward: the layers above the entry it landed on close first, on the route they were
     // opened over, then the route changes (a panel it shows again stays open). Forward goes further from the session
     // list; anything else counts as back.
-    const back = event.state?.pocket?.back;
+    const here = routeHere();
+    let back = event.state?.pocket?.back;
 
-    if (location.pathname !== shown) {
-        shown = location.pathname;
+    // A fragment typed into the address bar on this document can bypass the plain-link handler.
+    if (!event.state?.pocket && here.includes("#x/") && here !== shown) {
+        back = typeof shownBack === "number" ? shownBack + depth() + 1 : undefined;
+        history.replaceState({ pocket: { layers: 0, back, from: shown } }, "", location.href);
+    }
+
+    if (here !== shown) {
+        shown = here;
         heading(
             event.hasUAVisualTransition
                 ? "shown"
@@ -420,8 +430,7 @@ function carried() {
  * The route this one was opened over (a path), whose entry is under this route's, so `popRoute` goes back there.
  * Undefined when not known, or while history has not caught up with the route the app shows.
  */
-export const routeUnder = () =>
-    location.pathname === shown ? history.state?.pocket?.from : undefined;
+export const routeUnder = () => (routeHere() === shown ? history.state?.pocket?.from : undefined);
 
 // ─── Routes ───────────────────────────────────────────────────────────────────────
 
@@ -429,7 +438,9 @@ export const routeUnder = () =>
 const HOME = "/";
 
 /** The route the app shows, ahead of history while layers come off for a new one; how far back the list is from it. */
-let shown = location.pathname;
+let shown = routeHere();
+
+export const shownRoute = () => shown;
 let shownBack = history.state?.pocket?.back;
 let routeTimer = 0;
 let homeRequest = 0;
@@ -441,7 +452,7 @@ let homeRequest = 0;
 function guardRoot() {
     if (
         !homeScreen() ||
-        location.pathname !== HOME ||
+        routeHere() !== HOME ||
         layers.length > 0 ||
         history.state?.pocket?.guard
     ) {
@@ -627,7 +638,7 @@ export function startHistory({ home }) {
         return;
     }
 
-    if (location.pathname === HOME) {
+    if (routeHere() === HOME) {
         history.replaceState({ pocket: { layers: 0, back: 0 } }, "", location.href);
         guardRoot();
     } else if (home) {
@@ -697,5 +708,11 @@ function listUnderOnFirstTap() {
 
 /** Change the address without a new entry (dropping a query the app has read), keeping what this module wrote. */
 export function replaceAddress(path) {
+    const here = routeHere();
+
     history.replaceState(history.state, "", path);
+
+    if (shown === here) {
+        shown = routeHere();
+    }
 }

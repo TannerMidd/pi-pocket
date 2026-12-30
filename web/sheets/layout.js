@@ -5,11 +5,13 @@ import { canCustomize, startCustomizing } from "../customize.js";
 import {
     changeLayout as change,
     moduleLayouts,
+    moreViews,
     setLayoutViews,
     undoable,
     undoLayout as undo,
 } from "../layout-choices.js";
 import { CORE_POINTS } from "../points.js";
+import { layerOf } from "../screens.js";
 import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../slots.js";
 import { attempt } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
@@ -49,13 +51,17 @@ const slots = Object.keys(SLOTS);
 const listed = (area) => (area.slot === undefined ? [] : layoutItems(area.slot));
 /** The part that `area` names, by its own id or its slot's: none when Appearance opens at no part. */
 const areaOf = (id) =>
-    id === undefined ? undefined : AREAS.find((each) => each.id === id || each.slot === id)?.id;
+    id === undefined
+        ? undefined
+        : Object.hasOwn(moreViews(), id)
+          ? id
+          : AREAS.find((each) => each.id === id || each.slot === id)?.id;
 
 /** Every part and item as the app has them. */
 const resetAll = () =>
     change(() => {
         slots.filter(slotChanged).forEach(resetSlot);
-        setLayoutViews({});
+        setLayoutViews({}, true);
     });
 
 // ─── Whole layouts ───────────────────────────────────────────────────────────
@@ -160,15 +166,21 @@ function Items({ slot }) {
 }
 
 /** Who draws a part: the app, or one of the views that extensions offer. */
-function Views({ slot, options }) {
+function Views({ slot, label, options }) {
     const chosen = viewChoice(slot);
     const gone = chosen !== null && !options.some(({ id }) => id === chosen);
-    const verb = CORE_POINTS[slot]?.runs ? "handled by" : "drawn by";
+    // A layer takes nobody's place: without it there is just less.
+    const layer = layerOf(slot) !== null;
+    const verb = layer
+        ? "with"
+        : CORE_POINTS[slot]?.runs || slot.startsWith("behavior:")
+          ? "handled by"
+          : "drawn by";
 
-    return html`<div role="radiogroup" aria-label=${`${LAYOUT_VIEWS[slot]}: ${verb}`}>
+    return html`<div role="radiogroup" aria-label=${`${label}: ${verb}`}>
         <${Choice}
             name=${`view-${slot}`}
-            label="Built-in"
+            label=${layer ? "Off" : "Built-in"}
             on=${chosen === null}
             onChoose=${() => change(() => setViewChoice(slot, null))}
         />
@@ -179,7 +191,7 @@ function Views({ slot, options }) {
                 label=${title}
                 detail=${[
                     title !== moduleTitle && `From ${moduleTitle}`,
-                    failed && "Failed: the built-in one shows",
+                    failed && (layer ? "Failed: not shown" : "Failed: the built-in one shows"),
                 ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -192,7 +204,11 @@ function Views({ slot, options }) {
             html`<${Choice}
                 name=${`view-${slot}`}
                 label=${chosen.split(":")[1]}
-                detail="Off or not loaded: the built-in one shows until it is back"
+                detail=${
+                    layer
+                        ? "Not loaded here, or not for this screen now"
+                        : "Off or not loaded: the built-in one shows until it is back"
+                }
                 on=${true}
             />`
         }
@@ -210,7 +226,9 @@ function stateOf({ id, view, slot }, options) {
             ? "Not available"
             : option.failed
               ? `${option.title} failed`
-              : option.title;
+              : layerOf(id)
+                ? "On"
+                : option.title;
     }
 
     return slot !== undefined && slotChanged(slot) ? "Changed" : "";
@@ -258,7 +276,7 @@ function Area({ area, options, items, open, onToggle }) {
             html`<div class="layout-area-body" id=${body}>
                 ${
                     (options.length > 0 || (area.view && viewChoice(id) !== null)) &&
-                    html`<${Views} slot=${id} options=${options} />`
+                    html`<${Views} slot=${id} label=${label} options=${options} />`
                 }
                 ${items.length > 0 && html`<${Items} slot=${slot} />`}
                 <div class="layout-actions">
@@ -278,16 +296,23 @@ export function LayoutParts({ area }) {
     const [open, setOpen] = useState(() => areaOf(area));
     const parts = useRef(null);
     const wholes = [...moduleLayouts().values()].filter(({ parts }) => parts.length > 1);
-    const areas = AREAS.map((each) => ({
-        area: each,
-        options: each.view ? viewOptions(each.id) : [],
-        items: listed(each),
-    })).filter(
-        ({ area: { id, view }, options, items }) =>
-            options.length > 0 ||
-            items.length > 0 ||
-            (view && (canAsk(id) || viewChoice(id) !== null)),
-    );
+    const more = Object.entries(moreViews()).map(([id, label]) => ({
+        id,
+        label,
+        view: true,
+    }));
+    const areas = [...AREAS, ...more]
+        .map((each) => ({
+            area: each,
+            options: each.view ? viewOptions(each.id) : [],
+            items: listed(each),
+        }))
+        .filter(
+            ({ area: { id, view }, options, items }) =>
+                options.length > 0 ||
+                items.length > 0 ||
+                (view && (canAsk(id) || viewChoice(id) !== null)),
+        );
     const changed = areas.some((each) => stateOf(each.area, each.options) !== "");
 
     useEffect(() => {

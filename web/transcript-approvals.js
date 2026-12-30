@@ -432,6 +432,31 @@ export function decided(decision) {
     return decision.allow ? "Allowed" : "Denied";
 }
 
+/** Show each operation, including a helper that the inverse removes. An older card cannot consent. */
+function changesOf({ file, group }) {
+    const helpers = group.helpers ?? [{ file, operation: "edit" }];
+
+    return [
+        ...helpers.map(({ file: path, operation }) => {
+            if (path === file && operation === "edit") {
+                return `${path} (shared)`;
+            }
+
+            const verb =
+                operation === "create"
+                    ? "Create"
+                    : operation === "edit"
+                      ? "Edit"
+                      : "Remove created helper";
+
+            return `${verb}: ${path}`;
+        }),
+        ...group.members.map(({ file: member, files }) =>
+            files.length === 0 ? `${member}: no file of its own` : `${member}: ${files.join(", ")}`,
+        ),
+    ].join("\n");
+}
+
 export function ApprovalCard({ approval }) {
     const [fresh] = useState(() => settledFor === approval.conversationId);
 
@@ -453,6 +478,12 @@ export function ApprovalCard({ approval }) {
         attempt(async () => {
             const result = await actions.approve(approval.id, allow, undefined, {
                 customization: Boolean(customization),
+                // Only this card shows all that such a change reaches, so only it can name it.
+                group:
+                    customization?.group?.schema === "group-2" &&
+                    Array.isArray(customization.group.helpers)
+                        ? { schema: "group-2", digest: customization.group.digest }
+                        : undefined,
             });
 
             if (
@@ -476,10 +507,18 @@ export function ApprovalCard({ approval }) {
         return null;
     }
 
+    const edit = customization?.edit;
+    const group = customization?.group;
     const subject = customization ? customization.summary : approval.subject;
     const review = approval.tool === "team" && approval.ownerOnly;
     const title = customization
-        ? `Turn on ${customization.file}?`
+        ? group
+            ? customization.file.startsWith("_")
+                ? `${group.undo ? "Undo the last change of" : "Change"} ${customization.file} and the ${group.members.length} extensions that use it?`
+                : `${group.undo ? "Undo the last change of" : "Change"} ${group.members.length} ${group.members.length === 1 ? "extension" : "extensions"} together?`
+            : edit
+              ? `Change ${customization.title}?`
+              : `Turn on ${customization.file}?`
         : review
           ? "Review worker command"
           : `Lancet Guard asks before this ${approval.tool} call`;
@@ -492,7 +531,7 @@ export function ApprovalCard({ approval }) {
                 <span class="approval-reason">${approval.reason}</span>
             </div>
         </div>
-        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}</pre>
+        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}${edit && `\n\n${edit.files.join("\n")}`}${group && `\n\n${changesOf(customization)}`}</pre>
         ${
             !canSteer()
                 ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
@@ -513,7 +552,7 @@ export function ApprovalCard({ approval }) {
                             disabled=${busy || (customization && safeMode())}
                             onClick=${() => answer(true)}
                         >
-                            ${customization ? "Turn on" : "Allow"}
+                            ${group?.undo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
                         </button>`
                     }
                 </div>`

@@ -1,6 +1,7 @@
 // `core:sessions`: what modules know of the session this tab shows (`pocket.use("core:sessions")`). Only facts that the
 // server sent this person for this session. Not the machine's home folder: `short` shortens a path without it.
-import { canSteer } from "./people-state.js";
+import { changingAccount } from "./api-client.js";
+import { canSteer, scoped } from "./people-state.js";
 import { provideCore } from "./points.js";
 import { headLabel } from "./sheets/branch.js";
 import { store, worktreeReleasedOf } from "./store-state.js";
@@ -45,6 +46,30 @@ function get() {
     }
 
     return last;
+}
+
+/** A live local folder for a module's change feed or step action. Never a peek or a scoped invitation. */
+export function fileSession(id) {
+    const now = get();
+    const { connection, holding, board, page } = store.state;
+
+    return Number.isSafeInteger(id) &&
+        id > 0 &&
+        now.id === id &&
+        now.ready &&
+        now.canSteer &&
+        now.cwd &&
+        !scoped() &&
+        !now.missing &&
+        !now.remote &&
+        !now.released &&
+        !changingAccount &&
+        !holding &&
+        !board &&
+        !page &&
+        connection === "open"
+        ? now
+        : null;
 }
 
 provideCore(

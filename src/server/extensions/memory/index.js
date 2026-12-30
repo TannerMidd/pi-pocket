@@ -106,6 +106,7 @@ export default function setup(pocket) {
     pocket.contribute("core:memory", {
         id: "lessons",
         title: "Memory",
+        data: { loading: true },
         component: createLessons(pocket),
     });
 }

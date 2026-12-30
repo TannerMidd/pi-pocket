@@ -19,9 +19,11 @@ import { type ConnectorConfig, Relay } from "../relay/runtime.ts";
 import { parse, view } from "../relay/settings.ts";
 import type { SurfacesRelayApi } from "../surfaces/relay.ts";
 import { toolTransaction } from "./tool-transaction.ts";
+import { ownerInputs } from "./owner-input.ts";
 
 export function relayApi(app: PocketApp, surfaces: SurfacesRelayApi): RelayApi {
     const opened = new WeakSet<ExtensionWeb>();
+    const inputs = ownerInputs(app);
 
     const open: RelayApi["open"] = (registration, policy, onStatus) => {
         const web = registration as ExtensionWeb;
@@ -36,8 +38,19 @@ export function relayApi(app: PocketApp, surfaces: SurfacesRelayApi): RelayApi {
             folder: join(app.dataDir, `x.${module}`),
             policy,
             inbox: () => ({
-                deliver: (target, delivery, current) =>
-                    app.inbox.deliver(target, delivery, current),
+                deliver: (target, delivery, current, proof) =>
+                    app.inbox.deliver(
+                        target,
+                        delivery,
+                        current,
+                        proof &&
+                            inputs.admit(target, delivery.by, {
+                                signal: proof.signal,
+                                kind: proof.kind,
+                                text: app.hidden.replace(proof.text, target),
+                                current: () => proof.current() && active() === module,
+                            }),
+                    ),
             }),
             surfaces: () => surfaces,
             log: (text) => app.log(text),
@@ -60,7 +73,7 @@ export function relayApi(app: PocketApp, surfaces: SurfacesRelayApi): RelayApi {
         });
 
         opened.add(web);
-        web.onDispose(() => relay.stop());
+        web.onDispose(() => relay.stop().finally(inputs.forgetStopped));
         relay.start();
 
         const owner = (request: WebRequest) => app.webs.request(request, "owner", web);
@@ -118,6 +131,7 @@ export function relayApi(app: PocketApp, surfaces: SurfacesRelayApi): RelayApi {
                 throw new HttpError(409, error instanceof Error ? error.message : String(error));
             }
 
+            inputs.forgetStopped();
             owner(request);
 
             return view(relay, saved);
@@ -152,7 +166,9 @@ export function relayApi(app: PocketApp, surfaces: SurfacesRelayApi): RelayApi {
                 editor(request);
 
                 try {
-                    return await relay.remove(id, () => editor(request));
+                    return await relay
+                        .remove(id, () => editor(request))
+                        .finally(inputs.forgetStopped);
                 } catch (error) {
                     if (error instanceof HttpError) {
                         throw error;
@@ -355,5 +371,5 @@ export function relayApi(app: PocketApp, surfaces: SurfacesRelayApi): RelayApi {
         } satisfies RelaySession);
     };
 
-    return Object.freeze({ open });
+    return Object.freeze({ open, ownerInput: inputs.ownerInput });
 }

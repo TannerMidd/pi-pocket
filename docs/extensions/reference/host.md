@@ -1091,6 +1091,10 @@ Import `RelayApi`, `RelayPolicy` and `RelaySession` from `pi-pocket/api/relay`. 
 
 Pass the original owner request to `list`, `create`, `update` or `remove`. `boundTo(target)` lists names and labels for the guide. For a reply or attachment, pass the live tool invocation to `forTool(api, context, event?)`. Each returned route can `reply` or `fetch` only for that session. Neither a connector name nor a capability grants access.
 
+Inside a tool's commit, use `await host.relay?.ownerInput?.(tx, api, { kind, pattern })` with the actual transaction, tool API, connector kind and a fixed request regex. This optional check is for private workflows, not a grant to read or send. A result with `source: "local"` means the active inputs are the owner's own or have verified private linked origins. A result with `source: "relay"` means a single active input came through a current route from an authenticated account listed by its owner. The pattern matches only that sender's text, not an attachment, display name, tool argument or transcript. The result's opaque `key` can prevent duplicate work. Store it in the same commit, not in chat.
+
+Reject a missing result. Call `result.check()` after the last await inside the commit. Also check the turn with `host.canDrive`. A route change, a restart, a missing or evicted receipt, or a mix of relay and other inputs cannot prove a relay request. A trusted account can still send untrusted text. Never return private data, quote a thread or act on an attachment because of this check.
+
 ## Agent supervision
 
 ### `agentRuns`
@@ -1480,7 +1484,50 @@ applyCustomization(
 
 Since 1.0.0 · Experimental
 
-Shows a change of the app (a drop-in, a theme, or one layout item) in the owner's tab that asked for it, and returns what Pi can say about it. Core checks that the owner wrote the message that this call answers. A drop-in that is off waits for the owner's tap on its own card. The tab gets an Undo.
+Shows a change of the app in the owner's tab that asked for it, and returns what Pi can say about it. Core checks that the owner wrote the message that this call answers. A drop-in that is off waits for the owner's tap on its own card. The tab gets an Undo. A [shipped module edit](../customize.md#edit-a-shipped-module) changes the shared implementation, not just that tab.
+
+### `checkExtension`
+
+```ts
+checkExtension(file: string, call: ToolCallRef, context: Context): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+Looks whether a drop-in that is on runs its files as they are on disk, and whether the owner's tab that asked started that version. It changes nothing: no load, view, notice, Undo, or status file. Core makes the same checks of who asks as `applyCustomization`. The text starts with `Requesting tab, extension check:` and 1 of [the outcomes](../customize.md#check-a-saved-edit). An older Pi Pocket does not have this member. Look for it first, and never call `applyCustomization` in its place.
+
+### `stageExtension`
+
+```ts
+stageExtension(
+    file: string,
+    action: "begin" | "apply" | "undo",
+    call: ToolCallRef,
+    context: Context,
+    summary?: string,
+    id?: string,
+): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+For [several files of one drop-in](../customize.md#change-several-files-as-one), call `begin` before writing. Edit only the draft at the returned path. `apply` tries the complete draft (browser setup in the asking tab only), then puts both parts and files live together. A [new or off drop-in](../customize.md#turn-a-new-one-on-as-one) needs `summary` and the owner's tap before evaluation. An enabled one needs no new tap and keeps its view choices. On `apply` only, optional `id: "view:<local-id>"` [checks a new mount](../customize.md#check-one-view) of that view or layer in the asking tab after publication, not appearance or interaction. No receipt means unknown. `undo` puts the previous files back once, not data or direct effects. Core checks who asks as for `applyCustomization`. Look for the member first: older hosts can lack it or ignore `id`.
+
+### `stageGroup`
+
+```ts
+stageGroup?(
+    target: string | { schema: "group-2"; members: readonly string[]; helpers: readonly string[] },
+    action: "begin" | "apply" | "undo",
+    call: ToolCallRef,
+    context: Context,
+    summary?: string,
+): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+[Changes enabled drop-ins together](../customize.md#change-a-shared-helper-with-all-that-use-it). Give `schema: "group-2"` with exact sorted entry names and root ES helpers (including `helpers: []` when there are none). Include every enabled consumer of each helper. A single entry needs a helper. A string instead names one existing helper with at least 2 enabled consumers. `begin` copies all existing files of the target to a folder where nothing runs. Add a new helper only there. `apply` always waits for the owner's tap in the asking tab, on a card that names the drop-ins and helper operations, with `summary` on it. `undo` puts all of the files from before the last `apply` back, with a card and a tap of its own. Removing a newly created helper needs the same running versions and unchanged files. After the tap, it loads all of them, has the owner's tab that asked try each browser part, and puts them live in one step, or changes nothing and throws. No code of the change runs before the tap. What it does by itself after it is not taken back. Core makes the same checks of who asks as `applyCustomization`. A Pi Pocket that cannot keep such a change whole does not have this member: look for it first, and never call `stageExtension` in its place.
 
 ### `sessionCleanup`
 
@@ -2221,7 +2268,12 @@ What a module that provides `transcript-recall` offers core: the owner's choices
 
 ```ts
 type CustomizationChange = { summary: string } & (
-    | { kind: "extension"; file: string }
+    | {
+          kind: "extension";
+          file: string;
+          id?: string;
+          action?: "undo" | "original";
+      }
     | { kind: "theme"; id: string }
     | {
           kind: "layout";
@@ -2234,7 +2286,7 @@ type CustomizationChange = { summary: string } & (
 
 Since 1.0.0 · Experimental
 
-A change of the app for `host.applyCustomization`. `summary` says what changes, in a few words.
+A change of the app for `host.applyCustomization`. `summary` says what changes, in a few words. An extension `file` names a drop-in or a shipped module with a [draft](../customize.md#edit-a-shipped-module). For an extension apply, `id: "view:<local-id>"` requests a [one-time view check](../customize.md#check-one-view). Only for an edit of a shipped module, `action` can go back one revision (`undo`) or to the installed version (`original`).
 
 ### `CleanupOutcome`
 

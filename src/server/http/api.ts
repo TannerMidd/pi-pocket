@@ -1178,6 +1178,8 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 source?: unknown;
                 device?: unknown;
                 customization?: unknown;
+                connection?: unknown;
+                group?: unknown;
             }>(request);
 
             if (body.source === "push") {
@@ -1191,7 +1193,12 @@ export function createApi(options: HttpOptions, auth: Auth) {
             if (body.source === "app" && body.allow === true && body.customization === true) {
                 return json(response, 200, {
                     ok: true,
-                    customization: await app.customizations.allow(parts.slice(1).join("/"), user),
+                    customization: await app.customizations.allow(
+                        parts.slice(1).join("/"),
+                        user,
+                        body.connection,
+                        body.group,
+                    ),
                 });
             }
 
@@ -1497,6 +1504,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 customizeDraft(app, {
                     file: url.searchParams.get("file"),
                     slot: url.searchParams.get("slot"),
+                    held: url.searchParams.get("held"),
                 }),
             );
         }
@@ -1508,7 +1516,23 @@ export function createApi(options: HttpOptions, auth: Auth) {
             method === "POST"
         ) {
             requireOwner(user);
-            const body = await readJson<{ enabled?: unknown; undo?: unknown }>(request);
+            const body = await readJson<{
+                enabled?: unknown;
+                undo?: unknown;
+                edit?: unknown;
+                revision?: unknown;
+            }>(request);
+
+            // Back from an edit of a built-in module: only from the very version that the owner saw.
+            if (body.edit !== undefined) {
+                if (body.edit !== "undo" && body.edit !== "original") {
+                    throw new HttpError(400, "edit must be undo or original");
+                }
+
+                await app.customizations.back(user, second, body.edit, body.revision);
+
+                return json(response, 200, await app.extensions(user));
+            }
 
             if (typeof body.enabled !== "boolean") {
                 throw new HttpError(400, "enabled must be true or false");
@@ -1525,7 +1549,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, await app.extensions(user));
         }
 
-        // A tab of the owner's says how a drop-in's browser module did there: it goes into the drop-ins' status file.
+        // A one-use customization receipt never enters the loader or the drop-ins' status file.
         if (
             first === "extensions" &&
             second !== undefined &&
@@ -1533,9 +1557,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
             method === "POST"
         ) {
             requireOwner(user);
-            const body = await readJson<Record<string, unknown>>(request, 2048);
 
-            return json(response, 200, { current: app.loader.browserSays(second, body) });
+            if (user.sessions !== undefined) {
+                throw new HttpError(403, "You were invited to one session.");
+            }
+
+            const body = await readJson<Record<string, unknown>>(request, 2048);
+            const current =
+                "nonce" in body || "outcome" in body
+                    ? app.customizations.receipt(user, second, body)
+                    : app.loader.browserSays(second, body);
+
+            return json(response, 200, { current });
         }
 
         if (

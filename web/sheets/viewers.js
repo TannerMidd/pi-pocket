@@ -1,14 +1,25 @@
 // Artifacts and images, each in a viewer of its own; and sharing an artifact to anyone with a link.
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { useArtifactBridge } from "../artifact-bridge.js";
+import { useArtifactBridge, useBoundFrame } from "../artifact-bridge.js";
 import { artifactFacts, shownArtifacts } from "../artifact-service.js";
 import { featureOn } from "../store-state.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
+import { changedBody, screenRows, sheetBody, useOpenSheet } from "../screen-view.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
 import { renderView } from "../views.js";
 import { ArtifactRows } from "./all-artifacts.js";
 import { modeOf, paletteOf, themeVars } from "../theme.js";
-import { copyText, formatWhen, html, Icon, Loader, Sheet, SheetBack, SheetInfo } from "../ui.js";
+import {
+    copyText,
+    formatWhen,
+    html,
+    Icon,
+    Loader,
+    ResetView,
+    Sheet,
+    SheetBack,
+    SheetInfo,
+} from "../ui.js";
 
 /**
  * The app's theme for a Markdown artifact's page, in its address: in its sandbox, the page cannot see the app's look,
@@ -154,16 +165,103 @@ function wrapFocus(event) {
     (event.relatedTarget === stops[0] ? stops.at(-1) : stops[0])?.focus({ preventScroll: true });
 }
 
+/** The part of `box` that shows, and where in `stage`, as the style of what covers it. Empty when none of it does. */
+function coverStyle(stage, box) {
+    if (!box?.isConnected || !stage.contains(box)) {
+        return "";
+    }
+
+    const from = stage.getBoundingClientRect();
+    const { left, top, right, bottom } = box.getBoundingClientRect();
+    const seen = { left, top, right, bottom };
+
+    // The page is not inside what the view scrolls or clips, so it is cut to the same edges here.
+    for (let around = box.parentElement; around !== stage; around = around.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(around);
+        const edge = around.getBoundingClientRect();
+
+        if (overflowX !== "visible") {
+            seen.left = Math.max(seen.left, edge.left);
+            seen.right = Math.min(seen.right, edge.right);
+        }
+
+        if (overflowY !== "visible") {
+            seen.top = Math.max(seen.top, edge.top);
+            seen.bottom = Math.min(seen.bottom, edge.bottom);
+        }
+    }
+
+    if (seen.right - seen.left < 1 || seen.bottom - seen.top < 1) {
+        return "";
+    }
+
+    // The viewer opens and closes with a scale, which its frame is inside of as well.
+    const scale = from.width / stage.offsetWidth || 1;
+    const px = (length) => `${Math.round((length / scale) * 100) / 100}px`;
+    const cut = [seen.top - top, right - seen.right, bottom - seen.bottom, seen.left - left];
+
+    return [
+        `visibility: visible; left: ${px(left - from.left)}; top: ${px(top - from.top)}`,
+        `width: ${px(right - left)}; height: ${px(bottom - top)}`,
+        ...(cut.some((each) => each > 0) ? [`clip-path: inset(${cut.map(px).join(" ")})`] : []),
+    ].join("; ");
+}
+
+/**
+ * Lay `frame` over `place`, the empty element that stands for the page in a person's own view, while `on`. A page starts
+ * again when its frame moves in the document, so the frame never does (as in `widget-layer.js`): only its rectangle
+ * changes. It is read before each paint, because a view can scroll, animate or grow with no word to the app.
+ */
+function useCover(frame, place, on) {
+    useLayoutEffect(() => {
+        if (!on) {
+            return;
+        }
+
+        let next;
+        let page;
+        let style;
+
+        const cover = () => {
+            const now = frame.current && coverStyle(frame.current.parentElement, place.current);
+
+            if (frame.current && (page !== frame.current || style !== now)) {
+                page = frame.current;
+                style = now;
+                page.style.cssText = style;
+            }
+
+            next = requestAnimationFrame(cover);
+        };
+
+        cover();
+
+        return () => {
+            cancelAnimationFrame(next);
+            page?.removeAttribute("style");
+        };
+    }, [on]);
+}
+
+/**
+ * An artifact's page under its bar. The bar is a view of its own (`core:artifact-viewer`). A person's own view of the
+ * whole viewer (`screens.js`) places the bar and an empty element, which the page covers: the page itself stays in the
+ * app, in 1 place, so it goes on with what it was doing when a view comes, fails or goes.
+ */
 export function ArtifactViewer({ id, version }) {
     const info = useContext(SheetInfo);
+    const open = useOpenSheet("viewer");
     const { view, me } = store.state;
-    const viewer = useViewer();
     const artifact = artifactFacts(
         store.state,
         view.artifacts.find((each) => each.id === id),
     );
     const frame = useRef(null);
+    const place = useRef(null);
+    const mounted = useRef(false);
+    const own = changedBody("viewer");
 
+    useCover(frame, place, own);
     // What its page may ask: a follow-up in the message box, and its own saved state (`artifact-bridge.js`). Only an HTML
     // page has the bridge: a Markdown or SVG page has no script of the app's to open the line.
     useArtifactBridge(frame, {
@@ -176,11 +274,22 @@ export function ArtifactViewer({ id, version }) {
     const latest = artifact?.versions.at(-1)?.version;
     const theme = artifact?.type === "markdown" ? themeQuery() : "";
     const src = `/a/${view.conversation.id}/${encodeURIComponent(id)}/${shown ?? "latest"}${theme}`;
+    // Not in the session, and listed as deleted: someone deleted it.
+    const deleted = !artifact && Object.hasOwn(view.artifactsEnded ?? {}, id);
+    const frameSrc = useBoundFrame(frame, src, {
+        enabled: !deleted && artifact?.type === "html",
+        reset: nonce,
+    });
+
+    if (frameSrc) {
+        mounted.current = true;
+    }
+
+    const viewerReady = mounted.current || deleted || artifact?.type !== "html";
+    const viewer = useViewer();
     // The Design canvas (a built-in module) shows an HTML page with its versions, comments, and tweaks.
     const designable =
         artifact?.type === "html" && browserModuleState("design")?.status === "ready";
-    // Not in the session, and listed as deleted: someone deleted it.
-    const deleted = artifact === undefined && Object.hasOwn(view.artifactsEnded ?? {}, id);
 
     const { sheet } = store.state;
     const here = () =>
@@ -249,30 +358,56 @@ export function ArtifactViewer({ id, version }) {
         ${actions.share && html`<button class="button small" onClick=${actions.share}>Share</button>`}
         ${parts.Close()}`;
 
+    const bar = html`<header class="viewer-head">
+        ${artifact ? renderView("core:artifact-viewer", plain, () => ({ model, actions, parts, required: ["Close"] })) : plain()}
+    </header>`;
+    const page = deleted
+        ? html`<p class="muted viewer-gone">This artifact was deleted.</p>`
+        : own && html`<div class="viewer-place" ref=${place}></div>`;
+    const body = sheetBody(open, "Artifact viewer", closeSheet, html`${bar}${page}`, () => {
+        const { list, find } = screenRows("version", artifact?.versions ?? [], (row) => ({
+            id: `v${row.version}`,
+            version: row.version,
+            current: row.version === shown,
+        }));
+
+        return {
+            model: { versions: list },
+            actions: {
+                show: (row) => find(row) && actions.show(find(row).version),
+                reload: actions.reload,
+            },
+            parts: { Bar: () => bar, Page: () => page },
+        };
+    });
+
+    // Keep Close/Escape live while the pre-mount binding prepares; defer only the entrance animation until the iframe mounts.
     return html`<div
         class="viewer"
         data-state=${info?.closing ? "closing" : undefined}
+        style=${viewerReady ? undefined : "animation:none"}
         ref=${viewer}
         role="dialog"
         aria-modal="true"
         aria-label=${artifact?.title ?? id}
         tabindex="-1"
     >
-        <header class="viewer-head">
-            ${artifact ? renderView("core:artifact-viewer", plain, () => ({ model, actions, parts, required: ["Close"] })) : plain()}
-        </header>
-        ${
-            deleted
-                ? html`<p class="muted viewer-gone">This artifact was deleted.</p>`
-                : html`<iframe
-                      ref=${frame}
-                      key=${`${src}#${nonce}`}
-                      src=${src}
-                      sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
-                      allow="fullscreen; clipboard-write; accelerometer; gyroscope"
-                      title=${artifact?.title ?? id}
-                  ></iframe>`
-        }
+        ${own && html`<div class="viewer-head viewer-own"><${ResetView} type="viewer" /></div>`}
+        <div class="viewer-stage" data-own=${own || undefined}>
+            ${own ? html`<div class="viewer-view">${body}</div>` : body}
+            ${
+                !deleted &&
+                frameSrc &&
+                html`<iframe
+                    ref=${frame}
+                    key=${`${src}#${nonce}`}
+                    src=${frameSrc}
+                    sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"
+                    allow="fullscreen; clipboard-write; accelerometer; gyroscope"
+                    title=${artifact?.title ?? id}
+                ></iframe>`
+            }
+        </div>
         <span tabindex="0" aria-hidden="true" onFocus=${wrapFocus}></span>
     </div>`;
 }
@@ -484,10 +619,20 @@ export function ArtifactShareSheet({ id, version }) {
     <//>`;
 }
 
-/** An image full screen. Tap anywhere to close; Open shows it in its own tab to zoom, save, or share. */
+/**
+ * An image full screen. Tap anywhere to close; Open shows it in its own tab to zoom, save, or share. In a person's own
+ * view of it, a press in the view is the view's: only the bar, Back, and the space around it close.
+ */
 export function ImageViewer({ src, alt }) {
     const info = useContext(SheetInfo);
     const viewer = useViewer();
+    const open = useOpenSheet("image");
+    const own = changedBody("image");
+    const image = (close) => html`<img src=${src} alt=${alt ?? ""} onClick=${close} />`;
+    const body = sheetBody(open, "Image viewer", closeSheet, image(closeSheet), () => ({
+        parts: { Image: () => image() },
+        actions: { open: () => window.open(src, "_blank", "noopener") },
+    }));
 
     return html`<div
         class="lightbox"
@@ -497,11 +642,12 @@ export function ImageViewer({ src, alt }) {
         role="dialog"
         aria-modal="true"
         aria-label=${alt || "Image"}
-        onClick=${closeSheet}
+        onClick=${(event) => event.target === event.currentTarget && closeSheet()}
     >
-        <img src=${src} alt=${alt ?? ""} />
-        <div class="lightbox-bar" onClick=${(event) => event.stopPropagation()}>
+        ${own ? html`<div class="lightbox-view">${body}</div>` : body}
+        <div class="lightbox-bar">
             <span class="lightbox-title">${alt ?? ""}</span>
+            <${ResetView} type="image" />
             <a class="button small" href=${src} target="_blank" rel="noopener">Open</a>
             <button class="icon-button" onClick=${closeSheet} aria-label="Close">
                 <${Icon} name="close" />

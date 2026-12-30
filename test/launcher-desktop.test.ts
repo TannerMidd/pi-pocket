@@ -290,6 +290,8 @@ test("the desktop app's launcher: a ready file, a window that signs in once, no 
                 "pocket-artifact-views.ts",
                 "pocket-widget-views.ts",
                 "pocket-files.ts",
+                "pocket-session-menu.ts",
+                "pocket-diff-fences.ts",
                 "pocket-running.ts",
                 "pocket-peeks.ts",
                 "pocket-progress.ts",

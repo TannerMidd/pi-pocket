@@ -15,7 +15,7 @@ import {
     store,
 } from "../store.js";
 import { copyText, escapeHtml, html, Sheet, taskCheckbox } from "../ui.js";
-import { renderView } from "../views.js";
+import { renderView, viewData } from "../views.js";
 
 // Keep drafts out of the transcript's image, file, link and extension handlers.
 const literal = ({ raw }) => escapeHtml(raw);
@@ -202,6 +202,13 @@ export function PlanSheet({ sheet }) {
     const loaded = fresh && text !== null;
     const canEdit = loaded && editable(sheet);
     const parts = {};
+    const copyButton = loaded && html`<button class="button" onClick=${copy}>Copy</button>`;
+    // A view with `data: { toolbar: true }` places the header's button itself. When it goes, the header has it again.
+    const placed = viewData("core:plan-draft")?.toolbar === true;
+
+    if (copyButton && placed) {
+        parts.Copy = () => copyButton;
+    }
 
     if (loaded) {
         parts.Text = () => html`<${PlanText} text=${text} />`;
@@ -224,6 +231,7 @@ export function PlanSheet({ sheet }) {
           ? "The plan changed. Close this sheet and reopen the plan."
           : error || "Loading plan…";
     const plain = () => html`
+        ${parts.Copy?.()}
         ${message === null ? parts.Text() : html`<p role="status">${message}</p>`}
         ${parts.Approve && html`<div class="sheet-actions plan-actions">${parts.Approve()}</div>`}
     `;
@@ -232,13 +240,13 @@ export function PlanSheet({ sheet }) {
         title=${`Plan · v${rev}`}
         size="wide"
         onClose=${closeSheet}
-        actions=${loaded && html`<button class="button" onClick=${copy}>Copy</button>`}
+        actions=${!placed && copyButton}
     >
         ${renderView("core:plan-draft", plain, () => ({
             model: { conversationId: id, rev, message, canEdit, saving },
             actions: { request },
             parts,
-            required: Object.keys(parts),
+            required: Object.keys(parts).filter((name) => name !== "Copy"),
         }))}
     <//>`;
 }

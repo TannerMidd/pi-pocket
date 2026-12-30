@@ -26,6 +26,10 @@ export const actions = {
             mode,
             requestId,
             tab: TAB,
+            // `checks`: this tab answers `extension_check` (`live-apply.js`).
+            ...(store.state.me?.role === "owner"
+                ? { connection: store.state.streamId, checks: true }
+                : {}),
             ...(inlineFiles ? { inlineFiles } : {}),
         }).then(answered("submissionId")),
     /** Run a command in the session's folder (`!`); `context: false` keeps it from Pi (`!!`). */
@@ -151,12 +155,14 @@ export const actions = {
     watchPr: (pr) => api(`c/${current()}/watch`, pr ? { pr } : {}),
     unwatchPr: () => api(`c/${current()}/watch`, { stop: true }),
     /** Allow or deny a call; an ask (`host.ask`) is allowed with what was typed in its fields. */
-    approve: (id, allow, values, { customization = false } = {}) =>
+    approve: (id, allow, values, { customization = false, group } = {}) =>
         api(`approvals/${encodeURIComponent(id)}`, {
             source: "app",
             allow,
             ...(values ? { values } : {}),
-            ...(allow && customization ? { customization: true } : {}),
+            ...(allow && customization
+                ? { customization: true, connection: store.state.streamId, group }
+                : {}),
         }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder; `cancelStart(start)` stops it. */
     createSession: (cwd, { worktree = false, start } = {}) =>

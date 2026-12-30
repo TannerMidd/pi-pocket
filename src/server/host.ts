@@ -350,7 +350,24 @@ export interface ApprovalRequest {
     /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
     /** Turning on a new drop-in that Pi made: only its own card allows it (`customizations.ts`). Always `ownerOnly`. */
-    customization?: { file: string; title: string; summary: string };
+    customization?: {
+        file: string;
+        title: string;
+        summary: string;
+        /** It changes a built-in module in place (`module-edits.ts`): the files that change. */
+        edit?: { files: string[] };
+        /** One approval for these drop-ins and exactly these helper operations. */
+        group?: {
+            schema: "group-2";
+            helpers: { file: string; operation: "create" | "edit" | "remove-created" }[];
+            /** Of the exact change (`consentTo`). The tap says it again: a page that cannot show it cannot allow it. */
+            digest: string;
+            /** It puts the version before the last change back. */
+            undo?: true;
+            /** Each drop-in that gets the new code, and those of its own files that change. */
+            members: { file: string; files: string[] }[];
+        };
+    };
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
      * person Pi works for answers it; anyone who can steer can decline it. Its values go to the asker, never here.
@@ -995,6 +1012,26 @@ export interface PocketHost {
         call: ToolCallRef,
         context: Context,
     ): Promise<string>;
+    /** Look, and change nothing, whether a drop-in runs as it is on disk, in the tab that asked too. */
+    checkExtension(file: string, call: ToolCallRef, context: Context): Promise<string>;
+    /** Change several files of a drop-in as one, or turn a new one on with them: `customizations.ts` says how. */
+    stageExtension(
+        file: string,
+        action: "begin" | "apply" | "undo",
+        call: ToolCallRef,
+        context: Context,
+        summary?: string,
+        id?: string,
+    ): Promise<string>;
+    /** Change enabled drop-ins together. None on a server that cannot keep such a change whole. */
+    stageGroup?(
+        target:
+            string | { schema: "group-2"; members: readonly string[]; helpers: readonly string[] },
+        action: "begin" | "apply" | "undo",
+        call: ToolCallRef,
+        context: Context,
+        summary?: string,
+    ): Promise<string>;
     /** Earlier turns of a tool call's own session (`app/transcript-recall-api.ts`). */
     readonly transcriptRecall: TranscriptRecall;
     readonly cards: CardsApi;
@@ -1196,6 +1233,9 @@ export interface ExtensionWeb {
         handle: WebHandler,
         options?: { access?: WebAccess },
     ): void;
+    /** This drop-in's versioned records, through its own conversation routes only. */
+    records: import("../../types/pocket.d.ts").Web["records"];
+    adoptRecords: import("../../types/pocket.d.ts").Web["adoptRecords"];
     /** Bind a named path parameter to a conversation before calling the handler. */
     conversationRoute(
         method: WebMethod,

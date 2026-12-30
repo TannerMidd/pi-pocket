@@ -30,7 +30,7 @@ import {
 } from "./turns.js";
 import { copyText, formatDuration, html, Icon, openFile, Spinner } from "./ui.js";
 import { FoldedLessons, memoryAvailable, useMemory } from "./sheets/memory.js";
-import { hasView, renderDefault, renderView, viewKey } from "./views.js";
+import { hasView, renderDefault, renderView, useContributionDrafts, viewKey } from "./views.js";
 import {
     agentsKey,
     createRows,
@@ -1037,8 +1037,11 @@ function ToolStep({
                   approval,
               }));
     const session = conversationId ?? view.conversation?.id;
+    // Of this row alone, and of this call: a sealed one has no extras, so it keeps nothing of theirs.
+    const drafts = useContributionDrafts(session, `${locked ? "sealed" : "open"}:${call.id}`);
     const { Extras, Beside } = stepExtras({
         call,
+        entryId,
         args,
         result,
         resultText,
@@ -1047,6 +1050,7 @@ function ToolStep({
         conversationId: session,
         open,
         sealed: locked,
+        drafts,
     });
     const toggle = inSession(session, () => {
         if (!open && status === "running") {

@@ -364,6 +364,23 @@ export const featureDetails = new Map([
             note: "Drawing happens in the browser. Guests invited to a single session see the text instead.",
         },
     ],
+    [
+        "pocket-diff-fences.ts",
+        {
+            does: "Draws diff and patch code blocks in replies with the diff viewer and a Code tab. Without it, they show as plain code blocks.",
+            helps: "Useful when Pi proposes or explains changes in a diff without editing a file yet.",
+            note: "Drawing happens in the browser. Independent drop-ins for diff or patch fences take precedence over it.",
+        },
+    ],
+
+    [
+        "pocket-session-menu.ts",
+        {
+            does: "Decides what the menu of a session offers you: which actions, in what order, and what follows one. Without it, you get the app's own menu, which is the same until you change this.",
+            helps: "Useful when you want something else to happen next, such as Archive that goes on to the next session waiting for you.",
+            note: "It is yours alone: other people always get the app's own menu. The app still checks each press.",
+        },
+    ],
 
     // Tools & system
     [

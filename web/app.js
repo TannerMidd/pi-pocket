@@ -33,6 +33,7 @@ import {
     extPanelShown,
     safeMode,
 } from "./extension-ui.js";
+import { openFind } from "./find-open.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { listBesideHome, startSession } from "./home-service.js";
 import { bindActions, runKey } from "./keys.js";
@@ -1108,7 +1109,7 @@ bindActions({
         // The browser's own find misses the messages the transcript does not draw.
         "core:find": {
             when: () => store.state.view.conversation && !store.state.launcher && besideSession(),
-            run: () => void openSheet({ type: "find" }),
+            run: () => openFind(),
         },
         // Into the message box in view: PiP's while it is open, else the session's.
         "core:dictation": {

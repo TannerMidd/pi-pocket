@@ -3,17 +3,22 @@
 // themes.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
-import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
+import { COMMAND_TITLE } from "./command-bindings.js";
+import { boundCommand, extensionLauncherItems, sessionWords } from "./extension-ui.js";
 import { workersAvailable } from "./delegation.js";
 import { widgetsAvailable } from "./media.js";
 import { canCustomize, startCustomizing } from "./customize.js";
+import { openFind } from "./find-open.js";
 import { useDragToClose } from "./gestures.js";
 import { actionKeys, keyNames } from "./keys.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openWalkthrough } from "./onboarding.js";
+import { listRow, screenBody, screenRows, useScreenIds } from "./screen-view.js";
+import { behaviorSlot, screenInfo } from "./screens.js";
 import { finishedUnseen } from "./seen.js";
+import { openActions } from "./session-actions.js";
 import { DraftLabel } from "./session-draft.js";
-import { markRead, sessionStatus, setArchived } from "./sessions.js";
+import { markRead, sessionStatus, setArchived, visitNow } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
@@ -35,6 +40,7 @@ import {
     signOut,
     openId,
     store,
+    viewSynced,
     workspaceOrder,
     worktreeReleasedOf,
 } from "./store.js";
@@ -57,6 +63,8 @@ import {
     toggleThinking,
     varsStyle,
 } from "./theme.js";
+import { chooseViews, screenChoicesOf } from "./view-choices.js";
+import { hasLayers, viewKey } from "./views.js";
 import { WIDE } from "./wide.js";
 import { trustAvailable } from "./trust.js";
 import { isFavorite, loadWidgets, openThisWidget, widgetList } from "./widget-open.js";
@@ -154,9 +162,27 @@ function actionItems() {
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
     // What extensions' browser modules added (`extension-ui.js`), and where the app keeps a place for one of them.
-    const added = extensionLauncherItems().filter((item) => item.listed);
+    const added = extensionLauncherItems(true).filter((item) => item.listed);
     const row = (item) => item && { ...item, action: item.id };
     const placed = new Set();
+    // What the open session's own menu does with these, the owner's change of it too (`session-actions.js`).
+    const action = openActions();
+
+    /** One of them as a row: `usual` while nobody changed it, else in its own words. It is found by the usual ones too. */
+    const own = (now, usual) =>
+        !now
+            ? usual
+            : {
+                  ...usual,
+                  run: now.run,
+                  ...(now.changed && {
+                      key: `action:${usual.label}`,
+                      label: now.label,
+                      detail: now.hint ?? usual.detail,
+                      keywords: `${usual.label} ${usual.keywords ?? ""}`,
+                      saysAll: true,
+                  }),
+              };
 
     const place = (id) => {
         placed.add(id);
@@ -164,16 +190,24 @@ function actionItems() {
         return row(added.find((item) => item.id === id));
     };
 
+    const archive = action("archive") ?? action("unarchive");
+    const archived = archive ? archive.intent === "unarchive" : conversation?.archived;
+
+    // Only navigation marked here may be handed to a results view. Effects, management, recovery and
+    // other modules' commands stay with the host, including any new action unless explicitly marked.
     const list = [
         canStart && {
             label: "New session",
+            navigation: true,
             icon: "plus",
             action: "core:new-session",
             run: () => openSheet({ type: "cwd", mode: "new" }),
         },
         canStart &&
             here !== null &&
-            !released && {
+            !released &&
+            // A subagent's conversation has no such menu, and can work in another folder than its session.
+            own(sessionEntry?.cwd === here ? action("new-here") : null, {
                 label: "New session here",
                 detail: shortPath(here, server?.home),
                 keywords: "in this folder",
@@ -184,15 +218,17 @@ function actionItems() {
 
                         navigate(created.id);
                     }),
-            },
+            }),
         piSessionsAvailable() && {
             label: "Continue a Pi session",
+            navigation: true,
             detail: "from Pi in the terminal",
             icon: "terminal",
             run: () => openSheet({ type: "pi-sessions" }),
         },
         conversationId !== null && {
             label: "All sessions",
+            navigation: true,
             detail: "home",
             icon: "home",
             run: () => navigate(null),
@@ -238,6 +274,7 @@ function actionItems() {
         conversation &&
             steer && {
                 label: "Switch model",
+                navigation: true,
                 icon: "sparkle",
                 run: () => openSheet({ type: "model" }),
             },
@@ -255,6 +292,7 @@ function actionItems() {
         conversation &&
             branchAvailable() && {
                 label: "Switch branch",
+                navigation: true,
                 detail: `on ${headLabel(view.branch)}`,
                 icon: "fork",
                 run: () => openSheet({ type: "branch" }),
@@ -262,15 +300,17 @@ function actionItems() {
         conversation &&
             collab() && {
                 label: "Chat with people here",
+                navigation: true,
                 icon: "chat",
                 run: () => openSheet({ type: "chat" }),
             },
         conversation && {
             label: "Find in this session",
+            navigation: true,
             keywords: "search messages",
             icon: "search",
             action: "core:find",
-            run: () => openSheet({ type: "find" }),
+            run: () => openFind(),
         },
         conversation &&
             collab() &&
@@ -285,12 +325,14 @@ function actionItems() {
         session &&
             steer && {
                 label: "Rename session",
+                navigation: true,
                 icon: "sparkle",
                 run: () => openSheet({ type: "rename" }),
             },
         session &&
             canStart &&
-            !released && {
+            !released &&
+            own(action("fork"), {
                 label: "Fork session",
                 detail: "up to the last reply",
                 icon: "fork",
@@ -301,7 +343,7 @@ function actionItems() {
                         navigate(created.id);
                         notify("info", "Opened the fork. The original is unchanged.");
                     }),
-            },
+            }),
         place("core:plan"),
         session && {
             label: isPinned(conversation.id) ? "Unpin from the top" : "Pin to the top",
@@ -347,6 +389,7 @@ function actionItems() {
                 !scoped() &&
                 !released && {
                     label: "Working directory",
+                    navigation: true,
                     detail: shortPath(view.agent?.cwd, server?.home),
                     keywords: "folder cwd",
                     icon: "folder",
@@ -363,6 +406,7 @@ function actionItems() {
             steer &&
             driving && {
                 label: "Instructions for Pi",
+                navigation: true,
                 detail: view.agent?.instructions ? "on" : "none",
                 keywords: "prompt system",
                 icon: "sparkle",
@@ -372,6 +416,7 @@ function actionItems() {
             steer &&
             driving && {
                 label: "Compact context",
+                navigation: true,
                 detail: "summarize older messages",
                 icon: "sparkle",
                 run: () => openSheet({ type: "compact" }),
@@ -380,6 +425,7 @@ function actionItems() {
             steer &&
             driving && {
                 label: "New context",
+                navigation: true,
                 detail: "Pi starts fresh; history stays",
                 keywords: "reset clear",
                 icon: "reload",
@@ -423,11 +469,12 @@ function actionItems() {
             run: () => openSheet({ type: "menu" }),
         },
         session &&
-            steer && {
-                label: conversation.archived ? "Unarchive session" : "Archive session",
+            steer &&
+            own(archive, {
+                label: archived ? "Unarchive session" : "Archive session",
                 icon: "archive",
                 run: () => setArchived([conversation.id], !conversation.archived),
-            },
+            }),
         place("core:pip"),
         place("core:assistant"),
         place("core:assistant-setup"),
@@ -440,6 +487,7 @@ function actionItems() {
         },
         {
             label: "Activity",
+            navigation: true,
             detail: "what runs and what waits",
             icon: "pulse",
             run: () => openSheet({ type: "activity" }),
@@ -564,13 +612,43 @@ function actionItems() {
     // The keys as the person has them now (`keys.js`), extensions' too.
     const keys = new Map(actionKeys().map(({ id, key }) => [id, key && keyNames(key).join(" ")]));
 
-    return list.filter(Boolean).map((item) => ({
-        ...item,
-        keys: item.action ? keys.get(item.action) || item.hint : item.keys,
-        kind: "action",
-        key: item.key ?? `action:${item.label}`,
-        text: `${item.label} ${item.detail ?? ""} ${item.keywords ?? ""}`,
-    }));
+    return list.filter(Boolean).flatMap((item) => {
+        const usual = {
+            ...item,
+            keys: item.action ? keys.get(item.action) || item.hint : item.keys,
+            kind: "action",
+            key: item.key ?? `action:${item.label}`,
+            text: `${item.label} ${item.detail ?? ""} ${item.keywords ?? ""}`,
+        };
+        const command =
+            item.command ??
+            (item.action === "core:find" && boundCommand(item.action, "launcher", item.label));
+
+        // The changed action is always a host row. Match on the original, not on the destination's name:
+        // typing that must still go to its own row. Leave all shortcuts and the original alongside it.
+        return command
+            ? [
+                  {
+                      kind: "action",
+                      key: `bound:${item.action}`,
+                      text: usual.text,
+                      matchLength: item.label.length,
+                      label: command.label,
+                      bound: command.run,
+                      saysAll: true,
+                      icon: item.icon,
+                      iconPath: item.iconPath,
+                  },
+                  {
+                      ...usual,
+                      bound: command.original,
+                      matchLength: item.label.length,
+                      label: `${item.label} (original)`,
+                      saysAll: true,
+                  },
+              ]
+            : [usual];
+    });
 }
 
 export function launchSession(id) {
@@ -730,6 +808,26 @@ function resultDetail(item, hits) {
     };
 }
 
+const launcher = screenInfo("core", "panel", "launcher");
+const ordinary = (item) => item.kind !== "action" || item.navigation === true;
+
+// A press may race a change of access, widgets, themes or available actions. Never accept an
+// arbitrary route or command id, and never run a different command in place of a retired one.
+function available(item, needle) {
+    switch (item.kind) {
+        case "session":
+            return store.state.sessions.some((row) => row.id === item.session.id);
+        case "action":
+            return actionItems().some((row) => row.navigation && row.key === item.key);
+        case "widget":
+            return widgetItems(needle).some((row) => row.key === item.key);
+        case "theme":
+            return themeItems().some((row) => row.key === item.key);
+        default:
+            return false;
+    }
+}
+
 const optionId = (item) => `launcher-option-${encodeURIComponent(item.key)}`;
 
 export function Launcher({ leaving, returnTo, over = null }) {
@@ -741,6 +839,13 @@ export function Launcher({ leaving, returnTo, over = null }) {
     const dialog = useRef(null);
     const chosen = useRef(false);
     const hovered = useRef(null);
+    const idOf = useScreenIds();
+    const drawing = viewKey(launcher.target);
+    const custom = Boolean(drawing);
+    // A layer can choose a result too. It leaves the rows, their order and the keys as they are.
+    const guarded = custom || hasLayers(launcher.target);
+    const choices = screenChoicesOf(launcher.target);
+    const redirects = choices.includes(behaviorSlot(launcher.target));
 
     useLayerViewport(dialog);
 
@@ -771,12 +876,13 @@ export function Launcher({ leaving, returnTo, over = null }) {
                 continue;
             }
 
-            // Themes' scorer text begins with "theme ", not with their displayed label.
-            const hits = fieldHits(match.hits, item.kind === "theme" ? 6 : 0, item.label.length);
+            // Themes begin with "theme ". A redirected command matches only the source, not its added label.
+            const length = item.matchLength ?? item.label.length;
+            const hits = fieldHits(match.hits, item.kind === "theme" ? 6 : 0, length);
             const detailHits =
                 item.kind === "theme"
                     ? []
-                    : fieldHits(match.hits, item.label.length + 1, (item.detail ?? "").length);
+                    : fieldHits(match.hits, length + 1, (item.detail ?? "").length);
             const detail = resultDetail(item, detailHits);
             const matchNote =
                 match.hits.length > 0 && hits.length === 0 && detailHits.length === 0
@@ -832,9 +938,22 @@ export function Launcher({ leaving, returnTo, over = null }) {
         prefix,
         sessions,
         view.conversation,
+        view.schedules,
+        view.artifacts,
+        visitNow(),
+        viewSynced(conversationId),
+        store.state.connection,
+        store.state.streamId,
+        store.state.sheet,
+        store.state.board,
+        store.state.page,
+        store.state.missing,
         view.agent?.cwd,
         view.plan?.on,
+        view.turns,
         view.branch,
+        WIDE.matches,
+        store.state.themeList,
         conversationId,
         store.state.pinned,
         store.state.unread,
@@ -861,6 +980,8 @@ export function Launcher({ leaving, returnTo, over = null }) {
     }, [leaving]);
 
     const flat = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+    const positions = useMemo(() => new Map(flat.map((item, i) => [item, i])), [flat]);
+    const mounted = useMemo(() => new WeakMap(), [flat]);
     const index = Math.min(pick, Math.max(0, flat.length - 1));
     const selected = flat[index];
     const recent =
@@ -1031,7 +1152,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
         }
 
         hovered.current = null;
-    }, [selected?.key, index, needle, prefix, leaving]);
+    }, [selected?.key, index, needle, prefix, leaving, drawing]);
     useEffect(() => {
         const timer = setTimeout(() => {
             setAnnouncement(
@@ -1066,9 +1187,25 @@ export function Launcher({ leaving, returnTo, over = null }) {
 
     const close = () => store.set({ launcher: false });
 
+    const current = () =>
+        !leaving && store.state.launcher && !store.state.auth && input.current?.value === query;
+
     const run = (item, event) => {
-        // Enter can reach the previous selection before a shortcut's close is painted.
-        if (!item || !store.state.launcher) {
+        // Enter can reach the previous selection before a shortcut's close is painted. Calls without
+        // an event come only from screenBody's own trusted press, never from a module's arguments.
+        if (!item || !current() || (guarded && event && !event.isTrusted)) {
+            return;
+        }
+
+        if (guarded && ordinary(item) && !available(item, needle)) {
+            return;
+        }
+
+        if (item.bound) {
+            if (item.bound(event)) {
+                close();
+            }
+
             return;
         }
 
@@ -1101,9 +1238,21 @@ export function Launcher({ leaving, returnTo, over = null }) {
     };
 
     const move = (by) => {
-        const count = Math.max(1, flat.length);
+        // Start at the best match, then walk in reading order. Only the real options count, even
+        // when a view draws other controls. The host, not a data attribute, identifies each row.
+        const order = custom
+            ? Array.from(list.current.querySelectorAll('[role="option"]'), (node) =>
+                  mounted.get(node),
+              ).filter(Boolean)
+            : flat;
+        const from = order.indexOf(selected);
 
-        setPick((index + (by % count) + count) % count);
+        if (from !== -1) {
+            const next = (from + (by % order.length) + order.length) % order.length;
+
+            setPick(positions.get(order[next]));
+        }
+
         input.current?.focus({ preventScroll: true });
     };
 
@@ -1169,7 +1318,222 @@ export function Launcher({ leaving, returnTo, over = null }) {
         }
     };
 
-    let at = 0;
+    const row = (item) => {
+        const remember = (node) => {
+            if (node) {
+                mounted.set(node, item);
+            }
+        };
+
+        const mine = positions.get(item);
+        const on = mine === index;
+        const fullDetail = item.fullDetail;
+        const draft = item.kind === "session" ? `${optionId(item)}-draft` : undefined;
+        const description = [
+            item.label,
+            fullDetail,
+            item.status,
+            item.matchNote,
+            item.keys?.replace("Mod", APPLE ? "Command" : "Control"),
+        ]
+            .filter(Boolean)
+            .join(", ");
+
+        const drawn = html`<button
+            key=${item.key}
+            id=${optionId(item)}
+            ref=${custom ? remember : undefined}
+            class=${`launcher-item ${on ? "on" : ""} ${item.saysAll ? "says-all" : ""}`}
+            data-part="launcher-row"
+            role="option"
+            tabindex="-1"
+            aria-label=${description}
+            aria-describedby=${draft}
+            aria-selected=${on}
+            title=${description}
+            onFocus=${() => mine !== index && setPick(mine)}
+            onPointerMove=${(event) => {
+                if (event.pointerType === "mouse" && mine !== index) {
+                    hovered.current = item.key;
+                    setPick(mine);
+                }
+            }}
+            onClick=${(event) => run(item, event)}
+        >
+            ${
+                item.kind === "theme"
+                    ? html`
+                        <span
+                            class="swatch"
+                            style=${varsStyle(item.vars)}
+                            aria-hidden="true"
+                        >
+                            <i style="background:var(--o-bg)"></i>
+                            <i style="background:var(--o-accent)"></i>
+                            <i style="background:var(--o-green)"></i>
+                            <i style="background:var(--o-red)"></i>
+                        </span>
+                    `
+                    : html`
+                        <span class="glyph" aria-hidden="true">
+                            ${
+                                item.kind === "session"
+                                    ? html`<span
+                                        class="launcher-folder"
+                                        style=${`--folder:${item.folder}`}
+                                    ></span>`
+                                    : html`
+                                        <${Icon}
+                                            name=${item.icon}
+                                            path=${item.iconPath}
+                                            size=${16}
+                                        />
+                                    `
+                            }
+                        </span>
+                    `
+            }
+            <span class="main">
+                <span class="launcher-title">
+                    ${draft && html`<${DraftLabel} session=${item.session} labelId=${draft} />`}
+                    <${Marked} text=${item.label} hits=${item.hits} />
+                </span>
+                ${
+                    (item.detail.text || item.matchNote) &&
+                    html`<span class="detail">
+                        <span
+                            class=${`launcher-path ${item.kind === "session" ? "session-path" : ""}`}
+                        >
+                            <${Marked}
+                                text=${item.detail.text}
+                                hits=${item.detail.hits}
+                            />
+                        </span>
+                        ${
+                            item.matchNote &&
+                            html`<span class="launcher-match-note">
+                                ${item.matchNote}
+                            </span>`
+                        }
+                    </span>`
+                }
+            </span>
+            ${
+                item.status &&
+                html`<span class=${`launcher-state ${item.tone}`}>
+                    ${item.status}
+                </span>`
+            }
+            ${
+                item.kind === "theme" &&
+                (item.look ? item.look === prefs().look : item.theme === prefs().theme) &&
+                html`<span class="hint">current</span>`
+            }
+            ${
+                item.keys &&
+                html`<span class="hint">
+                    <${Keys} keys=${item.keys} />
+                </span>`
+            }
+        </button>`;
+
+        return listRow(idOf(item.key), drawn);
+    };
+
+    const draw = (group) => html`
+        <div role="group" aria-labelledby=${`launcher-group-${group.name ?? group.kind}`}>
+            ${
+                !(group.kind === "session" && limitedRecent) &&
+                html`<div class="launcher-group" data-part="launcher-group">
+                    <span id=${`launcher-group-${group.name ?? group.kind}`}>
+                        ${
+                            group.kind === "session" && recent
+                                ? "Recent sessions"
+                                : (group.title ?? GROUP_NAMES[group.kind])
+                        }
+                    </span>
+                    <span class="launcher-count">
+                        ${group.items.length}${
+                            group.total > group.items.length ? ` of ${group.total}` : ""
+                        }
+                    </span>
+                </div>`
+            }
+            ${group.items.map(row)}
+        </div>
+    `;
+
+    /** The groups `shown` as a person's own view and layers can have them: no other command is in the contract. */
+    const bodyOf = (shown) =>
+        screenBody(launcher, () => shown.map(draw), {
+            module: "core",
+            kind: "panel",
+            id: "launcher",
+            title: launcher.title,
+            close,
+            current,
+            instance: flat,
+            // Each search has other results. Its layers stay.
+            opening: "launcher",
+            describe: () => {
+                const rows = screenRows(
+                    "result",
+                    flat.filter(ordinary),
+                    (item) => ({ id: idOf(item.key), kind: item.kind }),
+                    row,
+                    (item) => [item.label, item.detail.text],
+                );
+
+                return {
+                    model: {
+                        activeId: ordinary(selected) ? idOf(selected.key) : null,
+                        results: rows.list,
+                    },
+                    actions: { choose: (id) => run(rows.find(id)), clear },
+                    parts: rows.parts,
+                    required: rows.required,
+                    name: rows.name,
+                };
+            },
+        });
+
+    const results = () => {
+        // Layers alone leave every group as it is.
+        if (!custom) {
+            return bodyOf(groups);
+        }
+
+        if (!flat.some(ordinary)) {
+            return groups.map(draw);
+        }
+
+        // A view gets no part, id or action for a reserved command. If the best match is one of
+        // those, keep that block first. Otherwise let the view lead with its groups.
+        const commands = groups.find((group) => group.kind === "action");
+        const fixed = commands?.items.filter((item) => !ordinary(item)) ?? [];
+        const other =
+            fixed.length > 0 &&
+            draw({
+                kind: "action",
+                name: "other",
+                title: "Other actions",
+                items: fixed,
+            });
+        const publicGroups = groups
+            .map((group) => {
+                if (group !== commands || !fixed.length) {
+                    return group;
+                }
+
+                const items = group.items.filter(ordinary);
+
+                return { ...group, items, total: items.length };
+            })
+            .filter((group) => group.items.length);
+        const body = bodyOf(publicGroups);
+
+        return ordinary(flat[0]) ? [body, other] : [other, body];
+    };
 
     return html`<div
         class=${`launcher-overlay ${leaving ? "leaving" : ""}`}
@@ -1209,6 +1573,33 @@ export function Launcher({ leaving, returnTo, over = null }) {
                     aria-activedescendant=${selected ? optionId(selected) : undefined}
                     onInput=${(event) => changeQuery(event.currentTarget.value)}
                 />
+                ${
+                    choices.length > 0 &&
+                    html`<button
+                        type="button"
+                        class="button small"
+                        aria-label=${`Reset Launcher view${redirects ? " and command destinations" : ""}`}
+                        title=${redirects ? COMMAND_TITLE : undefined}
+                        aria-description=${redirects ? COMMAND_TITLE : undefined}
+                        onClick=${(event) => {
+                            if (event.isTrusted && current()) {
+                                chooseViews(
+                                    Object.fromEntries(choices.map((slot) => [slot, null])),
+                                );
+
+                                if (document.activeElement === event.currentTarget) {
+                                    const home = matchMedia("(pointer: coarse)").matches
+                                        ? dialog.current
+                                        : input.current;
+
+                                    home?.focus({ preventScroll: true });
+                                }
+                            }
+                        }}
+                    >
+                        ${redirects ? "Reset view and command destinations" : "Reset view"}
+                    </button>`
+                }
                 <kbd class="launcher-escape" aria-hidden="true">esc</kbd>
                 <button class="launcher-close" aria-label="Close launcher" onClick=${close}>
                     <${Icon} name="close" size=${18} />
@@ -1259,146 +1650,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
                 role="listbox"
                 aria-label="Search results"
             >
-                ${groups.map(
-                    (group) => html`
-                        <div role="group" aria-labelledby=${`launcher-group-${group.kind}`}>
-                            ${
-                                !(group.kind === "session" && limitedRecent) &&
-                                html`<div class="launcher-group" data-part="launcher-group">
-                                    <span id=${`launcher-group-${group.kind}`}>
-                                        ${
-                                            group.kind === "session" && recent
-                                                ? "Recent sessions"
-                                                : GROUP_NAMES[group.kind]
-                                        }
-                                    </span>
-                                    <span class="launcher-count">
-                                        ${group.items.length}${
-                                            group.total > group.items.length
-                                                ? ` of ${group.total}`
-                                                : ""
-                                        }
-                                    </span>
-                                </div>`
-                            }
-                            ${group.items.map((item) => {
-                                const mine = at++;
-                                const on = mine === index;
-                                const fullDetail = item.fullDetail;
-                                const draft =
-                                    item.kind === "session" ? `${optionId(item)}-draft` : undefined;
-                                const description = [
-                                    item.label,
-                                    fullDetail,
-                                    item.status,
-                                    item.matchNote,
-                                    item.keys?.replace("Mod", APPLE ? "Command" : "Control"),
-                                ]
-                                    .filter(Boolean)
-                                    .join(", ");
-
-                                return html`<button
-                                    key=${item.key}
-                                    id=${optionId(item)}
-                                    class=${`launcher-item ${on ? "on" : ""}`}
-                                    data-part="launcher-row"
-                                    role="option"
-                                    tabindex="-1"
-                                    aria-label=${description}
-                                    aria-describedby=${draft}
-                                    aria-selected=${on}
-                                    title=${description}
-                                    onFocus=${() => mine !== index && setPick(mine)}
-                                    onPointerMove=${(event) => {
-                                        if (event.pointerType === "mouse" && mine !== index) {
-                                            hovered.current = item.key;
-                                            setPick(mine);
-                                        }
-                                    }}
-                                    onClick=${(event) => run(item, event)}
-                                >
-                                    ${
-                                        item.kind === "theme"
-                                            ? html`
-                                                <span
-                                                    class="swatch"
-                                                    style=${varsStyle(item.vars)}
-                                                    aria-hidden="true"
-                                                >
-                                                    <i style="background:var(--o-bg)"></i>
-                                                    <i style="background:var(--o-accent)"></i>
-                                                    <i style="background:var(--o-green)"></i>
-                                                    <i style="background:var(--o-red)"></i>
-                                                </span>
-                                            `
-                                            : html`
-                                                <span class="glyph" aria-hidden="true">
-                                                    ${
-                                                        item.kind === "session"
-                                                            ? html`<span
-                                                                class="launcher-folder"
-                                                                style=${`--folder:${item.folder}`}
-                                                            ></span>`
-                                                            : html`
-                                                                <${Icon}
-                                                                    name=${item.icon}
-                                                                    path=${item.iconPath}
-                                                                    size=${16}
-                                                                />
-                                                            `
-                                                    }
-                                                </span>
-                                            `
-                                    }
-                                    <span class="main">
-                                        <span class="launcher-title">
-                                            ${draft && html`<${DraftLabel} session=${item.session} labelId=${draft} />`}
-                                            <${Marked} text=${item.label} hits=${item.hits} />
-                                        </span>
-                                        ${
-                                            (item.detail.text || item.matchNote) &&
-                                            html`<span class="detail">
-                                                <span
-                                                    class=${`launcher-path ${item.kind === "session" ? "session-path" : ""}`}
-                                                >
-                                                    <${Marked}
-                                                        text=${item.detail.text}
-                                                        hits=${item.detail.hits}
-                                                    />
-                                                </span>
-                                                ${
-                                                    item.matchNote &&
-                                                    html`<span class="launcher-match-note">
-                                                        ${item.matchNote}
-                                                    </span>`
-                                                }
-                                            </span>`
-                                        }
-                                    </span>
-                                    ${
-                                        item.status &&
-                                        html`<span class=${`launcher-state ${item.tone}`}>
-                                            ${item.status}
-                                        </span>`
-                                    }
-                                    ${
-                                        item.kind === "theme" &&
-                                        (item.look
-                                            ? item.look === prefs().look
-                                            : item.theme === prefs().theme) &&
-                                        html`<span class="hint">current</span>`
-                                    }
-                                    ${
-                                        item.keys &&
-                                        html`<span class="hint">
-                                            <${Keys} keys=${item.keys} />
-                                        </span>`
-                                    }
-                                </button>`;
-                            })}
-                        </div>
-                    `,
-                )}
+                ${results()}
             </div>
             ${
                 flat.length === 0 &&

@@ -12,6 +12,7 @@ import {
     WorktreeSpaceLedger,
     type WorktreeStorageFsOps,
 } from "./worktree-storage.ts";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
@@ -32,7 +33,6 @@ import {
     type Conversation,
     type ConversationId,
     type Cursor,
-    createRegistry,
     defineExtension,
     type DocumentCommitChange,
     type EntryId,
@@ -106,6 +106,9 @@ import {
     type WorktreeReleaseRecord,
 } from "./docs.ts";
 import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
+import type { GroupStore } from "./group-activation.ts";
+import { createGroupRegistry } from "./group-registry.ts";
+import * as stagedGroups from "./staged-groups.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
 import { folders, within } from "./folders.ts";
@@ -135,6 +138,7 @@ import {
 } from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
 import { Customizations } from "./customizations.ts";
+import { ModuleEdits } from "./module-edits.ts";
 import { Memory } from "./memory.ts";
 import type { AgentTeams } from "./api/agents.ts";
 import { classifyRunOutcome } from "./app/agents-api.ts";
@@ -179,6 +183,7 @@ import { ModelProviders } from "./app/model-providers-api.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
+import { recordHistory } from "./record-stores.ts";
 import {
     type ExtensionInfo,
     ExtensionLoader,
@@ -237,6 +242,7 @@ import {
     guardStatus,
     localClassifierStatus,
     type OwnerSettingsAccess,
+    extensionTurnedOn,
     reloadExtension,
     removeLocalClassifier,
     setApprovalRule,
@@ -487,6 +493,8 @@ export interface OpenOptions {
     rotateOwnerToken?: boolean;
     /** Tests register scripted providers here. */
     configureModels?: (models: ModelRuntime) => void;
+    /** Tests can inject a journal fault during activation or startup recovery. */
+    groups?: GroupStore;
     /** Tests shorten the limit gate's waits (`limit-gate.ts`). */
     limits?: Partial<LimitTuning>;
     /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
@@ -541,6 +549,8 @@ export class PocketApp {
     readonly worktreeCompletionGraceMs: number | undefined;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
+    /** Names this run of the server to the owner's tabs. It grants nothing, and goes into no address, log, or file. */
+    readonly boot = randomUUID();
     readonly #code = serverBuild();
 
     /**
@@ -556,6 +566,8 @@ export class PocketApp {
     models!: ModelRuntime;
     settings!: SettingsManager;
     loader!: ExtensionLoader;
+    /** The owner's edits of the app's own modules. */
+    moduleEdits!: ModuleEdits;
     /** Whether a change of the modules that send their extensions to PiP tunes each PiP now: once the harness opened. */
     #pipTuned = false;
     readonly commands = new Commands(this);
@@ -616,6 +628,7 @@ export class PocketApp {
     readonly memory = new Memory(this);
     /** Changes to the app that the owner asked Pi for: the tap that turns a new drop-in on, and the tab they show in. */
     readonly customizations = new Customizations(this);
+    readonly #groups: GroupStore;
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
     readonly workspaceNames = new WorkspaceNames(this);
@@ -771,6 +784,7 @@ export class PocketApp {
 
     private constructor(options: OpenOptions) {
         this.#configureModels = options.configureModels;
+        this.#groups = options.groups ?? stagedGroups;
         this.#appRoot = options.appRoot ?? APP_ROOT;
         this.#bootHead = readGitHeadSync(this.#appRoot);
         this.#home = options.home ?? (process.env.HOME || homedir());
@@ -1146,7 +1160,7 @@ export class PocketApp {
         await this.models.getAvailable().catch(() => []);
         await this.syncUsageEligibility();
 
-        const registry = createRegistry();
+        const registry = createGroupRegistry();
         const cards = workerCardPolicy(this);
         const guard = scopedGuard(this);
 
@@ -1234,13 +1248,27 @@ export class PocketApp {
             this.#log(`The drop-in folder has no _pocket.d.ts: ${describe(error)}`);
         }
 
+        const builtIn = join(APP_ROOT, "src", "server", "extensions");
+
+        this.moduleEdits = new ModuleEdits(join(dropIn, ".edits"), builtIn, this.config);
+        this.moduleEdits.open();
         this.loader = new ExtensionLoader(
             registry,
             host,
-            { builtIn: join(APP_ROOT, "src", "server", "extensions"), dropIn },
+            { builtIn, dropIn },
             (file) => this.config.extensionChoice(file),
             {
                 webs: this.webs,
+                recordHistory: (module) => recordHistory(this.#storage, module),
+                edits: this.moduleEdits,
+                groups: this.#groups,
+                editFailed: (file, revision, why) =>
+                    void this.customizations.editFailed(file, revision, why),
+                turnOff: (file) => {
+                    if (this.config.extensionChoice(file) === true) {
+                        this.config.setExtensionEnabled(file, false);
+                    }
+                },
                 // What a module's load says can name the server's folders, or quote a provider: the owner's to read.
                 notify: (level, message) => this.ownerNotice(level, message),
                 // A module that sends its extensions to PiP came or went: each PiP runs with the list now. Before the
@@ -1278,8 +1306,6 @@ export class PocketApp {
             this.#log(`The extension gallery could not check its updates: ${describe(error)}`);
         });
         await this.#themeDefaultStillHere();
-        await this.loader.loadAll();
-        await this.modelProviders.loaded();
 
         const dbPath = join(this.dataDir, "pocket.sqlite");
         const db = await openNodeSqliteDatabase(dbPath);
@@ -1295,6 +1321,9 @@ export class PocketApp {
         this.#dbPath = dbPath;
         this.#storage = storage;
         this.#openingStorage = storage;
+        // A drop-in's record contract must fit even on the first load, before it can install anything.
+        await this.loader.loadAll();
+        await this.modelProviders.loaded();
         this.harness = await Harness.open(
             storage,
             {
@@ -3898,6 +3927,10 @@ export class PocketApp {
                 pocketVersion: pocketVersion(),
                 supervised: this.supervised,
                 startedAt: this.startedAt,
+                // Tabs remember in which run they imported a browser module (`importedIn`, `extension-ui.js`).
+                ...(user.role === "owner" && user.sessions === undefined
+                    ? { boot: this.boot }
+                    : {}),
                 home: homedir(),
                 defaultCwd: this.defaultCwd,
                 extensions: this.#clientExtensions(),
@@ -4002,7 +4035,9 @@ export class PocketApp {
                 ...each,
                 tools: info?.extensions.flatMap((extension) => extension.tools) ?? [],
                 // The owner's tabs say how the owner's drop-ins do in them (`browserSays`), for the agent that writes one.
-                ...(user.role === "owner" && info?.source === "drop-in" ? { reports: true } : {}),
+                ...(user.role === "owner" && (info?.source === "drop-in" || each.edit !== undefined)
+                    ? { reports: true }
+                    : {}),
             };
         });
     }
@@ -5303,6 +5338,17 @@ export class PocketApp {
         return setExtensionEnabled(this, this.#owner, user, file, enabled, source);
     }
 
+    /** After a drop-in went on with its first staged version (`customizations.ts`). */
+    extensionTurnedOn(user: User, file: string): Promise<void> {
+        return extensionTurnedOn(this, this.#owner, user, file);
+    }
+
+    /** After the version of a built-in module changed: its secrets, and what each tab loads. */
+    async moduleChanged(): Promise<void> {
+        this.secrets.sync();
+        await this.#refreshClients();
+    }
+
     reloadExtension(file: string): Promise<void> {
         return reloadExtension(this, this.#owner, file);
     }
@@ -5550,6 +5596,7 @@ export class PocketApp {
 
     close(): Promise<void> {
         this.#closing ??= (async () => {
+            this.customizations.close();
             // First, while everything still works: stop automatic housekeeping and let in-flight worktree
             // removals finish their commits. Not for long: the rest must close too, and the next start finishes
             // any removal cut off after git.

@@ -1,13 +1,13 @@
 /**
- * `.status.json` in the drop-in folder: how each of the owner's drop-ins stands, for an agent (or a person) who writes
- * one. An agent cannot see the owner's notices, or the owner's tabs, so without it an edit that does not load looks like
- * one that does. The loader writes it (`reload.ts`); nothing reads it back.
+ * `.status.json` in the drop-in folder: how each module stands, for an agent (or a person) who changes one.
+ * The loader writes it (`reload.ts`); the server never reads it as authority. `discover.mjs` can filter a copy.
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Pocket, ViewSlot } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
+import type { ModuleEditInfo } from "./module-edits.ts";
 
 export const STATUS_FILE = ".status.json";
 /** An error can quote what a module read: enough to mend it, not a page of it. */
@@ -36,6 +36,8 @@ export interface DropInStatus {
  * threw can quote what a person wrote, or a web page, and an agent would read it.
  */
 const PROBLEMS = {
+    unsupported:
+        "A native client cannot draw this module, and keeps its own screens. The web app is not affected.",
     import: "The browser module did not import: a syntax error, an import that is not there, or no connection. Check its files with node --check.",
     api: "Its pocketApi is not a version that this Pi Pocket loads.",
     "default-export": "The browser module has no default export function.",
@@ -73,9 +75,12 @@ const SLOTS: Record<ViewSlot, true> = {
     subagents: true,
     peeks: true,
 };
+/** A page, sheet, or panel that a view draws in (`web/screens.js`): names of modules and their screens, no words. */
+const SCREEN = /^screen:[A-Za-z0-9_-]{1,64}:(?:page|sheet|panel):[A-Za-z0-9_.:-]{1,64}$/;
 const MEMBERS = [
     "definePoint",
     "contribute",
+    "layer",
     "provide",
     "view",
     "rail",
@@ -103,7 +108,10 @@ const MEMBERS = [
     "mention",
     "toolCall",
 ] as const satisfies readonly (keyof Pocket)[];
-const ERRORS = ["TypeError", "ReferenceError", "SyntaxError", "RangeError"] as const;
+
+export const isMember = (name: unknown): name is (typeof MEMBERS)[number] =>
+    (MEMBERS as readonly unknown[]).includes(name);
+export const ERRORS = ["TypeError", "ReferenceError", "SyntaxError", "RangeError"] as const;
 
 export interface BrowserFailure {
     problem: keyof typeof PROBLEMS;
@@ -145,7 +153,7 @@ export function browserReport(body: Record<string, unknown>): BrowserReport {
     const known =
         typeof part === "string" &&
         (kind === "view"
-            ? Object.hasOwn(SLOTS, part)
+            ? Object.hasOwn(SLOTS, part) || SCREEN.test(part)
             : kind === "registration" && (MEMBERS as readonly string[]).includes(part));
 
     return {
@@ -196,10 +204,41 @@ export function statusOf(module: {
     };
 }
 
+/** No errors, paths, summaries or names from an edit or a tab. A held revision is not the active one. */
+export function builtInStatus(status: DropInStatus, edit?: ModuleEditInfo, active?: string) {
+    const { state, triedAt, browser } = status;
+    const running = state === "loaded" || state === "kept";
+    const revision = running ? active : undefined;
+
+    return {
+        state,
+        triedAt,
+        edit: !running && edit?.state === "running" ? "selected" : edit?.state,
+        revision,
+        trial: revision ? edit?.trial : undefined,
+        browser:
+            revision && browser
+                ? {
+                      revision,
+                      state: browser.state,
+                      reportedAt: browser.reportedAt,
+                      viewFailed:
+                          browser.failures?.some(({ problem }) => problem === "view") || undefined,
+                  }
+                : undefined,
+    };
+}
+
 /** Write the file whole, for its owner alone, when it says something new. A folder that takes no file has none. */
-export function writeStatus(folder: string, extensions: Record<string, DropInStatus>): void {
+export function writeStatus(
+    folder: string,
+    extensions: Record<string, DropInStatus>,
+    builtIns: Record<string, ReturnType<typeof builtInStatus>>,
+    packageVersion: string,
+): void {
     const target = join(folder, STATUS_FILE);
-    const text = `${JSON.stringify({ about: "Written by Pi Pocket: how each drop-in here stands. Only the owner turns one on.", extensions }, null, 2)}\n`;
+    const about = "Written by Pi Pocket: the last module loads. Not a record of which views show.";
+    const text = `${JSON.stringify({ about, packageVersion, extensions, builtIns }, null, 2)}\n`;
     const aside = join(folder, `${STATUS_FILE}.${randomUUID()}.tmp`);
 
     try {
