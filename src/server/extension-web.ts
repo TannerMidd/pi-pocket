@@ -390,7 +390,7 @@ export class WebPart {
     readonly disposers: Dispose[] = [];
     reason: DisposeReason = "reload";
     /** The browser module's folders that are watched, by path. */
-    readonly watchers = new Map<string, FSWatcher>();
+    readonly watchers = new Map<string, { identity: string; watcher: FSWatcher }>();
     /** Registering ends when the module's default export returns. */
     sealed = false;
     disposed = false;
@@ -1934,7 +1934,7 @@ export class ExtensionWebs {
         this.#watching = false;
 
         for (const part of this.#parts.values()) {
-            for (const watcher of part.watchers.values()) {
+            for (const { watcher } of part.watchers.values()) {
                 watcher.close();
             }
 
@@ -2298,9 +2298,8 @@ export class ExtensionWebs {
 
     /**
      * Watch a browser module's folder and the folders in it, each on its own: a recursive watch would walk and watch
-     * everything, `node_modules` included. Watched again after each change, as folders come and go, and one replaced by
-     * another needs a watch of its own. Hidden folders, `node_modules`, and links are left out, as `revision` leaves
-     * them out, and at most `MAX_WATCHED` folders are watched.
+     * everything, `node_modules` included. Keep the watch as long as it is the same folder: on macOS replacing even a
+     * single watch can lose events on other watches, including an edit of a helper just after the browser part went live.
      */
     #rewatch(part: WebPart): void {
         const client = part.client;
@@ -2316,18 +2315,42 @@ export class ExtensionWebs {
             return;
         }
 
-        for (const watcher of part.watchers.values()) {
-            watcher.close();
+        const wanted = folders(client.root);
+
+        for (const [folder, { identity, watcher }] of part.watchers) {
+            if (wanted.get(folder) !== identity) {
+                part.watchers.delete(folder);
+                watcher.close();
+            }
         }
 
-        part.watchers.clear();
+        for (const [folder, identity] of wanted) {
+            if (part.watchers.has(folder)) {
+                continue;
+            }
 
-        for (const folder of folders(client.root).slice(0, MAX_WATCHED)) {
             try {
-                const watcher = watch(folder, () => this.#recheck(part));
+                const watcher = watch(folder);
+                const current = () => part.watchers.get(folder)?.watcher === watcher;
 
-                watcher.on("error", () => {});
-                part.watchers.set(folder, watcher);
+                watcher.on("change", () => {
+                    if (current()) {
+                        this.#recheck(part);
+                    }
+                });
+                // Try again on the next check, not in a loop on a persistent error. Late events belong to the old watch.
+                watcher.on("error", () => {
+                    if (current()) {
+                        part.watchers.delete(folder);
+                        watcher.close();
+                    }
+                });
+                watcher.on("close", () => {
+                    if (current()) {
+                        part.watchers.delete(folder);
+                    }
+                });
+                part.watchers.set(folder, { identity, watcher });
             } catch (error) {
                 this.#warn(
                     part,
@@ -2352,7 +2375,7 @@ export class ExtensionWebs {
         part.serviceListeners.length = 0;
         part.settingsListeners.length = 0;
 
-        for (const watcher of part.watchers.values()) {
+        for (const { watcher } of part.watchers.values()) {
             watcher.close();
         }
 
@@ -2630,15 +2653,30 @@ function clientKey(part: WebPart | undefined): string {
         : `${client.access}:${client.rev}:${client.entry}:${part!.tools.join(",")}:${!!part?.preferences}:${part!.edit?.revision ?? ""}`;
 }
 
-/** A folder and the folders in it, as `revision` walks them: not hidden ones, nor `node_modules`. */
-function folders(root: string): string[] {
-    const found = [root];
+/** The first `MAX_WATCHED` folders and their identities, excluding links, hidden folders and `node_modules`. */
+function folders(root: string): Map<string, string> {
+    const found = new Map<string, string>();
 
-    for (let at = 0; at < found.length && found.length < MAX_WATCHED; at++) {
+    const add = (folder: string) => {
+        try {
+            const stats = lstatSync(folder, { bigint: true });
+
+            if (stats.isDirectory()) {
+                found.set(folder, `${stats.dev}:${stats.ino}`);
+            }
+        } catch {
+            // Gone since the directory was read.
+        }
+    };
+
+    add(root);
+
+    // The iterator visits the folders added below in turn.
+    for (const folder of found.keys()) {
         let entries: Dirent[];
 
         try {
-            entries = readdirSync(found[at]!, { withFileTypes: true });
+            entries = readdirSync(folder, { withFileTypes: true });
         } catch {
             continue;
         }
@@ -2649,7 +2687,11 @@ function folders(root: string): string[] {
                 !entry.name.startsWith(".") &&
                 entry.name !== "node_modules"
             ) {
-                found.push(join(found[at]!, entry.name));
+                add(join(folder, entry.name));
+
+                if (found.size === MAX_WATCHED) {
+                    return found;
+                }
             }
         }
     }
