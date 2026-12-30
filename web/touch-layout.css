@@ -61,6 +61,63 @@
         background: linear-gradient(var(--bg), transparent);
         z-index: 1;
     }
+
+    /*
+     * A person types, and the keyboard leaves little height (`startKeyboardViewport`, app.js). The conversation gets the
+     * room of what can wait: the status line, a phone's bar of places, and the padding in the message box.
+     */
+    [data-short-typing] {
+        & .mobile-rail,
+        & .composer-edit + .status-line {
+            display: none;
+        }
+
+        & .composer-wrap:has(> .composer-edit) {
+            --spare: clamp(0px, var(--compose-height) - 310px, 20px);
+            padding-bottom: calc(var(--inset-b) + 8px);
+        }
+
+        & .layout.has-mobile-rail .composer-edit {
+            --rail-room: 0px;
+        }
+    }
+
+    /* There a box that is wide enough keeps one row, with the buttons beside the text, while the text fits (`fitLine`,
+     * composer.js). */
+    .composer-edit[data-one-line] {
+        --minimum-box: calc(50px + var(--file-row, 0px) + var(--quote-row, 0px));
+        --text-room: 180px;
+
+        /* Beside Stop and the way to send. */
+        &:has(> .busy) {
+            --text-room: 140px;
+        }
+
+        & > .composer {
+            flex-flow: row wrap;
+            align-items: center;
+        }
+
+        & > .composer > textarea {
+            flex: 99 0 var(--text-room);
+        }
+
+        /* A long name of a model gives way to the text. */
+        & > .composer > .composer-row {
+            flex: 1 1 auto;
+            min-width: 0;
+            max-width: calc(100% - var(--text-room));
+        }
+
+        & > .composer > :is(.files, .quote-strips, .quote-count) {
+            flex: 1 0 100%;
+        }
+
+        & textarea:placeholder-shown {
+            overflow: hidden;
+            white-space: nowrap;
+        }
+    }
 }
 
 @media (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
@@ -73,6 +130,20 @@
         position: sticky;
         bottom: 0;
         background: inherit;
+    }
+
+    /* What scrolls under it does not show, or take a tap, in the rail's padding below it. */
+    .desktop-rail[data-more] .rail-account {
+        box-shadow:
+            0 0 0 4px var(--rail),
+            0 -4px 8px 4px var(--rail);
+
+        &::after {
+            content: "";
+            position: absolute;
+            inset: 100% -4px calc(-12px - var(--inset-b));
+            background: var(--rail);
+        }
     }
 
     .desktop-rail .widget-short[data-tone="ok"] {
