@@ -525,9 +525,11 @@ export function FindSheet({ initial }) {
         }
     }, [unfinished, needle, match, on]);
 
+    // A pass can finish between pages of history. Older pages can still add results until the newest 100 are here.
+    const pending = unfinished || (needle !== "" && !earlier.done && results.length < 100);
     // The one picked before can still be to come: until then none is, rather than another one.
     const picked = pickId == null ? 0 : results.findIndex((result) => result.entry.id === pickId);
-    const active = results.length === 0 ? -1 : unfinished ? picked : Math.max(0, picked);
+    const active = results.length === 0 ? -1 : pending ? picked : Math.max(0, picked);
     const chosen = active >= 0 ? results[active] : undefined;
 
     useLayoutEffect(() => {
@@ -553,7 +555,7 @@ export function FindSheet({ initial }) {
         const move = MOVES[key];
 
         if (!chosen) {
-            return !unfinished;
+            return !pending;
         }
 
         if (move === undefined) {
@@ -564,7 +566,7 @@ export function FindSheet({ initial }) {
 
         const next = results[active + move];
 
-        if (!next && unfinished) {
+        if (!next && pending) {
             return false;
         }
 
@@ -588,7 +590,7 @@ export function FindSheet({ initial }) {
         }
 
         if (Object.hasOwn(MOVES, event.key) || event.key === "Enter") {
-            if (chosen || unfinished) {
+            if (chosen || pending) {
                 event.preventDefault();
             }
 
@@ -739,7 +741,7 @@ export function FindSheet({ initial }) {
                     aria-live="polite"
                     aria-atomic="true"
                 >
-                    ${unfinished ? "" : chosen ? `${active + 1} of ${results.length}` : "0"}
+                    ${unfinished || (pending && !chosen) ? "" : chosen ? `${active + 1} of ${results.length}` : "0"}
                 </span>`
             }
         </label>

@@ -61,16 +61,20 @@ test("Find in a long history leaves the page free, and a key does what it would 
     const prepare = `(() => {
         const real = window.fetch;
         const text = "lorem ipsum dolor sit amet port import ".repeat(100);
-        window.fetch = (url, init) => {
+        window.fetch = async (url, init) => {
             const before = Number(/[/]history[?]before=(\\d+)/.exec(String(url.url ?? url))?.[1] ?? NaN);
             if (Number.isNaN(before)) return real(url, init);
             const from = (before < 1_000_000 ? 10_000 : before - 1_000_000) - 400;
+            if (from === 8400 && window.holdTin) {
+                window.holdTin = false;
+                await new Promise(resolve => { window.showTin = resolve; });
+            }
             const entries = Array.from({ length: 400 }, (_, i) => ({
                 id: 1_000_000 + from + i,
                 kind: "assistant",
                 blocks: [{ type: "text", text: text + ({ 0: "with ore ", 9000: "with ore ", 8600: "tin ", 8900: "tin " }[from + i] ?? "") + (from + i) }],
             }));
-            return Promise.resolve(new Response(JSON.stringify(entries), { headers: { "content-type": "application/json" } }));
+            return new Response(JSON.stringify(entries), { headers: { "content-type": "application/json" } });
         };
         window.waits = [];
         for (const type of ["input", "keydown"]) {
@@ -101,10 +105,22 @@ test("Find in a long history leaves the page free, and a key does what it would 
         see(
             `document.querySelector('.find-count')?.innerText.trim() === '${all ? `${at} of ${all}` : 0}'`,
         );
-    const jumped = (entry: number) =>
-        see(
+
+    const jumped = async (entry: number) => {
+        await see(
             `!document.querySelector('.sheet-host') && document.querySelector('.flash')?.id === 'entry-${entry}'`,
         );
+        // Another jump to this same entry must flash it again.
+        await page.evaluate("document.querySelector('.flash')?.classList.remove('flash')");
+    };
+
+    // Hold the page with tin 8600, just after the one with tin 8900, until the keys have arrived.
+    const holdTin = () => page.evaluate("window.holdTin = true");
+
+    const showTin = async () => {
+        await see("window.showTin");
+        await page.evaluate("window.showTin(); window.showTin = null");
+    };
 
     const openFind = async () => {
         await open("Find in this session");
@@ -172,8 +188,10 @@ test("Find in a long history leaves the page free, and a key does what it would 
     assert.ok(own < 250, `${own} ms`);
 
     // Enter right after the last letter goes to the match, although it is not here yet.
+    await holdTin();
     await replaceIn("tin 8600");
     await page.press("Enter");
+    await showTin();
     await jumped(1_008_600);
 
     // It is the one marked when Find opens again: none is until it is here, and Enter waits for it too.
@@ -183,14 +201,21 @@ test("Find in a long history leaves the page free, and a key does what it would 
     await counted(2, 2);
     await page.press("Enter");
     await jumped(1_008_600);
+    await holdTin();
     await openFind();
+    await finds(1_008_900);
+    assert.equal(await page.evaluate("document.querySelector('.find-result.on') === null"), "true");
     await page.press("Enter");
+    await showTin();
     await jumped(1_008_600);
 
     // Up from the first goes to the last of all, not of those found so far. Then keys go on in their order.
+    await holdTin();
     await replaceIn("tin ");
+    await counted(1);
     await page.press("ArrowUp");
     await page.press("Enter");
+    await showTin();
     await jumped(1_008_600);
     await replaceIn("tin");
     await page.press("ArrowUp");
@@ -199,11 +224,13 @@ test("Find in a long history leaves the page free, and a key does what it would 
     await jumped(1_008_900);
 
     // Closed before the match came: nothing jumps.
-    await page.evaluate("document.querySelector('.flash')?.classList.remove('flash')");
+    await holdTin();
     await replaceIn("with ore 0");
+    await see("window.showTin");
     await page.press("Enter");
     await page.press("Escape");
     await see("!document.querySelector('.sheet-host')");
+    await showTin();
     await openFind();
     await counted(1);
     assert.equal(await page.evaluate("document.querySelector('.flash') === null"), "true");
