@@ -212,13 +212,15 @@ function searchFor(match, needle, on) {
         needle,
         on,
         /**
-         * The newest 100 results, newest first. Past `until` it looks at no other entry: `unfinished` then, with all the
-         * results that are newer than where it stopped.
+         * The newest 100 results, newest first. Within one draw, resume at the first unread entry without
+         * changing the results already shown. A new draw checks the entries, whole texts and speakers again.
          */
-        look(entries, wholes, until) {
-            const results = [];
+        look(entries, wholes, until, previous) {
+            const results = previous ? previous.results.slice() : [];
+            const start = previous?.index ?? entries.length - 1;
+            let read = false;
 
-            for (let index = entries.length - 1; index >= 0 && results.length < 100; index--) {
+            for (let index = start; index >= 0 && results.length < 100; index--) {
                 const entry = entries[index];
                 // An entry that changes is another object. Its whole text and who it is from can come without that.
                 const whole = wholes.get(entry.id);
@@ -226,10 +228,12 @@ function searchFor(match, needle, on) {
                 let known = seen.get(entry);
 
                 if (!known || known.whole !== whole || known.who !== who) {
-                    if (performance.now() > until) {
-                        return { results, unfinished: true };
+                    // A busy frame or a long prefix of known entries must not prevent all progress.
+                    if (read && performance.now() > until) {
+                        return { results, unfinished: true, index };
                     }
 
+                    read = true;
                     known = { whole, who, result: resultOf(entry, whole, matching) };
                     seen.set(entry, known);
                 }
@@ -474,11 +478,8 @@ export function FindSheet({ initial }) {
 
     // A session that is not long is looked through right here, before anything shows.
     const job = search.current;
-    const { results, unfinished } = job.look(
-        entries,
-        wholes,
-        complete ? Infinity : performance.now() + SLICE,
-    );
+    const pass = job.look(entries, wholes, complete ? Infinity : performance.now() + SLICE);
+    const { results, unfinished } = pass;
     const here = sheet?.type === "find";
     // A press can beat the redraw after an edit, another choice, a switch or a close.
     const current = () =>
@@ -498,21 +499,32 @@ export function FindSheet({ initial }) {
             return;
         }
 
-        let timer = setTimeout(function next() {
+        // Yield to input and painting between slices without the minimum delay of nested timers.
+        const channel = new MessageChannel();
+        const next = () => channel.port2.postMessage(null);
+        let progress = pass;
+
+        channel.port1.onmessage = () => {
             if (!current()) {
                 return;
             }
 
-            const now = job.look(entries, wholes, performance.now() + SLICE);
+            progress = job.look(entries, wholes, performance.now() + SLICE, progress);
 
-            if (now.unfinished && now.results.length === results.length) {
-                timer = setTimeout(next);
+            if (progress.unfinished && progress.results.length === results.length) {
+                next();
             } else {
                 goOn();
             }
-        });
+        };
 
-        return () => clearTimeout(timer);
+        next();
+
+        return () => {
+            channel.port1.onmessage = null;
+            channel.port1.close();
+            channel.port2.close();
+        };
     });
     useEffect(() => {
         if (unfinished) {
