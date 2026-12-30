@@ -477,6 +477,12 @@ test("saved pins win, and the default pin comes once", real, async () => {
 });
 
 test("the app starts with the storage of the browser full", real, async () => {
+    // The last page's /api/seen reply removes its pending look. That would free room for the
+    // pins marker between filling storage and starting the next page.
+    await see(
+        ownerPage,
+        '(await import("/person-storage.js")).personStorage.get("seen.unsent") === null',
+    );
     await ownerPage.evaluate(`
         localStorage.setItem("pocket.appearance", JSON.stringify({ text: 17, railPins: [] }));
         localStorage.removeItem("pocket.railPinsVersion");
@@ -484,7 +490,11 @@ test("the app starts with the storage of the browser full", real, async () => {
         for (let size = 2 ** 22; size >= 1; ) {
             try {
                 localStorage.setItem("full" + size, (localStorage.getItem("full" + size) ?? "") + "x".repeat(size));
-            } catch {
+            } catch (error) {
+                if (error.name !== "QuotaExceededError") {
+                    throw error;
+                }
+
                 size = Math.floor(size / 2);
             }
         }

@@ -69,11 +69,15 @@ test("Find in a long history leaves the page free, and a key does what it would 
                 window.holdTin = false;
                 await new Promise(resolve => { window.showTin = resolve; });
             }
-            const entries = Array.from({ length: 400 }, (_, i) => ({
-                id: 1_000_000 + from + i,
-                kind: "assistant",
-                blocks: [{ type: "text", text: text + ({ 0: "with ore ", 9000: "with ore ", 8600: "tin ", 8900: "tin " }[from + i] ?? "") + (from + i) }],
-            }));
+            const entries = Array.from({ length: 400 }, (_, i) => {
+                const at = from + i;
+                const mark = { 0: "with ore ", 9000: "with ore ", 8600: "tin ", 8900: "tin " }[at];
+                const words = text + (mark ?? "") + at;
+                const block = window.foldFiller && from >= 8400 && !mark
+                    ? { type: "toolCall", id: "step-" + at, name: "bash", args: { command: words } }
+                    : { type: "text", text: words };
+                return { id: 1_000_000 + at, kind: "assistant", blocks: [block] };
+            });
             return new Response(JSON.stringify(entries), { headers: { "content-type": "application/json" } });
         };
         window.waits = [];
@@ -107,7 +111,7 @@ test("Find in a long history leaves the page free, and a key does what it would 
         );
 
     const jumped = async (entry: number) => {
-        // Mounting over 1,000 long rows, flashing the target and removing the sheet take separate frames.
+        // Mounting the target, flashing it and removing the sheet take separate frames.
         const flashed = `document.querySelector('.flash')?.id === 'entry-${entry}'`;
 
         await see(`document.getElementById('entry-${entry}')`);
@@ -176,6 +180,9 @@ test("Find in a long history leaves the page free, and a key does what it would 
 
         const closing = await read<number[]>("waits.splice(0)");
 
+        // Both timing runs use 10,000 long replies. On later opens keep the same searchable words
+        // in folded steps around the jump targets, not 1,400 Markdown replies behind every search.
+        await page.evaluate("window.foldFiller = true");
         t.diagnostic(`${name}: typing ${typing} ms, closing ${closing} ms, all results ${all} ms`);
 
         return Math.max(...typing, ...closing);
@@ -202,6 +209,8 @@ test("Find in a long history leaves the page free, and a key does what it would 
 
     // It is the one marked when Find opens again: none is until it is here, and Enter waits for it too.
     await replaceIn("tin");
+    // Both matches appear before the scan finishes and publishes its count.
+    await finds(1_008_900, 1_008_600);
     await counted(2);
     await page.press("ArrowDown");
     await counted(2, 2);
