@@ -10,6 +10,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -24,6 +25,7 @@ import { createHandler } from "../src/server/http.ts";
 
 const real = { skip: findBrowser() === undefined ? "Chromium not installed" : false };
 let app: App, server: Server, browsers: Browsers, base: string;
+let workspace: Promise<void> | undefined;
 let lead: ConversationId, branch: ConversationId, proof: ConversationId, other: ConversationId;
 const extra = 1476;
 const q = JSON.stringify;
@@ -143,9 +145,19 @@ before(async () => {
             };
         }
     }, context);
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((request, response) => {
+        if (workspace && request.url?.startsWith("/x/pocket-workspace/")) {
+            void workspace.then(() => handle(request, response));
+        } else {
+            handle(request, response);
+        }
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
     browsers = new Browsers({
@@ -564,10 +576,64 @@ test(
 
 const desktop = { width: 1920, height: 1080, scale: 1, mobile: false };
 
+test("the index keeps a search in progress when the shipped workspace arrives", real, async () => {
+    const p = await browsers.open(13);
+    const held = Promise.withResolvers<void>();
+    const search = explorer + " .search input";
+    const field = `document.querySelector(${q(search)})`;
+
+    await p.setViewport(desktop);
+    workspace = held.promise;
+
+    try {
+        await p.navigate(
+            base +
+                "/login?token=" +
+                encodeURIComponent(app.config.ownerToken) +
+                "&next=/s/index/all",
+        );
+        await wait(p, explorer + " .family-pager");
+        assert.equal(await get(p, "!!document.querySelector('.sidebar .resize-handle')"), false);
+        // Click in recovery once its pane has stopped moving. Do not refocus after the handoff.
+        await run(
+            p,
+            `await Promise.allSettled(${field}.closest('.pane').getAnimations()
+            .filter(a => a.animationName === 'popin').map(a => a.finished))`,
+        );
+        await p.click({ selector: search });
+        await focused(p, search);
+        await p.type(undefined, "Sheep");
+        await run(p, `${field}.setSelectionRange(3, 5, 'backward')`);
+    } finally {
+        workspace = undefined;
+        held.resolve();
+    }
+
+    await wait(p, ".sidebar .resize-handle");
+    assert.deepEqual(
+        await get(
+            p,
+            `((el) => [el === document.activeElement, el.value, el.selectionStart,
+            el.selectionEnd, el.selectionDirection])(${field})`,
+        ),
+        [true, "Sheep", 3, 5, "backward"],
+    );
+    await p.type(undefined, "et", { append: true });
+    assert.equal(await get(p, `${field}.value`), "Sheet");
+    assert.equal((await indexState(p)).range, "1–12 of 1,389");
+});
+
 async function browseAndReturn(p: BrowserPage): Promise<void> {
-    // The plain list also has rows. Wait for the paged index before typing into its search.
+    // The recovery workspace can already show the pager, then replace its search field on load.
+    const search = explorer + " .search input";
+
+    await waitForModules(p, "pocket-workspace", "pocket-sessions");
     await wait(p, explorer + " .family-pager");
-    await p.type({ selector: explorer + " input" }, "Sheet");
+    // Focus the field directly while the desktop pane scales into place.
+    await run(p, "document.querySelector(" + q(search) + ").focus()");
+    await focused(p, search);
+    await p.type(undefined, "Sheet");
+    await wait(p, explorer + " .search.filled input");
     await wait(p, explorer + " .session-row");
     assert.equal((await indexState(p)).range, "1–12 of 1,389");
     await enter(p, '[aria-label="Next page"]');

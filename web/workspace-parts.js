@@ -1,7 +1,7 @@
 // Checked workspace mounts and the parts a layout left out. No store or product code here.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { html } from "./ui.js";
-import { renderDefault, renderView } from "./views.js";
+import { hasView, renderDefault, renderView } from "./views.js";
 
 const counts = { navigation: 0, sessions: 0, dock: 0, people: 0, peeks: 0, widgets: 0 };
 const listeners = new Set();
@@ -158,6 +158,7 @@ export function workspaceView(model, actions, mounts, pages, recoverPanel) {
 
 // A layout can give the editor a new parent. Address the single protected field, not the shipped pane.
 const editor = ".composer-wrap .composer textarea";
+const indexSearch = ".family-explorer .search input";
 const fields = [
     editor,
     ".pip-board-box .pip-composer textarea",
@@ -169,7 +170,7 @@ const fields = [
  * A provider can arrive while a person types in recovery, or change while its list or editor has focus. Keep the
  * selection in this commit alone. The fields own their words. A new session, person or modal gets no focus from here.
  */
-export function useWorkspaceFocus({ me, conversationId, extensionsRev }, provider) {
+export function useWorkspaceFocus({ me, conversationId, extensionsRev, family }, provider) {
     const before = useRef(null);
     const prior = before.current;
     const change =
@@ -178,7 +179,17 @@ export function useWorkspaceFocus({ me, conversationId, extensionsRev }, provide
         prior.id === conversationId &&
         (prior.provider !== provider || prior.revision !== extensionsRev);
     const active = change && document.activeElement;
-    const selector = active && fields.find((name) => active.matches(name));
+    // The shipped workspace can replace recovery after the index already took a search.
+    // Two visits to the same index can have the same (null) conversation id.
+    const index =
+        active &&
+        family &&
+        prior.family === family &&
+        !prior.provider &&
+        provider &&
+        !hasView("workspace") &&
+        active.matches(indexSearch);
+    const selector = index ? indexSearch : active && fields.find((name) => active.matches(name));
     const selection = selector && [
         active.selectionStart,
         active.selectionEnd,
@@ -186,7 +197,13 @@ export function useWorkspaceFocus({ me, conversationId, extensionsRev }, provide
     ];
 
     useLayoutEffect(() => {
-        before.current = { person: me?.id, id: conversationId, revision: extensionsRev, provider };
+        before.current = {
+            person: me?.id,
+            id: conversationId,
+            revision: extensionsRev,
+            provider,
+            family,
+        };
 
         if (!selection || active.isConnected) {
             return;
@@ -194,11 +211,16 @@ export function useWorkspaceFocus({ me, conversationId, extensionsRev }, provide
 
         const next = document.querySelector(selector);
 
-        if (next && (document.activeElement === document.body || document.activeElement === next)) {
+        // The newly mounted index focuses its heading. Leave any other destination alone.
+        const heading =
+            index && next?.closest(".family-explorer")?.querySelector(".family-heading");
+        const focus = document.activeElement;
+
+        if (next && (focus === document.body || focus === next || focus === heading)) {
             next.focus({ preventScroll: true });
             next.setSelectionRange(...selection);
         }
-    }, [me?.id, conversationId, extensionsRev, provider]);
+    }, [me?.id, conversationId, extensionsRev, provider, family]);
 
     return change && prior.provider !== provider && document.querySelector(editor) !== null;
 }
