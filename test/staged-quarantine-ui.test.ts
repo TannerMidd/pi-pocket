@@ -305,7 +305,13 @@ export default (_, web) => {
         const status = () => readFileSync(join(folder, ".status.json"), "utf8");
         const before = status();
 
-        assert.match(await ask("begin"), /setup in the tab that asked/);
+        const draft = await ask("begin");
+
+        assert.match(draft, /Apply runs it without another tap and keeps existing view choices\./);
+        assert.match(
+            draft,
+            /Apply loads the server part and tries browser setup privately in the asking tab before publication\. Direct effects are not taken back\./,
+        );
 
         // 1. A mapping is missing. The answer says which.
         write(provider("numbered", "two").replace(/pin: \{ to: "pin"[^\n]+/, ""));

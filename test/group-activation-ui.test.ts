@@ -152,7 +152,13 @@ test(
         await see("window.seen.length === 4");
         assert.deepEqual(await seen(), ["clock 1 went", "clock 2", "desk 1 went", "desk 2"]);
 
-        // Back again, with a card of its own.
+        // Apply writes both entries. Undo refuses to ask while their file watches have a reload pending.
+        await until(
+            async () =>
+                (await app.loader.probe("clock.ts")).state === "current" &&
+                (await app.loader.probe("desk.ts")).state === "current",
+            "both extensions to settle before Undo",
+        );
         await ask("undo");
         await see(
             "document.body.innerText.includes('Undo the last change of _words.ts and the 2 extensions that use it?')",

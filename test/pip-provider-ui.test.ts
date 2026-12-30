@@ -303,17 +303,15 @@ test("dictation into PiP's box goes on in the field of another provider", real, 
     await has("#my-pip textarea");
     await page.evaluate(`globalThis.scriptedSpeech.now.say("tell the build session", true)`);
     await see(`document.querySelector("#my-pip textarea").value === "Tell the build session"`);
-    assert.deepEqual(
-        await read(`[globalThis.scriptedSpeech.starts, globalThis.scriptedSpeech.aborts]`),
-        [1, 0],
-    );
-    // Closing the panel ends it, as before.
+
+    const endings = `globalThis.scriptedSpeech.aborts + globalThis.scriptedSpeech.stops`;
+
+    assert.deepEqual(await read(`[globalThis.scriptedSpeech.starts, ${endings}]`), [1, 0]);
     await closePanel();
     await gone(".pip-panel");
-    assert.equal(
-        await read(`globalThis.scriptedSpeech.aborts + globalThis.scriptedSpeech.stops`),
-        1,
-    );
+    // Preact runs useDictation's cleanup after paint, when the panel is already gone.
+    await see(`${endings} > 0`);
+    assert.equal(await read(endings), 1);
     await choose("pip", null);
     await openPanel();
     await has(".pip-panel .pip-head");

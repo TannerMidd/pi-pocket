@@ -163,9 +163,26 @@ test(
             await see(`globalThis.probe?.service.get(${id})?.length === 5`);
         };
 
+        const checkFrame = async (selector: string, version: number) => {
+            // Only the interactive frame gets a one-use bridge handle. The public URL stays clean.
+            const path = `/a/${id}/landing/${version}`;
+            const bound = new RegExp(`^${path}\\?_pb=[0-9a-f]{32}$`);
+
+            await see(`${bound}.test(document.querySelector('${selector}')?.getAttribute('src'))`);
+            assert.deepEqual(
+                await read(`(() => {
+                    const frame = document.querySelector('${selector}');
+                    return [probe.service.url(${id}, 'landing', ${version}),
+                        frame.sandbox.contains('allow-same-origin'), frame.contentDocument];
+                })()`),
+                [path, false, null],
+            );
+        };
+
         const showFrame = async () => {
             await run(`probe.frame(${id}, 1)`);
             await see("probe.controls && probe.names?.includes('--radius')");
+            await checkFrame("#probe iframe", 1);
         };
 
         await page.setViewport({ width: 1540, height: 920, scale: 1, mobile: false });
@@ -186,16 +203,10 @@ test(
         );
         await showFrame();
         assert.deepEqual(
-            await read(`(() => {
-            const frame = document.querySelector('#probe iframe');
-            return [frame.getAttribute('src'), frame.sandbox.contains('allow-same-origin'), frame.contentDocument,
-                Object.keys(probe.controls).sort(), !!probe.raw, probe.controls.inspect(true),
-                probe.controls.tweak({'--radius': 12}), probe.controls.goto(-1), probe.controls.inspect('yes')];
-        })()`),
+            await read(`[Object.keys(probe.controls).sort(), !!probe.raw,
+                probe.controls.inspect(true), probe.controls.tweak({'--radius': 12}),
+                probe.controls.goto(-1), probe.controls.inspect('yes')]`),
             [
-                `/a/${id}/landing/1`,
-                false,
-                null,
                 ["editText", "goto", "highlight", "inspect", "tweak"],
                 false,
                 true,
@@ -248,7 +259,7 @@ test(
 
         await run(`dispatchEvent(new CustomEvent('pocket:design-open', {detail:{artifact:'landing', version:2}}));
             (await import('/extension-ui.js')).openExtPanel('design','design')`);
-        await see(`document.querySelector('.dsn-frame.loaded[src="/a/${id}/landing/2"]')`);
+        await checkFrame(".dsn-frame.loaded", 2);
         await run(`document.querySelector('.dsn-tabs [aria-label="Compare versions"]').click()`);
         await see(`document.querySelectorAll('.dsn-compare-room iframe').length === 2`);
         await run(

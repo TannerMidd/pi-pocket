@@ -210,6 +210,8 @@ test("Folio: an independent shortcut, nested history, live revision, removal and
     await read(oldPreview);
     await page.reload();
     await read(oldPreview);
+    // The preview mounts before the reloaded page's effect listens for Escape after paint.
+    await page.evaluate("new Promise((done) => requestAnimationFrame(() => setTimeout(done)))");
     await page.press("Escape");
     await at(session, box);
     await type(".composer textarea", "Add Folio shortcuts");

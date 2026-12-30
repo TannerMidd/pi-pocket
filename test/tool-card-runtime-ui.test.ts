@@ -263,8 +263,7 @@ test("live tool choices, guarded parts, ordered extras and portable controls in 
     await undo();
     assert.deepEqual(await choices(page), before);
     await see(page, "window.unmounted");
-    await page.evaluate(`kept.open(); removeExtra(); oldAction()`);
-    await text("extras", "owned any");
+    await page.evaluate(`kept.open()`);
     assert.equal(await page.evaluate("window.opens"), "1");
     assert.equal(
         await page.evaluate(`
@@ -286,6 +285,10 @@ test("live tool choices, guarded parts, ordered extras and portable controls in 
         [`${point}/world_time`]: "ext:clock:clock",
     });
     await send();
+    // The rejected card can make Apply reload the module. Remove the extra from the last registration.
+    await page.evaluate(`removeExtra(); oldAction()`);
+    await text("extras", "owned any");
+    assert.equal(await page.evaluate("window.opens"), "1");
     await page.evaluate(`window.omitBody = true; window.breakExtra = true; window.drawTest()`);
     await text("world_time", "all base body");
     await text("extras", "owned");
