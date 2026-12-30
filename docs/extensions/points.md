@@ -761,7 +761,7 @@ For a session list of your own, it offers `core:session-list`: each session's fa
 
 ### Versioned browser services
 
-**Experimental, unreleased.** Use these when a browser module must keep an old reader working while it changes its methods. They are separate from `provide`, `use`, `onService` and the app's own services. A tab only resolves modules it already loads for this person. This is not a grant or an isolation boundary. Never pass secrets, drafts, authority or private app objects.
+**Experimental, since 1.0.0.** Use these when a browser module must keep an old reader working while it changes its methods. They are separate from `provide`, `use`, `onService` and the app's own services. A tab only resolves modules it already loads for this person. This is not a grant or an isolation boundary. Never pass secrets, drafts, authority or private app objects.
 
 In the provider, export a [`pocketService`](reference/pocket.md#pocketservice) alongside the usual default function. Type it with `BrowserService<Contracts, Current>`. Keep all top-level code to declarations. Use plain objects with own, enumerable data fields. Versions are positive safe integers. Method names start with a letter, then letters, digits or underscores; not `then`. Methods must take `pocket` first, then the arguments. For each older contract supply all its mappings in `accepts`, or explicitly put `null` to withdraw it. Each mapping names a current method in `to`, returns its argument list from `args` and, if needed, converts its response with `result`. Calls and conversions are synchronous. Exchange only data: strings, numbers, booleans, null, undefined, dense arrays and plain records. The app copies it. A promise, callback or getter is not data.
 

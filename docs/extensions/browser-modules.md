@@ -155,7 +155,7 @@ pocket.sheet({ id: "name", title: "Name a project", draftVersion: "1", component
 
 #### A draft in a step
 
-A [`pocket-transcript.step-extra`](views.md#individual-steps) can opt in the same way (experimental, unreleased). Put `draftVersion` beside its `component`, which then gets `useDraft`:
+A [`pocket-transcript.step-extra`](views.md#individual-steps) can opt in the same way (experimental, since 1.0.0). Put `draftVersion` beside its `component`, which then gets `useDraft`:
 
 ```js
 function Note({ useDraft = (_, initial) => pocket.useState(initial) }) {
@@ -188,7 +188,7 @@ pocket.contribute("pocket-transcript.step-extra", {
 
 #### A draft in a view or layer
 
-A [view](views.md) and a [layer](points.md#layers) that the app draws can opt in too (experimental, unreleased). Put `draftVersion` in the spec of `pocket.contribute`, `pocket.view` or `pocket.layer`. The component gets the same `useDraft`:
+A [view](views.md) and a [layer](points.md#layers) that the app draws can opt in too (experimental, since 1.0.0). Put `draftVersion` in the spec of `pocket.contribute`, `pocket.view` or `pocket.layer`. The component gets the same `useDraft`:
 
 ```js
 pocket.layer({

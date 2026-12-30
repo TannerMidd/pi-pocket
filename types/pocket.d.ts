@@ -3429,7 +3429,7 @@ export interface PresentEntry {
 /**
  * One complete, closed schema in the history of a drop-in's records. After v1, supply a default
  * for each added field. Opt in to projection only for independent additions.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface RecordVersion {
@@ -3441,7 +3441,7 @@ export interface RecordVersion {
 
 /**
  * A copy of this conversation's rows in the declared schema. Keep the revision that came with them.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface RecordSnapshot {
@@ -3451,7 +3451,7 @@ export interface RecordSnapshot {
 
 /**
  * Only in the declaring module's live conversation routes. A save is one transaction; await it.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface ConversationRecords {
@@ -3470,7 +3470,7 @@ export interface ConversationRecords {
 /**
  * A bridge to this module's existing list. Pass the exact result of this request's snapshot, even if absent.
  * A drift result permits only a separate, explicit reconciliation. Never retry automatically.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface AdoptedRecords<T extends JsonObject> {
@@ -3530,13 +3530,13 @@ export interface Web {
     ): void;
     /**
      * Declare this drop-in's record set while loading. Supply all versions in order, starting with 1.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     records(name: string, versions: readonly RecordVersion[]): ConversationRecords;
     /**
      * Opt into checked evolution of this drop-in's existing v1 list. Keep its original token and retire raw writers.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     adoptRecords<T extends { rows: { id: string }[] }>(
@@ -3742,7 +3742,7 @@ export interface BrowserModule {
     pocketApi?: number;
     /**
      * Optional named export. Type it as `BrowserService<Contracts, Current>`.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     pocketService?: object;
@@ -3762,7 +3762,7 @@ type ServiceMapping<Old extends ServiceMethod, Now> = {
 
 /**
  * A browser module's synchronous `pocketService` export. `C` maps version numbers to method signatures.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type BrowserService<
@@ -3788,7 +3788,7 @@ export type BrowserService<
 
 /**
  * A lookup for one version. `refresh()` asks again for the same contract in the same visit.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type ServiceResolution<Methods> =
@@ -4221,7 +4221,7 @@ export interface PageSpec {
     /**
      * What this page publishes for views and layers of other modules: nothing without it. Its component then also
      * gets `screen`, all that `use` returned.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     screen?: ScreenSpec<PageProps>;
@@ -4280,7 +4280,7 @@ export interface SheetSpec<P extends object = object> {
     /**
      * What this sheet publishes for views and layers of other modules: nothing without it. Its component then also
      * gets `screen`, all that `use` returned.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     screen?: ScreenSpec<SheetProps<P>>;
@@ -4421,7 +4421,7 @@ export interface PanelSpec extends DockControls {
      * What this panel publishes for views and layers of other modules: nothing without it, and not
      * with `frame: "own"`. Its component then also
      * gets `screen`, all that `use` returned.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     screen?: ScreenSpec<PanelProps>;
@@ -6054,7 +6054,7 @@ export type ScreenBody<Model = unknown, Actions = unknown, Parts extends string 
     { close(): void } & Actions,
     Parts
 > & {
-    /** On a screen with rows. @since unreleased @experimental */
+    /** On a screen with rows. @since 1.0.0 @experimental */
     readonly RowName?: RowName;
 };
 
@@ -6063,7 +6063,7 @@ export type ScreenBody<Model = unknown, Actions = unknown, Parts extends string 
  * for the person. Your module does not get them: not in a prop, a node, or the text of an element. 2 rows with the same
  * name also show what else tells them apart, such as the provider of a model. A row that is gone, or null, shows nothing.
  * An action from a button with a name in it works only for the row that it names.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type RowName = FunctionComponent<{
@@ -6074,7 +6074,7 @@ export type RowName = FunctionComponent<{
 /**
  * What a layer's component gets: the `model` and `actions` of the screen that it is on now, as a view of that screen
  * does. Never the body, a part of it, or another layer. Actions work on a press in the layer.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type LayerProps<S = ScreenBody> = S extends { model: infer Model; actions: infer Actions }
@@ -6108,7 +6108,7 @@ type ListRow<Model> = {
 
 /**
  * An addition beside the body or the rows of existing screens, for `pocket.layer`.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface LayerSpec<S = ScreenBody> {
@@ -6137,7 +6137,7 @@ export interface LayerSpec<S = ScreenBody> {
 /**
  * A kind of value in a `ScreenContract`: `{ one }` is one of those words, and `{ row }` the id of a row that the list of
  * that name in the model has now.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type ScreenValue =
@@ -6146,7 +6146,7 @@ export type ScreenValue =
 /**
  * What a module publishes of its own page, sheet or panel, for `pocket.contribute` and `pocket.layer` of others. Plain
  * data that never changes for a version. Publish only what each person who can open the screen may give to an add-on.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface ScreenContract {
@@ -6177,7 +6177,7 @@ export interface ScreenContract {
 /**
  * What the module's `use` returns at each draw. Leave out an action or a part that there is not now. Anything else in it
  * is for the module's own component alone.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface ScreenData {
@@ -6196,7 +6196,7 @@ export interface ScreenData {
 /**
  * The `screen` that the component of a page, sheet or panel gets: all that `use` returned, and `Row`. Its parts are
  * your functions as they are: call them, `screen.parts.Field()`.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export interface ScreenHere extends ScreenData {
@@ -6210,7 +6210,7 @@ export interface ScreenHere extends ScreenData {
 /**
  * The `screen` of a page, sheet or panel: its contract, and `use`, a hook that gives what is there now. The app runs it
  * above the body, so its state stays when a view of another module comes, fails or goes.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type ScreenSpec<P extends object = PageProps> = ScreenContract & {
@@ -6238,7 +6238,7 @@ type ScreenPart<Name> = Name extends `${infer Part}:<${string}>` ? `${Part}:${st
 /**
  * The props of a view or a layer for a contract, from the contract itself: `ScreenOf<typeof tasks>`, where `tasks` was
  * declared `as const`. An action that is not there now is missing.
- * @since unreleased
+ * @since 1.0.0
  * @experimental
  */
 export type ScreenOf<C extends ScreenContract> = ScreenBody<
@@ -7052,7 +7052,7 @@ export type ViewProps<S extends ViewSlot = ViewSlot> = {
         readonly BuiltIn: FunctionComponent;
         /**
          * With `draftVersion`: keeps unsaved work in this place through a new version of the module.
-         * @since unreleased
+         * @since 1.0.0
          */
         readonly useDraft?: PageProps["useDraft"];
     };
@@ -7070,7 +7070,7 @@ export interface ViewSpec<S extends ViewSlot = ViewSlot> {
     component: ComponentType<ViewProps<S>>;
     /**
      * A stable id for the shape of its unsaved work. Gives it `useDraft`. Change this id if old drafts no longer fit.
-     * @since unreleased
+     * @since 1.0.0
      */
     draftVersion?: string;
 }
@@ -7130,7 +7130,7 @@ export type PointProps<P extends object = object> = P & {
     /**
      * With `draftVersion`, in a view or a `pocket-transcript.step-extra` that the app draws: keeps unsaved work in that
      * place through a new version of the module. Not there anywhere else, so check for it.
-     * @since unreleased
+     * @since 1.0.0
      */
     readonly useDraft?: PageProps["useDraft"];
 };
@@ -7153,13 +7153,13 @@ export interface ContributionSpec<P extends object = object, D = unknown, I = un
     /**
      * For a `component` on a screen of another module: the version of its `ScreenContract` that this view is for. Without
      * it, the view gets the plain model and draws `BuiltIn` once.
-     * @since unreleased
+     * @since 1.0.0
      */
     contract?: number;
     /**
      * For a `component` that the app draws, as a view or on `pocket-transcript.step-extra`: a stable id for the shape of
      * its unsaved work. Gives it `useDraft`. Change this id if old drafts no longer fit. Other lists do not use it yet.
-     * @since unreleased
+     * @since 1.0.0
      */
     draftVersion?: string;
     run?(input: I): unknown;
@@ -9486,13 +9486,13 @@ export interface Pocket {
     /**
      * Adds something beside the body, or beside each row, of each screen that it names, whoever draws them. Other modules can add theirs.
      * It shows on a screen where the person chose it.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     layer<S = ScreenBody>(spec: LayerSpec<S>): Added<LayerSpec<S>>;
     /**
      * The contract of a screen that a module here publishes now, such as `screen:tasks:page:tasks`, or null. No live data.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     screen(target: string): ScreenContract | null;
@@ -9537,7 +9537,7 @@ export interface Pocket {
     onService(service: string, run: () => void): () => void;
     /**
      * Look up an exact version of another browser module's `pocketService`, not a core service.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     resolveService<

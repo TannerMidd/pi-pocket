@@ -1,6 +1,6 @@
 # Versioned records in a drop-in
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 A drop-in can keep a small list with each conversation. The host checks the schema before the module goes live, supplies defaults to earlier data and keeps later fields when compatible older code writes. Start a list with `web.records`, or [keep an existing list](#keep-an-existing-list) with `web.adoptRecords`. Neither converts an existing document or lets a module change Pi Pocket's data.
 

@@ -32,7 +32,7 @@ The version of the extension API that the browser module needs. An app with an o
 pocketService?: object;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 An optional named export, typed with [`BrowserService`](#browserservice). It belongs to this browser module. A reader asks for a specific version with [`resolveService`](#resolveservice). It does not register a service with `provide`.
 
@@ -947,7 +947,7 @@ Contributes to a point: another module's (`<module>.<id>`), one of the app's own
 layer<S = ScreenBody>(spec: LayerSpec<S>): Added<LayerSpec<S>>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Adds something beside the body, or beside each row, of each [existing screen](../points.md#existing-screens) that it names, whoever draws them. Layers of other modules stay. It shows on a screen where the person chose it: [apply the drop-in](../customize.md). See [Layers](../points.md#layers) and [`LayerSpec`](#layerspec).
 
@@ -957,7 +957,7 @@ Adds something beside the body, or beside each row, of each [existing screen](..
 screen(target: string): ScreenContract | null;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 The [contract](#screencontract) of a screen that a module in this tab publishes now, such as `screen:tasks:page:tasks`, or null. It has no live data. On an older Pi Pocket, `pocket.screen` is missing.
 
@@ -1025,7 +1025,7 @@ resolveService<Name extends string, Version extends number, Methods>(
 ): ServiceResolution<Methods>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Name a browser module (not a `core:` service), a positive integer version and every method the reader needs. `Methods` must contain only methods. Look up a fresh result when drawing. See [Versioned browser services](../points.md#versioned-browser-services) and [`ServiceResolution`](#serviceresolution).
 
@@ -1442,7 +1442,7 @@ A page in the place of the session. It has its title and a close button. On a ph
 - `title`: the page's title.
 - `component`: what the page shows. It gets [`PageProps`](#pageprops).
 - `draftVersion` (since 1.0.0 · experimental): a stable id for the shape of the page's unsaved work. Gives the component `useDraft` on this client. Change it when older drafts no longer fit. Not for protected modules.
-- `screen` (unreleased · experimental): what this page publishes for add-ons, a [`ScreenSpec`](#screenspec). Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
+- `screen` (since 1.0.0 · experimental): what this page publishes for add-ons, a [`ScreenSpec`](#screenspec). Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
 - `address`: opt in to links, reload, Back and Forward on the web (experimental since 1.0.0). Back returns to the previous address, which can be another view of this page.
 - `commandPieces` (since 1.0.0 · experimental): for an addressable page only, [declare](../points.md#change-command-destinations) 1 to 32 distinct public views an owner can choose as command destinations. Use fixed, non-sensitive names, never identifiers or queries. This does not limit ordinary links.
 - `escape`: with `false`, the page keeps Esc for itself. Esc still closes a sheet, the launcher, or PiP over the page. The close button and back still close the page.
@@ -1473,7 +1473,7 @@ A sheet, as the app's own sheets.
 - `title`: the sheet's title.
 - `component`: what the sheet shows. It gets [`SheetProps`](#sheetprops).
 - `draftVersion` (since 1.0.0 · experimental): a stable id for the shape of the sheet's unsaved work. Gives the component `useDraft` on this client. Change it when older drafts no longer fit. Not for settings or protected modules.
-- `screen` (unreleased · experimental): what this sheet publishes for add-ons, a [`ScreenSpec`](#screenspec). Not with `settings`. Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
+- `screen` (since 1.0.0 · experimental): what this sheet publishes for add-ons, a [`ScreenSpec`](#screenspec). Not with `settings`. Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
 - `wide`: with `true`, the sheet is wider.
 - `size` (since 0.35.0 · experimental): its width on a desktop (960 px and wider, with a mouse or trackpad), for what it holds. `small` is 520 px: a confirm, or 1 or 2 fields. `form` is 680 px: settings and forms. `list` is 880 px: a list or a manager of items. `wide` is 1080 px: a list at the left and a detail at the right, for many items (about 8 or more) or a detail that fills the pane. A dialog is never mostly empty. Another value is `form`. On a desktop it takes the place of `wide`. The dialog is as tall as its content, up to 80% of the screen; `list` and `wide` have a minimum height. Phones and tablets show the sheet as before. [Desktop dialogs](../browser-modules.md#desktop-dialogs) has the classes for its rows and actions.
 - `settings` (since 0.34.0 · experimental): with `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
@@ -1505,7 +1505,7 @@ A panel beside the conversation.
 - `title`: the panel's title, and the label of its buttons.
 - `component`: what the panel shows. It gets [`PanelProps`](#panelprops). The panel's body scrolls unless it supplies its own frame.
 - `draftVersion` (since 1.0.0 · experimental): a stable id for [a local draft](../browser-modules.md#keep-an-open-draft). For an owned frame, keep the named refs inside one `data-dock` root. Each session starts fresh.
-- `screen` (unreleased · experimental): what this panel publishes for add-ons, a [`ScreenSpec`](#screenspec). Not with a `frame` of its own. Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
+- `screen` (since 1.0.0 · experimental): what this panel publishes for add-ons, a [`ScreenSpec`](#screenspec). Not with a `frame` of its own. Without it, nothing. The component then also gets `screen`, a [`ScreenHere`](#screenhere). See [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
 - `frame` (since 1.0.0 · experimental): `"own"` draws the whole panel. Give the root `data-dock`, `tabindex="-1"` and a close button. When it covers the session, give it `role="dialog"`, `aria-modal="true"` and an accessible name. Call `pocket.useBack(!beside && !leaving, close)`. During exit set `inert` and the `leaving` class. The host supplies a way to close a failed frame.
 - See [DockControls](#dockcontrols) for custom controls.
 - `icon`, `iconPath`: the icon of its buttons, as for a rail button.
@@ -1679,13 +1679,13 @@ A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigatio
 
 ### `BrowserService`
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 `BrowserService<Contracts, Current>` types the `pocketService` export. `Contracts` maps version numbers to method signatures. `version` is the current number. `contracts` lists method names for each version as `name: true`. `methods` implements the current methods, taking `pocket` first. `accepts` maps each older number to a complete set of `{ to, args, result? }` mappings, or `null` to withdraw that version. See [Versioned browser services](../points.md#versioned-browser-services).
 
 ### `ServiceResolution`
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 `ServiceResolution<Methods>` has a `status`. `unavailable` means no such versioned provider is running here, or the reader's visit ended. `incompatible` means a provider runs but does not offer this version and all requested methods. Only `ready` has `service` (a frozen object with the requested methods) and `refresh()` (a new resolution for the same request and visit). Stale methods throw with `code: "SERVICE_UNAVAILABLE"` before dispatch. Do not retry failures automatically.
 
@@ -1707,7 +1707,7 @@ Since 1.0.0 · Experimental
 - `slot`: the part of the app. It does not change later.
 - `title`: its name in Appearance → Layout.
 - `component`: what draws the part. It gets [`ViewProps`](#viewprops).
-- `draftVersion` (unreleased): a stable id for [the shape of its unsaved work](../browser-modules.md#a-draft-in-a-view-or-layer). Gives it `useDraft`. Change it when older drafts no longer fit.
+- `draftVersion` (since 1.0.0): a stable id for [the shape of its unsaved work](../browser-modules.md#a-draft-in-a-view-or-layer). Gives it `useDraft`. Change it when older drafts no longer fit.
 
 ### `ViewProps`
 
@@ -1728,7 +1728,7 @@ What a view's component gets: the `model`, `actions`, and `parts` of its slot, a
 
 - `BuiltIn`: the whole built-in part. Render it, or `parts`, not both.
 - `slot`, `pocket`: the slot's name, and the `pocket` of this version.
-- `useDraft` (unreleased): with `draftVersion`, the same hook as [a page gets](#pageprops). It keeps [unsaved work in this place](../browser-modules.md#a-draft-in-a-view-or-layer).
+- `useDraft` (since 1.0.0): with `draftVersion`, the same hook as [a page gets](#pageprops). It keeps [unsaved work in this place](../browser-modules.md#a-draft-in-a-view-or-layer).
 
 ### `PointMode`
 
@@ -1802,9 +1802,9 @@ Since 1.0.0 · Experimental
 
 What a module contributes to a point.
 
-- `contract` (unreleased): with a `component` for the screen of another module, the version of its [`ScreenContract`](#screencontract) that this view is for. Without it, the view gets the plain model and draws `BuiltIn` once.
+- `contract` (since 1.0.0): with a `component` for the screen of another module, the version of its [`ScreenContract`](#screencontract) that this view is for. Without it, the view gets the plain model and draws `BuiltIn` once.
 
-- `draftVersion` (unreleased): for a `component` that the app draws, as [a view](../browser-modules.md#a-draft-in-a-view-or-layer) or [in a step](../browser-modules.md#a-draft-in-a-step), a stable id for the shape of its unsaved work. Gives it `useDraft`. Change it when older drafts no longer fit. Other lists do not use it yet.
+- `draftVersion` (since 1.0.0): for a `component` that the app draws, as [a view](../browser-modules.md#a-draft-in-a-view-or-layer) or [in a step](../browser-modules.md#a-draft-in-a-step), a stable id for the shape of its unsaved work. Gives it `useDraft`. Change it when older drafts no longer fit. Other lists do not use it yet.
 - `key`: one key or up to 32. For [tool cards](../points.md#tool-cards) and step extras, `*` matches any tool.
 - `before`: Its place in a `list`: before this contribution (`ext:<module>:<id>`).
 - `after`: Its place in a `list`: after this contribution.
@@ -1828,7 +1828,7 @@ The props of a contribution's component: what the point's owner gives it, and th
 - `pocket`: the `pocket` of the module that contributed it.
 - `slot`: the point's full name. On a transcript tool card this includes `/<tool>`, even for a `*` card.
 - `BuiltIn`: what would draw without this one.
-- `useDraft` (unreleased): with `draftVersion`, in [a view](../browser-modules.md#a-draft-in-a-view-or-layer) or [a step extra](../browser-modules.md#a-draft-in-a-step) that the app draws, the same hook as [a page gets](#pageprops). Not there anywhere else: check for it.
+- `useDraft` (since 1.0.0): with `draftVersion`, in [a view](../browser-modules.md#a-draft-in-a-view-or-layer) or [a step extra](../browser-modules.md#a-draft-in-a-step) that the app draws, the same hook as [a page gets](#pageprops). Not there anywhere else: check for it.
 
 ### `PointEntry`
 
@@ -3071,7 +3071,7 @@ type ScreenBody<Model = unknown, Actions = unknown, Parts extends string = never
 
 Since 1.0.0 · Experimental
 
-What a contribution to an [existing screen](../points.md#existing-screens) gets. Draw `BuiltIn` once, unless the screen has parts of its own. The frame, its title, and Back stay the app's. [`RowName`](#rowname) (unreleased) is there on a screen with rows.
+What a contribution to an [existing screen](../points.md#existing-screens) gets. Draw `BuiltIn` once, unless the screen has parts of its own. The frame, its title, and Back stay the app's. [`RowName`](#rowname) (since 1.0.0) is there on a screen with rows.
 
 ### `LayerSpec`
 
@@ -3087,7 +3087,7 @@ interface LayerSpec<S = ScreenBody> {
 }
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 What `pocket.layer` takes.
 
@@ -3115,7 +3115,7 @@ type LayerProps<S = ScreenBody> = S extends { model: infer Model; actions: infer
     : never;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 What a [layer](../points.md#layers) gets: the `model` and `actions` of the screen that it is on now, named in `slot`. Never the body, a part of it, or another layer. Each action works on a press in the layer. With `place: "row"`, `row` is the row that it is beside, as `model` has it. [`RowName`](#rowname) is there on a screen with rows. With `draftVersion`, `useDraft` keeps [unsaved work](../browser-modules.md#a-draft-in-a-view-or-layer) of this layer, and beside this row.
 
@@ -3128,7 +3128,7 @@ type RowName = FunctionComponent<{
 }>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Says 1 public row in the words that the row itself shows, such as `h("button", { onClick }, "Use ", h(RowName, { row: model.activeId }))`. The app paints them for the person. Your module does not get them. See [Say which row](../points.md#say-which-row).
 
@@ -3139,7 +3139,7 @@ type ScreenValue =
     "text" | "flag" | "number" | { readonly one: readonly string[] } | { readonly row: string };
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 A kind of value in a [`ScreenContract`](#screencontract). `{ one }` is one of those words. `{ row }` is the id of a row that the list of that name in the model has now.
 
@@ -3159,7 +3159,7 @@ interface ScreenContract {
 }
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 What a module publishes of its own page, sheet or panel: [Publish a screen of your own](../points.md#publish-a-screen-of-your-own).
 
@@ -3184,7 +3184,7 @@ interface ScreenData {
 }
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 What `use` returns at each draw. Leave out an action or a part that there is not now. Anything else in it is for the module's own component alone.
 
@@ -3200,7 +3200,7 @@ interface ScreenHere extends ScreenData {
 }
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 The `screen` that the module's own component gets: all that `use` returned, and `Row`. The parts are your functions as they are, so call them: `screen.parts.Field()`.
 
@@ -3214,7 +3214,7 @@ type ScreenSpec<P extends object = PageProps> = ScreenContract & {
 };
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 The `screen` of a page, sheet or panel: its contract, and the hook `use`, which gets the props of the component. The app runs it above the body, so its state stays when a view of another module comes, fails or goes.
 
@@ -3232,7 +3232,7 @@ type ScreenOf<C extends ScreenContract> = ScreenBody<
 >;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 The props of a view or a layer, from a contract declared `as const`: `pocket.contribute<ScreenOf<typeof tasks>>(…)`. An action can be missing.
 

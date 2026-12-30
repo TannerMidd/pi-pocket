@@ -69,7 +69,7 @@ Register a route with an authorized conversation binding. `conversation` names a
 records(name: string, versions: readonly RecordVersion[]): ConversationRecords;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Declare one [versioned record set](../records.md) in a new drop-in while it loads. Keep the module name, set name and each version. Supply every schema from 1, oldest first. Check `typeof web.records === "function"` first.
 
@@ -83,13 +83,13 @@ adoptRecords<T extends { rows: { id: string }[] }>(
 ): AdoptedRecords<T>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Instead of `records`, declare [a bridge to an existing list](../records.md#keep-an-existing-list). Check `typeof web.adoptRecords === "function"` first. `primary` is your original Pi Durable singleton token for `x.<module>.<name>`: version 1, conversation, latest, current, no migration. `versions` starts with exactly the existing scalar fields other than `id`. The first successful save binds this mode for the module. Unmodified pre-bridge code cannot load after that.
 
 ### `AdoptedRecords`
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 - `read(request, primary)` returns `Promise<RecordSnapshot | { drift: string }>`. A drift token means the primary no longer matches the stored fields. It is not a revision for saving.
 - `save(request, primary, revision, changes)` returns `Promise<RecordSnapshot>`. Use the [same changes](#conversationrecords) and the revision the person edited.
@@ -98,7 +98,7 @@ Unreleased · Experimental
 
 ### `RecordVersion`
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 - `version`: the next integer from 1.
 - `fields`: the complete set of required field names with types `"string"`, `"number"` or `"boolean"`.
@@ -107,14 +107,14 @@ Unreleased · Experimental
 
 ### `RecordSnapshot`
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 - `rows`: a copy of every `{ id, fields }` in this conversation, as this version sees it.
 - `revision`: opaque string. Save with the revision you edited, not one you fetch at save time.
 
 ### `ConversationRecords`
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all declared fields each time. The host makes ids.
