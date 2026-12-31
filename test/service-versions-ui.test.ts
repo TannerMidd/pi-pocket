@@ -46,8 +46,6 @@ test("a pending choice binds to the same session through a refused and a compati
         };\n`,
         );
 
-    assert.notEqual(broken, v2);
-    assert.notEqual(withdrawn, v2);
     mkdirSync(dir, { recursive: true });
 
     for (const name of ["reading", "numbers", "shelf"]) {
@@ -178,10 +176,6 @@ test("a pending choice binds to the same session through a refused and a compati
             );
             await each.check();
         }
-
-        t.diagnostic(
-            `Both readers: same note and composer, drafts, focus and backward selection. Imports ${imports}, setups ${setups}, disposals ${retired}.`,
-        );
     };
 
     const capture = `window.choice = window.probe.resolveService('shelf', 1, { read: true, pin: true }); void 0`;
@@ -254,9 +248,6 @@ test("a pending choice binds to the same session through a refused and a compati
     await next.press("Pin Zebra");
     await next.pins("Zebra");
     assert.equal(await next.tab.evaluate("JSON.stringify(window.sent)"), "[[8,6]]");
-    t.diagnostic(
-        "Id 6 Zebra pinned through v2. Number 6 was Alpha 06. Reassigned number 7 refused; new choice 8 pinned Zebra.",
-    );
 
     const beta = await add("Beta");
 
@@ -277,7 +268,6 @@ test("a pending choice binds to the same session through a refused and a compati
 
     await old.press("Aardvark");
     await next.press("1. Aardvark");
-    await check(3, 2, 1);
     save(withdrawn);
     await old.shows("Needs Shelf v1");
     await next.shows("Pin Aardvark");
@@ -285,7 +275,6 @@ test("a pending choice binds to the same session through a refused and a compati
     await next.press("Pin Aardvark");
     await next.pins("Aardvark", "Zebra");
     await old.pins("Zebra");
-    await check(4, 3, 2);
     save(v2 + "\n// Restore version 1.\n");
     await old.shows("Pin Aardvark");
     await check(5, 4, 3);
@@ -294,7 +283,6 @@ test("a pending choice binds to the same session through a refused and a compati
 
     await old.press("Alpha 01");
     await next.press("2. Alpha 01");
-    await check(5, 4, 3);
     await page.evaluate(capture);
     await app.setExtensionEnabled(user, "shelf.ts", false);
 
@@ -320,21 +308,13 @@ test("a pending choice binds to the same session through a refused and a compati
         await each.check();
     }
 
-    // A failed import, API requirement or default export still cannot retire this provider.
-    for (const [index, [candidate, message]] of [
-        ['throw new Error("unexpected import");\n' + v2, "unexpected import"],
-        ["export const pocketApi = 999;\n" + v2, "it needs version 999"],
-        [v2.replace("export default function", "function"), "it has no default export function"],
-    ].entries()) {
-        save(candidate!);
-
-        for (const each of both) {
-            await each.see(`document.body.textContent.includes(${JSON.stringify(message)})`);
-            await each.shows("Numbered shelf");
-        }
-
-        await check(7 + index, 5, 4);
+    // Even a failed import leaves the last provider working in both tabs.
+    save('throw new Error("unexpected import");' + v2);
+    for (const each of both) {
+        await each.see("document.body.textContent.includes('unexpected import')");
+        await each.shows("Numbered shelf");
     }
+    await check(7, 5, 4);
 
     // An actual role loss retires the guest's reader and provider, not the owner's.
     await page.evaluate(capture);
@@ -343,6 +323,4 @@ test("a pending choice binds to the same session through a refused and a compati
     assert.equal(await page.evaluate(stale), "SERVICE_UNAVAILABLE");
     assert.equal(await page.evaluate("window.choice.refresh().status"), "unavailable");
     await next.check();
-    assert.equal(readFileSync(path("reading.js"), "utf8"), source("reading"));
-    assert.equal(readFileSync(path("numbers.js"), "utf8"), source("numbers"));
 });

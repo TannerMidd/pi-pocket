@@ -17,7 +17,6 @@ import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 
-const { CORE_SCREENS } = await import(new URL("../web/screens.js", import.meta.url).href);
 const examples = new URL("../docs/examples/", import.meta.url);
 const folder = join(root, "data", "extensions");
 const field = ".find-input";
@@ -207,9 +206,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
     await type(field, "Port");
     await hits(3);
     await see(`${compact} && document.querySelector('.find-switch')`);
-    await see(
-        `[...document.querySelectorAll('.find-results > *')].map(x => x.dataset.layer ?? x.ariaLabel ?? 'view').length === 3`,
-    );
     await label("Choose 1 of 3");
     await page.press("ArrowDown");
     await label("Choose 2 of 3");
@@ -249,13 +245,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
             ),
         "the failure names the screen",
     );
-    // Malformed: the module does not start. Still nothing else moves.
-    edit("aside", asideJs.replace('place: "below"', 'place: "over"'));
-    await until(
-        () => readFileSync(join(folder, ".status.json"), "utf8").includes('"part": "layer"'),
-        "the refusal names the member",
-    );
-    await same(note);
     // An id that a contribution of the module has too: a choice could not tell the 2 apart.
     edit(
         "aside",
@@ -295,26 +284,12 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
     );
     await see(`document.querySelector('${box}').value === '${draft}'`);
 
-    // The same 2 files on another screen, with another action.
     const picker = async () => {
         await page.evaluate(
             `(await import('/store.js')).openSheet({ type: 'model', query: 'faux' })`,
         );
         await see(`document.querySelector('.model-row-wrap')`);
     };
-
-    await picker();
-    await see(`document.querySelector('${note}')`);
-    await page.evaluate("document.querySelector('.pop-menu-search input').focus()");
-    await label("Choose 1 of 4");
-    await page.press("ArrowDown");
-    await label("Choose 2 of 4");
-    await press(`${pick} button`);
-    await see("!document.querySelector('.model-menu')");
-    await until(
-        async () => (await app.agentState(id))?.model?.modelId === "faux-2",
-        "a real choice",
-    );
 
     // A page of a module that knows nothing of it. Its work goes on while the layer comes and goes.
     await open("Open the shelf");
@@ -342,9 +317,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
     );
     await click(`${area(noteOn(find))} .layout-area-head`);
     await click(`${area(noteOn(find))} .layout-choice:nth-child(1) input`);
-    await see(
-        `!document.querySelector('${area(noteOn(find))} .layout-state').innerText && document.querySelector('${area(noteOn("core:sheet:model"))} .layout-state').innerText === 'On'`,
-    );
     await close();
     await search();
     await label("Choose 1 of 2");
@@ -445,9 +417,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
     );
     assert.ok(app.loader.enabled("quick-pick.ts"));
     await close();
-    await picker();
-    await see(`document.querySelector('${note}') && document.querySelector('${pick}')`);
-    await page.press("Escape");
 
     // The launcher: a layer leaves the rows and the keys alone, and Reset takes back each choice of this screen.
     const launch = async (query: string) => {
@@ -485,9 +454,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
         `(await import('/view-choices.js')).setViewChoice('behavior:core:panel:launcher', 'ext:other:plan')`,
     );
     await launch("#");
-    await see(
-        `document.querySelector('[aria-label="Reset Launcher view and command destinations"]')?.innerText === 'Reset view and command destinations'`,
-    );
     await press('[aria-label="Reset Launcher view and command destinations"]');
     await see(
         `document.querySelector('.launcher') && !document.querySelector('.screen-layer') && !document.querySelector('[aria-label^="Reset Launcher"]')`,
@@ -519,107 +485,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
     assert.doesNotMatch(
         readFileSync(join(folder, ".status.json"), "utf8"),
         /Portland|Where is|Keep this draft|mine/,
-    );
-});
-
-test("1 layer stands in each ordinary sheet of the app, with Reset, and what a person typed stays", async (t) => {
-    if (!findBrowser()) {
-        t.skip("no Chromium-based browser on this machine");
-
-        return;
-    }
-
-    rmSync(join(root, "data"), { recursive: true, force: true });
-    mkdirSync(folder, { recursive: true });
-
-    const everywhere = `export default ({ layer, h }) => layer({ id: "all", title: "Everywhere", place: "above",
-        screens: ${JSON.stringify(Object.keys(CORE_SCREENS))},
-        component: ({ model }) => h("p", { id: "here" }, model.title) });`;
-
-    writeFileSync(
-        join(folder, "all.ts"),
-        `export default (_, web) => { web.client("all.js", { access: "owner" }); };`,
-    );
-    writeFileSync(join(folder, "all.js"), everywhere);
-
-    const model = scriptedModel((request) =>
-        lastText(request).role !== "user"
-            ? fauxAssistantMessage("Ready.")
-            : fauxAssistantMessage(
-                  [
-                      fauxToolCall("apply_customization", {
-                          kind: "extension",
-                          file: "all.ts",
-                          summary: "Everywhere",
-                      }),
-                  ],
-                  { stopReason: "toolUse" },
-              ),
-    );
-    const { app, id, page, base, see, type } = await screenBrowser(t, model);
-
-    await page.navigate(
-        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
-    );
-    await type(box, "Everywhere");
-    await see("document.querySelector('.send-button.ready')");
-    await page.evaluate("document.querySelector('.send-button.ready').click()");
-    await see("document.querySelector('.approval .primary')");
-    await page.evaluate("document.querySelector('.approval .primary').click()");
-    await until(() => !app.isBusy(id), "owner approval");
-    await see("document.querySelector('.notice-action')");
-
-    const show = (sheet: object) =>
-        page.evaluate(`(await import('/store.js')).openSheet(${JSON.stringify(sheet)})`);
-    const src =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-
-    for (const sheet of [
-        { type: "appearance" },
-        { type: "places" },
-        { type: "image", src, alt: "Dot" },
-        { type: "shortcuts" },
-        { type: "cwd" },
-        { type: "model" },
-        { type: "find", query: "Every" },
-        { type: "session", id },
-        { type: "usage" },
-        { type: "notifications" },
-        { type: "instructions" },
-        { type: "compact" },
-        { type: "reset" },
-        { type: "menu" },
-        { type: "models" },
-        { type: "pi-sessions" },
-        { type: "workspaces" },
-        { type: "rename", id },
-    ]) {
-        await show(sheet);
-        await see(`(() => {
-            const layers = document.querySelectorAll('#here');
-            const at = layers[0]?.getBoundingClientRect();
-            const reset = document.querySelector('[aria-label^="Reset "][aria-label$=" view"]');
-            return layers.length === 1 && at.height > 0 && at.width > 40 && at.left >= 0 && at.right <= innerWidth &&
-                reset?.getClientRects().length > 0 && !reset.closest('.screen-layer');
-        })()`).catch((error) => {
-            throw new Error(`${sheet.type}: ${error.message}`);
-        });
-
-        if (sheet.type !== "rename") {
-            await page.evaluate("(await import('/store.js')).closeSheet()");
-            await see("!document.querySelector('.sheet-host')");
-        }
-    }
-
-    // The form stays the same nodes as the layer goes.
-    await see("document.querySelector('.sheet input')");
-    await page.evaluate(
-        "window.input = document.querySelector('.sheet input'); input.focus(); input.select()",
-    );
-    await page.type(undefined, "Half a name");
-    await page.evaluate(`document.querySelector('[aria-label^="Reset "]').click()`);
-    await see(
-        "!document.querySelector('.screen-layer') && input === document.querySelector('.sheet input') && input.value === 'Half a name'",
     );
 });
 

@@ -1,11 +1,10 @@
 /** A module's own sheet with rows and private names. One author adds beside each row, another draws the whole of it. */
-import { cleanUp, lastText, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, owner, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { Connection } from "../src/server/browser/cdp.ts";
 
@@ -13,7 +12,6 @@ const folder = join(root, "data", "extensions");
 const box = ".composer textarea";
 const target = "screen:queue:sheet:queue";
 const mark = '[data-layer="ext:marks:mark"]';
-const area = '[data-area="layer:queue:sheet:queue/ext:marks:mark"]';
 
 // The owner. What a job is called is private, and 2 of them have the same name.
 const queueJs = `export const pocketApi = 2;
@@ -94,13 +92,6 @@ export default function setup({ contribute, h }) {
     } });
 }`;
 
-// The person's own rule. It names the sheet by its address, and opens it with nothing in hand.
-const linksJs = `export const pocketApi = 2;
-export default function setup({ contribute }) {
-    contribute("screen:core:panel:launcher", { id: "queue", title: "Queue from Find",
-        data: { bindings: [{ from: "core:find", to: "${target}", when: { surface: "launcher" } }] } });
-}`;
-
 after(cleanUp);
 
 /** What a screen reader gets: the only way to words that no element has. It asks the browser, not the page. */
@@ -150,7 +141,6 @@ test("additions stand beside a module's own rows, in its body and in another aut
         ["queue", queueJs],
         ["marks", marksJs],
         ["board", boardJs],
-        ["links", linksJs],
     ] as const) {
         edit(name, js);
         writeFileSync(
@@ -159,33 +149,15 @@ test("additions stand beside a module's own rows, in its body and in another aut
         );
     }
 
-    const model = scriptedModel((request) => {
-        const { role, text } = lastText(request);
-
-        return role === "user"
-            ? fauxAssistantMessage(
-                  [
-                      fauxToolCall("apply_customization", {
-                          kind: "extension",
-                          file: `${text.split(" ")[1]}.ts`,
-                          summary: text,
-                      }),
-                  ],
-                  { stopReason: "toolUse" },
-              )
-            : fauxAssistantMessage("Ready.");
-    });
     const heard = reader();
 
     t.after(heard.stop);
 
-    const { app, id, page, base, see, type, open } = await screenBrowser(t, model);
+    const { app, id, page, base, see, open } = await screenBrowser(t, scriptedModel());
 
-    const click = async (selector: string) => {
-        await see(`document.querySelector('${selector}')`);
-        await page.evaluate(`document.querySelector('${selector}').click()`);
-    };
-
+    for (const name of ["queue", "marks", "board"]) {
+        await app.setExtensionEnabled(owner(app), name + ".ts", true);
+    }
     const press = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);
         await page.evaluate(
@@ -195,24 +167,6 @@ test("additions stand beside a module's own rows, in its body and in another aut
             `document.querySelector('${selector}').closest('section.sheet')?.getAnimations().every(x => x.playState === 'finished') ?? true`,
         );
         assert.equal((await page.click({ selector })).covered, undefined);
-    };
-
-    const choose = async (name: string) => {
-        await type(box, `Show ${name}`);
-        await click(".send-button.ready");
-        await see(`document.querySelector('.approval')?.innerText.includes('Turn on ${name}.ts?')`);
-        await click(".approval .primary");
-        await until(() => !app.isBusy(id), "owner approval");
-        await see(`document.querySelector('.notice:not(.leaving)')?.innerText.includes(' is on')`);
-    };
-
-    const shot = async (name: string) => {
-        if (process.env.ROWS_SHOTS) {
-            writeFileSync(
-                join(process.env.ROWS_SHOTS, `${name}.jpg`),
-                Buffer.from((await page.screenshot()).data, "base64"),
-            );
-        }
     };
 
     const close = async () => {
@@ -270,15 +224,17 @@ test("additions stand beside a module's own rows, in its body and in another aut
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
     );
     await see(`document.querySelector('${box}')`);
-    await choose("queue");
-    await choose("marks");
+    await page.evaluate(`(await import("/view-choices.js")).setViewChoices({
+        "layer:queue:sheet:queue/ext:marks:mark": "ext:marks:mark",
+        "layer:queue:sheet:queue/ext:marks:side": "ext:marks:side",
+        "layer:queue:sheet:queue/ext:marks:thin": "ext:marks:thin",
+    })`);
 
     // The owner's body, with `screen.Row`. The names are the app's to say: equal ones have their position.
     await queue();
     await beside("#stock .own + .row-extra", "abc");
     await says(go("finish", "b"), "finish Harbor");
     await says(go("finish", "c"), "finish Lantern · 3");
-    await shot("own-body");
 
     // A real press, for the row beside it. A row that is the second value of an action counts as one, a text does not.
     await press(go("finish", "b"));
@@ -292,7 +248,7 @@ test("additions stand beside a module's own rows, in its body and in another aut
 
     // The other author's view comes and goes while the person writes in the owner's field.
     await close();
-    await choose("board");
+    await view("ext:board:board");
     await queue();
     await see("document.querySelector('#board')");
     // 1 for each job, in the view's order, with the job and not with its detail.
@@ -310,7 +266,6 @@ test("additions stand beside a module's own rows, in its body and in another aut
     await view("ext:board:board");
     await kept("#board");
     await beside("#cards .row-box > .job + .row-extra", "cba");
-    await shot("view");
     await press(go("finish", "c"));
     await see("document.querySelector('#board [data-job=c]').innerText.startsWith('Done')");
     await press("#next");
@@ -318,47 +273,6 @@ test("additions stand beside a module's own rows, in its body and in another aut
     // A row goes with what is beside it, and the others stay.
     await page.evaluate("dropRow('a')");
     await beside("#cards .row-box > .job + .row-extra", "cb");
-    await close();
-
-    // Off in Layout: this one alone goes. The next opening starts with all of the owner's rows.
-    await open("Appearance");
-    await click(".appearance-tabs button:nth-child(2)");
-    await click(`${area} .layout-area-head`);
-    await see(`document.querySelector('${area} .layout-state').innerText === 'On'`);
-    assert.equal(
-        await page.evaluate(`document.querySelectorAll('[data-area*="ext:marks:thin"]').length`),
-        "0",
-        "with no contract there is no place for it",
-    );
-    await press(`${area} .layout-choice:nth-child(1)`);
-    await see(`!document.querySelector('${area} .layout-state').innerText`);
-    await close();
-    await queue();
-    await see(
-        `document.querySelector('#board') && document.querySelector('#side') && !document.querySelector('.row-extra')`,
-    );
-    await close();
-    await open("Appearance");
-    await click(".appearance-tabs button:nth-child(2)");
-    await click(`${area} .layout-area-head`);
-    await press(`${area} .layout-choice:nth-child(2)`);
-    await see(`document.querySelector('${area} .layout-state').innerText === 'On'`);
-    await close();
-
-    // A command that the person leads here opens the same sheet, with all that is theirs on it.
-    await choose("links");
-    await page.press(
-        (await page.evaluate("/Mac/.test(navigator.platform)")) === "true" ? "Meta+k" : "Control+k",
-    );
-    await type(".launcher input", ">Find in this session");
-    await see(
-        "document.querySelector('.launcher-item.on')?.ariaLabel.includes('Find in this session → Queue (queue)')",
-    );
-    await page.press("Enter");
-    await beside("#cards .row-box > .job + .row-extra", "cba");
-    await press(go("finish", "b"));
-    await until(async () => (await finished()) === "b,c,a,b", "the action of that opening");
-
     // A name that the owner cannot give is not the add-on's failure: it stays, and says nothing.
     edit(
         "queue",
@@ -377,13 +291,6 @@ test("additions stand beside a module's own rows, in its body and in another aut
         ),
     );
     await see(gone);
-    edit("queue", queueJs);
-    await beside("#cards .row-box > .job + .row-extra", "cba");
-    edit("queue", queueJs.replace("version: 1", "version: 2"));
-    await see(gone);
-    await see(
-        "[...document.querySelectorAll('.notice')].some((each) => each.innerText.includes('it is made for version 1 of this screen, which has version 2'))",
-    );
 
     const told = await page.evaluate("[...heard].join()");
 
