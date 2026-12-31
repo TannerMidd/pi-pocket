@@ -2,7 +2,9 @@
 
 Since 1.0.0 · Experimental
 
-A drop-in can keep a small list with each conversation. The host checks the schema before the module goes live, supplies defaults to earlier data and keeps later fields when compatible older code writes. Start a list with `web.records`, or [keep an existing list](#keep-an-existing-list) with `web.adoptRecords`. Neither converts an existing document or lets a module change Pi Pocket's data.
+A drop-in can keep several small lists per conversation or across the app. The host checks the schema before the module goes live, supplies defaults to earlier data and keeps later fields when compatible older code writes. Start a list with `web.records`, or [keep an existing list](#keep-an-existing-list) with `web.adoptRecords`. Neither converts an existing document or lets a module change Pi Pocket's data.
+
+**Multiple lists, app scope, grants, services and tools need Pi Pocket 1.0.0-beta.3 or later.** The options object below fails to load on an earlier host instead of silently losing its restrictions. Do not fall back to the array form when you need them.
 
 ## Start a list
 
@@ -44,8 +46,79 @@ await list.save(request, revision, [
 ```
 
 - One save succeeds as a whole or fails as a whole. It returns the new snapshot. Wait for it before the handler returns. Do not call `read` or `save` inside a document commit: a call can wait on itself.
-- Only the module's live [conversation route](routes.md#bind-a-source-conversation) can use the original request. The host binds the source, person and access. A save requires a non-GET route with `owner` or `steer` access, current steering rights and the turn. A viewer can read through `view`; an invite to one session reaches no route.
+- With this declaration only the module's live [conversation route](routes.md#bind-a-source-conversation) can use the original request. The host binds the source, person and access. A save requires a non-GET route with `owner` or `steer` access, current steering rights and the turn. A viewer can read through `view`; an invite to one session reaches no route.
 - A stale revision, including after a server module reload, gives 409. Read again and reconcile with the person's work. Do not retry blindly. Keep edits on an error. An invalid field or change gives 400. A storage or format failure is **not an empty list**.
+
+## Declare another collection
+
+In the same module, call `web.records` again with another name. This list has one copy on the whole server, not one per conversation:
+
+```ts
+const airports = web.records("airports", {
+    scope: "app",
+    versions: [{ version: 1, fields: { code: "string" } }],
+});
+
+web.route("GET", "airports", airports.read);
+```
+
+Use ordinary `web.route` for an app list with no source. Use `web.conversationRoute` when a source matters: a non-GET still needs the turn. Read and save from the same source. Each collection has its own schema, rows and revision. A save never edits a second list. The default `scope` is `"conversation"`.
+
+## Share individual rows
+
+For a new collection, opt into `grants: true`. Each new row starts private to the owner. The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total, lookup by id or automatic change event.
+
+```ts
+const fruit = web.records("fruit", {
+    versions: [{ version: 1, fields: { name: "string" } }],
+    grants: true,
+    services: { "fruit-chart": "read" },
+    tools: { orchard_count: "read" },
+});
+
+web.conversationRoute("GET", "rows/:id", fruit.read, { conversation: "id", access: "view" });
+```
+
+Only an **owner-only route of the declaring module** can create or share protected rows. In that route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
+
+```ts
+// In an owner-only POST, after validating the input. Use null instead of "edit" to revoke.
+await fruit.save(request, revision, [{ grant: rowId, user: accountId, access: "edit" }]);
+```
+
+- A reader sees only their rows. An editor can also replace or remove their rows through an authorized write path. A viewer still cannot write. No grant overrides route access, steering, the turn or session visibility. The owner sees all rows through human routes.
+- A hidden id and an unknown id give the same failure. A hidden row change does not change another person's revision. Revocation applies to the next operation, including a save using a previously valid revision. No grant recalls copies already delivered.
+- In a browser, fetch the current list before displaying a count. Use that list for detail views too. Do not cache results across people, display stale data after access fails, or broadcast records, ids, counts or private activity with `web.send`. The host cannot retract an old response or filter arbitrary text a trusted module sends.
+
+### Pass a request to a service
+
+`services` names the allowed **consumers**, not the provider. The [table](npm/table/fruit-table.ts) provides `counts(request)`; the [chart](npm/chart/fruit-chart.ts) calls it from its own conversation route. The table calls `fruit.read(request)` with that same object and counts only those rows. A copied request, another module or an expired handler has no authority. The host checks the original actor, route, method, source and both live module versions. Request properties cannot change them.
+
+`"read"` cannot save. `"edit"` allows an authorized save but cannot manage grants or create protected rows. Without grants, delegated calls require an owner-only route. Keep additional application rules in the provider. `web.use` and a type or package name alone grant nothing.
+
+For example, in a browser module for the table, an owner can select a row and an account and then confirm a share. Send the revision the owner saw, not a new one:
+
+```js
+const page = await pocket.api(`share/${sessionId}`);
+// After the owner selects row and user, then confirms:
+await pocket.api(`share/${sessionId}`, { revision: page.revision, row, user, access: "read" });
+```
+
+A reader's table calls `pocket.api("rows/" + sessionId)`. The chart calls its own `chart/:id` route. If the owner shares just one of two plums, the reader sees `plum ▇` and the owner sees `plum ▇▇`. The earlier unpublished fruit example used a raw array of strings without ids. This sample starts a new managed collection. It neither reads nor changes that raw document; do not replace a live writer expecting automatic conversion.
+
+### Use records in a tool
+
+Name the module's own tool in `tools`. In its `execute(args, api, context)`, pass `api` itself. For the `orchard_count` declaration above:
+
+```ts
+const page = await fruit.read(api);
+
+return { output: [{ type: "text" as const, text: String(page.rows.length) }] };
+```
+
+The host checks the live Durable call, the current requester, steering and the turn. Results enter the transcript, so the list contains only rows that **everyone who can see this session** may read. Without grants this requires a private owner session. Use an ordinary, non-isolated session without single-session invitees. A copied `api`, subagent, PiP, direct script call without a Durable task, parked continuation or task restored across a server restart cannot use the handle. Ask for a fresh call instead. For Codemode set [`codemode: "durable"`](tools.md#persisted-script-calls).
+
+Only `"edit"` tools can call `save(api, revision, changes)`. Do not mark a writer read-only or safe to replay. Validate the action and its arguments. Do not publish private data in tool inputs or outputs: another person can get access to the transcript later. These checks protect managed operations; they are [not a sandbox](policies/security-model.md#s1-a-drop-in-runs-with-the-owners-rights).
 
 ## Add a field
 
@@ -70,11 +143,11 @@ Now add and replace with all 3 fields. Existing rows have `carrier: ""` until so
 - `"project"`: earlier code can still edit what it knows. Version 1 sees `title` and `packed`. Replacing an item preserves its carrier; adding gives the default; removing deletes the **whole item**. Choose this only if an old edit is safe. For example, an old title change might invalidate a new approval. The host cannot check meaning.
 - `"refuse"`: once this version writes anywhere, older code that lacks this step cannot load, even in another conversation. Use this if the new fields affect what an earlier writer may do.
 
-The running code can lag behind storage only when **every** missing step says `project`. This is not a downgrade. No rename, type change, removal or rewrite of history. Keep field meanings, the drop-in filename and the set name stable.
+The running code can lag behind storage only when **every** missing step says `project`. This is not a downgrade. No rename, type change, removal or rewrite of history. Keep field meanings, the drop-in filename, set name, scope and grants mode stable. Every committed collection must stay declared, in any order. Returning to code that omits a committed collection is not a compatible rollback. To change how callers reach a list, edit the route, tool or service policy; it is not part of the stored schema.
 
 ## Keep an existing list
 
-Use `web.adoptRecords` **instead of** `web.records` only for a list that your drop-in already owns. The original document stays the sole source of rows, order and version 1 fields. No import, marker or change to its definition. The host keeps only the added fields by id and verification metadata in a second conversation document (the sidecar).
+Use `web.adoptRecords` **instead of** `web.records` only for a list that your drop-in already owns. This bridge stays exclusive: one conversation list, the module's own routes, no managed grants. The original document stays the sole source of rows, order and version 1 fields. No import, marker or change to its definition. The host keeps only the added fields by id and verification metadata in a second conversation document (the sidecar).
 
 **Before the first save:** tell the owner that it binds the module across conversations. Afterward, the original code without the bridge cannot load, even through staged Undo. Undo of a first activation can still turn the module off and restore its old files, but it cannot make those files loadable. Do not downgrade to a host that lacks this check. Prepare a version with the bridge and just the version 1 declaration as a way back. Choose `project` only for independent additions. If you need unmodified original writers, do not adopt.
 
@@ -117,8 +190,8 @@ If a previously saved id is missing, the primary vanished, or a document is unre
 
 ## What stays
 
-- A load, a read, a staged check and Undo never migrate records. The first successful save of a new version binds its complete declaration for this drop-in and updates **only the source conversation** in one Pi Durable commit. Until a save, new steps are not recorded. Untouched conversations can still have older rows. A fork starts with the current list; there is no rewind history for it.
-- Re-enabling the same file needs the same history. The app-wide record of it holds schema metadata, not rows. Turning off or removing the module does not reset it. Conversation rows follow ordinary conversation storage; do not assume that cleanup removes schema metadata or erases old bytes. A module is trusted server code, not isolated from other modules. Keep secrets out.
+- A load, a read, a staged check and Undo never migrate records. The first successful save of a new version binds its complete declaration for this drop-in and updates **only that collection in the addressed scope** in one Pi Durable commit. Until a save, new steps are not recorded. Untouched conversations can still have older rows. A fork starts with the current list; there is no rewind history for it.
+- Re-enabling the same file needs the same history. The app-wide ledger holds schema metadata, not rows. App-wide rows have their own documents and do not fork or disappear with a conversation. Turning off or removing the module does not reset it. Conversation rows follow ordinary conversation storage; do not assume that cleanup removes schema metadata or erases old bytes. A module is trusted server code, not isolated from other modules. Keep secrets out.
 - An incompatible change fails before the switch. A [staged](customize.md#change-several-files-as-one) refusal leaves the live sources in place. An ordinary bad save can leave incompatible code on disk. The old version keeps running **until restart**; then this module fails. Restore the matching declaration and save again. Undo never takes back a committed change to data.
 
 See [web.records](reference/web.md#records) and [limits](reference/limits.md#versioned-records). The repository has both versions in `test/records/`.

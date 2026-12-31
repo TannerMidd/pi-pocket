@@ -66,12 +66,23 @@ Register a route with an authorized conversation binding. `conversation` names a
 ### `records`
 
 ```ts
-records(name: string, versions: readonly RecordVersion[]): ConversationRecords;
+records(name: string, versions: readonly RecordVersion[] | RecordOptions): ConversationRecords;
 ```
 
 Since 1.0.0 · Experimental
 
-Declare one [versioned record set](../records.md) in a new drop-in while it loads. Keep the module name, set name and each version. Supply every schema from 1, oldest first. Check `typeof web.records === "function"` first.
+Declare a [versioned collection](../records.md) while a drop-in loads. Keep the module name, set name, scope, grants mode and each version. Supply every schema from 1, oldest first. The array form uses conversation scope and the module's own routes. Multiple collections and the options form need Pi Pocket 1.0.0-beta.3 or later.
+
+### `RecordOptions`
+
+Since 1.0.0 · Experimental
+
+- `versions`: the complete array of `RecordVersion` declarations.
+- `scope`: `"conversation"` (default) or `"app"` (one list for the server).
+- `grants`: `true` for [owner-managed row grants](../records.md#share-individual-rows), otherwise off.
+- `services`: map of exact **consumer module** names to `"read"` or `"edit"`. Use the original live route request. Without row grants, the consumer needs an owner-only route.
+- `tools`: map of this module's tool names to `"read"` or `"edit"`. Pass the actual `api` in `execute`. Without row grants, a private owner session is required. See [tools and session audiences](../records.md#use-records-in-a-tool).
+- Both maps default to no access. Neither grants a person any rights.
 
 ### `adoptRecords`
 
@@ -109,7 +120,7 @@ Since 1.0.0 · Experimental
 
 Since 1.0.0 · Experimental
 
-- `rows`: a copy of every `{ id, fields }` in this conversation, as this version sees it.
+- `rows`: copies of the visible `{ id, fields }` in this version's schema. Only the declaring module's owner-only routes also get the `grants` map on each protected row.
 - `revision`: opaque string. Save with the revision you edited, not one you fetch at save time.
 
 ### `ConversationRecords`
@@ -118,7 +129,8 @@ Since 1.0.0 · Experimental
 
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all declared fields each time. The host makes ids.
-- Pass the actual `ConversationWebRequest` from this module's live route. A save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside `request.commit`.
+- A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant or add protected rows. A reader cannot write. An editor can replace or remove that item.
+- Pass the original `ConversationWebRequest` (`WebRequest` also works for app scope) or a permitted tool's `api`. A route save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside a commit.
 
 ### `client`
 

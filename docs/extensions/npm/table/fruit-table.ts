@@ -1,63 +1,77 @@
-/** Keep a table of fruit in each session. Only the owner can add and read rows. */
-import { type ConversationId, defineDoc } from "@earendil-works/pi-durable";
-import type { Host, Web, WebRequest } from "pi-pocket";
+/** Keep fruit in each session. The owner adds and shares rows; the chart counts only visible fruit. */
+import type { Host, RecordSnapshot, Web } from "pi-pocket";
 import type { Table } from "@orchard/table/contract";
 
 export const pocketApi = 2;
 
-const Fruit = defineDoc<{ rows: string[] }>({
-    kind: "x.fruit-table.rows",
-    version: 1,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    checkpointWhen: () => false,
-    initial: () => ({ rows: [] }),
-});
-
 export default function setup(_host: Host, web: Web) {
-    function session(request: WebRequest) {
-        const current = request.sessions().find(({ id }) => String(id) === request.params.id);
+    const fruit = web.records("fruit", {
+        scope: "conversation",
+        versions: [{ version: 1, fields: { name: "string" } }],
+        grants: true,
+        services: { "fruit-chart": "read" },
+    });
+    const page = ({ rows, revision }: RecordSnapshot) => ({
+        revision,
+        ids: rows.map(({ id }) => id),
+        rows: rows.map(({ fields }) => String(fields.name)),
+    });
+    const owner = { conversation: "id", access: "owner" } as const;
 
-        if (!current || request.user.role !== "owner") {
-            throw web.error(404, "No such session.");
-        }
+    web.conversationRoute(
+        "GET",
+        "rows/:id",
+        async (request) => ({ rows: page(await fruit.read(request)).rows }),
+        { conversation: "id", access: "view" },
+    );
+    web.conversationRoute(
+        "POST",
+        "rows/:id",
+        async (request) => {
+            const name = request.body.fruit;
 
-        return current.id as ConversationId;
-    }
+            if (typeof name !== "string" || !/^[a-z]{1,30}$/.test(name)) {
+                throw web.error(400, "Give one fruit name in lowercase letters.");
+            }
 
-    const read = async (request: WebRequest) =>
-        (await request.snapshot(Fruit, session(request), request.context)) ?? { rows: [] };
+            const { rows, revision } = await fruit.read(request);
 
-    web.route("GET", "rows/:id", read);
-    web.route("POST", "rows/:id", (request) => {
-        const { fruit } = request.body;
-        const id = session(request);
-
-        if (typeof fruit !== "string" || !/^[a-z]{1,30}$/.test(fruit)) {
-            throw web.error(400, "Give one fruit name in lowercase letters.");
-        }
-
-        return request.commit(async (tx) => {
-            const table = await tx.doc(Fruit, id);
-
-            if (table.rows.length >= 100) {
+            if (rows.length >= 100) {
                 throw web.error(409, "This table is full.");
             }
 
-            table.rows.push(fruit);
+            return page(await fruit.save(request, revision, [{ add: { name } }]));
+        },
+        owner,
+    );
+    web.conversationRoute("GET", "share/:id", fruit.read, owner);
+    web.conversationRoute(
+        "POST",
+        "share/:id",
+        async (request) => {
+            const { revision, row, user, access } = request.body;
 
-            return { rows: [...table.rows] };
-        });
-    });
+            if (
+                typeof revision !== "string" ||
+                typeof row !== "string" ||
+                typeof user !== "string" ||
+                (access !== "read" && access !== null)
+            ) {
+                throw web.error(400, "Give a revision, row id, account id and read or null.");
+            }
+
+            return page(await fruit.save(request, revision, [{ grant: row, user, access }]));
+        },
+        owner,
+    );
     web.provide({
         async counts(request) {
-            const { rows } = await read(request);
+            const { rows } = page(await fruit.read(request));
 
             return Object.fromEntries(
-                Array.from(new Set(rows), (fruit) => [
-                    fruit,
-                    rows.filter((row) => row === fruit).length,
+                Array.from(new Set(rows), (name) => [
+                    name,
+                    rows.filter((row) => row === name).length,
                 ]),
             );
         },

@@ -184,6 +184,7 @@ import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
 import { recordHistory } from "./record-stores.ts";
+import { recordTool } from "./app/record-tool.ts";
 import {
     type ExtensionInfo,
     ExtensionLoader,
@@ -964,6 +965,13 @@ export class PocketApp {
             log: (line) => this.#log(line),
         });
         this.webs = new ExtensionWebs({
+            recordTool: (api, name, context) =>
+                recordTool(this, api, name, context, this.#restoredThrough),
+            recordRecipient: (id) => {
+                const user = this.config.userById(id);
+
+                return !!user && user.role !== "owner" && mayUse(user, "view");
+            },
             changed: (access) => this.#websChanged(access),
             deliver: (part, access, event, data, to) => {
                 for (const client of this.#clients) {
