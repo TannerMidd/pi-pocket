@@ -461,6 +461,16 @@ export async function changeSharing(
             throw denied();
         }
 
+        // An owner's import can change the full roster without changing a manager's visible revision.
+        // Apply the direct-grant rule to each current member, but never block a downgrade or revocation.
+        const downgrade = edges[id]?.role === "edit" && access === "read";
+
+        if (!owner && "group" in change && access !== null && !downgrade) {
+            for (const member of Object.keys(groups[id]!.members)) {
+                target(member, grant);
+            }
+        }
+
         if (access === null) {
             delete edges[id];
         } else {

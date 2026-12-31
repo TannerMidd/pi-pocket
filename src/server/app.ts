@@ -1848,7 +1848,7 @@ export class PocketApp {
                 }
 
                 for (const client of this.#clients) {
-                    this.#recheckTab(client, client.user);
+                    this.#recheckTab(client, client.user, before);
                     this.recordWatch.revalidate(client);
                 }
 
@@ -4387,10 +4387,7 @@ export class PocketApp {
                 return {
                     id: Number(id),
                     ...shown,
-                    ...(forkedFrom &&
-                    (!user || this.canSee(user, forkedFrom.id as unknown as ConversationId))
-                        ? { forkedFrom }
-                        : {}),
+                    ...this.#forkOrigin(forkedFrom, user),
                     ...linkage,
                     ...(teams?.strictDelegation?.(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
@@ -4796,7 +4793,15 @@ export class PocketApp {
         return `Conversation ${String(id)}`;
     }
 
-    conversationInfo(room: Room) {
+    /** Lists and room updates use the same source check. Internal callers can request the unfiltered metadata. */
+    #forkOrigin(forkedFrom: SessionMeta["forkedFrom"], user?: User) {
+        return forkedFrom &&
+            (!user || this.canSee(user, forkedFrom.id as unknown as ConversationId))
+            ? { forkedFrom }
+            : {};
+    }
+
+    conversationInfo(room: Room, user?: User) {
         const meta = this.#sessions[String(room.id)];
         const agent = (room.value?.docs["pi.agent"] ?? {}) as AgentState;
         const forkedFrom = meta?.forkedFrom;
@@ -4823,8 +4828,7 @@ export class PocketApp {
             ...(meta?.pip === undefined ? {} : { pip: true }),
             ...(room.parent === undefined ? {} : { parent: room.parent }),
             ...(room.subagentName === undefined ? {} : { subagentName: room.subagentName }),
-            // Each browser finds the source's title in its own session list, so only people who can open it get a link.
-            ...(forkedFrom === undefined ? {} : { forkedFrom }),
+            ...this.#forkOrigin(forkedFrom, user),
             // The session's spend with its subagents', and its limit, with what counts against it.
             spend: {
                 spent: subagent
@@ -5215,9 +5219,24 @@ export class PocketApp {
         return Promise.all([cleanup, forgotten]).then(() => {});
     }
 
-    #recheckTab(client: Client, updated: User) {
-        if (client.conversationId !== undefined && !this.canSee(updated, client.conversationId)) {
+    #recheckTab(client: Client, updated: User, before?: SessionSharing) {
+        const id = client.conversationId;
+
+        if (id !== undefined && !this.canSee(updated, id)) {
             this.#evict(client, "This session is no longer shared with you.");
+        } else if (id !== undefined) {
+            // A fork can stay open under an independent grant while its source becomes private.
+            const source = this.#sessions[String(id)]?.forkedFrom?.id as unknown as
+                ConversationId | undefined;
+
+            if (
+                source !== undefined &&
+                (!before ||
+                    (updated.sessions === undefined &&
+                        before.allows(updated, source) !== this.#sharing.allows(updated, source)))
+            ) {
+                this.scheduleRoom(id);
+            }
         }
 
         this.paneWatch.revalidate(client);
