@@ -1544,16 +1544,34 @@ export type KnotRow = {
     groupGrants: Record<string, KnotGrantRole>;
 };
 
+/** A typed link from one knot to another (`knot-catalog.ts`), such as `blocks` or `cites`. */
+export type KnotLink = {
+    id: string;
+    from: string;
+    to: string;
+    rel: string;
+    createdBy: string;
+    createdAt: number;
+};
+
 /**
- * Every knot envelope, by id (`knot-catalog.ts`). Server-wide. The interim store of the catalog until Tier A records v2
- * (`api/records-v2.ts`) serve `@pocket:knots`.
+ * Every knot envelope, by id, and the links between knots, by link id (`knot-catalog.ts`). Server-wide.
+ *
+ * TODO(depth, before release): this kind is interim and must not ship. When Track 1 lands records v2
+ * (`api/records-v2.ts`), move the envelopes to the Tier A collection `@pocket:knots` and the links to
+ * `@pocket:knot-links`, then remove this kind. Why: kinds are stored data forever, and the catalog must use the indexes,
+ * joins, and live deltas of Tier A. No stored data exists for it yet: nothing is released, and the flag is off on every
+ * install.
  */
-export const KnotCatalogDoc = defineDoc<{ items: Record<string, KnotRow> }>({
+export const KnotCatalogDoc = defineDoc<{
+    items: Record<string, KnotRow>;
+    links?: Record<string, KnotLink>;
+}>({
     kind: "pocket.knot-catalog",
     version: 1,
     ...rebasedOnDelete,
     scope: "session",
-    initial: () => ({ items: {} }),
+    initial: () => ({ items: {}, links: {} }),
 });
 
 /** A deleted knot whose type still has to clean its payload up (`lifecycle.onDelete`). */

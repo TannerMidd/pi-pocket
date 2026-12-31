@@ -2,7 +2,8 @@
  * Live presence and state streams for Saved Widget Things: one in-memory hub per server process. Browser tabs open an
  * SSE stream per Thing (`/api/things/:id/stream`); the hub broadcasts state, versions, errors, metadata changes, and
  * per-person ephemeral presence. Nothing here is durable: a restart starts empty, while Things and their state live in
- * Pi Durable documents (`things.ts`).
+ * Pi Durable documents (`things.ts`). The same hub serves knots whose type asks for it (`liveHub`, `knot-live.ts`):
+ * one more hub, with the knots' access check and its own name for the metadata event.
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { PocketApp } from "./app.ts";
@@ -59,13 +60,25 @@ export type ThingAccessFor = (
  * The hub of one server process. `Things` calls its publish methods after commits; HTTP routes add and remove
  * connections. Each connection sends its own frames, so a slow tab never blocks the others.
  */
+export type HubOptions = {
+    /** Whether a person may still read the item. Default: the widget's own access (`things.ts`). */
+    readonly liveAccess?: (id: string, userId: string) => boolean;
+    /** The event that `revalidate` sends with fresh metadata, and its field for the item. Default `thing` for both. */
+    readonly metaEvent?: string;
+};
+
 export class ThingHub {
     readonly #app: PocketApp;
     readonly #things = new Map<string, ThingHubState>();
+    readonly #liveAccess: (id: string, userId: string) => boolean;
+    readonly #metaEvent: string;
     #seq = 0;
 
-    constructor(app: PocketApp) {
+    constructor(app: PocketApp, options: HubOptions = {}) {
         this.#app = app;
+        this.#liveAccess =
+            options.liveAccess ?? ((id, userId) => !!app.things.liveAccess(id, userId));
+        this.#metaEvent = options.metaEvent ?? "thing";
     }
 
     #state(thingId: string): ThingHubState {
@@ -205,10 +218,7 @@ export class ThingHub {
             return false;
         }
 
-        if (
-            event !== "deleted" &&
-            !this.#app.things.liveAccess(connection.thingId, connection.userId)
-        ) {
+        if (event !== "deleted" && !this.#liveAccess(connection.thingId, connection.userId)) {
             this.closeConnection(connection, "closed", { reason: "forbidden" });
 
             return false;
@@ -289,8 +299,8 @@ export class ThingHub {
                 continue;
             }
 
-            this.#send(connection, "thing", {
-                thing: checked.thing,
+            this.#send(connection, this.#metaEvent, {
+                [this.#metaEvent]: checked.thing,
                 access: checked.access,
             });
         }
