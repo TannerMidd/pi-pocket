@@ -2833,6 +2833,24 @@ Since 1.0.0 · Experimental
 
 The props of `pocket-workspace.pane`: a [visible session beside the active one](../views.md#workspace-the-whole-window). The model gives its `conversationId`, `session` ([`ViewSession`](#viewsession)), public prose `rows`, `busy`, `hasEarlier` and `status` (`loading`, `ready`, `missing`, `earlier` or `retry`). `actions.earlier()` loads earlier prose in this context; `actions.open()` opens this session in `Main`. No draft, delivery or review controls. See [the exact type](../../../types/pocket.d.ts).
 
+### `TranscriptEntry`
+
+Since 1.0.0 · Experimental
+
+One immutable [display entry](../views.md#reading-a-transcript), discriminated by `kind`. Link `assistant.blocks` of type `toolCall` to `toolResult` entries and live output by call id. Includes available authors, timestamps, stream timing, attachments, diagnostic and nested call data. See [the exact types](../../../types/pocket.d.ts).
+
+### `TranscriptReader`
+
+Since 1.0.0 · Experimental
+
+A chosen conversation's [`model.transcript`](../views.md#reading-a-transcript): the present `entries`, `history`, `live` stream, `page`, `entry` and `image` reads and a lifetime `signal`. No session selector or mutation capability.
+
+### `TranscriptCall`
+
+Since 1.0.0 · Experimental
+
+A chosen card's [`model.transcript`](../views.md#reading-a-transcript): `entryId`, `input`, optional `result` and `live`, `full()` for this pair, `image(index)` for this result and a lifetime `signal`. No other entries.
+
 ### `TranscriptTool`
 
 Since 1.0.0 · Experimental

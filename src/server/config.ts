@@ -43,6 +43,8 @@ export interface ModuleReach {
     /** By method and path: `GET tags`. */
     routes: Record<string, "owner" | "steer" | "view">;
     client?: "owner" | "steer" | "view";
+    transcript?: true;
+    editor?: true;
     /** It draws public pages. */
     page: boolean;
     pip: boolean;
