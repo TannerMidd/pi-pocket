@@ -5806,7 +5806,7 @@ export type ViewMap = {
             tiles: boolean;
             peekWide: boolean;
             panelsBeside: boolean;
-            /** `{ panes: true }` for readers or `{ panes: "interactive" }` for both kinds. Empty outside a wide top-level session. */
+            /** Wide outer workspace: `{ panes: "interactive" }` keeps the list across routes. `{ panes: true }` requires a listed session. Reader mounts always require a listed primary session. */
             panes?: readonly ViewSession[];
             /** Interactive workspace: true inside a session mount. Draw the local session, never another split. */
             inPane?: boolean;
@@ -5827,7 +5827,7 @@ export type ViewMap = {
             back?(): void;
             /** Focus a mounted interactive session by its initial id. */
             focusPane?(id: number): void;
-            /** Save a validated arrangement, or reset it. Only on a wide, outer session. */
+            /** Save a validated arrangement, or reset it. Only in a wide outer workspace. */
             arrange?(layout: PaneLayout | null): void;
         },
         | "Main"

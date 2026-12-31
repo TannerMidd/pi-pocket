@@ -926,17 +926,14 @@ function App() {
     }
 
     if (mode === true || interactive) {
+        // An interactive workspace belongs to the window, not the route in its first pane.
+        // Readers still use that route's connection and require a listed primary session.
         const available =
-            me &&
-            !scoped() &&
-            window === window.top &&
-            sidebar &&
-            session &&
-            !missing &&
-            state.server?.panes &&
-            state.sessions.some((item) => item.id === conversationId);
+            me && !scoped() && window === window.top && sidebar && state.server?.panes;
+        const listed = !missing && state.sessions.some((item) => item.id === conversationId);
 
-        model.panes = available ? viewSessions() : Object.freeze([]);
+        model.panes =
+            available && (interactive || (session && listed)) ? viewSessions() : Object.freeze([]);
 
         if (interactive) {
             model.inPane = Boolean(inPane);
@@ -980,11 +977,13 @@ function App() {
                     />`;
                 }
 
-                mounts[`pane:${item.id}`] = () => html`<${WorkspacePane}
-                    key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
-                    session=${item}
-                    open=${actions.open}
-                />`;
+                if (listed) {
+                    mounts[`pane:${item.id}`] = () => html`<${WorkspacePane}
+                        key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
+                        session=${item}
+                        open=${actions.open}
+                    />`;
+                }
             }
         }
     }

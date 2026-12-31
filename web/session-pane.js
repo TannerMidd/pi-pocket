@@ -169,7 +169,7 @@ export function SessionPane({ session, open, active }) {
     }, [live, name]);
 
     useLayoutEffect(() => {
-        if (active === entry.route) {
+        if (active !== null && active === entry.route) {
             fail("That session is open in the main pane.");
         }
     }, [active]);
