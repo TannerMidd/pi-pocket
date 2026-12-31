@@ -5,11 +5,16 @@ import { lstat, mkdir, mkdtemp, readdir, symlink, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { dropInCompilerOptions } from "../src/server/dropin-config.ts";
-import { LIMITS } from "../src/server/gallery/entry.ts";
 import { openNoFollow } from "../src/server/no-follow.ts";
 import { applyNpm, prepareNpm } from "../src/server/npm-extensions.ts";
 import { npmCommand } from "../src/server/npm-install.ts";
-import { checkNpmArchive, compatible, receipt, semver } from "../src/server/npm-package.ts";
+import {
+    checkNpmArchive,
+    compatible,
+    NPM_LIMITS,
+    receipt,
+    semver,
+} from "../src/server/npm-package.ts";
 import { differences, digestsOf, read, recordedNpm } from "../src/server/staged-dropins.ts";
 
 /** No project scripts, npm configuration, plugins, shell arguments from a manifest or network access by npm. */
@@ -50,7 +55,7 @@ async function archive(path) {
     try {
         const stat = await file.stat();
 
-        if (!stat.isFile() || stat.size > LIMITS.index) {
+        if (!stat.isFile() || stat.size > NPM_LIMITS.archive) {
             throw invalid();
         }
 
