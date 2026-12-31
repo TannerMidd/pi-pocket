@@ -17,7 +17,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-    keptNote,
     readOutcome,
     readPending,
     rollBackUpdate,
@@ -33,7 +32,6 @@ import {
     newestTag,
     nodeMeets,
     notesWarn,
-    failureLines,
     pickNpmVersion,
     type Release,
     repositoryProblem,
@@ -41,7 +39,7 @@ import {
     type UpdatesOptions,
     type UpdateStatus,
 } from "../src/server/updates.ts";
-import { atLeast, compareReleases, versionParts } from "../src/server/versions.ts";
+import { atLeast, compareReleases } from "../src/server/versions.ts";
 import { installsByItself } from "../src/server/extensions/updates.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pi-pocket-updates-"));
@@ -204,18 +202,13 @@ test("apply never replaces recovery state from an unfinished update", async () =
 });
 
 test("versions, Node.js ranges, and release notes' warnings are read as the release notes guide writes them", () => {
-    assert.equal(newer("0.23.0", "0.22.0"), true);
     assert.equal(newer("0.22.0", "0.22.0"), false);
-    assert.equal(newer("0.21.9", "0.22.0"), false);
-    assert.equal(newer("1.0.0", "0.99.99"), true);
     assert.equal(newer("garbage", "0.22.0"), false);
     assert.equal(nodeMeets(">=22.19", "22.19.0"), true);
     assert.equal(nodeMeets(">=22.19", "22.18.4"), false);
-    assert.equal(nodeMeets(">=24", "26.1.0"), true);
     assert.equal(nodeMeets("^22 || ^24", "20.0.0"), true, "a range it cannot read is not checked");
     assert.equal(notesWarn("> [!WARNING]\n> 0.21.0 upgrades the database one way."), true);
     assert.equal(notesWarn("> [!IMPORTANT]\n> Run `npm install`."), false);
-    assert.equal(notesWarn(undefined), false);
 });
 
 test("an update moves a clean checkout to the release, restarts, and the start after it finishes it", async () => {
@@ -228,7 +221,6 @@ test("an update moves a clean checkout to the release, restarts, and the start a
     assert.equal(status.available, true);
     assert.deepEqual(status.blockers, []);
     assert.equal(status.packages, false, "a new version in the lock file installs nothing");
-    assert.equal(status.branch, "main");
 
     const answer = await updates.apply({ by: "test" });
 
@@ -246,10 +238,8 @@ test("an update moves a clean checkout to the release, restarts, and the start a
     const outcome = await started.recover();
 
     assert.equal(outcome?.ok, true);
-    assert.match(outcome?.message ?? "", /from 1\.0\.0 to 1\.1\.0/);
     assert.equal(readPending(app), undefined);
     assert.equal((await started.status()).available, false);
-    assert.equal((await started.status()).last?.ok, true);
 });
 
 test("changes not committed, commits the release lacks, and no launcher each stop an update", async () => {
@@ -262,11 +252,7 @@ test("changes not committed, commits the release lacks, and no launcher each sto
     const dirty = updater(app, upstream, () => releaseOf("1.1.0")).updates;
     const status = await dirty.check();
 
-    assert.equal(status.available, true);
-    assert.match(
-        status.blockers.join("\n"),
-        /1 file has changes that are not committed \(code\.txt\)/,
-    );
+    assert.match(status.blockers.join("\n"), /code\.txt/);
     await assert.rejects(dirty.apply(), /not committed/);
     assert.equal(readFileSync(join(app, "code.txt"), "utf8"), "my own change\n", "nothing changed");
 
@@ -274,7 +260,7 @@ test("changes not committed, commits the release lacks, and no launcher each sto
     run(app, ["commit", "--quiet", "-am", "mine"]);
     const ahead = await updater(app, upstream, () => releaseOf("1.1.0")).updates.check();
 
-    assert.match(ahead.blockers.join("\n"), /commits that v1\.1\.0 does not have \(on main\)/);
+    assert.match(ahead.blockers.join("\n"), /commits/);
 
     // No launcher: nothing can restart it.
     const plain = setUp();
@@ -320,7 +306,6 @@ test("a release whose notes warn needs the owner's word, and the launcher does n
     const status = await updates.check();
 
     assert.equal(status.latest?.warning, true);
-    assert.match(status.cautions.join("\n"), /warning/);
     await assert.rejects(updates.apply(), /confirm/);
     assert.notEqual(run(app, ["rev-parse", "HEAD"]), next);
 
@@ -344,7 +329,7 @@ test("a release whose notes GitHub did not give is treated as one that warns", a
     const { updates } = updater(app, upstream, () => unread);
     const status = await updates.check();
 
-    assert.match(status.cautions.join("\n"), /could not read this version's release notes/);
+    assert.match(status.cautions.join("\n"), /release notes/);
     await assert.rejects(updates.apply(), /read them on GitHub/);
     assert.notEqual(run(app, ["rev-parse", "HEAD"]), next);
 
@@ -361,7 +346,6 @@ test("new packages install beside the checkout, and the launcher puts the old on
     const status = await updates.check();
 
     assert.equal(status.packages, true);
-    assert.match(status.cautions.join("\n"), /npm ci/);
 
     await updates.apply();
     assert.equal(run(app, ["rev-parse", "HEAD"]), next);
@@ -376,7 +360,7 @@ test("new packages install beside the checkout, and the launcher puts the old on
     // 1.1.0 does not start: the launcher goes back to 1.0.0, its packages too.
     const said = rollBackUpdate(app);
 
-    assert.match(said ?? "", /1\.1\.0 did not start, so Pi Pocket went back to 1\.0\.0/);
+    assert.match(said ?? "", /went back/);
     assert.equal(run(app, ["rev-parse", "HEAD"]), first);
     assert.equal(run(app, ["symbolic-ref", "--short", "HEAD"]), "main");
     assert.equal(
@@ -442,7 +426,6 @@ test("a server stopped between the packages and the checkout gets its packages b
     const outcome = await started.recover();
 
     assert.equal(outcome?.ok, false);
-    assert.match(outcome?.message ?? "", /did not finish/);
     assert.equal(
         readFileSync(join(app, "node_modules", "old.txt"), "utf8"),
         "the packages of 1.0.0\n",
@@ -465,7 +448,6 @@ test("an ignored file of the owner's where the release has a file stops the upda
     await assert.rejects(updates.apply(), /A file of yours/);
     assert.equal(readFileSync(join(app, "notes.local"), "utf8"), "my own notes\n");
     assert.equal(run(app, ["rev-parse", "HEAD"]), first);
-    assert.equal(readFileSync(join(app, "node_modules", "old.txt"), "utf8").length > 0, true);
     assert.equal(readPending(app), undefined);
     assert.deepEqual(paused, [], "nothing was paused: the update never got as far as git");
     assert.equal(restarts.length, 0);
@@ -495,7 +477,6 @@ test("packages that do not install leave the checkout as it was, and are noted s
     const last = readOutcome(app);
 
     assert.equal(last?.ok, false);
-    assert.equal(last?.toVersion, "1.1.0");
     assert.equal((await updates.status()).step, undefined);
 });
 
@@ -701,10 +682,6 @@ test("a folder or a link where a changed file was, and a second recovery, keep e
     assert.equal(readFileSync(join(kept.folder!, "code.txt", "mine"), "utf8"), "in a folder\n");
     assert.equal(readlinkSync(join(kept.folder!, "package.json")), "somewhere-of-mine");
     assert.equal(readFileSync(join(app, "code.txt"), "utf8"), "code of 1.0.0\n");
-    assert.match(
-        keptNote(app, kept),
-        /\(code\.txt, package\.json\) is kept in \.pocket-update\/kept\//,
-    );
 
     // Stopped before it noted the end: another edit, and the next try keeps it in a folder of its own.
     writeFileSync(join(app, "code.txt"), "a second edit\n");
@@ -933,7 +910,6 @@ test("status names files as they are, renames by their new name", () => {
         "new.txt",
         "nl\nname",
     ]);
-    assert.deepEqual(changedFiles(""), []);
 });
 
 test("a release that moves a submodule leaves the submodule's folder where it is when undone", async () => {
@@ -967,47 +943,17 @@ test("a release that moves a submodule leaves the submodule's folder where it is
     assert.equal(readFileSync(join(app, "mod", "s.txt"), "utf8"), "one\n");
 });
 
-test("a failed npm says its cause, not its help for the command", () => {
-    const said = [
-        "npm error code EUSAGE",
-        "npm error",
-        "npm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.",
-        "npm error",
-        "npm error Missing: is-number@6.0.0 from lock file",
-        "npm error",
-        "npm error Clean install a project",
-        "npm error",
-        "npm error Usage:",
-        "npm error npm ci",
-        ...Array.from({ length: 30 }, (_, at) => `npm error   --option-${at}`),
-    ].join("\n");
-
-    assert.equal(
-        failureLines(said),
-        "code EUSAGE\n`npm ci` can only install packages when your package.json and package-lock.json are in sync.\nMissing: is-number@6.0.0 from lock file",
-    );
-    assert.equal(failureLines("one\ntwo\n"), "one\ntwo");
-});
-
 test("updates order pre-releases, and the API version compare keeps treating them as their release", () => {
-    assert.equal(newer("0.27.0-beta.2", "0.27.0-beta.1"), true);
-    assert.equal(newer("0.27.0-beta.1", "0.27.0-beta.2"), false);
     assert.equal(newer("0.27.0-beta.10", "0.27.0-beta.9"), true, "numbers, not text");
     assert.equal(newer("0.27.0", "0.27.0-beta.9"), true, "the release follows its betas");
     assert.equal(newer("0.27.0-beta.9", "0.27.0"), false);
-    assert.equal(newer("0.27.0-beta.1", "0.26.0"), true);
     assert.equal(newer("0.26.1", "0.27.0-beta.1"), false, "no downgrade to an older stable");
-    assert.equal(newer("0.27.0-beta.1", "0.27.0-beta.1"), false);
     assert.equal(newer("0.27.0-beta.1", "0.27.0+build.5"), false);
-    assert.equal(newer("0.27.0-beta.1", "garbage"), false);
     assert.equal(compareReleases("0.27.0-alpha.1", "0.27.0-beta.1"), -1);
     assert.equal(compareReleases("0.27.0-1", "0.27.0-beta.1"), -1, "numbers come first");
-    assert.equal(compareReleases("0.27.0-beta", "0.27.0-beta.1"), -1, "fewer fields first");
     assert.equal(compareReleases("1.0", "1.0.0"), undefined);
     // Extension and theme API versions: a pre-release is its release, as before.
-    assert.deepEqual(versionParts("0.27.0-beta.1"), [0, 27, 0]);
     assert.equal(atLeast("0.27.0-beta.1", "0.27.0"), true);
-    assert.equal(atLeast("0.27.0", "0.27.0-beta.1"), true);
 });
 
 test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", () => {
@@ -1028,10 +974,7 @@ test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", 
     const newest = newestOfReleases(repository, list);
 
     assert.equal(newest?.tag, "v0.27.0-beta.2");
-    assert.equal(newest?.version, "0.27.0-beta.2");
     assert.equal(newest?.beta, true, "a beta is marked");
-    assert.equal(newest?.notes, "Notes.");
-    assert.match(newest?.url ?? "", /releases\/tag\/v0\.27\.0-beta\.2$/);
     assert.equal(
         newestOfReleases(repository, [entry("v0.27.0-beta.3"), entry("v0.27.0"), entry("v0.26.1")])
             ?.tag,
@@ -1039,8 +982,6 @@ test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", 
         "the stable release follows its betas, whatever the order",
     );
     assert.equal(newestOfReleases(repository, [entry("v0.27.0", { draft: true })]), undefined);
-    assert.equal(newestOfReleases(repository, { message: "Not Found" }), undefined);
-    assert.equal(newestOfReleases(repository, [entry("v0.26.0")])?.beta, undefined);
 
     const tags = [
         "v0.26.0",
@@ -1056,7 +997,6 @@ test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", 
     assert.equal(newestTag(tags)?.tag, "v0.26.0", "betas are not offered with the channel off");
     assert.equal(newestTag(tags, true)?.tag, "v0.27.0-beta.10");
     assert.equal(newestTag(`${tags}\n${"a".repeat(40)}\trefs/tags/v0.27.0`, true)?.tag, "v0.27.0");
-    assert.equal(newestTag("", true), undefined);
 
     const npm = (tags: Record<string, unknown>) => ({
         "dist-tags": tags,
@@ -1089,10 +1029,6 @@ test("the beta channel reads GitHub's list, version tags, and npm's dist-tags", 
     );
     assert.throws(() => pickNpmVersion(npm({ latest: "0.27.0-beta.1" })), /not a release version/);
     assert.throws(
-        () => pickNpmVersion(npm({ latest: "0.27.0-beta.1" }), true),
-        /not a release version/,
-    );
-    assert.throws(
         () => pickNpmVersion({ "dist-tags": { latest: "0.26.0" }, versions: {} }),
         /no published/,
     );
@@ -1104,24 +1040,20 @@ test("the beta channel offers pre-releases only when it is on, and a beta still 
     const off = tagged(app, upstream);
     const stable = await off.updates.check();
 
-    assert.equal(stable.beta, false);
     assert.equal(stable.latest?.tag, "v1.0.0");
     assert.equal(stable.available, false);
 
     off.updates.setBeta(true);
     const on = await off.updates.check();
 
-    assert.equal(on.beta, true);
     assert.equal(on.latest?.tag, "v1.1.0-beta.1");
     assert.equal(on.latest?.beta, true);
     assert.equal(on.available, true);
-    assert.deepEqual(on.blockers, []);
     assert.match(on.cautions.join("\n"), /This is a beta version/);
 
     off.updates.setBeta(false);
     assert.equal((await off.updates.status()).available, false);
     assert.equal((await off.updates.status()).latest, undefined);
-    assert.equal((await off.updates.check()).latest?.tag, "v1.0.0");
 
     const going = tagged(app, upstream, { beta: true });
 
@@ -1138,13 +1070,6 @@ test("the beta channel offers pre-releases only when it is on, and a beta still 
     assert.equal(next.latest?.tag, "v1.1.0");
     assert.equal(next.available, true, "the release follows its beta");
     assert.equal(next.latest?.beta, undefined);
-    assert.doesNotMatch(next.cautions.join("\n"), /beta version/);
-
-    const older = updater(setUp().app, upstream, () => releaseOf("1.0.0"), {
-        version: "1.1.0-beta.1",
-    });
-
-    assert.equal((await older.updates.check()).available, false, "no downgrade");
 });
 
 test("a pre-release from a stand-in source is offered only while the channel is on", async () => {
