@@ -12,7 +12,7 @@ import {
     WorktreeSpaceLedger,
     type WorktreeStorageFsOps,
 } from "./worktree-storage.ts";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
@@ -1837,18 +1837,29 @@ export class PocketApp {
             this.#sharing = new SessionSharing(value as AppSharing);
 
             if (before.restricted || this.#sharing.restricted) {
+                const changed = new Set<string>();
+
                 for (const user of this.config.users) {
                     if (user.role === "owner" || user.sessions !== undefined) {
                         continue;
                     }
 
                     if (this.#sharing.lostAccess(before, user)) {
+                        changed.add(user.id);
                         void this.#accessChanged(user.id);
+                    } else if (before.lostAccess(this.#sharing, user)) {
+                        changed.add(user.id);
                     }
                 }
 
                 for (const client of this.#clients) {
                     this.#recheckTab(client, client.user, before);
+
+                    // A new grant must not let the tab save its newly visible session under the old stamp.
+                    if (changed.has(client.user.id)) {
+                        client.send("session-access", this.sessionUser(client.user));
+                    }
+
                     this.recordWatch.revalidate(client);
                 }
 
@@ -4007,9 +4018,44 @@ export class PocketApp {
         ]);
     }
 
+    /**
+     * The page and hello attest to the same cache scope. A full account normally sees every ordinary
+     * session: stamp only its exceptions, not unrelated edits, roster details or the creation of a public
+     * session. A scoped invite ignores the graph. A keyed stamp does not disclose even guessable IDs.
+     */
+    sessionUser(user: User) {
+        const current = this.config.userById(user.id);
+
+        if (!current) {
+            return { ...helloUser(user), accessStamp: null };
+        }
+
+        const { id, role, sessions } = current;
+        const denied =
+            role !== "owner" && sessions === undefined && this.#sharing.restricted
+                ? Object.keys(this.#sessions).filter(
+                      (key) =>
+                          !this.#sharing.allows(current, Number(key) as unknown as ConversationId),
+                  )
+                : [];
+        const accessStamp = createHmac("sha256", this.config.ownerToken)
+            .update("pocket-session-cache-v1:")
+            .update(
+                JSON.stringify([
+                    id,
+                    role,
+                    sessions?.toSorted(),
+                    denied,
+                    [...this.#removed.keys()].sort(),
+                ]),
+            )
+            .digest("base64url");
+
+        return { ...helloUser(current), accessStamp };
+    }
+
     async hello(user: User) {
         return {
-            user: helloUser(user),
             users: this.people(user),
             models: await this.modelList(),
             guard: await this.guardStatus(),
@@ -4098,6 +4144,8 @@ export class PocketApp {
             widgetLayouts: await this.widgetLayouts.any(user),
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
             themes: this.themes.list(user.role === "owner"),
+            // Read after every wait: a sharing change while attaching must not restore an old stamp.
+            user: this.sessionUser(user),
         };
     }
 
@@ -5136,6 +5184,8 @@ export class PocketApp {
             }
 
             this.#recheckTab(client, updated);
+            // Do not wait for the asynchronous hello before marking saves with the new scope.
+            client.send("session-access", this.sessionUser(updated));
             this.recordWatch.revalidate(client);
         }
 

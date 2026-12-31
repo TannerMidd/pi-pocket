@@ -95,8 +95,10 @@ import {
     knownFromPage,
     onDevice,
     readDevice,
+    resumeViews,
     saveShown,
     stopDeviceCache,
+    suspendViews,
     tidyDevice,
     usable,
     viewSynced,
@@ -181,6 +183,14 @@ let signingOut = false;
 let accountGeneration = 0;
 let source;
 
+/** Drop shown and pending previews before publishing another account or a different access scope. */
+function forgetAccess() {
+    suspendViews();
+    forgetKept();
+    shownEarly = null;
+    store.set({ transcriptFrom: null, transcriptPlace: null, holding: null });
+}
+
 /**
  * Drop the old document's in-memory composers and requests before loading the cookie's current account: this page
  * again, or `to` (sign-out goes to the app's start).
@@ -192,6 +202,7 @@ function reloadAccount(to) {
     }
 
     stopRequests();
+    forgetAccess();
     personStorage.identify(null);
     notesDrafts.clear();
     forgetInserts();
@@ -223,7 +234,7 @@ function accountChanged(person, signedOut = false) {
 
     accountGeneration++;
 
-    if (signedOut || known) {
+    if (signedOut || known || shownEarly) {
         reloadAccount();
     }
 }
@@ -248,6 +259,12 @@ function acceptPerson(user, generation) {
     }
 
     if (changingAccount) {
+        return false;
+    }
+
+    if (user?.accessStamp === null) {
+        reloadAccount();
+
         return false;
     }
 
@@ -283,6 +300,7 @@ export function signOut() {
         // What this browser kept of this person's sessions goes with their sign-in, and nothing saves it again: not a save
         // of this tab still to come, nor one of the other tabs, which hear of it through the storage event.
         stopDeviceCache();
+        forgetAccess();
         dispatchEvent(new Event("pocket:signedOut"));
 
         try {
@@ -324,6 +342,7 @@ export function signOut() {
 addEventListener("storage", (event) => {
     if (event.key === SIGNED_OUT_KEY) {
         stopDeviceCache();
+        forgetAccess();
         void clearWidgetCopies();
         dispatchEvent(new Event("pocket:signedOut"));
     }
@@ -488,13 +507,19 @@ const handlers = {
         // A server that runs other code sends entries otherwise; and this person's rights may have changed (a role, the
         // sessions shared with them), or another person signed in: what this tab kept goes, and the view it shows is not
         // kept when it leaves. A restart with the same code keeps it all.
-        if (
+        const changed = state.me && state.me.accessStamp !== data.user.accessStamp;
+        const reattach = changed && state.connection === "open" && state.view.conversation != null;
+
+        if (changed) {
+            forgetAccess();
+        } else if (
             (state.server != null && data.server?.build !== state.server.build) ||
-            (state.me && !sameJson(state.me, data.user))
+            (state.me && !state.me.accessStamp && !sameJson(state.me, data.user))
         ) {
             forgetKept();
         }
 
+        resumeViews();
         tidyDevice(data.user, data.server);
 
         if (data.connection !== undefined) {
@@ -515,6 +540,14 @@ const handlers = {
             // This connection's id, which peek lists name (`peeks.js`). `GET /api/me` answers without one.
             ...(data.connection === undefined ? {} : { streamId: data.connection }),
         });
+
+        if (reattach) {
+            connect();
+
+            return;
+        }
+
+        connected();
 
         // The sessions used last, from the device into memory, once the page settles: after a reload they open at once.
         if (!inPane) {
@@ -602,6 +635,13 @@ const handlers = {
     // A payload-free invalidation for watched extension records (`record-live.js`).
     records: (data) => recordsListener?.(data),
     sharing: () => window.dispatchEvent(new Event("pocket:sharing")),
+    "session-access": (user, generation) => {
+        if (acceptPerson(user, generation) && user.accessStamp !== store.state.me?.accessStamp) {
+            forgetAccess();
+            store.set({ me: user });
+            connect();
+        }
+    },
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
         for (const listener of extensionListeners) {
@@ -686,7 +726,11 @@ let quietStreams = 0;
 const connected = () => store.state.connection !== "open" && store.set({ connection: "open" });
 
 export function connect() {
-    source?.close();
+    if (source) {
+        source.close();
+        suspendViews();
+    }
+
     // A new connection names the session itself: a switch still on its way is no longer awaited.
     switching = null;
     switchSeq++;
@@ -829,6 +873,10 @@ async function restoreAccount() {
             return;
         }
 
+        if (hello.user.accessStamp !== store.state.me?.accessStamp) {
+            forgetAccess();
+        }
+
         accountFailures = 0;
         uncoverAccount();
         connect();
@@ -881,6 +929,7 @@ addEventListener("pagehide", (event) => {
     }
 
     if (event.persisted) {
+        suspendViews();
         coverAccount();
     }
 });
@@ -1004,8 +1053,8 @@ function streamEvents(query) {
             return;
         }
 
+        // Headers and the first ping precede authorization. Only hello may reopen the connection.
         streamRetries = 0;
-        connected();
     };
 
     events.onerror = async () => {
@@ -1013,6 +1062,7 @@ function streamEvents(query) {
             return;
         }
 
+        suspendViews();
         store.set({ connection: "closed" });
 
         // Switched on this connection since it opened (`show`): the browser's retry would ask for the session its address
@@ -1023,12 +1073,24 @@ function streamEvents(query) {
             return;
         }
 
-        // EventSource retries by itself after a network error; a 401 needs a sign-in instead.
+        // EventSource retries by itself. Do not let a late answer undo a newer hello.
+        const askedAt = helloSeq;
+
         try {
-            await api("me");
+            const hello = await api("me");
+
+            if (
+                source === connection &&
+                askedAt === helloSeq &&
+                acceptPerson(hello.user, generation) &&
+                hello.user.accessStamp !== store.state.me?.accessStamp
+            ) {
+                forgetAccess();
+            }
         } catch (error) {
-            if (error.status === 401) {
+            if (error.status === 401 && source === connection && askedAt === helloSeq) {
                 connection.close();
+                forgetAccess();
                 store.set({ me: null });
 
                 return;
@@ -1192,6 +1254,7 @@ function pollEvents() {
                 if (response.status === 401) {
                     clearTimeout(stall);
                     stopped = true;
+                    forgetAccess();
                     store.set({ me: null });
 
                     return;
@@ -1215,6 +1278,11 @@ function pollEvents() {
                 }
 
                 if (data.session !== session) {
+                    if (session !== null) {
+                        suspendViews();
+                        store.set({ connection: "connecting" });
+                    }
+
                     // A new session (first poll, or the server restarted): it starts with hello and a full view. The
                     // server made that session, and read the hello's clock, after this request went out.
                     session = data.session;
@@ -1234,9 +1302,12 @@ function pollEvents() {
                 }
 
                 failures = 0;
-                connected();
 
                 for (const item of data.events) {
+                    if (stopped || source !== connection) {
+                        return;
+                    }
+
                     if (item.seq <= ack) {
                         continue;
                     }
@@ -1246,6 +1317,10 @@ function pollEvents() {
                     if (handlers[item.event]) {
                         heard(item.event, item.data, handlers[item.event], generation);
                     }
+                }
+
+                if (!fresh && !stopped && source === connection) {
+                    connected();
                 }
 
                 // The tab switched while it was asked: the new session shows the old one, so switch it too.
@@ -1503,14 +1578,31 @@ export async function start() {
         const onDisk = id === null || inPane ? undefined : readDevice(id);
         const answer = api("me");
 
-        // The request may fail before IndexedDB answers; it is handled by the await below.
-        void answer.catch(() => {});
-        const cached = await onDisk;
-        const known = knownFromPage();
-        const early =
-            known === null ? undefined : adopt(id, cached, { me: known.user, server: known });
+        // Never fall back to page facts if /api/me already authenticated someone or refused the cookie
+        // while IndexedDB opened. A network failure can still leave a valid offline preview.
+        let answered = false;
 
-        if (early !== undefined) {
+        void answer.then(
+            () => {
+                answered = true;
+            },
+            (error) => {
+                answered = error.status === 401;
+            },
+        );
+        const cached = await onDisk;
+        const known =
+            answered || generation !== accountGeneration || changingAccount
+                ? null
+                : knownFromPage();
+
+        if (known) {
+            tidyDevice(known.user, { ...known, deviceCache: true });
+        }
+
+        const early = known && adopt(id, cached, { me: known.user, server: known });
+
+        if (early) {
             shownEarly = { id, cached };
         }
 
@@ -1523,6 +1615,16 @@ export async function start() {
             return;
         }
 
+        // Validate the original record before subscribers learn who signed in. This also covers a
+        // preview retained on a previous offline attempt, even if the tab has since left that session.
+        const shown = early ? { id, cached } : retained;
+
+        if (shown && !usable(shown.cached, shown.id, { me: hello.user, server: hello.server })) {
+            forgetAccess();
+        }
+
+        resumeViews();
+        tidyDevice(hello.user, hello.server);
         helloSeq++;
         pageVersion ??= hello.server?.pocketVersion;
         store.set({
@@ -1541,23 +1643,7 @@ export async function start() {
             return;
         }
 
-        // Recheck the original record, including its owner, against `/api/me`. A changed sign-in, rights, build, or
-        // device-cache policy must remove the early view, and must not keep it for a later switch, including on retry.
-        const shown = early !== undefined ? { id, cached } : retained;
-
-        if (
-            shown !== null &&
-            store.state.view.conversation?.id === shown.id &&
-            !usable(shown.cached, shown.id)
-        ) {
-            forgetKept();
-            store.set({
-                view: emptyView(),
-                transcriptFrom: null,
-                transcriptPlace: null,
-                holding: null,
-            });
-        } else if (store.state.view.conversation == null) {
+        if (store.state.view.conversation == null) {
             const found = adopt(id, cached);
 
             if (found !== undefined) {
@@ -1575,6 +1661,7 @@ export async function start() {
         }
 
         if (error.status === 401) {
+            forgetAccess();
             personStorage.clear();
             await clearWidgetCopies();
         }
