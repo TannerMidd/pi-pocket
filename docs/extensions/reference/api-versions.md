@@ -70,7 +70,7 @@ The features in this list first appear in 1.0.0-beta.1. They are experimental. T
 - In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).
 - On existing registrations: [action keys](../action-keys.md) and [tool results](../tool-calls.md#draw-the-result). Older apps ignore those optional fields.
 
-1.0.0-beta.2 adds experimental support for versioned records, versioned browser services, screen contracts, layers and drafts in step extras, views and layers. The reference marks features from both betas **Since 1.0.0**.
+1.0.0-beta.2 adds experimental support for versioned records, versioned browser services, screen contracts, layers and drafts in step extras, views and layers. 1.0.0-beta.3 adds replaceable editors and transcripts, independent interactive panes, screen controllers and protected control layouts, portable layouts, workspace and group sharing, typed record queries and indexes, and npm application bundles. The reference marks features from all three betas **Since 1.0.0**.
 
 Check each function where you use it, such as `pocket.contribute?.(…)`. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `1.0.0`.
 

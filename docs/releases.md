@@ -2,7 +2,26 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [1.0.0-beta.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.2) · Change built-in features and combine extensions.** As the owner, [ask Pi](extensions/customize.md) in an ordinary local session to change how a built-in feature works, or to add your own controls to more of the web app's screens. Extensions can now build on each other's screens too.
+**Latest beta: [1.0.0-beta.3](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.3) · Replace the app's parts, share spaces, build full apps.** The web app's **[Mesh Architecture](architecture.md#mesh-architecture)** now lets approved extensions replace whole editors, transcripts, screens, dialogs, session panes and layouts. They can also ship bundled npm applications, use richer shared data, and let you sync private layouts between devices.
+
+> [!WARNING]
+> **Back up your data before updating.** Quit Pi Pocket and copy your whole data folder (`~/.pi-pocket`, or the folder you gave to `--data`). This beta adds new stored data for extensions and sharing; 1.0.0-beta.2 may not read data written by it. To go back, restore the copy and install the older version. Changes made after the copy are not in it.
+
+- **Replace the app's parts.** Choose independently built editors, transcripts, screens, dialogs and workspace panes in **Appearance → Layout**. The host keeps approvals, credentials and recovery. [Screen replacements](extensions/screen-replacements.md) and [views](extensions/views.md) show what can change.
+- **Run sessions side by side.** A split workspace keeps up to four interactive sessions open, each with its own editor, stream, Stop and approvals. Secondary panes stay open while the active pane opens Home, a board or a page.
+- **Replace transcripts and editors.** Extensions can supply custom timelines, diff views and command inspectors, or a structured form, Vim-style editor or another writing surface. Reconnects keep drafts, selection and Undo until fresh authorization.
+- **Design protected controls differently.** Extensions can offer new layouts around approvals, questions, Stop, Mode, Mic and other protected flows. Facts, secret inputs, permissions and final decisions stay with Pi Pocket.
+- **Share by workspace or group.** Give access through workspaces, projects and groups, with inherited permissions, personal limits and immediate revocation. Removing a member also revokes extension records bound to that group.
+- **Use richer records.** Extensions can declare typed fields, references, indexes, live queries, joins, groups and aggregates, save several collections atomically, and run large migrations in resumable private pages.
+- **Sync private layouts.** Save named layouts, keep phone and desktop shapes separate, and sync your choices across devices. Extension presets need your local selection before they apply.
+- **Install extensions from npm.** Preview a pinned package, its exact bytes, workers, WebAssembly and access, then install, update or restore it with Undo. Authors can bundle frontend and server code, CommonJS dependencies, fonts and module workers; larger applications use the 24 MiB tier.
+- **Turn several extensions off together.** Disable a reviewed transformation or dependency group in one action, with a dependency warning and guarded Undo.
+- **Choose Antigravity's model and effort per task.** Ask for a model and effort for one run, and let the owner change either on the approval card without changing defaults.
+- **For extension authors:** new experimental contracts cover the editor, transcript, panes, screen controllers, protected control layouts, portable layouts, sharing and record queries. [Author an extension](extensions/authoring.md), [build an npm package](extensions/npm.md), and read [records](extensions/records.md). The extension API version stays at 2.
+
+This beta is for the web app. Pi Pocket Desktop draws its own interface. [Beta updates](#running-betas) are optional. Turning them off does not take you back to an older version.
+
+**Second 1.0 beta: [1.0.0-beta.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.2) · Change built-in features and combine extensions.** As the owner, [ask Pi](extensions/customize.md) in an ordinary local session to change how a built-in feature works, or to add your own controls to more of the web app's screens. Extensions can now build on each other's screens too.
 
 > [!WARNING]
 > **Before you update, quit Pi Pocket and copy your whole data folder** (`~/.pi-pocket`, or the folder you gave to `--data`). Do not open the updated data with an older version. 1.0.0-beta.1 does not show new Agent Board activity, runs the installed features in place of your edits, and does not have the new checks for versioned lists.
