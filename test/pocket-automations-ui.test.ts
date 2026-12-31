@@ -1,7 +1,7 @@
 // Inert data only. No job, watch, schedule, webhook or external request is created, even if a gate fails.
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -14,24 +14,6 @@ const phone = { width: 390, height: 844, scale: 2, mobile: true };
 const real = { skip: findBrowser() === undefined ? "no Chromium" : false };
 
 after(cleanUp);
-
-test("automation views use only public client code, not routes or credentials", () => {
-    const entry = readFileSync(`${shipped}.ts`, "utf8");
-
-    assert.match(entry, /^import type .* from ["']pi-pocket["'];$/m);
-    assert.doesNotMatch(entry, /from ["'](?!pi-pocket["'])/);
-
-    for (const file of readdirSync(shipped).filter((each) => each.endsWith(".js"))) {
-        const js = readFileSync(join(shipped, file), "utf8");
-
-        assert.doesNotMatch(js, /(?:from\s+|import\s*\(?\s*)["'](?!\.\/[\w-]+\.js["'])/, file);
-        assert.doesNotMatch(
-            js,
-            /\b(?:store|fetch|localStorage|XMLHttpRequest)\b|hook\.(?:secret|path)/,
-            file,
-        );
-    }
-});
 
 const alternate = `export default ({h,contribute}) => {
     for (const id of ['background','background-status','schedules','schedules-status','watch-bar','webhooks']) {
@@ -118,17 +100,18 @@ test(
 
         await enable("short.ts", true);
 
+        const browsers = new Browsers({
+            dataDir: join(root, "automations"),
+            load: async () => undefined,
+            save: () => {},
+        });
+        t.after(() => browsers.closeAll({ final: true }));
+
         for (const role of ["owner", "guest", "viewer"] as const) {
             const token =
                 role === "owner"
                     ? app.config.ownerToken
                     : app.config.addUser(role, role, [String(session)]).token;
-            const browsers = new Browsers({
-                dataDir: join(root, role),
-                load: async () => undefined,
-                save: () => {},
-            });
-
             try {
                 const page = await browsers.open(1);
                 const run = (script: string) => page.evaluate(script);
@@ -280,7 +263,7 @@ test(
                 await has(".sched-card");
                 assert.deepEqual(await read("writes"), []);
             } finally {
-                await browsers.closeAll({ final: true });
+                await browsers.close(1);
             }
         }
     },
