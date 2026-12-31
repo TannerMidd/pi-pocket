@@ -45,13 +45,20 @@ export function viewOptions(slot) {
             module: pocket.module,
             moduleTitle: pocket.title,
             failed: failed.has(spec),
-        }));
+        }))
+        .filter(({ review }) => slot !== "core:composer-editor" || review);
 }
 
 function active(slot) {
     const view = selected(slot);
+    const review = reviewOf(slot, view);
 
-    return reviewOf(slot, view)?.granted === false ? null : view;
+    // Unlike the transcript's older display-only contract, the editor always needs draft access.
+    if (slot === "core:composer-editor" && !review) {
+        return null;
+    }
+
+    return review?.granted === false ? null : view;
 }
 
 /** Only the person's local, informed choice can use the current server declaration. */
