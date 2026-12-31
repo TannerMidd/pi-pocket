@@ -32,11 +32,15 @@ export const LIMITS = {
     entries: 2000,
     /** Files of one extension. */
     files: 50,
-    /** One file, in bytes. */
+    /** One file other than declared browser code, in bytes. */
     file: 512 * 1024,
     /** All of one extension's files, in bytes. */
     total: 2 * 1024 * 1024,
 } as const;
+
+/** Candidate ceiling only. The checked source graph must also put it in the client, not the server. */
+export const galleryFileLimit = (path: string) =>
+    /\.(?:m?js|wasm)$/i.test(path) ? LIMITS.total : LIMITS.file;
 
 /** Who may use what a module adds to the app (`WebAccess`). */
 export type Access = "owner" | "steer" | "view";
@@ -462,7 +466,7 @@ function common(shape: Shape) {
 function filesOf(
     value: unknown,
     max: number,
-    size: number,
+    size: number | ((path: string) => number),
     problemOf: (file: string) => string | undefined,
 ): EntryFile[] {
     const files = list(value, "files", max, (item, at) => {
@@ -474,12 +478,14 @@ function filesOf(
             throw new EntryError(`${at}.name ${problem}`);
         }
 
+        const limit = typeof size === "number" ? size : size(fileName);
+
         if (
             !Number.isSafeInteger(file.size) ||
             (file.size as number) < 0 ||
-            (file.size as number) > size
+            (file.size as number) > limit
         ) {
-            throw new EntryError(`${at}.size is not a size of ${size} bytes at most`);
+            throw new EntryError(`${at}.size is not a size of ${limit} bytes at most`);
         }
 
         return {
@@ -544,9 +550,20 @@ export function parseEntry(value: unknown): Entry {
     }
 
     const about = common(shape);
-    const files = filesOf(shape.files, LIMITS.files, LIMITS.file, (file) =>
-        fileProblem(file, name),
+    const declared = declares(shape.declares, "declares");
+    const files = filesOf(
+        shape.files,
+        LIMITS.files,
+        declared.client ? galleryFileLimit : LIMITS.file,
+        (file) => fileProblem(file, name),
     );
+
+    if (
+        files.some((file) => /\.wasm$/i.test(file.name)) &&
+        (!declared.client || !files.some((file) => file.name === `${name}/index.js`))
+    ) {
+        throw new EntryError("WebAssembly requires a declared browser folder with index.js");
+    }
 
     if (!files.some((file) => file.name === `${name}.ts`)) {
         throw new EntryError(`files has no ${name}.ts, the module`);
@@ -568,7 +585,7 @@ export function parseEntry(value: unknown): Entry {
         files,
         pocketApi: shape.pocketApi as number,
         minPocket,
-        declares: declares(shape.declares, "declares"),
+        declares: declared,
         revoked,
     };
 }

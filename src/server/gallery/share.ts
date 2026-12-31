@@ -6,7 +6,7 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { builtinModules, createRequire } from "node:module";
 import { join, posix } from "node:path";
-import { describe } from "../errors.ts";
+import { describe, HttpError } from "../errors.ts";
 import { POCKET_API } from "../extension-web.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { readTheme } from "../themes.ts";
@@ -15,6 +15,7 @@ import {
     type Declares,
     EntryError,
     fileProblem,
+    galleryFileLimit,
     LIMITS,
     NAME,
     parseEntry,
@@ -233,8 +234,10 @@ async function ownFiles(
             return;
         }
 
-        if (stat.size > LIMITS.file) {
-            problems.push(`${file} is larger than ${LIMITS.file} bytes.`);
+        const limit = galleryFileLimit(file);
+
+        if (stat.size > limit) {
+            problems.push(`${file} is larger than ${limit} bytes.`);
 
             return;
         }
@@ -294,11 +297,52 @@ async function ownFiles(
     return found;
 }
 
-/**
- * Whether one of the owner's drop-ins stands on its own, and a draft of its index entry: its description from its doc
- * comment, its files' sizes and hashes, and, while it is on, what it declares. What only its author knows (where its
- * files are on GitHub) stays to fill in. `version` is this Pi Pocket's.
- */
+/** Apply the same bundle exception on the author path and to pinned downloads. Do not require
+ * legacy small Gallery entries to conform to npm's stricter syntax and package contract. */
+export async function checkGalleryBundle(
+    name: string,
+    api: number,
+    files: readonly Written[],
+    packages: ReadonlySet<string>,
+    declared?: Declares,
+    mode: "validate" | "review" = "validate",
+) {
+    const required = files.some(
+        (file) => file.bytes.length > LIMITS.file || /\.wasm$/i.test(file.name),
+    );
+
+    if (!required && mode === "validate") {
+        return;
+    }
+
+    const { checkNpmCode } = await import("../npm-code.ts");
+    let browser;
+
+    try {
+        browser = checkNpmCode(
+            name,
+            api,
+            new Map(files.map((file) => [file.name, Buffer.from(file.bytes)])),
+            packages,
+        );
+    } catch (error) {
+        if (!required) {
+            return;
+        }
+
+        throw error;
+    }
+
+    if (required && declared && browser.client !== declared.client) {
+        throw new HttpError(
+            400,
+            "The browser access must match the Gallery declaration. Use a literal web.client access.",
+        );
+    }
+
+    return browser;
+}
+
 /**
  * The extension API version a module was written for: the highest `export const pocketApi = N` in its files, else 1
  * (no export counts as 1). Never newer than this Pi Pocket's, so a draft never asks for an API that does not exist.
@@ -314,6 +358,7 @@ export function apiOf(texts: readonly { text?: string }[]): number {
     return Math.min(POCKET_API, Math.max(1, ...found));
 }
 
+/** A draft entry from the owner's drop-in and, while it is on, its actual registrations. */
 export async function shareDraft(options: {
     root: string;
     module: ExtensionInfo;
@@ -337,7 +382,29 @@ export async function shareDraft(options: {
     const files = NAME.test(name) ? await ownFiles(root, name, problems, notes) : [];
     const texts = files.map((each) => ({ name: each.name, text: textOf(each.bytes) }));
 
-    problems.push(...importProblems(name, texts, options.packages));
+    const loaded = module.enabled && module.error === undefined;
+    const declares = declarations(module);
+    const pocketApi = apiOf(texts);
+
+    try {
+        const browser = await checkGalleryBundle(
+            name,
+            pocketApi,
+            files,
+            options.packages,
+            loaded ? declares : undefined,
+        );
+
+        if (!browser) {
+            problems.push(...importProblems(name, texts, options.packages));
+        } else if (!loaded && browser.client && browser.client !== "unknown") {
+            // A checked literal fills the draft until the disposable author trial has the actual registrations.
+            declares.client = browser.client;
+            declares.access = browser.client;
+        }
+    } catch (error) {
+        problems.push(describe(error));
+    }
 
     const source = texts.find((each) => each.name === file)?.text ?? "";
     const description = docDescription(source);
@@ -354,9 +421,6 @@ export async function shareDraft(options: {
             `Its browser module is ${client}: in the index it must be ${name}.js, ${name}.mjs, or the folder ${name}/. Rename it.`,
         );
     }
-
-    const loaded = module.enabled && module.error === undefined;
-    const declares = declarations(module);
 
     if (!loaded) {
         notes.push(
@@ -377,7 +441,7 @@ export async function shareDraft(options: {
             sha256: sha256(each.bytes),
             size: each.bytes.byteLength,
         })),
-        pocketApi: apiOf(texts),
+        pocketApi,
         minPocket: options.version.replace(/[-+].*$/, ""),
         declares,
     };

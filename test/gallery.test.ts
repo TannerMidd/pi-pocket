@@ -110,7 +110,7 @@ test("an entry whose file would leave the extensions folder is not listed, and w
     assert.ok(!existsSync(join(dropIns, "escape.ts")));
 });
 
-test("the gallery keeps its 512 KiB limit even for browser JavaScript", async () => {
+test("the gallery keeps its 512 KiB JavaScript limit without a declared browser client", async () => {
     const listing = await index(
         entry(
             "large",
