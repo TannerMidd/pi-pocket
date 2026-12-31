@@ -138,16 +138,29 @@ test("a pending choice binds to the same session through a refused and a compati
             tab,
             see,
             shows: (words: string) => see(`${part}?.innerText.includes(${JSON.stringify(words)})`),
+            async reconnect() {
+                await tab.evaluate(`(await import('/store.js')).connect()`);
+                await see(`(await import('/store.js')).viewSynced(${id}) && ${message}`);
+                await tab.evaluate(`window.box = ${message}; void 0`);
+            },
             async check() {
-                assert.equal(
-                    await tab.evaluate(`window.note === ${field} && window.note.isConnected &&
-                    window.note.value === 'Draft ${label}' && document.activeElement === window.note &&
-                    window.note.selectionStart === 1 && window.note.selectionEnd === 5 &&
-                    window.note.selectionDirection === 'backward' && window.box === ${message} &&
-                    window.box.isConnected && window.box.value === 'Unsent ${label}'`),
-                    "true",
-                    `${label}: note, backward selection, focus, composer and draft`,
-                );
+                const state = await tab.evaluate(`JSON.stringify({
+                    note: window.note === ${field} && window.note.isConnected,
+                    text: window.note.value,
+                    focused: document.activeElement === window.note,
+                    selection: [window.note.selectionStart, window.note.selectionEnd, window.note.selectionDirection],
+                    composer: window.box === ${message} && window.box.isConnected,
+                    draft: window.box.value,
+                })`);
+
+                assert.deepEqual(JSON.parse(state), {
+                    note: true,
+                    text: `Draft ${label}`,
+                    focused: true,
+                    selection: [1, 5, "backward"],
+                    composer: true,
+                    draft: `Unsent ${label}`,
+                });
             },
             async press(words: string) {
                 await see(button(words));
@@ -264,6 +277,15 @@ test("a pending choice binds to the same session through a refused and a compati
         await each.shows("Pick again.");
         await each.pins("Zebra");
         assert.equal(await each.tab.evaluate("window.sent.length"), "1");
+    }
+
+    // Removing Beta changes both access stamps. Get the new authorized views now, not
+    // at the next provider edit: the native composer unmounts during reauthorization.
+    await check(3, 2, 1);
+
+    for (const each of both) {
+        await each.reconnect();
+        await each.check();
     }
 
     await old.press("Aardvark");

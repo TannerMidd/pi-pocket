@@ -482,7 +482,15 @@ test(
 );
 
 test("a press grants only one tap, never before release or after cancellation", real, async () => {
+    // A fresh document has no double-tap guard from closing the previous drawer (back.js).
+    const previous = await run<number>("performance.timeOrigin");
+
     await size(FOLDED);
+    await send("Page.reload");
+    await see(
+        `performance.timeOrigin !== ${previous} && store.state.me && document.querySelector('.rail')`,
+        "the reloaded app",
+    );
     const [first, second] = await run<{ x: number; y: number; right: number }[]>(`(async () => {
         const host = document.createElement('div');
         host.id = "tap-targets";
