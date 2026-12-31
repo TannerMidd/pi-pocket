@@ -51,6 +51,7 @@ import {
 } from "./transcript-activity.js";
 import {
     Answer,
+    AnswerEnd,
     EntryView,
     PENDING_MS,
     PendingShells,
@@ -361,7 +362,7 @@ const rowOf = (kind, facts) => ({
  */
 function rowsOf(
     items,
-    { rows, results, slots, approvals, busy, past = false, conversationId, users, view },
+    { rows, results, slots, approvals, busy, past = false, conversationId, users, view, recovery },
 ) {
     let lastMessage = -1;
     const replyActions = slotKey("reply");
@@ -452,10 +453,11 @@ function rowsOf(
 
         if (item.type === "reply") {
             const latest = !past && index === items.length - 1;
+            const separateEnd = latest && Boolean(recovery);
 
             return rows.row(
                 item.key,
-                replyDeps(item, replyActions, latest, busy, turnView),
+                [...replyDeps(item, replyActions, latest, busy, turnView), separateEnd],
                 () =>
                     rowOf("answer", {
                         id: item.entry.id == null ? null : String(item.entry.id),
@@ -468,6 +470,7 @@ function rowsOf(
                     conversationId=${conversationId}
                     latest=${latest}
                     busy=${busy}
+                    separateEnd=${separateEnd}
                 />`,
             );
         }
@@ -491,7 +494,11 @@ function rowsOf(
 
         // Stopped in a call, no answer follows to say so: the run ends here, as a stopped answer does.
         const stopped =
-            !past && !busy && index === items.length - 1 && stoppedInCall(item, results);
+            !recovery &&
+            !past &&
+            !busy &&
+            index === items.length - 1 &&
+            stoppedInCall(item, results);
         const deps = [
             stopped,
             // Who can go on from the stop.
@@ -2114,12 +2121,17 @@ export function Transcript({ jumpSlot }) {
 
     const waiting = custom || busy || compacting ? cardWaiting(view.surfaces) : "";
     const reveal = custom && revealing === viewKey("conversation");
-    // A parked input card and the latest run's failure or stop must stay reachable in a summary-only view.
-    const recoveringRun =
-        custom &&
+    // Keep parked input cards reachable. A failed or stopped run needs only the host controls,
+    // outside the chosen body, even when it draws no rows. Do not duplicate them in row mounts.
+    const chosenBody = custom && !reveal && !waiting;
+    const recovery =
+        chosenBody &&
         !busy &&
-        ((tail?.type === "reply" && ["error", "aborted"].includes(tail.entry.stopReason)) ||
-            (tail?.type === "activity" && stoppedInCall(tail, results)));
+        (tail?.type === "reply" && ["error", "aborted"].includes(tail.entry.stopReason)
+            ? tail.entry
+            : tail?.type === "activity" && stoppedInCall(tail, results)
+              ? { stopReason: "aborted" }
+              : null);
 
     pageRows.begin();
 
@@ -2142,7 +2154,7 @@ export function Transcript({ jumpSlot }) {
         busy,
         hasEarlier: early || begun,
         rows: visible,
-        items: rowsOf(items, { ...shared, slots, approvals, busy }),
+        items: rowsOf(items, { ...shared, slots, approvals, busy, recovery }),
         history: past && Object.freeze(past),
         loading,
         arriving: settledFor === conversationId,
@@ -2211,11 +2223,9 @@ export function Transcript({ jumpSlot }) {
     };
 
     const installed = (part) => renderDefault("conversation", plain(part), describe(part));
-    const body = !custom
-        ? installed(null)
-        : reveal || waiting || recoveringRun
-          ? installed("Body")
-          : renderView("conversation", plain("Body"), describe("Body"));
+    const body = chosenBody
+        ? renderView("conversation", plain("Body"), describe("Body"))
+        : installed(custom ? "Body" : null);
 
     return html`<main
         class="scroller"
@@ -2243,6 +2253,12 @@ export function Transcript({ jumpSlot }) {
                 </div>`
             }
             ${body}
+            ${
+                recovery &&
+                html`<div class="reply" data-part="reply">
+                    <${AnswerEnd} entry=${recovery} latest=${true} busy=${false} />
+                </div>`
+            }
             <${PendingShells} conversationId=${conversation.id} rows=${rows} />
             ${approvalIndex(approvals, column)}
             ${approvals.map(

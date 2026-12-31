@@ -386,7 +386,7 @@ export function TurnRecovery({ kind, errorText = "" }) {
 }
 
 /** How one of Pi's answers ended, whatever draws it: a failed request or a stop, and what a person can do about it. */
-function AnswerEnd({ entry, latest, busy }) {
+export function AnswerEnd({ entry, latest, busy }) {
     const errorText = entry.error || "The model request failed.";
 
     return html`${
@@ -413,7 +413,13 @@ const NO_ITEMS = Object.freeze([]);
  * blocks, the reactions, and the actions under a finished answer in the person's order, each as a control of its own.
  * A failure or a stop, and the way on from it, show under any view.
  */
-export function Answer({ item, conversationId, latest = false, busy = false }) {
+export function Answer({
+    item,
+    conversationId,
+    latest = false,
+    busy = false,
+    separateEnd = false,
+}) {
     const { view, me, users, server } = store.state;
     const { entry, blocks } = item;
     // Do not install a presence timer or Back layer on every old reply. Null means never opened.
@@ -528,7 +534,7 @@ export function Answer({ item, conversationId, latest = false, busy = false }) {
     return html`${
         blocks.length > 0 && renderView("turn", () => [words(), !ended && more()], describe())
     }
-    ${ended && item.end && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
+    ${ended && item.end && !separateEnd && html`<${AnswerEnd} entry=${entry} latest=${latest} busy=${busy} />`}
     ${finished && (ended || blocks.length === 0) && renderDefault("turn", more, describe("End"))}`;
 }
 
