@@ -291,6 +291,67 @@ test("index cache reuses one authorized projection, checks tools on hits and nev
     );
 });
 
+test("row writes drop only the changed provider, collection and physical scope; sharing resets the provider", async () => {
+    const indexes = new RecordIndexes();
+    let reads = 0;
+
+    const open = async (
+        module: string,
+        collection: string,
+        source: number,
+        app = false,
+        actor = "a",
+    ) => {
+        const reader = history(
+            collection,
+            [{ version: 1, fields: { label: "string" } }],
+            undefined,
+            app ? { scope: "app" } : {},
+        );
+        const access = () =>
+            ({ source, audience: { actor, owner: false } }) as unknown as ManagedAccess;
+
+        return (
+            await indexes.open(module, { reader, load: "same" }, access, async () => ({
+                rows: [],
+                revision: String(++reads),
+            }))
+        ).index;
+    };
+
+    const views = () =>
+        Promise.all([
+            open("a", "tasks", 1),
+            open("a", "tasks", 1, false, "b"),
+            open("a", "tasks", 2),
+            open("a", "other", 1),
+            open("b", "tasks", 1),
+            open("a", "shared", 1, true),
+            open("a", "shared", 2, true),
+        ]);
+    const first = await views();
+
+    indexes.invalidate("a", { module: "a", collection: "tasks", source: 1 as never });
+    const next = await views();
+
+    assert.deepEqual(
+        next.map((entry, i) => first[i] === entry),
+        [false, false, true, true, true, true, true],
+    );
+    indexes.invalidate("a", { module: "a", collection: "shared" });
+    const app = await views();
+
+    assert.deepEqual(
+        app.map((entry, i) => next[i] === entry),
+        [true, true, true, true, true, false, false],
+    );
+    indexes.invalidate("a", { module: "a", collection: "tasks", sharing: true });
+    assert.deepEqual(
+        (await views()).map((entry, i) => app[i] === entry),
+        [false, false, false, false, true, false, false],
+    );
+});
+
 function budget(version: number) {
     return `export const pocketApi = 2;
     export default (_, web) => {

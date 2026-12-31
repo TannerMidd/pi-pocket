@@ -361,9 +361,9 @@ export class RecordStores {
         this.#onChange = onChange;
     }
 
-    /** Called after commit, still under the module fence. Drop all projections before notifying any listener. */
+    /** Under the module fence, drop affected projections before notifying any listener. */
     publish(change: RecordChange) {
-        this.#indexes.invalidate(change.module);
+        this.#indexes.invalidate(change.module, change);
         this.#onChange?.(change);
     }
 
