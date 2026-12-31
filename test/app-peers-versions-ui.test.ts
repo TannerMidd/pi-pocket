@@ -1,15 +1,16 @@
 // One Shelf serves a reader from before its version 2 and a reader written for it, in two people's browsers.
-import { cleanUp, newSession, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, lastText, newSession, owner, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 
 after(cleanUp);
 
-test("an unchanged old reader and a new one both pin the session that was chosen", async (t) => {
+test("an open choice cannot cross Undo, and old and new readers pin the chosen session", async (t) => {
     if (!findBrowser()) {
         t.skip("no Chromium-based browser on this machine");
 
@@ -36,7 +37,20 @@ test("an unchanged old reader and a new one both pin the session that was chosen
         );
     }
 
-    const { app, id, page, base, browsers } = await screenBrowser(t, scriptedModel());
+    const model = scriptedModel((context) => {
+        if (lastText(context).role !== "user") {
+            return fauxAssistantMessage("Ready.");
+        }
+
+        const apply = fauxToolCall("apply_customization", {
+            kind: "extension",
+            file: "shelf.ts",
+            summary: "Offer Shelf in Reading notes",
+        });
+
+        return fauxAssistantMessage([apply], { stopReason: "toolUse" });
+    });
+    const { app, id, page, base, browsers } = await screenBrowser(t, model);
     const user = owner(app);
     const guest = app.config.addUser("Reader", "guest");
     const rename = (session: typeof id, title: string) =>
@@ -140,29 +154,47 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     const same = `${id}. Alpha ${String(id).padStart(2, "0")}`;
     const zulu = await add("Zulu");
 
-    for (const file of ["reading.ts", "numbers.ts", "shelf.ts"]) {
+    for (const file of ["reading.ts", "numbers.ts"]) {
         await app.setExtensionEnabled(user, file, true);
     }
 
     const old = await reader(page, guest.token, "Reading notes", "Reading");
-    const next = await reader(
-        await browsers.open(2),
-        app.config.ownerToken,
-        "Numbered notes",
-        "Numbers",
+
+    await old.shows("Shelf unavailable");
+
+    const admin = await browsers.open(2);
+    const wait = (condition: string) =>
+        until(async () => (await admin.evaluate(`Boolean(${condition})`)) === "true", condition);
+
+    await admin.navigate(
+        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
     );
+    await wait(`document.querySelector('.composer textarea')`);
+    await admin.evaluate(`document.querySelector('.composer textarea').focus()`);
+    await admin.type(undefined, "Add Shelf");
+    await wait(`document.querySelector('.send-button.ready')`);
+    await admin.evaluate(`document.querySelector('.send-button.ready').click()`);
+    await wait(`document.querySelector('.approval')?.innerText.includes('Turn on shelf.ts?')`);
+    await admin.evaluate(`document.querySelector('.approval .primary').click()`);
+    await wait(`document.querySelector('.notice-action')?.innerText === 'Undo'`);
+    await old.shows("Reading shelf");
+    await old.press("Zebra");
+    await admin.evaluate(`document.querySelector('.notice-action').click()`);
+    await old.shows("Shelf unavailable");
+    await app.setExtensionEnabled(user, "shelf.ts", true);
+    await old.shows("Reading shelf");
+    await old.press("Pin Zebra");
+    await old.shows("Shelf changed");
+    await old.pins("No pins");
+
+    const next = await reader(admin, app.config.ownerToken, "Numbered notes", "Numbers");
     const both = [old, next];
 
-    await old.shows("Reading shelf");
     await next.shows("Needs Shelf v2");
-    await old.press("Zebra");
 
-    // Shelf moves to version 2 and keeps version 1. The old choice was made on the old Shelf, so it still ends.
+    // The new Shelf serves both clients.
     copy("examples/numbered-shelf.js", "shelf.js");
     await next.shows(same);
-    await old.press("Pin Zebra");
-    await old.shows("Shelf changed. Pick again.");
-    await old.pins("No pins");
 
     // Both work now. Then the keys move under both open choices, while Shelf itself stays.
     await old.press("Zulu");
