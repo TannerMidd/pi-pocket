@@ -1,5 +1,16 @@
 /** Indexed queries and migrations through the owning and a separate consuming drop-in. */
-import { cleanUp, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
+import {
+    cleanUp,
+    context,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
+import { TurnsDoc } from "../src/server/docs.ts";
 import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -364,6 +375,9 @@ function budget(version: number) {
         web.route("GET","read",r => list.query(r,{orderBy:${version === 1 ? '["label"]' : version === 2 ? '["cents","label"]' : '["cents"]'}}));
         web.route("GET","prior",list.prior);
         web.route("GET","denied",list.prior, { access:"view" });
+        web.route("POST","price-page",r=>list.rewritePage(r,{key:"price",limit:1},({rows})=>
+            rows.map(({id,fields})=>({id,fields:{ label:fields.label, cents:0 }}))));
+        web.route("POST","abandon",async r=>{await list.discardRewrite(r,r.body.token);return {};});
         web.route("POST","save",r=>list.save(r,r.body.revision,r.body.changes));
         web.route("POST","convert",async r=>{
             const { rows, revision, version } = await list.prior(r);
@@ -401,11 +415,13 @@ test("owner-computed rewrite is atomic, keeps grants, rebuilds changed indexes a
     await api("x/work/denied", undefined, undefined, 403);
     await api("x/work/denied", undefined, guest.token, 403);
     const prior = await api("x/work/prior");
+    const partial = await api<{ token: string }>("x/work/price-page", {});
 
     await api("x/work/convert", { omit: true }, undefined, 409);
     await api("x/work/convert", { stale: before.revision }, undefined, 409);
     assert.deepEqual(await api("x/work/prior"), prior);
     assert.deepEqual(await api("x/work/convert", {}), { converted: 2 });
+    await api("x/work/abandon", { token: partial.token }, undefined, 409);
     const converted = await read();
 
     assert.equal(converted.plan.index, "byCost");
@@ -433,6 +449,207 @@ test("owner-computed rewrite is atomic, keeps grants, rebuilds changed indexes a
 
     assert.deepEqual(recovered.rows, before.rows);
     assert.equal(recovered.plan.index, "byName");
+});
+
+const paged = (upgrade: boolean) => `export const pocketApi = 2;
+export default (_,web) => {
+    const versions = [{ version:1, large:true, fields:{ label:"string", amount:"string" } }];
+    if (${upgrade}) versions.push({ version:2, rewrite:true, earlier:"refuse",
+        fields:{ label:"string", cents:"number" }, indexes:{ price:["cents"] } });
+    const list = web.records("prices", { versions, grants:true });
+    const bound = {conversation:"id"};
+    const post = (name,fn) => web.conversationRoute("POST",name+"/:id",fn,bound);
+    web.conversationRoute("GET","read/:id",r=>list.query(r,{ count:true,limit:1 }),bound);
+    web.conversationRoute("GET","prior/:id",async r=>{
+        const {rows,revision} = await list.prior(r);
+        return { revision, count:rows.length, last:rows.at(-1) };
+    },bound);
+    post("seed",async r=>{
+        const {revision} = await list.read(r);
+        const added = await list.save(r,revision,Array.from({length:r.body.size},(_,i)=>({
+            add:{ label:r.body.label, amount:String(i+0.25) },
+        })));
+        return { count:added.rows.length, last:added.rows.at(-1) };
+    });
+    const tree = async r => list.sharing.change(r,(await list.sharing.read(r)).revision,{create:"group",name:"Team"});
+    post("tree",tree);
+    let release;
+    web.route("GET","waiting",()=>({waiting:!!release}));
+    web.route("POST","resume",()=>{ release?.(); return {}; });
+    const step = async r=>{
+        const { fail, race, concurrent, pause, ...options } = r.body;
+        let visited;
+        const result = await list.rewritePage(r,{ key:"cents",limit:1000,...options },async page=>{
+            visited = [page.version,page.offset,page.rows.length];
+            if (fail) throw web.error(422,"Interrupted");
+            if (pause) await new Promise(resolve=>{ release=resolve; });
+            if (race) await tree(r);
+            const convert = ({rows}) => rows.map(({id,fields})=>({ id,fields:{label:fields.label,cents:Math.round(Number(fields.amount)*100)} }));
+            if (concurrent) await list.rewritePage(r,{key:"cents",limit:1,after:options.after},convert);
+            return convert(page);
+        });
+        return {...result,visited};
+    };
+    post("step",step);
+    web.conversationRoute("POST","other/:id",step,{...bound,access:"steer"});
+    post("abandon",async r=>{ await list.discardRewrite(r,r.body.token); return {}; });
+    post("finish",async r=>{
+        const { revision,token } = r.body;
+        const result = await web.saveRecords(r,{prices:{revision,changes:[{rewriteStaged:token}]}});
+        return {count:result.prices.rows.length,last:result.prices.rows.at(-1)};
+    });
+};`;
+
+test("private rewrite pages resume after restart and publish only a complete, current scope", async (t) => {
+    const { app, api, guest, change, restart, enabled } = await setup(t, "paged", paged(false));
+    const a = await newSession(app);
+    const b = await newSession(app);
+
+    type Progress = {
+        token: string;
+        revision: string;
+        staged: number;
+        total: number;
+        ready: boolean;
+        visited?: number[];
+    };
+    type Summary = {
+        count: number;
+        last: { id: string; fields: Record<string, unknown> };
+        revision: string;
+    };
+    const step = (scope: typeof a, options: object = {}, status = 200) =>
+        api<Progress>(`x/work/step/${scope}`, options, undefined, status);
+    const finish = (scope: typeof a, progress: object, status = 200) =>
+        api<Summary>(`x/work/finish/${scope}`, progress, undefined, status);
+    const prior = (scope: typeof a) => api<Summary>(`x/work/prior/${scope}`);
+    const original = await api<Summary>(`x/work/seed/${a}`, { size: 2105, label: "A" });
+
+    await api(`x/work/seed/${b}`, { size: 1050, label: "B" });
+    await change(paged(true));
+    await api(`x/work/other/${a}`, {}, guest.token, 403);
+    await step(a, { limit: 1001 }, 400);
+    const one = await step(a);
+
+    assert.deepEqual(one.visited, [1, 0, 1000]);
+    assert.equal(one.ready, false);
+    assert.equal(one.total, 2105);
+    await finish(a, one, 409);
+    await step(a, { after: one.token, fail: true }, 422);
+    assert.deepEqual((await prior(a)).last, original.last);
+    await api(`x/work/read/${a}`, undefined, undefined, 409);
+    const other = await step(b);
+
+    await step(b, { after: one.token }, 409);
+    await say(app, a, "Ready?");
+    const last = (await app.transcripts.allEntries(a, false)).at(-1)!;
+    const fork = await app.commands.fork(a, owner(app), { entryId: last.id });
+    const forked = await step(fork.id);
+
+    assert.deepEqual(forked.visited, [1, 0, 1000]);
+    assert.notEqual(forked.token, one.token);
+    await api(`x/work/abandon/${fork.id}`, { token: forked.token });
+    await restart(paged(true));
+    const two = await step(a, { after: one.token });
+
+    assert.deepEqual(two.visited, [1, 1000, 1000]);
+    await step(a, { after: one.token }, 409);
+    await api(`x/work/abandon/${a}`, { token: one.token }, undefined, 409);
+    const ready = await step(a);
+
+    assert.deepEqual(ready.visited, [1, 2000, 105]);
+    assert.equal(ready.staged, 2105);
+    assert.equal(ready.ready, true);
+    assert.equal((await step(a)).visited, undefined);
+    await finish(a, { ...ready, revision: one.revision }, 409);
+    await finish(b, { ...ready, revision: (await prior(b)).revision }, 409);
+    const saved = await finish(a, ready);
+
+    assert.equal(saved.last.id, original.last.id);
+    assert.deepEqual(saved.last.fields, { label: "A", cents: 210425 });
+    assert.equal((await api(`x/work/read/${a}`)).count, 2105);
+    assert.equal((await prior(b)).last.fields.label, "B");
+    const bReady = await step(b, { after: other.token });
+
+    assert.deepEqual(bReady.visited, [1, 1000, 50]);
+    assert.equal((await finish(b, bReady)).last.fields.cents, 104925);
+    await enabled(false);
+    const recovery = "extension-records/work/recovery";
+    const target = { conversationId: Number(a) };
+    const preview = await api(recovery, target);
+
+    await api(recovery, { ...target, confirm: preview.revision });
+    await enabled(true);
+    assert.deepEqual((await prior(a)).last, original.last);
+    assert.equal((await step(a)).staged, 1000);
+    assert.equal((await api(`x/work/read/${b}`)).count, 1050);
+});
+
+test("sharing changes during page computation, stale source writes and superseded stages cannot publish", async (t) => {
+    const { app, api, change, guest } = await setup(t, "page-race", paged(false));
+    const id = await newSession(app);
+    const call = (name: string, body: object, status = 200) =>
+        api<{ token: string; revision: string; staged: number; ready: boolean }>(
+            `x/work/${name}/${id}`,
+            body,
+            undefined,
+            status,
+        );
+
+    await call("seed", { size: 3, label: "Before" });
+    await change(paged(true));
+    const start = await call("step", { limit: 2 });
+    const pending = call("step", { pause: true, after: start.token }, 409);
+    const turn = (on: boolean) =>
+        app.harness.commit(async (tx) => {
+            Object.assign(await tx.doc(TurnsDoc, id), { on, driver: guest.user.id, asks: [] });
+        }, context);
+
+    try {
+        await until(
+            async () => (await api<{ waiting: boolean }>("x/work/waiting")).waiting,
+            "rewrite page entered",
+        );
+        await turn(true);
+    } finally {
+        await api("x/work/resume", {});
+    }
+
+    await pending;
+    await turn(false);
+    await change(paged(true).replace('price:["cents"]', 'cost:["cents"]'));
+    await call("step", { after: start.token }, 409);
+    await change(paged(true));
+
+    // A sharing commit inside the callback proves the host released its fence. Its stamp changes
+    // before append, so neither the callback's output nor an older ready generation can be used.
+    await call("step", { race: true, after: start.token }, 409);
+    await call("step", { after: start.token }, 409);
+    const complete = await call("step", { restart: true });
+
+    await call("tree", {});
+    await call(
+        "finish",
+        { token: complete.token, revision: (await api(`x/work/prior/${id}`)).revision },
+        409,
+    );
+    await call("abandon", { token: complete.token });
+    const reset = await call("step", { limit: 1 });
+
+    assert.equal(reset.staged, 1);
+    await call("step", { concurrent: true, after: reset.token }, 409);
+    await call("step", { after: reset.token }, 409);
+    assert.equal((await call("step", {})).ready, true);
+    await change(paged(false));
+    await call("seed", { size: 1, label: "Later" });
+    await change(paged(true));
+    await call("step", {}, 409);
+    const fresh = await call("step", { restart: true });
+
+    assert.equal(fresh.staged, 4);
+    await call("finish", { token: reset.token, revision: fresh.revision }, 409);
+    await call("finish", fresh);
+    assert.equal((await api(`x/work/read/${id}`)).count, 4);
 });
 
 test(

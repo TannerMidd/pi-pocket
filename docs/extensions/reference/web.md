@@ -88,7 +88,7 @@ Save [linked collections together](../records.md#link-collections-and-save-toget
 Since 1.0.0 · Experimental
 
 - One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`.
-- For an [explicit rewrite](../records.md#compute-a-migration), the only change for that collection must be `{ rewrite: rows }`. Give exactly the old ids with complete new fields.
+- For an [explicit rewrite](../records.md#compute-a-migration), give exactly one change for that collection: `{ rewrite: rows }` with all existing ids and complete new fields, or `{ rewriteStaged: token }` with a complete [paged rewrite](../records.md#stage-a-large-rewrite-in-pages) and its matching `revision`.
 - Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
 
 ### `RecordField`
@@ -234,6 +234,8 @@ Since 1.0.0 · Experimental
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
 - `query(request, options?)` returns `Promise<RecordQueryResult>` for a [RecordQuery](#recordquery) with the same read checks as `read`, on both sides of a join.
 - `prior(request)` gives the declaring owner's route the stored snapshot with its `version` when a rewrite is pending. Do not use as a fallback for a failed read.
+- `rewritePage(request, { key, limit?, after?, restart? }, compute)` stages at most one [page of replacements](../records.md#stage-a-large-rewrite-in-pages). Use a stable `key` (1–64 ASCII letters, digits, `_` or `-`), 1–1,000 rows (`limit` defaults to 500), the previous `token` as `after` for checked continuation, or omit `after` to resume. `restart: true` replaces progress on a successful new page. `compute({ version, offset, rows })` returns `{ id, fields }[]` in input order or a promise for it. The result is a promise of `{ token, staged, total, ready, revision }`. Only a `ready` result can be committed with `saveRecords`.
+- `discardRewrite(request, token)` abandons that exact staged generation. Returns `Promise<void>`. Staging, abandoning and publishing all require the declaring module's owner-only write route, never a service or tool.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all required fields each time. The host makes ids.
 - `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.
 - A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant, move or add private protected rows. Use `{ grant: id, group, access }`, `{ place: id, parent }` or `{ add: fields, place }` for group and place sharing. A manager can add a row to a managed place through a declaring `steer` route. A reader cannot write. An editor can replace or remove that item.

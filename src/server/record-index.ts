@@ -25,11 +25,11 @@ export function order(a: Row, b: Row, columns: readonly string[]) {
 }
 
 export class RecordIndex {
-    readonly page: RecordSnapshot;
+    readonly page: RecordSnapshot & { prior?: { version: number; stamp: string } };
     readonly #ids = new Map<string, Row>();
     readonly #orders = new Map<string, Row[]>();
 
-    constructor(page: RecordSnapshot) {
+    constructor(page: RecordIndex["page"]) {
         this.page = page;
 
         for (const row of page.rows) {
@@ -123,7 +123,8 @@ export class RecordIndexes {
         module: string,
         binding: RecordBinding,
         access: () => ManagedAccess,
-        read: () => Promise<RecordSnapshot>,
+        read: () => Promise<RecordIndex["page"]>,
+        prior = false,
     ) {
         const identity = () => {
             const { source, audience } = access();
@@ -135,6 +136,7 @@ export class RecordIndexes {
                 module,
                 binding.reader.name,
                 binding.load,
+                prior,
                 source,
                 actor,
                 owner,

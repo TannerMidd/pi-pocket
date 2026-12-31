@@ -3725,6 +3725,18 @@ export interface ConversationRecords<F = RecordValues> {
     query(request: WebRequest | ToolCallRef, query?: RecordQuery<F>): Promise<RecordQueryResult<F>>;
     /** The declaring owner's view of the physical rows before a required rewrite. */
     prior(request: WebRequest): Promise<RecordSnapshot & { version: number }>;
+    /** Compute and stage at most one page on the declaring owner's write route. Never publishes rows. */
+    rewritePage(
+        request: WebRequest,
+        options: { key: string; limit?: number; after?: string; restart?: true },
+        compute: (page: {
+            version: number;
+            offset: number;
+            rows: { id: string; fields: RecordValues }[];
+        }) => readonly { id: string; fields: F }[] | Promise<readonly { id: string; fields: F }[]>,
+    ): Promise<{ revision: string; token: string; staged: number; total: number; ready: boolean }>;
+    /** Discard only the named unfinished generation. Does not alter the collection or its recovery point. */
+    discardRewrite(request: WebRequest, token: string): Promise<void>;
     save(
         request: WebRequest | ToolCallRef,
         revision: string,
@@ -3762,6 +3774,7 @@ export type RecordBatch = Readonly<
                 | Parameters<ConversationRecords["save"]>[2][number]
                 | { add: Record<string, string | number | boolean>; as: string; place?: string }
                 | { rewrite: readonly { id: string; fields: RecordValues }[] }
+                | { rewriteStaged: string }
             )[];
         }
     >

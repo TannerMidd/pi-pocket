@@ -420,6 +420,54 @@ web.route("POST", "upgrade", async (request) => {
 
 Give every id once. The host checks current authority, revision, version history, final fields, links, sharing and size again. Row ids, order and grants stay. Group related rewrites or edits in the same `saveRecords` call. A thrown calculation, stale revision or rejected row commits nothing. No extension callback runs inside the commit. External effects in your own code are **not** rolled back; keep the computation pure. A committed rewrite blocks older code and creates a recovery point.
 
+### Stage a large rewrite in pages
+
+For a long calculation use `rewritePage` instead of passing every row to your own code at once. Run **one page per owner action or request**. Here is the paged alternative for `budgets` above. The client only sends a progress token and receives counts, never a page of old or replacement fields.
+
+```ts
+web.route("POST", "price-page", async (request) => {
+    const after = request.body.after;
+
+    if (after !== undefined && typeof after !== "string") {
+        throw web.error(400, "Check the progress token.");
+    }
+
+    const page = await budgets.rewritePage(
+        request,
+        { key: "dollars-to-cents-v1", limit: 500, after },
+        ({ version, rows }) => {
+            if (version !== 1) {
+                throw web.error(409, "Check the source version.");
+            }
+
+            return rows.map(({ id, fields }) => {
+                const amount = Number(fields.budget);
+                const cents = Number.isFinite(amount)
+                    ? Math.round(Math.max(0, Math.min(1e6, amount)) * 100)
+                    : 0;
+
+                return { id, fields: { title: String(fields.title), cents } };
+            });
+        },
+    );
+
+    if (page.ready) {
+        await web.saveRecords(request, {
+            budgets: { revision: page.revision, changes: [{ rewriteStaged: page.token }] },
+        });
+    }
+
+    return { token: page.token, staged: page.staged, total: page.total, saved: page.ready };
+});
+```
+
+- Repeat the POST with `after` set to the last returned `token`. Stop on `saved: true`. A competing advance makes the old token stale. To resume after losing a response, omit `after`. This resumes the current generation, **not** a second copy. If the final response was lost, first check whether the new schema already reads successfully.
+- Give the calculation a stable `key`. Change it when its logic changes. Use 1–1,000 rows per call (default 500). Each invocation receives the stored `version`, zero-based `offset` and detached `{ id, fields }` rows. Return a complete replacement per input in the same order, synchronously or asynchronously. No grants are passed to the calculation. A failed page leaves the last complete page intact.
+- A new host process can resume with the same key, owner, schemas, source, rows and sharing. A ready generation returns its current `revision` and `token` without computing again. Never reuse a pre-reload collection revision. For a conversation collection, run the same bound owner route for each source. Keep each source's progress separate. A fork starts with no staged pages. App data has one staging slot even when called from different conversations; use the same source throughout.
+- `ready` means **staged**, not published. Finish with the matching revision and token. A batch can publish up to 4 related collections in the same scope together. The host rechecks the current writer, source, schema, sharing, progress and final rows under the same checks as the one-shot rewrite. All rows, references, recovery and cleanup commit together. Failure publishes nothing. A partial generation is never a view or a recovery point.
+- On 409 inspect the cause. A changed source, target schema, calculation or sharing requires a fresh calculation. After deliberate confirmation, pass `restart: true` (and `after` if known) to replace progress on the first successful new page. To abandon a generation without replacing it call `await budgets.discardRewrite(request, token)` from an owner-only POST. An obsolete token cannot discard a newer generation.
+- The host keeps one private staging document per collection and scope, not an author-readable document. No staged fields go to watches, queries, services, sharing or row exports. A full store backup can include unfinished work. Stopping calls does not erase it. Successful publication, a successful one-shot rewrite or an explicit discard clears it. Staged page JSON is limited to the collection's byte budget. Cold validation, the final atomic save and recovery still operate on full documents.
+
 ## Recover records
 
 **Source Undo never restores data.** Before a save crosses a step that refuses older code, Pi Pocket saves the prior rows, ids, revisions, sharing and history positions for **all collections in that save**. This includes which lists did not yet exist, even on a first save in an empty scope.
