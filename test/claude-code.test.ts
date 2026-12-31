@@ -419,6 +419,7 @@ const alone = (name: string) =>
             running: () => works,
         }),
         resting: () => 4,
+        told: () => {},
     });
 
 /** The stand-in waits for a call of a tool that it has, and goes on by itself after any other. */
@@ -582,7 +583,7 @@ test("no process stays when the server ends or is killed", async () => {
             "--input-type=module",
             "-e",
             `const { ClaudeCode } = await import(${JSON.stringify(new URL("../src/server/extensions/claude-code/provider.ts", import.meta.url).href)});
-             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, env: () => ({ ...process.env }), placeOf: async () => ({ conversation: 1, session: 1, cwd: undefined, running: () => false }), resting: () => 4 });
+             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, env: () => ({ ...process.env }), placeOf: async () => ({ conversation: 1, session: 1, cwd: undefined, running: () => false }), resting: () => 4, told: () => {} });
              await claude.provider.streamSimple(${JSON.stringify(model())}, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { sessionId: "1" }).result();
              setInterval(() => {}, 1000);`,
         ],

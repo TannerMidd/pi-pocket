@@ -3,8 +3,9 @@
  * A stand-in for Claude Code, as `src/server/extensions/claude-code/` talks to it: it needs no sign-in and asks no model. Its
  * lines have the shapes that Claude Code 2.1.358 prints. It answers by the newest text it is given (`answerTo`), and
  * notes each start and each model request in the folder `FAKE_CLAUDE`, whose files `status.json` and `mode` a test sets.
+ * `usage.json` is its answer to `get_usage`, and `limits.json` the `rate_limit_info` after each answer; none without it.
  */
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -193,6 +194,16 @@ async function turn(): Promise<void> {
         const answer = answerTo(messages.at(-1)!);
 
         printAnswer(answer);
+
+        if (existsSync(join(dir, "limits.json"))) {
+            // A moment after the answer's end, as the real one does.
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            print({
+                type: "rate_limit_event",
+                rate_limit_info: JSON.parse(read("limits.json")) as unknown,
+            });
+        }
+
         say("assistant", answer);
         const calls = answer.filter((block) => block.type === "tool_use") as {
             id: string;
@@ -255,10 +266,19 @@ input.on("line", (text) => {
         uuid?: string;
         shouldQuery?: boolean;
         priority?: string;
+        request?: { subtype: string };
         message: Message;
     };
 
-    if (line.type === "control_request") {
+    if (line.request?.subtype === "get_usage") {
+        note({ asked: "usage" });
+        print({
+            type: "control_response",
+            response: existsSync(join(dir, "usage.json"))
+                ? { subtype: "success", response: JSON.parse(read("usage.json")) as unknown }
+                : { subtype: "error", error: "Unsupported control request subtype: get_usage" },
+        });
+    } else if (line.type === "control_request") {
         const row = (value: string, resolvedModel: string) => ({
             value,
             resolvedModel,

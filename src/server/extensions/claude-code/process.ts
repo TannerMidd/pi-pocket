@@ -231,12 +231,24 @@ export class ClaudeProcess {
     readonly #calls = new Map<string, (result: ToolResult) => void>();
     readonly #results = new Map<string, ToolResult>();
 
-    /** `env` is what `claudeEnv` made. */
-    constructor(launch: Launch, server: ToolServer, dir: string, env: NodeJS.ProcessEnv) {
+    readonly #limits: (info: Record<string, unknown>) => void;
+
+    /**
+     * `env` is what `claudeEnv` made. `limits` gets what it says of the plan's limits, which comes just after an
+     * answer's end, or before a failure.
+     */
+    constructor(
+        launch: Launch,
+        server: ToolServer,
+        dir: string,
+        env: NodeJS.ProcessEnv,
+        limits: (info: Record<string, unknown>) => void,
+    ) {
         this.launch = launch;
         this.#server = server;
         this.#dir = join(dir, this.id);
         this.#env = env;
+        this.#limits = limits;
     }
 
     get busy(): boolean {
@@ -605,6 +617,10 @@ export class ClaudeProcess {
     #heard(line: Line): void {
         if (line.type === "result") {
             this.#turnOpen = false;
+        }
+
+        if (line.type === "rate_limit_event") {
+            this.#limits(line.rate_limit_info as Record<string, unknown>);
         }
 
         if (line.type === "system" && line.subtype === "init") {

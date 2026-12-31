@@ -7,7 +7,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Host, Web } from "pi-pocket";
 import { removeFolder } from "./claude-code/process.ts";
-import { ClaudeCode, type Place, RESTING } from "./claude-code/provider.ts";
+import { CLAUDE_CODE, ClaudeCode, type Place, RESTING } from "./claude-code/provider.ts";
 
 /** This run of the server, in the name of each folder that it makes. */
 const RUN = `${process.pid}-${Math.round(performance.timeOrigin)}-`;
@@ -66,6 +66,8 @@ export default function createClaudeCode(host: Host, web: Web): void {
                   };
         },
         resting: () => Number(web.setting("resting") ?? RESTING),
+        // Not there in a server that did not restart since an update.
+        told: (limits) => host.reportUsage?.(CLAUDE_CODE, limits),
     });
 
     web.onDispose(
@@ -75,6 +77,7 @@ export default function createClaudeCode(host: Host, web: Web): void {
                 about: () => claude.about,
                 help: "Sign in with Claude Code itself: claude auth login",
             },
+            usage: claude.usage,
             close: (reason) => (reason === "stop" ? claude.close() : claude.retire()),
         }),
     );
