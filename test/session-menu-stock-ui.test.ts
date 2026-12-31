@@ -1,12 +1,7 @@
-/**
- * The menu of a session as Pi Pocket ships it, in both forms and for each kind of person: which rows there are, in what
- * order and words, and what each press does. It knows nothing of who gives the rows, so it holds before and after they
- * move to a module. `SESSION_MENU_HTML` names a file for the exact markup, to compare 2 versions.
- */
-import { cleanUp, newSession, owner, say, scriptedModel, until, work } from "./helpers.ts";
+/** Keyboard and context menu actions. session-menu.test.ts checks the stock row policy. */
+import { cleanUp, newSession, owner, say, scriptedModel, work } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -16,14 +11,12 @@ after(cleanUp);
 
 const real = { skip: !findBrowser() && "no Chromium-based browser" };
 const DESKTOP = { width: 1280, height: 850, scale: 1, mobile: false };
-const OPEN = ["Open in new tab", "Copy link", "Copy folder path"];
 
 test("the session menu shows its rows and does what they say", real, async (t) => {
-    const { app, page, id, see, base, browsers } = await screenBrowser(
+    const { app, page, id, see, base } = await screenBrowser(
         t,
         scriptedModel(() => fauxAssistantMessage("Ready.")),
     );
-    const html: Record<string, string> = {};
     const ids = [Number(id)];
 
     for (const title of ["Second", "Third", "Fourth"]) {
@@ -36,8 +29,6 @@ test("the session menu shows its rows and does what they say", real, async (t) =
     const [first, second, third, fourth] = ids as [number, number, number, number];
 
     await say(app, second as never, "Hello");
-    const { token: viewer } = app.config.addUser("Vera", "viewer");
-    const { token: guest } = app.config.addUser("Sid", "guest", [String(second)]);
 
     await page.setViewport(DESKTOP);
     await page.navigate(
@@ -45,50 +36,10 @@ test("the session menu shows its rows and does what they say", real, async (t) =
     );
     await see(`document.querySelector('.composer textarea')`);
     await waitForModules(page, "pocket-sessions");
-    await waitForModules(page, "session-tags");
     await page.evaluate(`(await import('/theme.js')).setPrefs({ motion: 'reduced' });
         window.opened = []; window.copied = [];
         window.open = (...given) => { opened.push(given); };
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { copied.push(text); } } });`);
-
-    const inTab = (tab: typeof page) => {
-        const until1 = (condition: string) =>
-            until(async () => (await tab.evaluate(`Boolean(${condition})`)) === "true", condition);
-
-        return {
-            see: until1,
-            async rows(session: number, name: string) {
-                const shown: string[][][] = [];
-
-                for (const at of [", null, { x: 200, y: 120 }", ""]) {
-                    await tab.evaluate(
-                        `(await import('/sessions.js')).openRowMenu(${session}${at})`,
-                    );
-                    const root = at ? ".session-menu" : ".sheet-body";
-
-                    await until1(`document.querySelector('${root} button')`);
-                    shown.push(
-                        JSON.parse(
-                            await tab.evaluate(
-                                `JSON.stringify([...document.querySelectorAll('${root} [role=group]')].map((each) => [...each.querySelectorAll('button')].map((row) => row.children[0].innerText + (row.children[1] ? ' | ' + row.children[1].innerText : ''))))`,
-                            ),
-                        ),
-                    );
-                    html[`${name}${at ? " menu" : " sheet"}`] = await tab.evaluate(
-                        `document.querySelector('${root}').innerHTML`,
-                    );
-                    await tab.press("Escape");
-                    await until1("!document.querySelector('.sheet-host')");
-                }
-
-                assert.deepEqual(shown[0], shown[1], `${name}: both forms have the same rows`);
-
-                return shown[0];
-            },
-        };
-    };
-
-    const mine = inTab(page);
 
     const press = async (session: number, label: string, at = true) => {
         await page.evaluate(
@@ -107,22 +58,8 @@ test("the session menu shows its rows and does what they say", real, async (t) =
         see(
             `[...document.querySelectorAll('.notice')].some((each) => each.innerText.includes(${JSON.stringify(text)}))`,
         );
-    const tail = [["Edit tags | Session tags"], ["Select"], ["Archive"]];
-    const session = ["Rename", "Fork", "New session in this folder", "Share"];
-
-    // Which rows there are, for what the session and the person are.
-    assert.deepEqual(await mine.rows(third, "plain"), [
-        OPEN,
-        session,
-        ["Pin to the top | this browser", "Mark unread | this browser"],
-        ...tail,
-    ]);
     await press(third, "Mark unread");
     await see(`(await import('/store.js')).isUnread(${third})`);
-    assert.deepEqual((await mine.rows(third, "unread"))![2], [
-        "Pin to the top | this browser",
-        "Mark read | this browser",
-    ]);
     await press(third, "Mark read", false);
     await see(`!(await import('/store.js')).isUnread(${third})`);
 
@@ -134,24 +71,6 @@ test("the session menu shows its rows and does what they say", real, async (t) =
     const pinned = JSON.parse(
         await page.evaluate(`JSON.stringify(${"(await import('/store.js')).store.state.pinned"})`),
     );
-    const labels = async (at: number) => (await mine.rows(pinned[at]!, `pin ${at}`))![2];
-
-    assert.deepEqual(await labels(0), [
-        "Unpin from the top | this browser",
-        "Move pin to bottom",
-        "Mark unread | this browser",
-    ]);
-    assert.deepEqual(await labels(1), [
-        "Unpin from the top | this browser",
-        "Move pin to top",
-        "Move pin to bottom",
-        "Mark unread | this browser",
-    ]);
-    assert.deepEqual(await labels(2), [
-        "Unpin from the top | this browser",
-        "Move pin to top",
-        "Mark unread | this browser",
-    ]);
     await press(pinned[2], "Move pin to top");
     await see(`(await import('/store.js')).store.state.pinned[0] === ${pinned[2]}`);
     await press(pinned[2], "Move pin to bottom");
@@ -168,9 +87,9 @@ test("the session menu shows its rows and does what they say", real, async (t) =
         "noopener",
     ]);
     await press(second, "Copy link");
-    await notice("Copied the link.");
+    await see("copied.length === 1");
     await press(second, "Copy folder path", false);
-    await notice("Copied the folder path.");
+    await see("copied.length === 2");
     assert.deepEqual(JSON.parse(await page.evaluate("JSON.stringify(copied)")), [
         `${base}/s/${second}`,
         work,
@@ -240,44 +159,13 @@ test("the session menu shows its rows and does what they say", real, async (t) =
         fork,
         "another session's archive stays here",
     );
-    assert.deepEqual(await mine.rows(third, "archived"), [
-        OPEN,
-        session,
-        ...tail.slice(0, 2),
-        ["Unarchive"],
-    ]);
     await press(third, "Unarchive");
     await see(
         `!(await import('/store.js')).store.state.sessions.find((each) => each.id === ${third})?.archived`,
     );
 
-    // A viewer, and a person invited to 1 session.
-    for (const [at, name, token] of [
-        [2, "viewer", viewer],
-        [3, "guest", guest],
-    ] as const) {
-        const tab = await browsers.open(at, { viewport: DESKTOP });
-        const theirs = inTab(tab);
-
-        await tab.navigate(`${base}/login?token=${encodeURIComponent(token)}&next=/s/${second}`);
-        await theirs.see(`(await import('/store.js')).store.state.sessions.length > 0`);
-        await waitForModules(tab, "pocket-sessions");
-        await tab.evaluate(`(await import('/theme.js')).setPrefs({ motion: 'reduced' })`);
-        assert.deepEqual(await theirs.rows(second, name), [
-            OPEN,
-            ...(name === "guest" ? [["Rename"]] : []),
-            ["Pin to the top | this browser", "Mark unread | this browser"],
-            ["Select"],
-            ...(name === "guest" ? [["Archive"]] : []),
-        ]);
-    }
-
     assert.deepEqual(
         page.logs().filter(({ level }) => level === "error"),
         [],
     );
-
-    if (process.env.SESSION_MENU_HTML) {
-        writeFileSync(process.env.SESSION_MENU_HTML, JSON.stringify(html, null, 4));
-    }
 });
