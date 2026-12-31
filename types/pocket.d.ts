@@ -3666,7 +3666,7 @@ export interface Web {
      * Sets the browser module: a `.js` file beside the module, or a folder with an `index.js`.
      * @since 0.14.0
      */
-    client(entry: string, options?: { access?: WebAccess }): void;
+    client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?: true }): void;
     /**
      * Adds the command `/name` to the message box.
      * @since 0.14.0

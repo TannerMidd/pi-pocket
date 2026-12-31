@@ -9,6 +9,7 @@ import { Meanwhile, ownedPlace, resume, ScreenDraft, useDraftMounts } from "./sc
 import { behaviorSlot, drawingSlot, layerSlot } from "./screens.js";
 import { store } from "./store-state.js";
 import { viewChoice } from "./view-choices.js";
+import { reviewOf } from "./view-access.js";
 
 export { VIEW_SLOTS, LAYOUT_VIEWS } from "./points.js";
 
@@ -37,8 +38,9 @@ export function viewOptions(slot) {
 
     return (keyed?.options ?? source?.list(slot) ?? [])
         .filter(({ spec }) => spec !== usual)
-        .map(({ id, spec, pocket }) => ({
+        .map(({ id, spec, pocket, record }) => ({
             id,
+            review: reviewOf(slot, { id, record }, true),
             title: spec.title,
             module: pocket.module,
             moduleTitle: pocket.title,
@@ -47,6 +49,19 @@ export function viewOptions(slot) {
 }
 
 function active(slot) {
+    const view = selected(slot);
+
+    return reviewOf(slot, view)?.granted === false ? null : view;
+}
+
+/** Only the person's local, informed choice can use the current server declaration. */
+export function viewAccess(slot, kind) {
+    const review = reviewOf(slot, selected(slot));
+
+    return review?.kind === kind && review.granted;
+}
+
+function selected(slot) {
     const keyed = source?.keyed?.(slot, failed);
 
     if (keyed) {

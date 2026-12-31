@@ -435,6 +435,8 @@ function WebPart({ module }) {
         web.routes.length > 0 && `routes:\n${web.routes.join("\n")}`,
         web.commands?.length > 0 && `commands: ${web.commands.join(", ")}`,
         web.client && `browser module for ${ACCESS_WORDS[web.client] ?? web.client}`,
+        web.transcript && "chosen views can read transcript history and live tool data",
+        web.editor && "a chosen editor can read unsent drafts",
         web.publicPage && "pages for anyone with a link, no sign-in",
         web.service && "a service for other modules",
     ].filter(Boolean);
