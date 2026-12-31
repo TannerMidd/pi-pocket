@@ -1285,7 +1285,7 @@ export interface ExtensionWeb {
      * The browser module that adds to the app: a `.js` file beside this module, or a folder with an `index.js` and the
      * files it imports. Browsers of the people `access` lets in load it.
      */
-    client(entry: string, options?: { access?: WebAccess }): void;
+    client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?: true }): void;
     /**
      * Send the browser module an event (`pocket.on(event, …)` there): to everyone it loads for, or to one person. Never
      * throws: an event it cannot send (not JSON, too large) goes to the server's log instead.

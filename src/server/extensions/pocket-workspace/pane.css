@@ -58,3 +58,121 @@
     border-left: 2px solid var(--accent);
     color: var(--text);
 }
+
+/* The grid is an optional workspace, not a skin over the normal app. */
+.workspace-grid {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.workspace-group {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    padding: 3px;
+}
+
+.workspace-content {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--bg);
+}
+
+.workspace-band,
+.workspace-tabs,
+.workspace-options {
+    display: flex;
+    align-items: stretch;
+}
+
+.workspace-band {
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+}
+
+.workspace-tabs {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.workspace-tabs button,
+.workspace-options {
+    position: relative;
+    flex: none;
+    color: var(--muted);
+    font-size: 0.85rem;
+    padding: 0 12px;
+    min-height: 36px;
+    max-width: 16em;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.workspace-tabs button[aria-pressed="true"] {
+    background: var(--bg);
+    color: var(--text);
+    box-shadow: inset 0 -2px var(--line);
+}
+
+.workspace-group:focus-within .workspace-tabs button[aria-pressed="true"] {
+    box-shadow: inset 0 -2px var(--accent);
+}
+
+.workspace-options {
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    color: var(--accent);
+}
+
+.workspace-options:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.workspace-options select {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    width: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+
+.workspace-divider {
+    position: absolute;
+    touch-action: none;
+    z-index: 1;
+}
+
+.workspace-divider.across {
+    width: 8px;
+    transform: translateX(-50%);
+    cursor: col-resize;
+}
+
+.workspace-divider.down {
+    height: 8px;
+    transform: translateY(-50%);
+    cursor: row-resize;
+}
+
+.workspace-divider:is(:hover, :focus-visible) {
+    background: var(--accent);
+}
+
+@media (pointer: coarse) {
+    .workspace-tabs button,
+    .workspace-options {
+        min-height: 44px;
+        min-width: 44px;
+    }
+}

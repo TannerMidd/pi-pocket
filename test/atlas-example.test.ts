@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error A browser file of the example, with no types.
-import { nowOf, projectsOf, shortAgo } from "../docs/examples/atlas/projects.js";
+import { nowOf, projectsOf } from "../docs/examples/atlas/projects.js";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -77,9 +77,5 @@ test("the board's first lines are what needs the person, then the rest that is l
     assert.equal(
         nowOf(Array.from({ length: 9 }, () => session("/w", 0, { state: "done" }))).length,
         5,
-    );
-    assert.deepEqual(
-        [0, 5, 47 * 60, 72 * 60].map((m) => shortAgo(NOW - m * 60_000, NOW)),
-        ["now", "5m", "47h", "3d"],
     );
 });

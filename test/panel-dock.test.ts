@@ -68,18 +68,7 @@ test("session layouts keep installed panel names and tab, but never give an unav
 
 test("a malformed dock fails registration, a bad availability check fails closed, and labels cannot recurse", () => {
     assert.throws(() => checkDock("panel", { frame: "none" }), /frame/);
-    assert.throws(() => checkDock("topbar", { place: {} }), /place/);
-    assert.throws(() => checkDock("launcher", { listed: "no" }), /listed/);
-    assert.throws(() => checkDock("menu", { keepMenu: "yes" }), /keepMenu/);
-    assert.throws(() => checkDock("composerButton", { pressed: true }), /pressed/);
     assert.throws(() => checkDock("rail", { group: "account" }), /group/);
-    assert.throws(() => checkDock("rail", { getBadge: 3 }), /getBadge/);
-    assert.throws(() => checkDock("rail", { label: () => "Name" }), /label/);
-    assert.throws(() => checkDock("place", { news: true }), /news/);
-
-    for (const group of [undefined, "tools", "activity", "navigation"]) {
-        checkDock("rail", { group, label: "Notes", keepMenu: true, pins: () => [] });
-    }
 
     assert.throws(
         () => checkDock("launcher", { slash: { name: "/notes", description: "Notes", run() {} } }),

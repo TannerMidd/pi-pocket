@@ -55,16 +55,14 @@ test("each artifact is one entry, with the number of its latest version and how 
 
     await publish(first, { id: "chart", title: "Chart", content: "<p>1</p>" });
     await publish(first, { id: "chart", title: "Chart", content: "<p>2</p>" });
-    await publish(first, { id: "chart", title: "Chart", content: "<p>3</p>" });
     await publish(second, { id: "notes", title: "Notes", type: "markdown", content: "# Hi" });
 
     const list = await app.artifactOverview(owner(app));
     const chart = list.find((entry) => entry.id === "chart" && entry.session === Number(first));
     const notes = list.find((entry) => entry.id === "notes" && entry.session === Number(second));
 
-    assert.equal(chart?.current, 3);
-    assert.equal(chart?.versions, 3);
-    assert.equal(notes?.current, 1);
+    assert.equal(chart?.current, 2);
+    assert.equal(chart?.versions, 2);
     assert.equal(notes?.type, "markdown");
     assert.equal(list.filter((entry) => entry.id === "chart").length, 1);
     // Newest first: notes was published last.

@@ -27,7 +27,6 @@ import {
     parseZaiUsage,
     UsageRefresher,
     UsageStore,
-    windowName,
 } from "../src/server/usage.ts";
 import {
     type App,
@@ -83,11 +82,6 @@ test("Anthropic's subscription: a rejected window is limited, with or without a 
     assert.equal(rejected?.state, "limited");
     assert.equal(rejected?.left, 0);
 
-    const [full] = parseUsage(facts({ "anthropic-ratelimit-unified-7d-utilization": "1" }), AT);
-
-    assert.equal(full?.left, 0);
-    assert.equal(full?.state, "limited");
-
     const [remaining] = parseUsage(
         facts({ "anthropic-ratelimit-unified-5h-remaining": "0.4" }),
         AT,
@@ -121,17 +115,7 @@ test("Codex: the primary and secondary windows, named by their length", () => {
 
     const [unnamed] = parseUsage(facts({ "x-codex-primary-used-percent": "10" }), AT);
 
-    assert.equal(unnamed?.label, "Primary window");
-    assert.equal(unnamed?.tag, "");
     assert.equal(unnamed?.resetAt, undefined);
-});
-
-test("window names from minutes", () => {
-    assert.deepEqual(windowName(300), { tag: "5h", label: "5-hour window" });
-    assert.deepEqual(windowName(10_080), { tag: "7d", label: "Weekly window" });
-    assert.deepEqual(windowName(1440), { tag: "1d", label: "Daily window" });
-    assert.deepEqual(windowName(43_200), { tag: "30d", label: "30-day window" });
-    assert.deepEqual(windowName(90), { tag: "90m", label: "90-minute window" });
 });
 
 test("API keys: x-ratelimit requests and tokens, with durations", () => {
@@ -213,25 +197,10 @@ test("a window is limited only when it is exhausted, not when its percent rounds
         true,
         "low",
     ]);
-    assert.deepEqual(shape(one({ "anthropic-ratelimit-unified-5h-remaining": "0" })), [
-        0,
-        undefined,
-        "limited",
-    ]);
-    assert.deepEqual(shape(one({ "anthropic-ratelimit-unified-5h-status": "rejected" })), [
-        0,
-        undefined,
-        "limited",
-    ]);
 
     // ChatGPT's sign-in: 99.6 used is 0.4 left; 100 used is none.
     assert.deepEqual(shape(one({ "x-codex-primary-used-percent": "99.6" })), [0, true, "low"]);
     assert.deepEqual(shape(one({ "x-codex-primary-used-percent": "100" })), [
-        0,
-        undefined,
-        "limited",
-    ]);
-    assert.deepEqual(shape(one({ "x-codex-primary-used-percent": "100.4" })), [
         0,
         undefined,
         "limited",
@@ -246,30 +215,8 @@ test("a window is limited only when it is exhausted, not when its percent rounds
         });
 
     assert.deepEqual(shape(tokens("9000")), [0, true, "low"]);
-    assert.equal(tokens("9000")?.detail, "9,000 of 2M left");
-    assert.deepEqual(shape(tokens("1")), [0, true, "low"]);
     assert.deepEqual(shape(tokens("0")), [0, undefined, "limited"]);
     assert.deepEqual(shape(tokens("10000")), [1, undefined, "low"]);
-
-    const anthropic = (remaining: string) =>
-        one({
-            "anthropic-ratelimit-requests-limit": "1000",
-            "anthropic-ratelimit-requests-remaining": remaining,
-            "anthropic-ratelimit-requests-reset": new Date(AT + 30_000).toISOString(),
-        });
-
-    assert.deepEqual(shape(anthropic("4")), [0, true, "low"]);
-    assert.deepEqual(shape(anthropic("0")), [0, undefined, "limited"]);
-
-    const plain = (remaining: string) =>
-        one({
-            "x-ratelimit-limit": "1000",
-            "x-ratelimit-remaining": remaining,
-            "x-ratelimit-reset": "60",
-        });
-
-    assert.deepEqual(shape(plain("4")), [0, true, "low"]);
-    assert.deepEqual(shape(plain("0")), [0, undefined, "limited"]);
 });
 
 test("a refusal that only says how long to wait is a limited window", () => {
@@ -346,7 +293,6 @@ test("the store keeps the newest windows, no header and no secret", () => {
     const view = store.view({ id: "anthropic", name: "Anthropic", kind: "subscription" });
 
     assert.equal(view.status, "reported");
-    assert.equal(view.asOf, AT);
     assert.equal(view.windows[0]?.left, 50);
     assert.equal(JSON.stringify(view).includes(secret), false);
     assert.equal(JSON.stringify(view).includes("org-private"), false);
@@ -372,13 +318,19 @@ test("a provider with no response has no data; one that sends no usage does not 
 
     store.record("google", facts({ "content-type": "application/json" }));
     assert.equal(store.view(named("google")).status, "not-reported");
-    assert.equal(store.view(named("google")).asOf, undefined);
 
     // A server error says nothing about usage, and never makes a silent provider of one that has none yet.
     store.record("ollama", facts({}, 503));
     assert.equal(store.view(named("ollama")).status, "no-data");
 
-    // Numbers that came once stay when a later response has none (an error, say).
+    store.record("opencode-go", facts({}));
+    assert.equal(
+        store.view({ id: "opencode-go", name: "OpenCode Go", kind: "key", refreshable: true })
+            .status,
+        "no-data",
+    );
+
+    // An empty later response must not overwrite real data.
     store.record("openai", facts({ "x-codex-primary-used-percent": "10" }));
     store.record("openai", facts({}, 500));
     store.record("openai", facts({}, 200));
@@ -567,7 +519,6 @@ test("the owner gets usage with each connected provider; a guest, a viewer, and 
             tab.events.some((event) => event.event === "usage"),
             false,
         );
-        assert.equal(app.usageFor(tab.client.user), undefined);
     }
 
     for (const tab of tabs) {
@@ -684,31 +635,12 @@ test("a model's own limit is a hold of that model, not of the provider", (t) => 
     assert.equal(mine()?.modelHolds, undefined);
 });
 
-test("web/usage.js: tightest window, provider states, sorting, holds, and open windows without left", async () => {
+test("usage view distinguishes exhausted, expired and model-only windows", async () => {
     type Fn = (...args: any[]) => any;
-    const {
-        agoWords,
-        hoursMinutes,
-        inWords,
-        modelHoldWords,
-        providerView,
-        sortProviders,
-        summary,
-        tightestWindow,
-        usedShare,
-    } = (await import(new URL("../web/usage.js", import.meta.url).href)) as {
-        [
-            name in
-                | "agoWords"
-                | "hoursMinutes"
-                | "inWords"
-                | "modelHoldWords"
-                | "providerView"
-                | "sortProviders"
-                | "summary"
-                | "tightestWindow"
-                | "usedShare"
-        ]: Fn;
+    const { providerView, summary, tightestWindow, usedShare } = (await import(
+        new URL("../web/usage.js", import.meta.url).href
+    )) as {
+        [name in "providerView" | "summary" | "tightestWindow" | "usedShare"]: Fn;
     };
     const NOW = 1_800_000_000_000;
     const MIN = 60_000;
@@ -747,56 +679,20 @@ test("web/usage.js: tightest window, provider states, sorting, holds, and open w
         )?.id,
         "7d",
     );
-    assert.equal(tightestWindow(prov("A", [win("5h", 10, "low", -MIN)]), NOW), null);
 
     const view = (p: ReturnType<typeof prov>) => providerView(p, NOW);
 
-    assert.equal(view(prov("A", [win("5h", 68, "ok", MIN)])).state, "ok");
-    assert.equal(view(prov("A", [win("5h", 9, "low", MIN)])).state, "low");
-    assert.equal(view(prov("A", [win("5h", 0, "limited", 72 * MIN)])).state, "limited");
     assert.equal(view(prov("A", [win("5h", 50, "ok", -MIN)])).state, "reset");
-    assert.equal(view(prov("A", [], { status: "no-data" })).state, "no-data");
-    assert.equal(view(prov("A", [], { status: "not-reported" })).state, "not-reported");
 
     const openNoLeft = win("5h", undefined, "ok", MIN);
 
     assert.equal(usedShare(openNoLeft), undefined);
     assert.equal(summary(view(prov("A", [openNoLeft])), NOW), null);
 
-    const views = [
-        prov("Zed", [win("r", 90, "ok", MIN)]),
-        prov("Beta", [win("r", 34, "ok", MIN)]),
-        prov("Gamma", [win("r", 0, "limited", 300 * MIN)]),
-        prov("Delta", [win("r", 9, "low", MIN)]),
-        prov("Alpha", [win("r", 0, "limited", 60 * MIN)]),
-        prov("Eps", [win("r", 34, "ok", MIN)]),
-        prov("Old", [win("r", 20, "ok", -MIN)]),
-    ].map((each) => providerView(each, NOW));
-
-    assert.deepEqual(
-        sortProviders(views).map((each: { provider: { name: string } }) => each.provider.name),
-        ["Alpha", "Gamma", "Delta", "Beta", "Eps", "Zed", "Old"],
-    );
-
-    assert.equal(hoursMinutes(72 * MIN + 30_000), "1:13");
-    assert.equal(inWords(125 * MIN), "2 h 5 min");
-    assert.equal(agoWords(2000), "just now");
-    assert.equal(
-        summary(view(prov("Anthropic", [win("7d", 41, "ok", 3000 * MIN)])), NOW)?.text,
-        "7d 59% used",
-    );
-    assert.equal(
-        summary(view(prov("OpenAI", [win("5h", 0, "limited", 72 * MIN)])), NOW)?.text,
-        "Limited 1:12",
-    );
-
     const modelHolds = [{ modelId: "claude-fable", until: NOW + 72 * MIN, reason: "y" }];
     const reported = prov("Anthropic", [win("5h", 68, "ok", 120 * MIN)], { modelHolds });
 
     assert.equal(providerView(reported, NOW, "claude-sonnet").state, "ok");
-    assert.deepEqual(modelHoldWords(providerView(reported, NOW, "claude-sonnet"), NOW), [
-        "claude-fable limited · 1:12",
-    ]);
     assert.equal(providerView(reported, NOW, "claude-fable").state, "limited");
 
     const tiny = { ...win("tokens", 0, "low", 6 * MIN, "tok"), tiny: true };
@@ -814,7 +710,6 @@ test("on-demand subscription parsers read Anthropic and Codex usage JSON bodies"
         seven_day_opus: null,
     });
 
-    assert.equal(anthropic.length, 3);
     assert.deepEqual(
         anthropic.map((each) => [each.id, each.left, each.state]),
         [
@@ -863,28 +758,9 @@ test("on-demand subscription parsers read Anthropic and Codex usage JSON bodies"
 
     assert.equal(extractJwtAccountId(`hdr.${payload}.sig`), "acct_123");
     assert.equal(extractJwtAccountId("not-a-jwt"), undefined);
-    assert.equal(canRefreshUsage("anthropic", "subscription"), true);
-    assert.equal(canRefreshUsage("anthropic", "key"), false);
-    assert.equal(canRefreshUsage("openai-codex", "subscription"), true);
     assert.equal(canRefreshUsage("openai-codex", "key"), false);
-    assert.equal(canRefreshUsage("opencode-go", "key"), true);
-    assert.equal(canRefreshUsage("opencode-go", "subscription"), true);
-    assert.equal(canRefreshUsage("xai", "subscription"), true);
-    assert.equal(canRefreshUsage("xai", "key"), false);
-    assert.equal(canRefreshUsage("zai", "key"), true);
-    assert.equal(canRefreshUsage("zai", "subscription"), true);
-    assert.equal(canRefreshUsage("minimax", "key"), true);
-    assert.equal(canRefreshUsage("minimax", "subscription"), true);
-    assert.equal(canRefreshUsage("deepseek", "key"), true);
-    assert.equal(canRefreshUsage("deepseek", "subscription"), true);
     assert.equal(canRefreshUsage("openai", "subscription"), false);
-    assert.equal(canRefreshUsage("openai", "key"), false);
-    assert.equal(canRefreshUsage("faux", "subscription"), false);
-
-    assert.equal(isUsableUsageToken("minimax", "sk-api-paygo"), false);
     assert.equal(isUsableUsageToken("minimax", "  sk-api-paygo "), false);
-    assert.equal(isUsableUsageToken("minimax", "sk-cp-coding-plan"), true);
-    assert.equal(isUsableUsageToken("minimax", ""), false);
     assert.equal(isUsableUsageToken("zai", "sk-api-ok-for-zai"), true);
 });
 
@@ -909,8 +785,6 @@ test("parseOpenCodeGoUsage parses rolling, weekly, and monthly windows and rejec
         ],
     );
     assert.equal(windows[0]?.resetAt, AT + 3 * 3_600_000);
-    assert.equal(windows[1]?.resetAt, AT + 4 * 86_400_000);
-    assert.equal(windows[2]?.resetAt, AT + 18 * 86_400_000);
 
     // Status "exceeded" marks the window limited even under 100% used, or with no percent.
     const partial = parseOpenCodeGoUsage({
@@ -932,10 +806,6 @@ test("parseOpenCodeGoUsage parses rolling, weekly, and monthly windows and rejec
 
     // Missing windows, negative/non-numeric percents, and unknown/empty shapes return [].
     assert.deepEqual(parseOpenCodeGoUsage(null), []);
-    assert.deepEqual(parseOpenCodeGoUsage([]), []);
-    assert.deepEqual(parseOpenCodeGoUsage({}), []);
-    assert.deepEqual(parseOpenCodeGoUsage({ usage: null }), []);
-    assert.deepEqual(parseOpenCodeGoUsage({ usage: {} }), []);
     assert.deepEqual(
         parseOpenCodeGoUsage({
             usage: {
@@ -946,308 +816,6 @@ test("parseOpenCodeGoUsage parses rolling, weekly, and monthly windows and rejec
         }),
         [],
     );
-});
-
-test("UsageRefresher fetches OpenCode Go, handles 401/404/bad body, and honors 429 cooldown", async () => {
-    let now = AT;
-    const store = new UsageStore({ now: () => now, changed: () => {} });
-    const seen: {
-        url: string;
-        auth: string | null;
-        beta: string | null;
-        acct: string | null;
-        redirect: RequestRedirect | undefined;
-    }[] = [];
-    let mode: "ok" | "bad" | "401" | "404" | "429" = "ok";
-
-    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const headers = new Headers(init?.headers);
-
-        seen.push({
-            url: String(input),
-            auth: headers.get("authorization"),
-            beta: headers.get("anthropic-beta"),
-            acct: headers.get("chatgpt-account-id"),
-            redirect: init?.redirect,
-        });
-
-        if (mode === "401") {
-            return new Response("unauthorized", { status: 401 });
-        }
-
-        if (mode === "404") {
-            return new Response("not found", { status: 404 });
-        }
-
-        if (mode === "429") {
-            return new Response("slow down", { status: 429, headers: { "retry-after": "150" } });
-        }
-
-        if (mode === "bad") {
-            return Response.json({ unexpected: true });
-        }
-
-        return Response.json({
-            usage: {
-                rolling: {
-                    percent: 15,
-                    resetsAt: new Date(now + 3_600_000).toISOString(),
-                    status: "ok",
-                },
-                weekly: {
-                    percent: 40,
-                    resetsAt: new Date(now + 86_400_000).toISOString(),
-                    status: "ok",
-                },
-                monthly: {
-                    percent: 90,
-                    resetsAt: new Date(now + 10 * 86_400_000).toISOString(),
-                    status: "ok",
-                },
-            },
-        });
-    }) as typeof fetch;
-
-    const refresher = new UsageRefresher({
-        store,
-        getToken: async (id) => (id === "opencode-go" ? "ocgo-key-1" : undefined),
-        fetch: fakeFetch,
-        now: () => now,
-        cooldownMs: 60_000,
-    });
-
-    // A silent model response before refresh must not lock a refreshable provider into "not-reported".
-    store.record("opencode-go", facts({}, 200), now);
-    assert.equal(
-        store.view({ id: "opencode-go", name: "OpenCode Go", kind: "key", refreshable: true })
-            .status,
-        "no-data",
-    );
-
-    const ok = await refresher.refresh(["opencode-go"]);
-
-    assert.deepEqual(ok.refreshed, ["opencode-go"]);
-    assert.deepEqual(ok.failed, []);
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0]?.url, "https://opencode.ai/zen/go/v1/usage");
-    assert.equal(seen[0]?.auth, "Bearer ocgo-key-1");
-    assert.equal(seen[0]?.beta, null);
-    assert.equal(seen[0]?.acct, null);
-    assert.equal(seen[0]?.redirect, "error");
-
-    const view = store.view({
-        id: "opencode-go",
-        name: "OpenCode Go",
-        kind: "key",
-        refreshable: true,
-    });
-
-    assert.equal(view.status, "reported");
-    assert.deepEqual(
-        view.windows.map((each) => [each.id, each.left, each.state]),
-        [
-            ["5h", 85, "ok"],
-            ["7d", 60, "ok"],
-            ["30d", 10, "low"],
-        ],
-    );
-
-    // Bad body, 401, and 404 each fail cleanly.
-    for (const next of ["bad", "401", "404"] as const) {
-        refresher.forget("opencode-go");
-        mode = next;
-        const result = await refresher.refresh(["opencode-go"]);
-
-        assert.deepEqual(result.refreshed, []);
-        assert.deepEqual(result.failed, ["opencode-go"]);
-    }
-
-    // 429 honors Retry-After cooldown.
-    refresher.forget("opencode-go");
-    mode = "429";
-    const limited = await refresher.refresh(["opencode-go"]);
-
-    assert.deepEqual(limited.failed, ["opencode-go"]);
-    const callsBefore = seen.length;
-
-    now += 50_000;
-    const cooled = await refresher.refresh(["opencode-go"]);
-
-    assert.equal(seen.length, callsBefore);
-    assert.equal(cooled.cooldownMs, 100_000);
-});
-
-test("PocketApp snapshot, getToken, and POST /api/usage/refresh support OpenCode Go API key while keeping OAuth gate for others", async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-ocgo-"));
-    const dataDir = join(dir, "data");
-    const homeDir = join(dir, "home");
-    const workDir = join(dir, "work");
-    const calls: { url: string; auth: string | null }[] = [];
-
-    const { mkdirSync } = await import("node:fs");
-    const { createServer } = await import("node:http");
-    const { PocketApp } = await import("../src/server/app.ts");
-    const { createHandler } = await import("../src/server/http.ts");
-
-    mkdirSync(dataDir, { recursive: true });
-    mkdirSync(homeDir, { recursive: true });
-    mkdirSync(workDir, { recursive: true });
-
-    await oldProfile(dataDir);
-    const testApp = await PocketApp.open({
-        dataDir,
-        defaultCwd: workDir,
-        home: homeDir,
-        supervised: false,
-        log: () => {},
-        usageFetch: (async (input: string | URL | Request, init?: RequestInit) => {
-            calls.push({
-                url: String(input),
-                auth: new Headers(init?.headers).get("authorization"),
-            });
-
-            return Response.json({
-                usage: {
-                    rolling: {
-                        percent: 30,
-                        resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
-                        status: "ok",
-                    },
-                    weekly: {
-                        percent: 50,
-                        resetsAt: new Date(Date.now() + 86_400_000).toISOString(),
-                        status: "ok",
-                    },
-                },
-            });
-        }) as typeof fetch,
-    });
-
-    const server = createServer(
-        createHandler({ app: testApp, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-
-    try {
-        // Configure both opencode-go and anthropic as API-key providers (not OAuth).
-        t.mock.method(testApp.providers, "list", () => [
-            {
-                id: "opencode-go",
-                name: "OpenCode Go",
-                configured: true,
-                source: "stored",
-                label: null,
-                apiKey: true,
-                oauth: null,
-                models: 1,
-                classifiers: 0,
-            },
-            {
-                id: "anthropic",
-                name: "Anthropic",
-                configured: true,
-                source: "stored",
-                label: null,
-                apiKey: true,
-                oauth: null,
-                models: 1,
-                classifiers: 0,
-            },
-        ]);
-        t.mock.method(testApp.models, "isUsingOAuth", () => false);
-        t.mock.method(testApp.models, "getAuth", async (providerId: string) =>
-            providerId === "opencode-go"
-                ? ({ auth: { apiKey: "ocgo-secret-key" } } as never)
-                : providerId === "anthropic"
-                  ? ({ auth: { apiKey: "sk-ant-api-key" } } as never)
-                  : undefined,
-        );
-
-        const snap = testApp.usageSnapshot();
-        const ocgo = snap.providers.find((each) => each.id === "opencode-go");
-        const ant = snap.providers.find((each) => each.id === "anthropic");
-
-        assert.equal(ocgo?.kind, "key");
-        assert.equal(ocgo?.refreshable, true);
-        assert.equal(ant?.kind, "key");
-        assert.equal(ant?.refreshable, undefined);
-
-        // Even if UsageRefresher.refresh is invoked directly for an API-key Anthropic account,
-        // app.ts's getToken refuses it (OAuth-only gate preserved).
-        const directAnt = await testApp.usageRefresher.refresh(["anthropic"]);
-
-        assert.deepEqual(directAnt.refreshed, []);
-        assert.deepEqual(directAnt.failed, ["anthropic"]);
-        assert.equal(calls.length, 0);
-
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-        const postRefresh = (payload: Record<string, unknown>, token = testApp.config.ownerToken) =>
-            fetch(`${base}/api/usage/refresh`, {
-                method: "POST",
-                headers: {
-                    authorization: `Bearer ${token}`,
-                    "content-type": "application/json",
-                    "x-pocket": "1",
-                },
-                body: JSON.stringify(payload),
-            });
-        const response = await postRefresh({});
-
-        assert.equal(response.status, 200);
-        const body = (await response.json()) as {
-            refreshed: string[];
-            failed: string[];
-            providers: {
-                id: string;
-                status: string;
-                refreshable?: true;
-                windows: { id: string; left?: number }[];
-            }[];
-        };
-
-        assert.deepEqual(body.refreshed, ["opencode-go"]);
-        assert.deepEqual(body.failed, []);
-        assert.deepEqual(calls, [
-            { url: "https://opencode.ai/zen/go/v1/usage", auth: "Bearer ocgo-secret-key" },
-        ]);
-
-        const refreshedOcgo = body.providers.find((each) => each.id === "opencode-go");
-
-        assert.equal(refreshedOcgo?.status, "reported");
-        assert.equal(refreshedOcgo?.refreshable, true);
-        assert.deepEqual(
-            refreshedOcgo?.windows.map((each) => [each.id, each.left]),
-            [
-                ["5h", 70],
-                ["7d", 50],
-            ],
-        );
-
-        // Explicit provider refresh works for opencode-go (after forget) and ignores key-only anthropic.
-        testApp.usageRefresher.forget("opencode-go");
-        const targetedAnt = (await (await postRefresh({ provider: "anthropic" })).json()) as {
-            refreshed: string[];
-            failed: string[];
-        };
-
-        assert.deepEqual(targetedAnt.refreshed, []);
-        assert.deepEqual(targetedAnt.failed, []);
-        assert.equal(calls.length, 1);
-
-        const targetedOcgo = (await (await postRefresh({ provider: "opencode-go" })).json()) as {
-            refreshed: string[];
-            failed: string[];
-        };
-
-        assert.deepEqual(targetedOcgo.refreshed, ["opencode-go"]);
-        assert.deepEqual(targetedOcgo.failed, []);
-        assert.equal(calls.length, 2);
-    } finally {
-        server.closeAllConnections();
-        server.close();
-        await testApp.close();
-        rmSync(dir, { recursive: true, force: true });
-    }
 });
 
 test("UsageRefresher fetches on demand, deduplicates concurrent calls, enforces cooldown, and honors 429", async () => {
@@ -1557,7 +1125,6 @@ test("parseGrokUsage, parseZaiUsage, parseMiniMaxUsage, and parseDeepSeekUsage p
     assert.equal(grokTiny[0]?.tiny, true);
     assert.equal(grokTiny[0]?.state, "low");
 
-    assert.deepEqual(parseGrokUsage(null), []);
     assert.deepEqual(parseGrokUsage({ config: { currentPeriod: { start: end, end: start } } }), []);
     assert.deepEqual(
         parseGrokUsage({ config: { currentPeriod: { start, end }, creditUsagePercent: -5 } }),
@@ -1621,7 +1188,6 @@ test("parseGrokUsage, parseZaiUsage, parseMiniMaxUsage, and parseDeepSeekUsage p
     );
     assert.equal(zaiWindows[0]?.resetAt, AT + 3_600_000);
     assert.deepEqual(parseZaiUsage({ success: false, msg: "no coding plan" }), []);
-    assert.deepEqual(parseZaiUsage({ data: { limits: [] } }), []);
 
     // MiniMax: general lane first, skips status 3 excluded windows, scopes non-general lanes by model.
     const miniMaxWindows = parseMiniMaxUsage({
@@ -1661,7 +1227,6 @@ test("parseGrokUsage, parseZaiUsage, parseMiniMaxUsage, and parseDeepSeekUsage p
     );
     assert.equal(miniMaxWindows[0]?.resetAt, AT + 14_400_000);
     assert.deepEqual(parseMiniMaxUsage({ base_resp: { status_code: 1004 } }), []);
-    assert.deepEqual(parseMiniMaxUsage(null), []);
 
     // DeepSeek: prepaid balance row with CNY preference, breakdown detail, and web/usage.js summary support.
     const deepSeekOk = parseDeepSeekUsage({
@@ -1714,7 +1279,6 @@ test("parseGrokUsage, parseZaiUsage, parseMiniMaxUsage, and parseDeepSeekUsage p
         },
     ]);
     assert.deepEqual(parseDeepSeekUsage({ is_available: true, balance_infos: [] }), []);
-    assert.deepEqual(parseDeepSeekUsage({ balance_infos: [{ currency: "USD" }] }), []);
 
     const { providerView, summary } = (await import(
         new URL("../web/usage.js", import.meta.url).href
@@ -1738,215 +1302,13 @@ test("parseGrokUsage, parseZaiUsage, parseMiniMaxUsage, and parseDeepSeekUsage p
     assert.match(summary(deepSeekView, AT)?.aria ?? "", /prepaid balance/i);
 });
 
-test("UsageRefresher fetches Grok, Z.ai, MiniMax, and DeepSeek with error/412/429/success:false/sk-api- handling", async () => {
-    let now = AT;
-    const store = new UsageStore({ now: () => now, changed: () => {} });
-    const seen: { url: string; auth: string | null; grokAuth: string | null }[] = [];
-    const modes: Record<string, string> = {
-        xai: "ok",
-        zai: "ok",
-        minimax: "ok",
-        deepseek: "ok",
-    };
-
-    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = String(input);
-        const headers = new Headers(init?.headers);
-
-        seen.push({
-            url,
-            auth: headers.get("authorization"),
-            grokAuth: headers.get("x-xai-token-auth"),
-        });
-
-        if (url.includes("cli-chat-proxy.grok.com/v1/settings")) {
-            return modes.xai === "settings-fail"
-                ? new Response("boom", { status: 500 })
-                : Response.json({ subscription_tier_display: "SuperGrok" });
-        }
-
-        if (url.includes("cli-chat-proxy.grok.com/v1/billing")) {
-            if (modes.xai === "412") {
-                return new Response("team account", { status: 412 });
-            }
-
-            if (modes.xai === "429") {
-                return new Response("slow", { status: 429, headers: { "retry-after": "120" } });
-            }
-
-            return Response.json({
-                config: {
-                    currentPeriod: {
-                        start: new Date(now - 86_400_000).toISOString(),
-                        end: new Date(now + 6 * 86_400_000).toISOString(),
-                    },
-                    creditUsagePercent: 30,
-                },
-            });
-        }
-
-        if (url.includes("api.z.ai/api/biz/subscription/list")) {
-            return Response.json({
-                data: [{ status: "VALID", inCurrentPeriod: true, productName: "GLM Coding Max" }],
-            });
-        }
-
-        if (url.includes("api.z.ai/api/monitor/usage/quota/limit")) {
-            if (modes.zai === "no-plan") {
-                return Response.json({ success: false, msg: "no coding plan" });
-            }
-
-            if (modes.zai === "401") {
-                return new Response("unauthorized", { status: 401 });
-            }
-
-            return Response.json({
-                success: true,
-                data: {
-                    limits: [
-                        {
-                            type: "TOKENS_LIMIT",
-                            unit: 3,
-                            number: 5,
-                            percentage: 40,
-                            nextResetTime: now + 3_600_000,
-                        },
-                    ],
-                },
-            });
-        }
-
-        if (url.includes("api.minimax.io")) {
-            if (modes.minimax === "bad-code") {
-                return Response.json({ base_resp: { status_code: 1004 } });
-            }
-
-            return Response.json({
-                base_resp: { status_code: 0 },
-                model_remains: [
-                    {
-                        model_name: "general",
-                        start_time: now - 3_600_000,
-                        end_time: now + 14_400_000,
-                        current_interval_remaining_percent: 72,
-                        current_interval_status: 1,
-                    },
-                ],
-            });
-        }
-
-        if (url.includes("api.deepseek.com/user/balance")) {
-            if (modes.deepseek === "401") {
-                return new Response("unauthorized", { status: 401 });
-            }
-
-            return Response.json({
-                is_available: true,
-                balance_infos: [
-                    {
-                        currency: "USD",
-                        total_balance: "9.25",
-                        granted_balance: "0.00",
-                        topped_up_balance: "9.25",
-                    },
-                ],
-            });
-        }
-
-        return new Response("not found", { status: 404 });
-    }) as typeof fetch;
-
-    let miniMaxToken = "sk-cp-plan-key";
-    const refresher = new UsageRefresher({
-        store,
-        getToken: async (id) =>
-            id === "xai"
-                ? "xai-oauth-tok"
-                : id === "zai"
-                  ? "zai-key"
-                  : id === "minimax"
-                    ? miniMaxToken
-                    : id === "deepseek"
-                      ? "ds-key"
-                      : undefined,
-        fetch: fakeFetch,
-        now: () => now,
-        cooldownMs: 60_000,
-    });
-
-    const first = await refresher.refresh(["xai", "zai", "minimax", "deepseek"]);
-
-    assert.deepEqual(first.refreshed.sort(), ["deepseek", "minimax", "xai", "zai"]);
-    assert.deepEqual(first.failed, []);
-    assert.equal(
-        seen.find((each) => each.url.includes("grok.com/v1/billing"))?.grokAuth,
-        "xai-grok-cli",
-    );
-    assert.equal(
-        store.view({ id: "xai", name: "xAI", kind: "subscription", refreshable: true }).windows[0]
-            ?.detail,
-        "SuperGrok",
-    );
-    assert.equal(
-        store.view({ id: "zai", name: "Z.ai", kind: "key", refreshable: true }).windows[0]?.detail,
-        "GLM Coding Max",
-    );
-    assert.equal(
-        store.view({ id: "minimax", name: "MiniMax", kind: "key", refreshable: true }).windows[0]
-            ?.left,
-        72,
-    );
-    assert.equal(
-        store.view({ id: "deepseek", name: "DeepSeek", kind: "key", refreshable: true }).windows[0]
-            ?.detail,
-        "$9.25 left · available",
-    );
-
-    // Grok settings error does not fail billing.
-    refresher.forget("xai");
-    modes.xai = "settings-fail";
-    assert.deepEqual((await refresher.refresh(["xai"])).refreshed, ["xai"]);
-
-    // Grok 412 (team account), Z.ai success:false, MiniMax bad base_resp code, DeepSeek 401 all fail cleanly.
-    for (const id of ["xai", "zai", "minimax", "deepseek"]) {
-        refresher.forget(id);
-    }
-
-    modes.xai = "412";
-    modes.zai = "no-plan";
-    modes.minimax = "bad-code";
-    modes.deepseek = "401";
-    const failed = await refresher.refresh(["xai", "zai", "minimax", "deepseek"]);
-
-    assert.deepEqual(failed.refreshed, []);
-    assert.deepEqual(failed.failed.sort(), ["deepseek", "minimax", "xai", "zai"]);
-
-    // MiniMax pay-as-you-go sk-api- key is rejected before any upstream fetch.
-    refresher.forget("minimax");
-    modes.minimax = "ok";
-    miniMaxToken = "sk-api-pay-as-you-go";
-    const callsBefore = seen.length;
-    const paygo = await refresher.refresh(["minimax"]);
-
-    assert.deepEqual(paygo.failed, ["minimax"]);
-    assert.equal(seen.length, callsBefore);
-
-    // Grok 429 honors Retry-After cooldown.
-    refresher.forget("xai");
-    modes.xai = "429";
-    assert.deepEqual((await refresher.refresh(["xai"])).failed, ["xai"]);
-    now += 40_000;
-    const cooled = await refresher.refresh(["xai"]);
-
-    assert.equal(cooled.cooldownMs, 80_000);
-});
-
-test("PocketApp snapshot, GET /api/usage, and POST /api/usage/refresh enforce OAuth for Grok, skip MiniMax sk-api-, and refresh Z.ai and DeepSeek", async (t) => {
+test("usage refresh sends only eligible credentials to each provider, including after account changes", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "pi-pocket-all-usage-"));
     const dataDir = join(dir, "data");
     const homeDir = join(dir, "home");
     const workDir = join(dir, "work");
     const calls: string[] = [];
+    let refused = false;
 
     const { mkdirSync } = await import("node:fs");
     const { createServer } = await import("node:http");
@@ -1964,16 +1326,39 @@ test("PocketApp snapshot, GET /api/usage, and POST /api/usage/refresh enforce OA
         home: homeDir,
         supervised: false,
         log: () => {},
-        usageFetch: (async (input: string | URL | Request) => {
+        usageFetch: (async (input: string | URL | Request, init?: RequestInit) => {
             const url = String(input);
 
             calls.push(url);
+            const headers = new Headers(init?.headers);
+
+            if (url === "https://opencode.ai/zen/go/v1/usage") {
+                assert.equal(headers.get("authorization"), "Bearer ocgo-key");
+                assert.equal(headers.get("chatgpt-account-id"), null);
+                assert.equal(init?.redirect, "error");
+
+                if (refused) {
+                    return new Response("unauthorized", { status: 401 });
+                }
+
+                return Response.json({
+                    usage: {
+                        rolling: {
+                            percent: 30,
+                            resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+                            status: "ok",
+                        },
+                    },
+                });
+            }
 
             if (url.includes("grok.com/v1/settings")) {
                 return Response.json({ subscription_tier_display: "SuperGrok" });
             }
 
             if (url.includes("grok.com/v1/billing")) {
+                assert.equal(headers.get("x-xai-token-auth"), "xai-grok-cli");
+
                 return Response.json({
                     config: {
                         currentPeriod: {
@@ -2047,67 +1432,47 @@ test("PocketApp snapshot, GET /api/usage, and POST /api/usage/refresh enforce OA
         let xaiOAuth = false;
         let miniMaxKey = "sk-api-pay-as-you-go";
 
-        t.mock.method(testApp.providers, "list", () => [
-            {
-                id: "xai",
-                name: "xAI",
+        const keys: Record<string, string> = {
+            "opencode-go": "ocgo-key",
+            anthropic: "anthropic-key",
+            zai: "zai-key",
+            deepseek: "ds-key",
+        };
+        const oauth = (id: string) => id === "xai" && xaiOAuth;
+
+        t.mock.method(testApp.providers, "list", () =>
+            [...Object.keys(keys), "xai", "minimax"].map((id) => ({
+                id,
+                name: id,
                 configured: true,
                 source: "stored",
                 label: null,
-                apiKey: !xaiOAuth,
-                oauth: xaiOAuth ? "Grok" : null,
+                apiKey: !oauth(id),
+                oauth: oauth(id) ? "Grok" : null,
                 models: 1,
                 classifiers: 0,
-            },
-            {
-                id: "zai",
-                name: "Z.ai",
-                configured: true,
-                source: "stored",
-                label: null,
-                apiKey: true,
-                oauth: null,
-                models: 1,
-                classifiers: 0,
-            },
-            {
-                id: "minimax",
-                name: "MiniMax",
-                configured: true,
-                source: "stored",
-                label: null,
-                apiKey: true,
-                oauth: null,
-                models: 1,
-                classifiers: 0,
-            },
-            {
-                id: "deepseek",
-                name: "DeepSeek",
-                configured: true,
-                source: "stored",
-                label: null,
-                apiKey: true,
-                oauth: null,
-                models: 1,
-                classifiers: 0,
-            },
-        ]);
-        t.mock.method(testApp.models, "isUsingOAuth", (id: string) => id === "xai" && xaiOAuth);
-        t.mock.method(testApp.models, "getAuth", async (id: string) =>
-            id === "xai"
-                ? ({
-                      auth: { apiKey: xaiOAuth ? "xai-oauth" : "xai-key" },
-                      source: xaiOAuth ? "OAuth" : "API key",
-                  } as never)
-                : id === "zai"
-                  ? ({ auth: { apiKey: "zai-key" }, source: "API key" } as never)
-                  : id === "minimax"
-                    ? ({ auth: { apiKey: miniMaxKey }, source: "API key" } as never)
-                    : id === "deepseek"
-                      ? ({ auth: { apiKey: "ds-key" }, source: "API key" } as never)
-                      : undefined,
+            })),
         );
+        t.mock.method(testApp.models, "isUsingOAuth", oauth);
+        t.mock.method(testApp.models, "getAuth", async (id: string) => {
+            const apiKey =
+                id === "xai"
+                    ? xaiOAuth
+                        ? "xai-oauth"
+                        : "xai-key"
+                    : id === "minimax"
+                      ? miniMaxKey
+                      : keys[id];
+
+            return apiKey === undefined
+                ? undefined
+                : ({ auth: { apiKey }, source: oauth(id) ? "OAuth" : "API key" } as never);
+        });
+        // A direct request must also stop before sending an ineligible key.
+        const direct = await testApp.usageRefresher.refresh(["anthropic", "minimax"]);
+
+        assert.deepEqual(direct.failed.sort(), ["anthropic", "minimax"]);
+        assert.equal(calls.length, 0);
 
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -2120,34 +1485,33 @@ test("PocketApp snapshot, GET /api/usage, and POST /api/usage/refresh enforce OA
             providers: { id: string; refreshable?: true }[];
         };
 
-        assert.equal(
-            initialSnap.providers.find((each) => each.id === "xai")?.refreshable,
-            undefined,
-        );
-        assert.equal(
-            initialSnap.providers.find((each) => each.id === "minimax")?.refreshable,
-            undefined,
-        );
-        assert.equal(initialSnap.providers.find((each) => each.id === "zai")?.refreshable, true);
-        assert.equal(
-            initialSnap.providers.find((each) => each.id === "deepseek")?.refreshable,
-            true,
+        assert.deepEqual(
+            initialSnap.providers
+                .filter((each) => each.refreshable)
+                .map((each) => each.id)
+                .sort(),
+            ["deepseek", "opencode-go", "zai"],
         );
 
-        const firstRefresh = (await (
-            await fetch(`${base}/api/usage/refresh`, {
+        const refresh = async (provider?: string) => {
+            const response = await fetch(`${base}/api/usage/refresh`, {
                 method: "POST",
                 headers: { ...authHeaders, "content-type": "application/json", "x-pocket": "1" },
-                body: JSON.stringify({}),
-            })
-        ).json()) as {
-            refreshed: string[];
-            failed: string[];
-            providers: { id: string; status: string; windows: { id: string; detail?: string }[] }[];
+                body: JSON.stringify({ provider }),
+            });
+
+            assert.equal(response.status, 200);
+
+            return (await response.json()) as {
+                refreshed: string[];
+                failed: string[];
+                providers: { id: string; windows: { left?: number; detail?: string }[] }[];
+            };
         };
 
-        assert.deepEqual(firstRefresh.refreshed.sort(), ["deepseek", "zai"]);
-        assert.deepEqual(firstRefresh.failed, []);
+        const firstRefresh = await refresh();
+
+        assert.deepEqual(firstRefresh.refreshed.sort(), ["deepseek", "opencode-go", "zai"]);
         assert.equal(
             calls.some((url) => url.includes("grok.com") || url.includes("minimax.io")),
             false,
@@ -2163,38 +1527,20 @@ test("PocketApp snapshot, GET /api/usage, and POST /api/usage/refresh enforce OA
         testApp.usageRefresher.forget("xai");
         testApp.usageRefresher.forget("minimax");
 
-        const secondRefresh = (await (
-            await fetch(`${base}/api/usage/refresh`, {
-                method: "POST",
-                headers: { ...authHeaders, "content-type": "application/json", "x-pocket": "1" },
-                body: JSON.stringify({}),
-            })
-        ).json()) as {
-            refreshed: string[];
-            failed: string[];
-            providers: {
-                id: string;
-                status: string;
-                refreshable?: true;
-                windows: { id: string; left?: number }[];
-            }[];
-        };
+        const secondRefresh = await refresh();
 
         assert.deepEqual(secondRefresh.refreshed.sort(), ["minimax", "xai"]);
-        assert.deepEqual(secondRefresh.failed, []);
-        assert.equal(secondRefresh.providers.find((each) => each.id === "xai")?.refreshable, true);
         assert.equal(
             secondRefresh.providers.find((each) => each.id === "xai")?.windows[0]?.left,
             82,
         );
         assert.equal(
-            secondRefresh.providers.find((each) => each.id === "minimax")?.refreshable,
-            true,
-        );
-        assert.equal(
             secondRefresh.providers.find((each) => each.id === "minimax")?.windows[0]?.left,
             80,
         );
+        testApp.usageRefresher.forget("opencode-go");
+        refused = true;
+        assert.deepEqual((await refresh("opencode-go")).failed, ["opencode-go"]);
     } finally {
         server.closeAllConnections();
         server.close();

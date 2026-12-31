@@ -90,7 +90,9 @@ function describe(reader: History, previous?: History) {
     const changes = new Set<string>();
 
     for (const step of reader.versions.slice(previous?.versions.length ?? 0)) {
-        if (step.migrate) {
+        if (step.rewrite) {
+            changes.add("rewrites");
+        } else if (step.migrate && Object.keys(step.migrate).length) {
             changes.add("adds");
         }
 

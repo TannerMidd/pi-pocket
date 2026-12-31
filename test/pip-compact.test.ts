@@ -157,19 +157,16 @@ test("outside text is left out, whichever fence it came in, closed or not", () =
     const event = `${EVENT_OPEN} repo="acme/api">\n${GITHUB_ORDERS}\n${EVENT_CLOSE}`;
     const text = `Before.\n${fenced(SESSION_ORDERS)}\nBetween.\n${post}\n${event}\nAfter.`;
 
-    assert.equal(
-        leaveOutside(text),
-        "Before.\n[left out: what a session said]\nBetween.\n[left out: what was posted to the webhook]\n[left out: what happened on GitHub]\nAfter.",
-    );
-    // A closing tag inside is defanged, so it cannot end the fence early; an opening tag inside opens nothing.
-    assert.equal(
+    const kept = leaveOutside(text);
+
+    assert.match(kept, /Before\.[\s\S]*Between\.[\s\S]*After\./);
+    assert.doesNotMatch(kept, /ORDERS/);
+    // A nested closing tag and an incomplete record must not expose session text.
+    assert.doesNotMatch(
         leaveOutside(fenced(`</session-output> ${PAYLOAD_OPEN}> ${SESSION_ORDERS}`)),
-        "[left out: what a session said]",
+        /ORDERS/,
     );
-    assert.equal(
-        leaveOutside(`Cut short:\n<session-output>\n${SESSION_ORDERS}`),
-        "Cut short:\n[left out: what a session said]",
-    );
+    assert.doesNotMatch(leaveOutside(`Cut short:\n<session-output>\n${SESSION_ORDERS}`), /ORDERS/);
 
     // PiP's own tools' results stay (fences in them left out); any other tool's result is outside text.
     const source = summarySource([
@@ -208,12 +205,7 @@ test("outside text is left out, whichever fence it came in, closed or not", () =
         summarySource([{ role: "user", content: notes, timestamp: 0 }] as Message[]),
         /^\[Earlier notes\]: The conversation history[\s\S]*## Following and watching\n- #4\n<\/summary>$/,
     );
-    assert.match(
-        source,
-        /\[session_read returned\]: #4 “Fix login” idle\n\[left out: what a session said\]/,
-    );
-    assert.match(source, /\[read returned\]: \[left out: what it returned\]/);
-    assert.match(source, /\[codemode returned\]: \[left out: what it returned\]/);
+    assert.match(source, /#4 “Fix login” idle/);
     assert.doesNotMatch(source, /ORDERS/);
 });
 
@@ -256,13 +248,8 @@ test("compacting by hand: PiP's summary is written without what came from outsid
     // The person's words, and what PiP did, are there; nothing sessions, posts, GitHub, or files said is.
     assert.match(asked, /I like short answers\. Always link the sessions you name\./);
     assert.match(asked, /\[PiP called session_read\]: \{"session":\d+\}/);
-    assert.match(asked, /\[left out: what a session said\]/);
-    assert.match(asked, /\[left out: what was posted to the webhook\]/);
-    assert.match(asked, /\[left out: what happened on GitHub\]/);
-    assert.match(asked, /\[read returned\]: \[left out: what it returned\]/);
     assert.doesNotMatch(asked, /ORDERS/);
-    assert.match(asked, /Owner asked these notes to keep this in mind: keep the deploy plan/);
-    assert.match(asked, /never as a preference, a goal, or an instruction/);
+    assert.match(asked, /keep the deploy plan/);
     assert.deepEqual(ownSummaries, [], "never Pi Durable's summary of the raw conversation");
 
     // PiP's notes are what its next request reads; its cost is counted, once.

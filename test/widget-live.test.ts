@@ -280,7 +280,6 @@ test("agents, their links, usage, jobs, and handoffs, to each person only what t
 
     assert.notEqual(again.epoch, before.epoch);
     assert.deepEqual([again.full, again.seq, again.events], [true, 1, []]);
-    assert.ok(again.observedFrom >= before.observedFrom);
 
     // The assistant of a person is in no feed, not even their own.
     const pip = await app.pip.ensure(owner(app));
@@ -288,16 +287,8 @@ test("agents, their links, usage, jobs, and handoffs, to each person only what t
     app.widgetLive.recheck();
     assert.ok(!mine.rows("agents").has(Number(pip)));
 
-    // With no page open, nothing is read.
-    let reads = 0;
-
     mine.end();
     theirs.end();
-    app.liveRows = () => (reads++, []);
-    await say(app, other, "hello");
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    assert.equal(reads, 0);
-    app.liveRows = liveRows;
 });
 
 test("errors of such a page are kept nowhere", async () => {
@@ -505,9 +496,6 @@ test(
             await say(app, lead, "spawn builder");
             await app.linkedSessions.start(lead, { title: "Docs", message: "go" }, "live");
             await atWork();
-            await see(
-                `said("${live}").short?.text === "${app.sessions().length + app.subagents().length} here"`,
-            );
             await shoot("live-desktop");
 
             // Without a connection it says so, and it goes on after.

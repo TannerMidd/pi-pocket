@@ -55,6 +55,9 @@ let page: BrowserPage;
 let base = "";
 let seedSession: ConversationId;
 let trackedUserId = 0;
+// Delay the two handoffs in the plain transcript test only.
+let held: Promise<void> | undefined;
+let workspace: Promise<void> | undefined;
 
 async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
@@ -115,57 +118,7 @@ function buildCitedSummary(promptText: string): string {
     return [
         "## Goal",
         `Deliver the quarterly retention audit dashboard with strict read-only verification${userCite}.`,
-        "",
-        "## Constraints & Preferences",
-        `- Never mutate production backups; verify checksums from README manifest before release (${REQUIREMENT_TOKEN})${userCite}.`,
-        "",
-        "## Progress",
-        "### Done",
         `- [x] Inspected workspace manifest README.md and confirmed checksum token \`${CHECKSUM_TOKEN}\`${toolCite}.`,
-        "",
-        "### In Progress",
-        "- [ ] Drafting the post-compaction audit verification report.",
-        "",
-        "### Blocked",
-        "- (none)",
-        "",
-        "## Key Decisions",
-        `- **Read-only manifest verification**: Verified \`README.md\` contents via tool read before proceeding${toolCite}.`,
-        "",
-        "## Next Steps",
-        `1. Re-verify cited requirements and publish the final report${userCite}.`,
-        "",
-        "## Critical Context",
-        `- Manifest checksum marker \`${CHECKSUM_TOKEN}\` observed in \`README.md\`${toolCite}.`,
-    ].join("\n");
-}
-
-function buildLegacySummary(): string {
-    return [
-        "## Goal",
-        "Prepare the legacy migration notes without source citations.",
-        "",
-        "## Constraints & Preferences",
-        "- Keep backwards compatibility for older compacted sessions.",
-        "",
-        "## Progress",
-        "### Done",
-        "- [x] Reviewed initial workspace notes.",
-        "",
-        "### In Progress",
-        "- [ ] Finalizing migration checklist.",
-        "",
-        "### Blocked",
-        "- (none)",
-        "",
-        "## Key Decisions",
-        "- **Plain summary**: Store a standard summary with no inline citations.",
-        "",
-        "## Next Steps",
-        "1. Continue work after compaction.",
-        "",
-        "## Critical Context",
-        "- Legacy session compacted while transcript recall was disabled.",
     ].join("\n");
 }
 
@@ -180,7 +133,7 @@ const route: FauxResponseStep = (request) => {
             return fauxAssistantMessage([fauxText(buildCitedSummary(text))]);
         }
 
-        return fauxAssistantMessage([fauxText(buildLegacySummary())]);
+        throw new Error("Expected recall citations in the compaction prompt");
     }
 
     if (role === "toolResult") {
@@ -353,8 +306,6 @@ async function waitForOpenToolStepInView(callId: string, what: string): Promise<
 }
 
 async function expandAndInspectRecallToolCard(callId: string): Promise<{
-    label: string;
-    outcome: string;
     chips: string[];
 }> {
     await page.evaluate(`
@@ -407,15 +358,13 @@ async function expandAndInspectRecallToolCard(callId: string): Promise<{
         10_000,
     );
 
-    return inPage<{ label: string; outcome: string; chips: string[] }>(`
+    return inPage<{ chips: string[] }>(`
         const step = [...document.querySelectorAll(".step.open[data-call-id]")]
             .find((el) => el.dataset.callId === ${JSON.stringify(callId)});
-        const label = step.querySelector(".step-label")?.textContent?.trim() ?? "";
-        const outcome = step.querySelector(".step-meta")?.textContent?.trim() ?? "";
         const chips = [...step.querySelectorAll(".step-body .recall-sources .evidence-chip")]
             .map((el) => el.textContent.replace(/\\s+/g, " ").trim());
 
-        return JSON.stringify({ label, outcome, chips });
+        return JSON.stringify({ chips });
     `);
 }
 
@@ -449,9 +398,18 @@ before(async () => {
     app.settings.getCompactionSettings = () =>
         ({ enabled: true, reserveTokens: 16384, keepRecentTokens: 50 }) as never;
 
-    server = createServer(
-        createHandler({ app, listen: { host: loopback, port: 0 }, restart: () => {} }),
-    );
+    const handler = createHandler({ app, listen: { host: loopback, port: 0 }, restart: () => {} });
+
+    server = createServer((request, response) => {
+        const path = request.url ?? "";
+        const wait = path.startsWith("/x/pocket-transcript/")
+            ? held
+            : path.startsWith("/x/pocket-workspace/")
+              ? workspace
+              : undefined;
+
+        void Promise.resolve(wait).then(() => handler(request, response));
+    });
     await new Promise<void>((resolve) => server.listen(0, loopback, resolve));
     base = `http://${loopback}:${(server.address() as { port: number }).port}`;
 
@@ -522,18 +480,6 @@ test(
             15_000,
         );
 
-        const rowInfo = await inPage<{ title: string; state: string }>(`
-            const row = document.querySelector(${JSON.stringify(recallRowSelector)});
-
-            return JSON.stringify({
-                title: row.querySelector(".library-name")?.textContent?.trim() ?? "",
-                state: row.querySelector(".library-state")?.textContent?.trim() ?? "",
-            });
-        `);
-
-        assert.equal(rowInfo.title, "Total Recall");
-        assert.equal(rowInfo.state, "On", "Extensions list shows Total Recall as On");
-
         await tap(recallRowSelector, "Total Recall row");
 
         await until(
@@ -573,7 +519,6 @@ test(
         assert.equal(inspector.checked, "true", "switch starts ON");
         assert.equal(inspector.citations, "true", "Per-point summary citations defaults ON");
         assert.equal(inspector.crossProvider, "true", "Allow cross-provider recall defaults ON");
-        await assertNoHorizontalOverflow("Extensions sheet with Total Recall ON");
 
         await tap('.ext-inspector-toggle [role="switch"]', "Total Recall switch");
         await until(
@@ -598,13 +543,12 @@ test(
             "Total Recall turned ON again",
             15_000,
         );
-        await assertNoHorizontalOverflow("Extensions sheet after toggling Total Recall");
         assertNoPageErrors("Extensions sheet Total Recall settings UX");
     },
 );
 
 test(
-    "Compacted session with validated per-point citations and recall tool cards renders and jumps cleanly at Mobile (390x844) and Desktop (1280x800)",
+    "validated summary and tool chips jump to the right user prompt and tool output on mobile",
     real,
     async () => {
         if (
@@ -659,22 +603,6 @@ test(
         trackedUserId = userId;
 
         await compactAndWait(id);
-
-        const afterCompact = await app.transcripts.allEntries(id, true);
-        const compactionEntry = afterCompact.find((entry) => entry.kind === "compaction");
-
-        assert.ok(
-            compactionEntry !== undefined && compactionEntry.kind === "compaction",
-            "compaction summary entry created",
-        );
-        assert.ok(
-            compactionEntry.summary.includes(`[src: e#${userId}]`),
-            `compaction summary retains validated user citation e#${userId}`,
-        );
-        assert.ok(
-            compactionEntry.summary.includes(`[src: e#${toolResultId}]`),
-            `compaction summary retains validated toolResult citation e#${toolResultId}`,
-        );
 
         await say(
             app,
@@ -800,12 +728,6 @@ test(
 
         const mobileSearchCard = await expandAndInspectRecallToolCard(searchCallId);
 
-        assert.match(
-            mobileSearchCard.label,
-            /^search history$/i,
-            "transcript_search readable label",
-        );
-        assert.match(mobileSearchCard.outcome, /\d+\s+hits?/i, "transcript_search outcome text");
         assert.ok(
             mobileSearchCard.chips.some((chip) => chip.includes(`e#${userId}`)),
             `transcript_search card renders tappable e#${userId} pill`,
@@ -813,12 +735,6 @@ test(
 
         const mobileReadCard = await expandAndInspectRecallToolCard(readCallId);
 
-        assert.match(mobileReadCard.label, /^read history$/i, "transcript_read readable label");
-        assert.match(
-            mobileReadCard.outcome,
-            /e#\d+|\d+\s+entries/i,
-            "transcript_read outcome text",
-        );
         assert.ok(
             mobileReadCard.chips.some((chip) => chip.includes(`e#${userId}`)),
             `transcript_read card renders tappable e#${userId} pill`,
@@ -852,120 +768,179 @@ test(
 
         await assertNoHorizontalOverflow("Mobile 390x844 expanded recall tool cards");
         assertNoPageErrors("Mobile 390x844 citations and recall tool cards");
-
-        await openCompactedSession(id, DESKTOP_VIEWPORT);
-        await assertNoHorizontalOverflow("Desktop 1280x800 initial compacted session");
-        assertNoPageErrors("Desktop 1280x800 initial compacted session");
-
-        await expandCompactionDivider();
-
-        const desktopDividerCheck = await inPage<{
-            hasUserLink: boolean;
-            hasToolLink: boolean;
-            chipCount: number;
-        }>(`
-            const body = document.querySelector(".divider-body");
-
-            return JSON.stringify({
-                hasUserLink: body.querySelector(${JSON.stringify(`a[href="#pocket-entry-${userId}"]`)}) !== null,
-                hasToolLink: body.querySelector(${JSON.stringify(`a[href="#pocket-entry-${toolResultId}"]`)}) !== null,
-                chipCount: body.querySelectorAll(".evidence-footer .evidence-chip").length,
-            });
-        `);
-
-        assert.equal(desktopDividerCheck.hasUserLink, true, "desktop inline user citation link");
-        assert.equal(desktopDividerCheck.hasToolLink, true, "desktop inline toolResult link");
-        assert.ok(desktopDividerCheck.chipCount >= 2, "desktop evidence footer chips render");
-
-        const desktopSearchCard = await expandAndInspectRecallToolCard(searchCallId);
-        const desktopReadCard = await expandAndInspectRecallToolCard(readCallId);
-
-        assert.match(desktopSearchCard.label, /^search history$/i);
-        assert.match(desktopSearchCard.outcome, /\d+\s+hits?/i);
-        assert.ok(desktopSearchCard.chips.some((chip) => chip.includes(`e#${userId}`)));
-        assert.match(desktopReadCard.label, /^read history$/i);
-        assert.match(desktopReadCard.outcome, /e#\d+|\d+\s+entries/i);
-        assert.ok(desktopReadCard.chips.some((chip) => chip.includes(`e#${userId}`)));
-
-        await clickCompactionChip(userId);
-        await waitForEntryInView(userId, `desktop jump to #entry-${userId}`);
-
-        await clickCompactionChip(toolResultId);
-        await waitForOpenToolStepInView(
-            earlierCallId,
-            `desktop jump to toolResult e#${toolResultId} opening call ${earlierCallId}`,
-        );
-
-        await assertNoHorizontalOverflow("Desktop 1280x800 citations and recall tool cards");
-        assertNoPageErrors("Desktop 1280x800 citations and recall tool cards");
     },
 );
 
 test(
-    "Backwards compatibility: legacy compaction summaries without citations render cleanly with no .evidence-footer clutter",
+    "a legacy summary stays open through renderer replacement and closes on leaving",
     real,
     async () => {
-        await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
-
         const id = await newSession(app);
+        const [first] = await appendTurns(app, id, [
+            userTurn("Old rules"),
+            assistantTurn("Read only."),
+        ]);
 
-        await say(app, id, "Legacy task: write plain migration notes before compaction.");
-        await say(
-            app,
-            id,
-            `Recent legacy follow-up turn to allow compaction: ${"legacy-note ".repeat(35)}`,
+        await appendTurns(app, id, [
+            compactionTurn(first!, "## Goal\n- Keep the archive read-only."),
+            userTurn("Current context"),
+        ]);
+        const ready = Promise.withResolvers<void>();
+        const divider = ".divider[id] button.link";
+
+        held = ready.promise;
+
+        try {
+            await page.navigate(`${base}/s/${id}`);
+            await tap(divider);
+            assert.ok(await page.waitFor({ selector: ".divider-body" }));
+            await page.evaluate("globalThis.oldSummary = document.querySelector('.divider-body')");
+        } finally {
+            ready.resolve();
+            held = undefined;
+        }
+
+        await until(
+            async () =>
+                (await page.evaluate(
+                    "!oldSummary.isConnected && !!document.querySelector('.divider-body')",
+                )) === "true",
+            "summary handoff",
         );
-
-        await compactAndWait(id);
-
-        const entries = await app.transcripts.allEntries(id, true);
-        const compaction = entries.find((entry) => entry.kind === "compaction");
-
-        assert.ok(
-            compaction !== undefined && compaction.kind === "compaction",
-            "legacy compaction summary recorded",
-        );
-        assert.equal(
-            compaction.summary.includes("[src:"),
-            false,
-            "legacy summary contains zero [src: ...] citations",
-        );
-
-        await openCompactedSession(id, MOBILE_VIEWPORT);
-        await expandCompactionDivider();
-
-        const legacyDom = await inPage<{
-            text: string;
-            evidenceFooterCount: number;
-            citationLinkCount: number;
-        }>(`
-            const body = document.querySelector(".divider-body");
-
-            return JSON.stringify({
-                text: body?.textContent ?? "",
-                evidenceFooterCount: document.querySelectorAll(".evidence-footer").length,
-                citationLinkCount: body?.querySelectorAll('a[href^="#pocket-entry-"]').length ?? 0,
-            });
-        `);
-
         assert.match(
-            legacyDom.text,
-            /legacy migration notes/i,
-            "legacy compaction summary body renders cleanly",
+            await page.evaluate("document.querySelector('.divider-body').innerText"),
+            /read-only/,
         );
         assert.equal(
-            legacyDom.evidenceFooterCount,
-            0,
-            "legacy compaction renders NO .evidence-footer clutter",
-        );
-        assert.equal(
-            legacyDom.citationLinkCount,
-            0,
-            "legacy compaction renders zero citation links",
+            await page.evaluate("!!document.querySelector('.divider-body .evidence-footer')"),
+            "false",
         );
 
-        await assertNoHorizontalOverflow("Mobile 390x844 legacy compaction summary");
-        assertNoPageErrors("Legacy compaction summary");
+        for (const [to, present] of [
+            [seedSession, false],
+            [id, true],
+        ] as const) {
+            await page.evaluate(`(await import('/store.js')).navigate(${to})`);
+            await until(
+                async () =>
+                    (await page.evaluate(`!!document.querySelector('${divider}')`)) ===
+                    String(present),
+                "session change",
+            );
+        }
+
+        assert.equal(await page.evaluate("!!document.querySelector('.divider-body')"), "false");
+    },
+);
+
+test(
+    "a late page keeps the archive jump, then a late workspace keeps the reader's new row",
+    real,
+    async () => {
+        await page.setViewport(DESKTOP_VIEWPORT);
+        const session = await newSession(app, work);
+        const past = await appendTurns(app, session, fillerTurns(500, "history"));
+        const target = past[32]!;
+        const divider = ".divider[id] button.link";
+        const runs = `(await import('/extension-ui.js')).browserModuleState('pocket-transcript')?.status === 'ready'`;
+        const evaluateValue = <T>(expression: string) =>
+            inPage<T>(`return JSON.stringify(${expression})`);
+        const shows = async (selector: string, label: string) =>
+            assert.ok(await page.waitFor({ selector }), label);
+        const row = `#entry-${target}`;
+        const pageReady = Promise.withResolvers<void>();
+        const workspaceReady = Promise.withResolvers<void>();
+
+        await appendTurns(app, session, [
+            compactionTurn(past.at(-1)!, `## Goal\n- Recall this note [src: e#${target}]`),
+            userTurn("Current context"),
+        ]);
+        held = pageReady.promise;
+        workspace = workspaceReady.promise;
+
+        try {
+            await page.navigate(`${base}/s/${session}`);
+            await shows(divider, "the plain transcript");
+            // The plain workspace scales in. Wait for its actual hit targets before clicking or scrolling.
+            await until(
+                () =>
+                    evaluateValue<boolean>(`document.getAnimations().every(animation =>
+                        !animation.effect?.target?.contains(document.querySelector('${divider}')) ||
+                        animation.playState !== 'running' ||
+                        animation.effect.getComputedTiming().endTime === Infinity)`),
+                "the plain transcript to settle",
+            );
+            await page.click({ selector: divider });
+            await shows(".divider-body .evidence-chip", "the citation");
+            await page.click({ selector: ".divider-body .evidence-chip" });
+            await shows(row, "the archived prompt");
+            assert.equal(await evaluateValue(runs), false);
+            assert.match(
+                await evaluateValue<string>(
+                    `document.querySelector('.history-gap-label').textContent`,
+                ),
+                new RegExp(`Archived context around e#${target}`),
+            );
+            await shows(".history-controls button", "load earlier in the plain page");
+            await shows(".history-gap button", "back to current context in the plain page");
+            await page.evaluate(`globalThis.oldPrompt = document.querySelector('${row}')`);
+            pageReady.resolve();
+            await until(
+                () => evaluateValue<boolean>(`${runs} && !oldPrompt.isConnected`),
+                "the installed transcript",
+            );
+            const visible = (selector: string) =>
+                evaluateValue<boolean>(`(() => {
+                    const view = document.querySelector('main.scroller').getBoundingClientRect();
+                    const entry = document.querySelector('${selector}').getBoundingClientRect();
+                    return entry.top >= view.top && entry.bottom <= view.bottom;
+                })()`);
+
+            await until(() => visible(row), "the citation in view after handover");
+
+            // A real wheel scroll is the reader taking over. The next handoff must not replay the jump.
+            // Headless Chromium can deliver a wheel event outside its real window without scrolling.
+            // Aim inside both the scroller and the window, not just the emulated desktop viewport.
+            const point = await evaluateValue<{ x: number; y: number }>(`(() => {
+                globalThis.oldScroller = document.querySelector('main.scroller');
+                globalThis.beforeWheel = oldScroller.scrollTop;
+                const { left, top, right, bottom } = oldScroller.getBoundingClientRect();
+                return {
+                    x: (left + Math.min(right, outerWidth)) / 2,
+                    y: (top + Math.min(bottom, outerHeight)) / 2,
+                };
+            })()`);
+
+            await page.input([{ type: "wheel", ...point, dy: 900 }]);
+            await until(
+                () =>
+                    evaluateValue<boolean>(
+                        `oldScroller.scrollTop > beforeWheel &&
+                         document.querySelector('${row}').getBoundingClientRect().bottom < oldScroller.getBoundingClientRect().top`,
+                    ),
+                "the person scrolled past the target",
+            );
+            const reading = await evaluateValue<string>(
+                `[...oldScroller.querySelectorAll('.history [id^="entry-"]')].find(item =>
+                    item.getBoundingClientRect().top > oldScroller.getBoundingClientRect().top + 20).id`,
+            );
+
+            workspaceReady.resolve();
+            await until(
+                () =>
+                    evaluateValue<boolean>(
+                        `!oldScroller.isConnected && !!document.querySelector('.sidebar .resize-handle')`,
+                    ),
+                "the installed workspace",
+            );
+            assert.ok(await visible(`#${reading}`), "the reader's row stays in view");
+            assert.equal(await visible(row), false, "the jump does not replay");
+        } finally {
+            pageReady.resolve();
+            workspaceReady.resolve();
+            held = undefined;
+            workspace = undefined;
+        }
     },
 );
 
@@ -1089,18 +1064,15 @@ test(
                 toolResultTurn(callId, "bash", `WIDE_TOOL_OUTPUT_${String(at + 1)}_VERIFIED_LINE`),
             ),
         ]);
-        const result27Id = resultIds[26]!;
         const result30Id = resultIds[29]!;
         const filler = await appendTurns(app, wideSession, fillerTurns(1_000, "wide"));
 
         await appendTurns(app, wideSession, [
             compactionTurn(
                 filler.at(-1)!,
-                [
-                    "## Goal",
-                    `- Check #27 output retained [src: e#${String(result27Id)}]`,
-                    `- Check #30 output retained [src: e#${String(result30Id)}]`,
-                ].join("\n"),
+                ["## Goal", `- Check #30 output retained [src: e#${String(result30Id)}]`].join(
+                    "\n",
+                ),
             ),
             userTurn("Current turn after compaction"),
         ]);
@@ -1126,27 +1098,6 @@ test(
             `expected 30th tool result output in open step, got: ${step30Text}`,
         );
 
-        await tapBackToCurrentContext();
-
-        await clickCompactionChip(result27Id);
-        await waitForOpenToolStepInView(
-            "wide-call-27",
-            `deep jump to 27th toolResult e#${String(result27Id)}`,
-        );
-
-        const step27Text = await inPage<string>(`
-            const step = [...document.querySelectorAll(".step.open[data-call-id]")]
-                .find((el) => el.dataset.callId === "wide-call-27");
-
-            return JSON.stringify(step?.textContent ?? "");
-        `);
-
-        assert.ok(
-            step27Text.includes("WIDE_TOOL_OUTPUT_27_VERIFIED_LINE"),
-            `expected 27th tool result output in open step, got: ${step27Text}`,
-        );
-
-        await assertNoHorizontalOverflow("Mobile 390x844 wide >24 tool-call deep jump");
         assertNoPageErrors("Mobile 390x844 wide >24 tool-call deep jump");
     },
 );

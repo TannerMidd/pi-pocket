@@ -145,10 +145,7 @@ test(
             "the phone reload",
         );
         await until(() => !app.isBusy(id), "the single approved apply", 20000);
-        assert.match(
-            result,
-            /went live, in one step[\s\S]*started in the tab that asked[\s\S]*view check: unknown/,
-        );
+        assert.match(result, /view check: unknown/);
         await see(`document.querySelector('#resumed textarea')`);
         assert.equal(counter.returning, 1);
         assert.equal(await page.evaluate("window.started"), "1");

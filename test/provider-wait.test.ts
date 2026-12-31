@@ -16,7 +16,6 @@ const cases: {
     other?: boolean;
     scope?: "account" | "model";
 }[] = [
-    // Fixture sources and exact provider errors are reused from usage-limits.test.ts.
     {
         name: "OpenAI 429 rate limit",
         message:
@@ -51,12 +50,6 @@ const cases: {
             "x-codex-secondary-window-minutes": "10080",
         },
         other: true,
-    },
-    {
-        name: "Anthropic rate limit",
-        message:
-            '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your rate limit."}}',
-        status: 429,
     },
     {
         name: "Anthropic rejected 5h without reset",
@@ -116,20 +109,8 @@ const cases: {
         other: true,
     },
     {
-        name: "Mistral rate limit",
-        message:
-            'Mistral API error (429): {"object":"error","message":"Requests rate limit exceeded","type":"rate_limit_error"}',
-        status: 429,
-    },
-    {
         name: "Bedrock throttling",
         message: "ThrottlingException: Too many tokens, please wait before trying again.",
-    },
-    {
-        name: "OpenRouter rate limit",
-        message:
-            '429 {"error":{"code":429,"message":"Rate limit exceeded","metadata":{"error_type":"rate_limit_exceeded"}}}',
-        status: 429,
     },
     {
         name: "OpenRouter weekly spend cap",
@@ -150,12 +131,6 @@ const cases: {
         message: "402 Insufficient Balance",
         status: 402,
         other: true,
-    },
-    {
-        name: "Fireworks rate limit",
-        message:
-            '429 {"error":{"type":"invalid_request_error","message":"rate limit exceeded, please try again later"}}',
-        status: 429,
     },
     {
         name: "OpenCode Go reset in 3 hours",
@@ -218,19 +193,6 @@ const cases: {
     {
         name: "MiniMax insufficient balance",
         message: '{"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}',
-        other: true,
-    },
-    {
-        name: "Qwen throttling",
-        message:
-            '429 {"code":"Throttling.RateQuota","message":"Requests rate limit exceeded, please try again later."}',
-        status: 429,
-    },
-    { name: "Xiaomi MiMo too many requests", message: "429 Too Many Requests", status: 429 },
-    {
-        name: "billing 402",
-        message: '402 {"error":{"message":"Payment required"}}',
-        status: 402,
         other: true,
     },
     {

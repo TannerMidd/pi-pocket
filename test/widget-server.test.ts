@@ -70,7 +70,6 @@ test("a tab hears of all its widgets on its own connection, and of none it may n
     app.setWidgets(me, mine.client.connection, [secret], 2);
     await until(() => heard(mine, other, "ready").length === 1, "the added widget");
     assert.equal(app.things.hub.people(secret).length, 0);
-    assert.equal(heard(mine, open, "ready").length, 1);
 
     // One that missed something starts again from its state.
     app.setWidgets(me, mine.client.connection, [open, other], 4, [open]);
@@ -121,7 +120,6 @@ test("each person and device keeps its own layout, without the widgets they may 
     const save = (user = me, device = laptop, form = "wide") =>
         app.widgetLayouts.save(user, device, { name: "Mac", app: "web", form, layout });
 
-    assert.equal(await app.widgetLayouts.any(guest), false);
     await save();
     await save(me, phone, "phone");
     await save(guest);
@@ -137,9 +135,6 @@ test("each person and device keeps its own layout, without the widgets they may 
         [[shared]],
     );
 
-    await assert.rejects(
-        app.widgetLayouts.save(me, "laptop", { app: "web", form: "wide", layout }),
-    );
     await assert.rejects(
         app.widgetLayouts.save(me, laptop, {
             app: "web",

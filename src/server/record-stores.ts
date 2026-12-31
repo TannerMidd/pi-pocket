@@ -18,6 +18,9 @@ import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
 import { inspectSharing, readAudience, saveSharing, writeSharing, type SharingContext } from "./record-sharing.ts";
 import { rowId } from "./record-fields.ts";
+import { RecordIndexes } from "./record-index.ts";
+import { prepareQuery } from "./record-query.ts";
+import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
 import { bindReferences, checkReferences } from "./record-references.ts";
 import {
     type Adoption,
@@ -34,9 +37,9 @@ import {
     exact,
     history,
     type History,
+    HISTORY_BYTES,
     type RecordPolicy,
     SETS,
-    SIZE,
 } from "./record-schema.ts";
 import {
     applyChanges,
@@ -99,7 +102,7 @@ export function decode(doc: unknown, module: string): History[] {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
-        Buffer.byteLength(doc.schema) > (SIZE + 1) * SETS + 1
+        Buffer.byteLength(doc.schema) > (HISTORY_BYTES + 1) * SETS + 1
     ) {
         unavailable();
     }
@@ -306,12 +309,55 @@ async function existingRelatives(
     return relatives;
 }
 
+/** One source of authorized, projected rows for reads, queries and explicit owner rewrites. */
+async function readPage(
+    module: string,
+    binding: RecordBinding,
+    access: () => ManagedAccess,
+    prior = false,
+) {
+    const { snapshot: read, source, context, authorize } = access();
+    const { reader } = binding;
+
+    if (prior) {
+        requireManager(access().audience);
+    }
+
+    await authorize?.();
+    const { ledger, records, shared } = documents(module, binding);
+    const full = verify(binding, await read(ledger, context), module);
+
+    access();
+    const saved =
+        reader.scope === "app"
+            ? await read(shared, context)
+            : await read(records, source!, context);
+    const audience = await readAudience(module, binding, access);
+
+    if (prior) {
+        requireManager(audience);
+    }
+
+    const schema = prior ? requireRewrite(full, saved) : full;
+    const data = openRows(saved, binding.stored, schema);
+    const page = snapshot(data, prior ? schema : reader, source, binding.load!, audience, schema);
+
+    return { page, version: data.version };
+}
+
 export class RecordStores {
     readonly #tails = new Map<string, Promise<void>>();
+    readonly #indexes = new RecordIndexes();
     readonly #onChange?: (change: RecordChange) => void;
 
     constructor(onChange?: (change: RecordChange) => void) {
         this.#onChange = onChange;
+    }
+
+    /** Called after commit, still under the module fence. Drop all projections before notifying any listener. */
+    publish(change: RecordChange) {
+        this.#indexes.invalidate(change.module);
+        this.#onChange?.(change);
     }
 
     /** Hold through commit settlement or the synchronous activation. A cancelled waiter cannot skip its predecessor. */
@@ -496,10 +542,6 @@ export class RecordStores {
         };
     }
 
-    publish(change: RecordChange) {
-        this.#onChange?.(change);
-    }
-
     /** Native and module sharing both use the module fence, the same checks and post-commit publication. */
     sharing(context: SharingContext, bindings: RecordBinding[], binding?: RecordBinding) {
         const { module, access, app } = context;
@@ -608,12 +650,19 @@ export class RecordStores {
                         unavailable();
                     }
 
+                    const write = writes.find((entry) => entry.name === name);
+                    const schema = write?.rewrite
+                        ? requireRewrite(full, original)
+                        : write
+                          ? full
+                          : beforeRewrite(full, original);
+
                     rows.set(
                         name,
                         openRows(
                             original,
                             before.find((set) => set.name === name),
-                            full,
+                            schema,
                         ),
                     );
                 }
@@ -623,7 +672,7 @@ export class RecordStores {
                     : undefined;
 
                 authorizeBatch(bindings, entries, access);
-                const results = writes.map(({ binding, full, name, expected, edits }) => {
+                const results = writes.map(({ binding, full, name, expected, edits, rewrite }) => {
                     const audience = { ...access(binding, true).audience, sharing };
                     const data = rows.get(name)!;
 
@@ -632,6 +681,17 @@ export class RecordStores {
                             409,
                             "The list or module changed. Read the records again.",
                         );
+                    }
+
+                    if (rewrite) {
+                        if (full.versions.length !== binding.reader.versions.length) {
+                            throw new HttpError(
+                                409,
+                                "Restore the latest schema before rewriting records.",
+                            );
+                        }
+
+                        startRewrite(data, full, edits);
                     }
 
                     const affected = applyChanges(data, edits, binding.reader, full, audience);
@@ -724,29 +784,46 @@ export class RecordStores {
                 change: (request, revision, change) => sharing(request).change(revision, change),
             },
             read: (request) =>
+                this.#run(
+                    module,
+                    async () =>
+                        (await readPage(module, binding, () => access(request, false))).page,
+                ),
+            query: (request, input) =>
                 this.#run(module, async () => {
-                    const { snapshot: read, source, context, authorize } = access(request, false);
-
-                    await authorize?.();
-                    const { ledger, records, shared } = documents(module, binding);
-                    const full = verify(binding, await read(ledger, context), module);
-
                     access(request, false);
-                    const saved =
-                        reader.scope === "app"
-                            ? await read(shared, context)
-                            : await read(records, source!, context);
+                    const { target, execute } = prepareQuery(binding, input);
 
-                    const audience = await readAudience(module, binding, () => access(request, false));
+                    const open = (set: RecordBinding) => {
+                        const check = () => authorizeRequest(request, set, false);
 
-                    return snapshot(
-                        openRows(saved, binding.stored, full),
-                        reader,
-                        source,
-                        binding.load!,
-                        audience,
-                        full,
+                        return this.#indexes.open(
+                            module,
+                            set,
+                            check,
+                            async () => (await readPage(module, set, check)).page,
+                        );
+                    };
+
+                    const root = await open(binding);
+                    const linked = target && (target === binding ? root : await open(target));
+
+                    // Request rights or the live tool audience can change during the second read.
+                    root.recheck();
+                    linked?.recheck();
+
+                    return execute(root.index, linked?.index);
+                }),
+            prior: (request) =>
+                this.#run(module, async () => {
+                    const { page, version } = await readPage(
+                        module,
+                        binding,
+                        () => access(request, false),
+                        true,
                     );
+
+                    return { ...page, version };
                 }),
             save: async (request, revision, changes) => {
                 const pages = await this.save(

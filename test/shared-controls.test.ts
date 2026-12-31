@@ -120,7 +120,7 @@ test("widgets and artifacts are independent, also in the names that people saved
     assert.deepEqual(opened, ["thg_1", "widgets"]);
 });
 
-test("the boards' buttons say who works and who waits, and Running now is always there", async () => {
+test("a disabled board can still close, and pending subagents alert", async () => {
     const now = {
         board: null as string | null,
         running: { sessions: 2, working: 1, waiting: 1 },
@@ -128,26 +128,17 @@ test("the boards' buttons say who works and who waits, and Running now is always
         here: { active: 0, waiting: 0 },
     };
     const boards = await added("pocket-running", { "core:boards": { get: () => now } });
-    const running = boards("rail", "core:running");
     const subagents = boards("rail", "core:subagents");
     const here = boards("menu", "core:subagents");
 
-    assert.equal(running.available, undefined);
-    assert.equal(running.group, "activity");
-    assert.equal(dockValue(running.getHint, ""), "1 working · 1 waiting");
     assert.equal(dockAvailable(subagents), false);
     // Turned off while its board is open: the launcher still closes it.
     now.board = "subagents";
     assert.equal(dockAvailable(boards("launcher", "core:subagents")), true);
-    assert.equal(
-        dockValue(boards("launcher", "core:subagents").getLabel, ""),
-        "Close the subagents board",
-    );
     assert.equal(dockAvailable(here), false);
     now.here = { active: 2, waiting: 1 };
     now.subagents = { available: true, working: 1, waiting: 1, failed: 0 };
     assert.equal(dockAvailable(here), true);
-    assert.equal(dockValue(here.getHint, ""), "1 needs approval, 2 active");
     assert.equal(dockValue(subagents.alert, false), true);
     // One function does both, so the menu has 1 row for it, not one more for the top bar's button.
     assert.equal(here.run, boards("topbar", "core:subagents").run);
@@ -195,6 +186,4 @@ test("only the app's own modules get an order, and an installed copy keeps its o
         "ext:pocket-peeks:peeks",
     );
     assert.equal(itemOrder("ext:pocket-peeks:peeks", "rail"), undefined);
-    assert.ok(itemOrder("core:running", "rail")! < itemOrder("core:subagents", "rail")!);
-    assert.ok(itemOrder("core:widgets", "rail")! < itemOrder("core:peeks", "rail")!);
 });

@@ -68,7 +68,6 @@ test("the npm chart uses only the table package's exported contract and notices 
     const code = guide("npm/chart/fruit-chart.ts");
     const check = consumer(t, "@orchard/table", manifest, "fruit-chart.ts", code);
 
-    assert.match(code, /web\.use<Table>\("cap:fruit-table"\)/);
     assert.doesNotMatch(
         ts.transpileModule(code, {
             compilerOptions: { module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },

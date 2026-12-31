@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createProvider, type ClassifierAnswer } from "@earendil-works/pi-ai";
+import {
+    createProvider,
+    type ClassifierAnswer,
+    type ClassifierResult,
+} from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { defang } from "../src/server/fence.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -33,8 +37,10 @@ function choice(value: string, confidence: number): ClassifierAnswer {
 let fail = false;
 let app: App;
 
-before(async () => {
-    app = await openApp(scriptedModel());
+function register(
+    app: App,
+    answer: (state: Record<string, unknown>) => ClassifierAnswer | undefined,
+) {
     app.models.registerNativeProvider(
         createProvider({
             id: "faux-jev",
@@ -54,15 +60,15 @@ before(async () => {
             ],
             classifiers: {
                 "typesafe-system-one": {
-                    async classify(_model, input) {
-                        seen.push(input.state as Record<string, unknown>);
+                    async classify(_model, input): Promise<ClassifierResult> {
+                        const outcome = answer(input.state as Record<string, unknown>);
 
                         return {
                             api: "typesafe-system-one",
                             provider: "faux-jev",
                             model: "jev-test",
-                            answers: { outcome: verdict },
-                            stopReason: fail ? "error" : "stop",
+                            answers: outcome ? { outcome } : {},
+                            stopReason: outcome ? "stop" : "error",
                             timestamp: Date.now(),
                         };
                     },
@@ -70,6 +76,15 @@ before(async () => {
             },
         }),
     );
+}
+
+before(async () => {
+    app = await openApp(scriptedModel());
+    register(app, (state) => {
+        seen.push(state);
+
+        return fail ? undefined : verdict;
+    });
 });
 
 after(async () => {
@@ -77,7 +92,7 @@ after(async () => {
     cleanUp();
 });
 
-test("opt-in labels done notifications, keeps the existing body and urgency, and falls back after failure", async () => {
+test("only a chosen classifier labels a notification; failures preserve the plain result", async () => {
     const id = await newSession(app);
     const tab = fakeTab(undefined, owner(app));
     const client: Client = { ...tab.client, embedder: "embedder-notify" };
@@ -87,13 +102,14 @@ test("opt-in labels done notifications, keeps the existing body and urgency, and
     await app.attach(client);
 
     try {
+        await app.setExtensionEnabled(owner(app), "run-outcomes.ts", true);
+        await app.setExtensionSettings(owner(app), "run-outcomes", { classifyModel: "" });
         await say(app, id, "first answer");
         await until(() => sent().length === 1, "plain completion notification");
         assert.match(String(sent()[0]?.title), /^Pi finished · /);
         assert.equal(seen.length, 0);
 
-        await app.setExtensionEnabled(owner(app), "run-outcomes.ts", true);
-        await app.setExtensionSettings(owner(app), "run-outcomes", { classifyModel: model });
+        await app.setClassifierModel(owner(app), model);
         await say(app, id, "second answer");
         await until(() => sent().length === 2, "classified completion notification");
         assert.match(String(sent()[1]?.title), /^Needs input · /);
@@ -101,6 +117,8 @@ test("opt-in labels done notifications, keeps the existing body and urgency, and
         assert.equal(sent()[1]?.urgency, "normal");
         assert.deepEqual(seen, [{ answer: "echo: second answer" }]);
 
+        await app.setClassifierModel(owner(app), null);
+        await app.setExtensionSettings(owner(app), "run-outcomes", { classifyModel: model });
         fail = true;
         await say(app, id, "third answer");
         await until(() => sent().length === 3, "completion notification after classifier failure");
@@ -140,7 +158,6 @@ test("a PiP follow report includes the label outside the original answer's fence
 
 test("a shared answer gets one verdict, hidden values are redacted, and uncertain labels are ignored", async () => {
     const id = await newSession(app);
-    const before = seen.length;
     const unhide = app.hidden.add({
         value: "secret-ticket-123",
         label: "ticket",
@@ -149,6 +166,11 @@ test("a shared answer gets one verdict, hidden values are redacted, and uncertai
     const text = "This task is blocked by secret-ticket-123";
 
     verdict = choice("blocked", 0.8);
+    await app.classifyRunOutcome(id, 77, `${"A".repeat(6_000)} Which target?`);
+    const sent = String(seen.at(-1)?.answer);
+
+    assert.ok(sent.startsWith("AAAA") && sent.endsWith("Which target?") && sent.length < 4_200);
+    const before = seen.length;
 
     try {
         assert.deepEqual(
@@ -170,7 +192,19 @@ test("a shared answer gets one verdict, hidden values are redacted, and uncertai
     }
 });
 
-test("the owner sees only sanitized verdicts and counts in Classifier Hub, not guests or viewers", async () => {
+test("only the owner can configure a shared classifier and see sanitized Hub activity", async () => {
+    const row = app.providers.list(true).find((provider) => provider.id === "faux-jev");
+
+    assert.equal(row?.classifiers, 1);
+    assert.equal(row?.models, 0, "chat models are counted on their own");
+    await until(() => app.models.hasConfiguredAuth("faux-jev"), "the provider's key is known");
+    assert.ok(app.classifierModels(owner(app)).some((each) => each.spec === model));
+    await assert.rejects(app.setClassifierModel(owner(app), "faux-jev/nope"), /classifier model/);
+    const guest = app.config.addUser("classifier-guest", "guest").user;
+
+    await assert.rejects(app.setClassifierModel(guest, null), /Only the owner/);
+    assert.throws(() => app.classifierModels(guest), /Only the owner/);
+
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -186,13 +220,25 @@ test("the owner sees only sanitized verdicts and counts in Classifier Hub, not g
         const response = await read(app.config.ownerToken);
 
         assert.equal(response.status, 200);
-        const activity = await response.text();
+        const activity = (await response.json()) as {
+            classifierModel: string | null;
+            recent: { verdicts: string[] }[];
+            totals: { source: string; failed: number }[];
+        };
 
-        assert.match(activity, /"verdicts":\["needs_input"\]/);
-        assert.match(activity, /"source":"run-outcomes","answered":\d+,"failed":1,"timedOut":0/);
+        assert.ok(activity.recent.some((item) => item.verdicts.includes("needs_input")));
+        assert.equal(activity.totals.find((row) => row.source === "run-outcomes")?.failed, 1);
         assert.doesNotMatch(
-            activity,
+            JSON.stringify(activity),
             /Can you choose|second answer|secret-ticket-123|verdict-with-private-text-456/,
+        );
+
+        assert.equal(activity.classifierModel, null);
+        await app.setClassifierModel(owner(app), model);
+        assert.equal(
+            ((await (await read(app.config.ownerToken)).json()) as { classifierModel: string })
+                .classifierModel,
+            model,
         );
 
         for (const role of ["guest", "viewer"] as const) {
@@ -203,109 +249,6 @@ test("the owner sees only sanitized verdicts and counts in Classifier Hub, not g
                 !app.webs.clients(added.user).some((client) => client.module === "classifier-hub"),
             );
         }
-    } finally {
-        server.closeAllConnections();
-        server.close();
-    }
-});
-
-test("with no classifier chosen the notification keeps its plain title; the shared choice labels it", async () => {
-    const id = await newSession(app);
-    const tab = fakeTab(undefined, owner(app));
-    const client: Client = { ...tab.client, embedder: "embedder-notify" };
-    const sent = () =>
-        tab.events
-            .filter((event) => event.event === "embedder-notify")
-            .map((event) => event.data as { url?: string; title?: string; body?: string })
-            .filter((data) => data.url === `/s/${String(id)}`);
-
-    await app.attach(client);
-    await app.setExtensionEnabled(owner(app), "run-outcomes.ts", true);
-    await app.setExtensionSettings(owner(app), "run-outcomes", { classifyModel: "" });
-    verdict = choice("needs_input", 1);
-
-    try {
-        const before = seen.length;
-
-        await say(app, id, "no classifier answer");
-        await until(() => sent().length === 1, "plain notification");
-        assert.match(String(sent()[0]?.title), /^Pi finished · /);
-        assert.ok(
-            !seen.slice(before).some((state) => String(state.answer).includes("no classifier")),
-            "nothing of this session was sent to any classifier",
-        );
-
-        await app.setClassifierModel(owner(app), model);
-        await say(app, id, "shared classifier answer");
-        await until(() => sent().length === 2, "labelled notification");
-        assert.match(String(sent()[1]?.title), /^Needs input · /);
-        assert.ok(
-            seen.slice(before).some((state) => String(state.answer).includes("shared classifier")),
-        );
-
-        // The shared choice must be a signed-in classifier, and null clears it.
-        await assert.rejects(
-            app.setClassifierModel(owner(app), "faux-jev/nope"),
-            /classifier model/,
-        );
-        await app.setClassifierModel(owner(app), null);
-        assert.equal(app.config.classifierModel, undefined);
-    } finally {
-        await app.setClassifierModel(owner(app), null);
-        await app.setExtensionSettings(owner(app), "run-outcomes", { classifyModel: model });
-        app.detach(client);
-    }
-});
-
-test("a long answer goes as its head and its tail, so a closing question is read", async () => {
-    const id = await newSession(app);
-    const long = `${"A".repeat(6_000)} Which target do you want?`;
-
-    verdict = choice("needs_input", 1);
-    await app.classifyRunOutcome(id, 77, long);
-
-    const sentAnswer = String(seen.at(-1)?.answer);
-
-    assert.ok(sentAnswer.startsWith("AAAA"), "the start is kept");
-    assert.ok(sentAnswer.endsWith("Which target do you want?"), "the end is kept");
-    assert.ok(sentAnswer.length < 4_200, "and the rest is left out");
-});
-
-test("provider list counts classifier models, owner picks shared model, and Classifier Hub reports it", async () => {
-    const row = app.providers.list(true).find((provider) => provider.id === "faux-jev");
-
-    assert.equal(row?.classifiers, 1);
-    assert.equal(row?.models, 0, "chat models are counted on their own");
-    await until(() => app.models.hasConfiguredAuth("faux-jev"), "the provider's key is known");
-    assert.ok(app.classifierModels(owner(app)).some((each) => each.spec === model));
-    await assert.rejects(app.setClassifierModel(owner(app), "faux-jev/nope"), /classifier model/);
-    await assert.rejects(app.setClassifierModel(owner(app), 7), /classifier model/);
-
-    const guest = app.config.addUser("classifier-guest", "guest").user;
-
-    await assert.rejects(app.setClassifierModel(guest, null), /Only the owner/);
-    assert.throws(() => app.classifierModels(guest), /Only the owner/);
-
-    await app.setExtensionEnabled(owner(app), "classifier-hub.ts", true);
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-    const read = async () =>
-        (
-            await fetch(`http://127.0.0.1:${port}/api/x/classifier-hub/activity`, {
-                headers: { "X-Pocket": "1", authorization: `Bearer ${app.config.ownerToken}` },
-            })
-        ).json() as Promise<{ classifierModel: string | null }>;
-
-    try {
-        await app.setClassifierModel(owner(app), null);
-        assert.equal((await read()).classifierModel, null);
-        await app.setClassifierModel(owner(app), model);
-        assert.equal(app.config.classifierModel, model);
-        assert.equal((await read()).classifierModel, model);
     } finally {
         await app.setClassifierModel(owner(app), null);
         server.closeAllConnections();
@@ -323,9 +266,6 @@ for (const [path, mode] of parentCases) {
     test(`${path} parent report: ${mode}, original answer and one delivery`, async () => {
         const answer =
             "Choose the required branch: release or main?\nOriginal answer stays intact.";
-        const outcomeLabel =
-            "Reported outcome (Run outcomes classifier; not proof of success): Needs input.";
-        const parentModel = "parent-jev/classifier";
         const local = await openApp(
             scriptedModel((request) => {
                 const { text } = lastText(request as never);
@@ -351,57 +291,20 @@ for (const [path, mode] of parentCases) {
         );
         const answersSeen: string[] = [];
 
-        local.models.registerNativeProvider(
-            createProvider({
-                id: "parent-jev",
-                auth: { apiKey: { name: "Scripted", resolve: async () => ({ auth: {} }) } },
-                models: [
-                    {
-                        type: "classifier",
-                        id: "classifier",
-                        name: "Scripted",
-                        api: "typesafe-system-one",
-                        provider: "parent-jev",
-                        baseUrl: "https://faux.example",
-                        input: ["text"],
-                        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                        contextWindow: 64000,
-                    },
-                ],
-                classifiers: {
-                    "typesafe-system-one": {
-                        async classify(_model, input) {
-                            answersSeen.push(String((input.state as { answer: string }).answer));
+        register(local, (state) => {
+            answersSeen.push(String(state.answer));
 
-                            if (mode === "failure") {
-                                throw new Error("scripted classifier failure");
-                            }
+            if (mode === "failure") {
+                throw new Error("scripted classifier failure");
+            }
 
-                            return {
-                                api: "typesafe-system-one",
-                                provider: "parent-jev",
-                                model: "classifier",
-                                answers: {
-                                    outcome: {
-                                        type: "choice",
-                                        choice: "needs_input",
-                                        confidence: 1,
-                                        probabilities: { needs_input: 1 },
-                                    },
-                                },
-                                stopReason: "stop",
-                                timestamp: Date.now(),
-                            };
-                        },
-                    },
-                },
-            }),
-        );
+            return choice("needs_input", 1);
+        });
 
         try {
             await local.setExtensionEnabled(owner(local), "run-outcomes.ts", true);
             await local.setExtensionSettings(owner(local), "run-outcomes", {
-                classifyModel: parentModel,
+                classifyModel: model,
             });
 
             const parent = await newSession(local);
@@ -449,10 +352,7 @@ for (const [path, mode] of parentCases) {
             );
 
             if (mode === "enabled") {
-                assert.ok(
-                    text.endsWith(outcomeLabel),
-                    "attributed classifier verdict reaches the parent",
-                );
+                assert.match(text, /Reported outcome.*not proof of success.*Needs input/);
                 const childAnswer = (await local.transcripts.allEntries(child, true)).findLast(
                     (entry) => entry.kind === "assistant",
                 );
@@ -469,12 +369,6 @@ for (const [path, mode] of parentCases) {
                 );
             } else {
                 assert.ok(!text.includes("Reported outcome"));
-                assert.ok(
-                    text.endsWith(
-                        path === "linked" ? `${defang(answer)}\n</linked-session-message>` : answer,
-                    ),
-                    "fallback preserves exact report suffix",
-                );
             }
 
             assert.equal((await reports()).length, 1);

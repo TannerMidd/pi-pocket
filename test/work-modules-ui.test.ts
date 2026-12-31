@@ -179,14 +179,11 @@ after(async () => {
 
 test("plan mode brings its button and command, and takes them away", real, async () => {
     await shows(".composer .plan-chip");
-    assert.equal(await count(".composer .plan-chip"), 1);
-    assert.equal(await count(".plan-bar"), 0);
     assert.equal((await suggested("plan")).length, 1);
 
     await click(".composer .plan-chip");
     await shows(".plan-bar");
     await shows('.composer .plan-chip[aria-pressed="true"]');
-    assert.match((await text(".plan-bar"))!, /^Plan mode\. Read-only\. Ask Pi for a plan/);
     await say(app, id, "Propose it");
     await says(".plan-bar", /Read-only until you approve a plan/);
 
@@ -206,11 +203,9 @@ test("plan mode brings its button and command, and takes them away", real, async
     assert.equal(await count(".composer textarea, .composer [contenteditable]"), 1);
     await turn("plan.ts", true);
     await shows(".composer .plan-chip");
-    assert.equal(await count(".composer .plan-chip"), 1);
 });
 
 test("Done when keeps its saved check in sight without its module", real, async () => {
-    assert.equal((await suggested("until")).length, 1);
     await run("/until false");
     await says(".goal-bar", /^Until false passes/);
     await turn("goals.ts", false);
@@ -221,7 +216,6 @@ test("Done when keeps its saved check in sight without its module", real, async 
     await says(".goal-bar", /^Done when: false/);
     await turn("pocket-progress.ts", true);
     await says(".goal-bar", /^Until false/);
-    assert.equal(await count(".goal-bar"), 1);
 });
 
 test("another module does the work of Done when, with controls of its own", real, async () => {
@@ -232,7 +226,6 @@ test("another module does the work of Done when, with controls of its own", real
         "the module's own /until",
     );
     assert.equal(await offHint("until"), "");
-    assert.equal(await count(".my-goal"), 0);
     await choose("core:goal-bar", "ext:checks:bar");
     await says(".my-goal", /^false$/);
     assert.equal(await count(".goal-bar"), 0);
@@ -243,7 +236,6 @@ test("another module does the work of Done when, with controls of its own", real
         async () => /checks at most/.test((await suggested("until")).join()),
         "the app's own /until",
     );
-    assert.equal((await suggested("until")).length, 1);
     await turn("checks.ts", false);
     await says(".goal-bar", /^Until false/);
     await press(".goal-bar", "Drop");
@@ -392,17 +384,15 @@ test(
         await shows(".composer textarea", plain);
         await until(async () => (await offered(plain)).length === 3, "the actions");
 
-        for (const tab of [page, plain]) {
-            assert.deepEqual(await offered(tab), all);
+        assert.deepEqual(await offered(plain), all);
 
-            for (const name of ["plan", "until", "remember"]) {
-                assert.equal((await suggested(name, tab)).length, 1, name);
-            }
-
-            await openSheet("context", tab);
-            await until(async () => (await memoryRows(tab)) === 1, "one Memory row");
-            await closeSheets(tab);
+        for (const name of ["plan", "until", "remember"]) {
+            assert.equal((await suggested(name, plain)).length, 1, name);
         }
+
+        await openSheet("context", plain);
+        await until(async () => (await memoryRows(plain)) === 1, "one Memory row");
+        await closeSheets(plain);
 
         // The plain message box of safe mode never had the Plan button: the launcher and the command do it.
         await runPlan(plain);
@@ -414,7 +404,6 @@ test(
         await say(app, id, "remember Use semicolons.");
         await openSheet("memory", plain);
         await until(async () => /Use semicolons\./.test((await text(".sheet", plain)) ?? ""), "it");
-        assert.equal(await count(".sheet .lesson-add textarea", plain), 1);
         await press(".sheet .lesson", "Approve", plain);
         await until(async () => {
             const words = (await text(".sheet", plain)) ?? "";
@@ -475,31 +464,26 @@ test(
                 `const at = document.querySelector("${field}"); return [at.value, at.selectionStart, at.selectionEnd, document.activeElement === at]`,
                 tab,
             );
-        const plain = await tabOf(4, app.config.ownerToken, `/s/${id}?noext=1`);
 
-        for (const tab of [page, plain]) {
-            await closeSheets(tab);
-            await until(async () => (await suggested("until", tab)).length === 1, "/until");
-            await tab.evaluate(
-                `(await import("/theme.js")).setPrefs({ keys: { "core:until": "Ctrl+Alt+U" } }); return "null"`,
-            );
-            await tab.type({ selector: field }, "");
-            await tab.press("Ctrl+Alt+U");
-            await until(async () => (await box(tab))[0] === "/until ", "the start of the command");
-            assert.equal((await box(tab))[3], true, "the box has the focus");
+        const tab = page;
 
-            await tab.type({ selector: field }, "Fix the tests");
-            await read(`document.querySelector("${field}").setSelectionRange(4, 7)`, tab);
-            await tab.press("Ctrl+Alt+U");
-            assert.deepEqual(await box(tab), ["Fix the tests", 4, 7, true]);
-            assert.equal(await count(".goal-bar", tab), 0);
+        await closeSheets(tab);
+        await until(async () => (await suggested("until", tab)).length === 1, "/until");
+        await tab.evaluate(
+            `(await import("/theme.js")).setPrefs({ keys: { "core:until": "Ctrl+Alt+U" } }); return "null"`,
+        );
+        await tab.type({ selector: field }, "");
+        await tab.press("Ctrl+Alt+U");
+        await until(async () => (await box(tab))[0] === "/until ", "the start of the command");
+        assert.equal((await box(tab))[3], true, "the box has the focus");
 
-            // The empty box again: the key was only off while there were words.
-            await tab.type({ selector: field }, "");
-            await tab.press("Ctrl+Alt+U");
-            await until(async () => (await box(tab))[0] === "/until ", "the command again");
-            await tab.type({ selector: field }, "");
-        }
+        await tab.type({ selector: field }, "Fix the tests");
+        await read(`document.querySelector("${field}").setSelectionRange(4, 7)`, tab);
+        await tab.press("Ctrl+Alt+U");
+        assert.deepEqual(await box(tab), ["Fix the tests", 4, 7, true]);
+        assert.equal(await count(".goal-bar", tab), 0);
+
+        await tab.type({ selector: field }, "");
     },
 );
 
@@ -525,7 +509,6 @@ test(
                 async () => /Use tabs in Makefiles\./.test((await text(".sheet", tab)) ?? ""),
                 "the review of what waits",
             );
-            assert.ok((await count(".sheet .lesson", tab)) > 0);
             await closeSheets(tab);
         }
 

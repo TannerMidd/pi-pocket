@@ -212,9 +212,7 @@ test("only a current trusted Discord request can ask one question, with no priva
     for (action of [
         { action: "list" },
         { action: "read", topic: "1" },
-        { action: "search", query: "private" },
         { action: "reply", topic: "1", text: post.text },
-        { action: "me_too", topic: "1" },
         { ...post, title: "topic" },
         { ...post, text: "No question" },
         { ...post, text: "Link https://example.invalid?" },

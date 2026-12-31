@@ -174,6 +174,8 @@ export interface ExtensionInfo {
     web?: {
         routes: string[];
         client?: WebAccess;
+        transcript?: true;
+        editor?: true;
         access?: WebAccess;
         commands?: string[];
         publicPage?: boolean;

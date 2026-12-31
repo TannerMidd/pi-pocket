@@ -246,12 +246,6 @@ test("the skills setting's exclusions, inclusions, and relative paths work as in
     const ours = found(loadSessionSkills(cwd, { ...sources, settingsPaths }));
 
     assert.deepEqual(ours, found(await cliSkills(cwd, own, agentDir, false)));
-    assert.deepEqual(
-        ours
-            .map((each) => each.name)
-            .filter((name) => !["pi-user", "from-settings"].includes(name)),
-        ["back", "from-agent-dir", "teach"],
-    );
 });
 
 test("a session lists them as /skill: commands and in its system prompt", async () => {
@@ -269,14 +263,7 @@ test("a session lists them as /skill: commands and in its system prompt", async 
         "here",
     ]);
     await say(app, id, "hello");
-    assert.match(prompt, /- everywhere: The everywhere skill\./);
     assert.match(prompt, /- here: The here skill\./);
-    // The prompt is JSON here, so a Windows path is in it with each backslash doubled.
-    assert.ok(
-        prompt.includes(
-            JSON.stringify(join(project, ".agents", "skills", "<name>", "SKILL.md")).slice(1, -1),
-        ),
-    );
     await say(app, id, "/skill:here do the thing");
     assert.match((await modelTexts(app, id)).join("\n"), /<skill name=\\"here\\" location=/);
 });

@@ -91,7 +91,8 @@ export function checkReferences(
             continue;
         }
 
-        for (const [key, field] of Object.entries(source.versions.at(-1)!.fields)) {
+        // An untouched sibling can still hold an older version that needs an explicit rewrite.
+        for (const [key, field] of Object.entries(source.versions[data.version - 1]!.fields)) {
             const name = reference(field);
 
             if (
