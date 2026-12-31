@@ -35,6 +35,7 @@ import {
     UPLOAD_INPUT,
 } from "../entry-format.ts";
 import { HttpError, optionalText } from "../errors.ts";
+import { inheritSharing } from "../sharing-docs.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
 import { sameContent, uploadContent, type UploadContent } from "../upload-content.ts";
 import { uploadRefs } from "../upload-references.ts";
@@ -510,6 +511,7 @@ export class Forks {
                 inheritedUploadContent,
                 ...(place.worktree === undefined ? {} : { worktree: place.worktree }),
             };
+            await inheritSharing(tx, id, forked);
             await app.memory.forked(tx, id, forked, title);
 
             if (fork.resend !== undefined) {

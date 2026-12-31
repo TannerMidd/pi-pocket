@@ -390,6 +390,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             throw new HttpError(400, "No such session");
         }
 
+        if (!app.mayInviteToSession(user, String(session))) {
+            throw new HttpError(
+                403,
+                "Only the owner can invite someone to this restricted session.",
+            );
+        }
+
         return { role, session: String(session) };
     };
 

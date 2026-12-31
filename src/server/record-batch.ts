@@ -41,7 +41,7 @@ export function prepareBatch(
 
         if (aliases) {
             for (const change of changes) {
-                if (exact(change, ["add", "as"])) {
+                if (exact(change, ["add", "as"]) || exact(change, ["add", "as", "place"])) {
                     const label = change.as;
 
                     if (!validName(label) || label.length > 64 || aliases.has(label)) {

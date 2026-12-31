@@ -578,10 +578,10 @@ function sheetBody(sheet) {
         case "ext":
             body = html`<${ExtensionSheet} sheet=${sheet} />`;
             break;
-        // Host-owned owner-only sharing sheet for one protected extension record row (`pocket.shareRecord`).
+        // A full account can inspect its own memberships. Only the owner can open the row controls.
         case "record-share":
             body =
-                me?.role === "owner" && me.sessions === undefined
+                me && me.sessions === undefined && (sheet.row === undefined || me.role === "owner")
                     ? html`<${RecordShareSheet} key=${sheet.id} sheet=${sheet} />`
                     : null;
             break;

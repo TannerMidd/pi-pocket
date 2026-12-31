@@ -184,6 +184,35 @@ Since 1.0.0 · Experimental
 - `{ split: name, to: names, separator: string, fallback?: string }` or `{ join: names, to: name, separator: string }`.
 - Only `add` and `rename` support `earlier: "project"`. See [operations and recovery](../records.md#change-a-schema). No callbacks.
 
+### `sharing`
+
+Since 1.0.0 · Experimental
+
+`web.sharing.read(request)` and `web.sharing.change(request, revision, change)` manage the native session tree, using only a live route request from this module. Both return `Promise<RecordSharingView>`. The same methods on `list.sharing` use the declaring module's own tree for that scope. Use an owner-only route for owner operations. A manager can act on a `steer` route. Writes require a non-GET request. See [sharing trees](../records.md#sharing-trees).
+
+### `RecordRole`
+
+Since 1.0.0 · Experimental
+
+`"read"`, `"edit"` or `"manage"` at a workspace or project. The host still checks the server role, session, request, turn and operation.
+
+### `RecordSharingChange`
+
+Since 1.0.0 · Experimental
+
+A single closed command. Use `create`, `rename`, `move`, `inherit`, `remove`, `grant`, `candidate`, `member`, `roster` or `session`. `null` clears a direct grant. Never send a caller id. See [command examples and limits](../records.md#sharing-trees).
+
+### `RecordSharingView`
+
+Since 1.0.0 · Experimental
+
+- `revision`: pass back the version reviewed. It is not a row revision.
+- `owner`: whether this request can use the owner controls.
+- `places`, `groups`: visible workspaces, projects and groups, with `controls` or `members` only where permitted. A place's `role` is the caller's role. The owner's `effective` rows show the strongest access and a source.
+- `recipients`: eligible people for this request. Only the owner sees the full directory.
+- `sessions`: only for an app tree and only for the owner. The session ids with explicit rules, their `place` (or `"private"`), `direct` full-account grants and `effective` readers. `otherSessions` lists ids already bound to other trees. Session-only invites remain separate.
+- `record`: the owner's report for `list.sharing.read(request, rowId)`, with the record's `id`, optional `place`, direct `groups` and `effective` readers.
+
 ### `RecordRecipient`
 
 Since 1.0.0 · Experimental
@@ -195,7 +224,7 @@ Since 1.0.0 · Experimental
 
 Since 1.0.0 · Experimental
 
-- `rows`: copies of the visible `{ id, fields }` in this version's schema. Only the declaring module's owner-only routes also get the `grants` map on each protected row.
+- `rows`: copies of the visible `{ id, fields }` in this version's schema. Only the declaring module's owner-only routes also get the `grants` map on each protected row and its optional `groups` map. In the declaring module a visible parent can supply a `place` id.
 - `revision`: opaque string. Save with the revision you edited, not one you fetch at save time.
 
 ### `ConversationRecords`
@@ -207,7 +236,8 @@ Since 1.0.0 · Experimental
 - `prior(request)` gives the declaring owner's route the stored snapshot with its `version` when a rewrite is pending. Do not use as a fallback for a failed read.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all required fields each time. The host makes ids.
 - `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.
-- A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant or add protected rows. A reader cannot write. An editor can replace or remove that item.
+- A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant, move or add private protected rows. Use `{ grant: id, group, access }`, `{ place: id, parent }` or `{ add: fields, place }` for group and place sharing. A manager can add a row to a managed place through a declaring `steer` route. A reader cannot write. An editor can replace or remove that item.
+- `sharing.read(request, rowId?)` and `sharing.change(request, revision, change)` use the module's scoped [sharing tree](#sharing), only from this module's own routes. Only an owner-only route can ask for a row report.
 - Pass the original `ConversationWebRequest` (`WebRequest` also works for app scope) or a permitted tool's `api` (for `read`/`save`, not `recipients`). A route save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside a commit.
 
 ### `client`
@@ -433,7 +463,11 @@ Since 0.32.0 · Experimental: a handler can also return a Web `Response` to stre
 
 ```ts
 interface WebRequest {
-    createSession(request: { cwd: string; title?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     archiveSession?(id: number, archived?: boolean): Promise<void>;
     folders?(): Promise<{ defaultCwd: string; favorites: string[] }>;
     readonly method: WebMethod;
@@ -463,7 +497,7 @@ What a handler gets.
 - Document operations recheck the current person. Retaining a request, its context, or a callback does not extend its lifetime: commits after disconnect or handler return are refused, and an unfinished callback rolls back. Await all writes before returning. These APIs are for module documents, not core's internal documents or a way to start model work.
 - An unbound catalog save has no source plan, turn, or spend checks. A bound commit also requires the source's current steering and turn rights.
 - Since 0.20.0 (experimental), `sessions()` gives the sessions that the person who asked can see now, as their session list shows them, archived ones too. See [`WebSession`](#websession). Use it to check the ids that a browser sends, and to keep data about sessions from people who cannot see them. Each call reads the list again.
-- Since 0.28.0 (experimental), `createSession` starts an ordinary session on owner-only routes. It refuses anyone but the owner. See [Execution environments for workspaces](../workspaces.md).
+- Since 0.28.0 (experimental), `createSession` starts an ordinary session on owner-only routes. It refuses anyone but the owner. Pass `place` (a native workspace or project id, or `"private"`) to restrict it in the creation commit. Otherwise a conversation route inherits the source session's rule. See [Execution environments for workspaces](../workspaces.md).
 - Since 0.31.0 (experimental), `archiveSession` archives or restores an ordinary session on owner-only routes, and `folders` returns `{ defaultCwd, favorites }` (the default folder and the owner's favorite folders) on owner-only routes. Both refuse anyone but the owner.
 
 ### `WebSession`

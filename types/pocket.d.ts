@@ -3043,7 +3043,11 @@ export interface WebRequest {
      * @since 0.28.0
      * @experimental
      */
-    createSession(request: { cwd: string; title?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     /**
      * Archives or unarchives a session from an owner-only route.
      * @since 0.31.0
@@ -3560,6 +3564,73 @@ export type RecordFields<T> = T extends {
     : RecordValues;
 
 /**
+ * A role in one module's sharing tree. Management never changes a person's server or conversation rights.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordRole = "read" | "edit" | "manage";
+
+/**
+ * One checked change to a sharing tree. Ids come from the current view, never names.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordSharingChange =
+    | { create: "workspace" | "project" | "group"; name: string; parent?: string }
+    | { rename: string; name: string }
+    | { remove: string }
+    | { move: string; parent: string | null }
+    | { inherit: string; access: "all" | "read" | "none" }
+    | { candidate: string; user: string; allow: boolean }
+    | { member: string; user: string; include: boolean }
+    | { roster: string; users: readonly string[] }
+    | { session: number; place: string | "private" | null }
+    | { session: number; user: string; allow: boolean }
+    | { grant: string; user: string; access: RecordRole | null }
+    | { grant: string; group: string; access: RecordRole | null };
+
+/**
+ * Visible sharing in one module and scope. Only an authorized manager gets controls; only the owner gets full reports.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordSharingView {
+    revision: string;
+    owner: boolean;
+    places: {
+        id: string;
+        name: string;
+        kind: "workspace" | "project";
+        role: RecordRole;
+        parent?: string;
+        controls?: {
+            inherit: "all" | "read" | "none";
+            candidates: string[];
+            users: Record<string, RecordRole>;
+            groups: Record<string, RecordRole>;
+            effective?: { user: string; role: RecordRole; via: string }[];
+        };
+    }[];
+    groups: { id: string; name: string; parent?: string; members?: string[] }[];
+    recipients: RecordRecipient[];
+    /** Owner only, app scope. Unlisted sessions use ordinary Pocket access. */
+    sessions?: {
+        id: number;
+        place: string | "private";
+        direct: string[];
+        effective: { user: string; role: "read" | "edit"; via: string }[];
+    }[];
+    /** Owner only. Session ids already bound to another tree cannot be reassigned here. */
+    otherSessions?: number[];
+    record?: {
+        id: string;
+        place?: string;
+        groups: Record<string, "read" | "edit">;
+        effective: { user: string; role: RecordRole; via: string }[];
+    };
+}
+
+/**
  * A copy of the visible rows in the declared schema. Keep the revision that came with them.
  * @since 1.0.0
  * @experimental
@@ -3571,6 +3642,10 @@ export interface RecordSnapshot<F = RecordValues> {
         fields: F;
         /** Present only on a protected collection in the declaring module's owner-only route. */
         grants?: Record<string, "read" | "edit">;
+        /** Direct group grants, only for the declaring module's owner-only route. */
+        groups?: Record<string, "read" | "edit">;
+        /** For a placed row, only in the declaring route and only if the parent is visible too. */
+        place?: string;
     }[];
 }
 
@@ -3654,13 +3729,23 @@ export interface ConversationRecords<F = RecordValues> {
         request: WebRequest | ToolCallRef,
         revision: string,
         changes: readonly (
-            | { add: F }
+            | { add: F; place?: string }
             | { replace: string; fields: F }
             | { remove: string }
             | { grant: string; user: string; access: "read" | "edit" | null }
+            | { grant: string; group: string; access: "read" | "edit" | null }
+            | { place: string; parent: string | null }
         )[],
     ): Promise<RecordSnapshot<F>>;
     recipients(request: WebRequest): Promise<RecordRecipient[]>;
+    readonly sharing: {
+        read(request: WebRequest, row?: string): Promise<RecordSharingView>;
+        change(
+            request: WebRequest,
+            revision: string,
+            change: RecordSharingChange,
+        ): Promise<RecordSharingView>;
+    };
 }
 
 /**
@@ -3675,7 +3760,7 @@ export type RecordBatch = Readonly<
             readonly revision: string;
             readonly changes: readonly (
                 | Parameters<ConversationRecords["save"]>[2][number]
-                | { add: Record<string, string | number | boolean>; as: string }
+                | { add: Record<string, string | number | boolean>; as: string; place?: string }
                 | { rewrite: readonly { id: string; fields: RecordValues }[] }
             )[];
         }
@@ -3697,10 +3782,13 @@ export interface AdoptedRecords<T extends JsonObject> {
         request: ConversationWebRequest,
         primary: Readonly<T> | undefined,
         revision: string,
-        changes: readonly Exclude<
-            Parameters<ConversationRecords["save"]>[2][number],
-            { grant: string }
-        >[],
+        changes: readonly (
+            | { add: Record<string, string | number | boolean> }
+            | Exclude<
+                  Parameters<ConversationRecords["save"]>[2][number],
+                  { grant: string } | { place: string } | { add: unknown }
+              >
+        )[],
     ): Promise<RecordSnapshot>;
     reconcile(
         request: ConversationWebRequest,
@@ -3755,6 +3843,19 @@ export interface Web {
         name: string,
         versions: T,
     ): ConversationRecords<RecordFields<T>>;
+    /**
+     * The native session sharing tree. Only this module's own live requests. Owner actions need an owner-only route.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly sharing: {
+        read(request: WebRequest): Promise<RecordSharingView>;
+        change(
+            request: WebRequest,
+            revision: string,
+            change: RecordSharingChange,
+        ): Promise<RecordSharingView>;
+    };
     /**
      * Save a batch in one transaction. Key both changes and returned snapshots by collection name.
      * @since 1.0.0
@@ -10070,7 +10171,7 @@ export interface Pocket {
      */
     onPreferences(run: () => void): () => void;
     /**
-     * Opens the host-owned, owner-only sharing sheet for one protected record row of this module.
+     * Opens the host sharing sheet for an owner (one row) or for the visible groups and places (omit row).
      * `label` is optional plain text for this sheet only. The row id, not the label, selects the record.
      * Omit `conversationId` only for app-scoped collections. Returns false when the sheet cannot open.
      * @since 1.0.0
@@ -10078,7 +10179,7 @@ export interface Pocket {
      */
     shareRecord(target: {
         collection: string;
-        row: string;
+        row?: string;
         label?: string;
         conversationId?: number;
     }): boolean;

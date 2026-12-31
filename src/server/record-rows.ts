@@ -5,6 +5,7 @@ import type { ConversationRecords, RecordSnapshot } from "../../types/pocket.d.t
 import { HttpError } from "./errors.ts";
 import { reference, rowId } from "./record-fields.ts";
 import { replaceFields } from "./record-ops.ts";
+import { groupFits, RecordSharing, type Grants } from "./record-roles.ts";
 import {
     advance,
     checkFields,
@@ -25,7 +26,9 @@ export const maxChanges = (set: History) => (large(set) ? 10_000 : MOST);
 export { rowId } from "./record-fields.ts";
 
 type Change = Parameters<ConversationRecords["save"]>[2][number];
-type Changes = readonly (Exclude<Change, { add: Fields }> | { add: Fields; id: string })[];
+type Changes = readonly (
+    Exclude<Change, { add: Fields }> | { add: Fields; id: string; place?: string }
+)[];
 export type Aliases = Map<string, { collection: string; id: string }>;
 export type Audience = {
     actor: string;
@@ -34,8 +37,12 @@ export type Audience = {
     // Tool results go to the whole current session, not just its requester.
     others?: string[];
     eligible?: (id: string) => boolean;
+    declaring?: boolean;
+    delegate?: boolean;
+    sharing?: RecordSharing;
 };
-type Grants = { revision: string; users: Record<string, "read" | "edit"> };
+const directOnly = new RecordSharing();
+
 export type SavedRows = {
     revision: string;
     version: number;
@@ -81,15 +88,19 @@ export function checkedChanges(changes: unknown, reader: History, aliases?: Alia
     }
 
     return Array.from(changes, (item) => {
-        if (exact(item, ["add"])) {
-            return { add: fields(item.add), id: randomUUID() };
+        const placed =
+            reader.grants && plain(item) && rowId(item.place) ? { place: item.place } : {};
+        const keys = Object.keys(placed);
+
+        if (exact(item, ["add", ...keys])) {
+            return { add: fields(item.add), id: randomUUID(), ...placed };
         }
 
-        if (aliases && exact(item, ["add", "as"]) && typeof item.as === "string") {
+        if (aliases && exact(item, ["add", "as", ...keys]) && typeof item.as === "string") {
             const alias = aliases.get(item.as);
 
             if (alias?.collection === reader.name) {
-                return { add: fields(item.add), id: alias.id };
+                return { add: fields(item.add), id: alias.id, ...placed };
             }
         }
 
@@ -106,12 +117,26 @@ export function checkedChanges(changes: unknown, reader: History, aliases?: Alia
 
         if (
             reader.grants &&
-            exact(item, ["grant", "user", "access"]) &&
+            exact(item, ["place", "parent"]) &&
+            rowId(item.place) &&
+            (item.parent === null || rowId(item.parent))
+        ) {
+            return { place: item.place, parent: item.parent };
+        }
+
+        if (
+            reader.grants &&
+            plain(item) &&
             rowId(item.grant) &&
-            rowId(item.user) &&
             (item.access === "read" || item.access === "edit" || item.access === null)
         ) {
-            return { grant: item.grant, user: item.user, access: item.access };
+            if (exact(item, ["grant", "user", "access"]) && rowId(item.user)) {
+                return { grant: item.grant, user: item.user, access: item.access };
+            }
+
+            if (exact(item, ["grant", "group", "access"]) && rowId(item.group)) {
+                return { grant: item.grant, group: item.group, access: item.access };
+            }
         }
 
         throw new HttpError(400, "Check the record change and its id.");
@@ -188,8 +213,20 @@ export function openRows(
                 const item = saved.grants![id];
 
                 if (
-                    !exact(item, ["revision", "users"]) ||
+                    !exact(item, [
+                        "revision",
+                        "users",
+                        ...(item?.place ? ["place"] : []),
+                        ...(item?.groups ? ["groups"] : []),
+                    ]) ||
                     !rowId(item.revision) ||
+                    (item.place !== undefined && !rowId(item.place)) ||
+                    (item.groups !== undefined &&
+                        (!plain(item.groups) ||
+                            Object.entries(item.groups).some(
+                                ([key, role]) =>
+                                    !rowId(key) || (role !== "read" && role !== "edit"),
+                            ))) ||
                     !plain(item.users) ||
                     Object.entries(item.users).some(
                         ([key, role]) => !rowId(key) || (role !== "read" && role !== "edit"),
@@ -198,7 +235,11 @@ export function openRows(
                     throw bad();
                 }
 
-                grants[id] = { revision: item.revision, users: { ...item.users } };
+                grants[id] = {
+                    ...item,
+                    users: { ...item.users },
+                    ...(item.groups ? { groups: { ...item.groups } } : {}),
+                };
             }
 
             rows[id] = advance(checkFields(fields, prior, true), version, full);
@@ -214,16 +255,16 @@ export function openRows(
     };
 }
 
-function permission(item: Grants, audience: Audience) {
-    if (audience.others?.some((id) => !Object.hasOwn(item.users, id))) {
+export function recordPermission(item: Grants, audience: Audience) {
+    const sharing = audience.sharing ?? directOnly;
+
+    if (audience.others?.some((id) => !sharing.record(item, id))) {
         return undefined;
     }
 
-    return audience.owner
-        ? "edit"
-        : Object.hasOwn(item.users, audience.actor)
-          ? item.users[audience.actor]
-          : undefined;
+    const role = audience.owner ? "edit" : sharing.record(item, audience.actor)?.role;
+
+    return role === "manage" ? "edit" : role;
 }
 
 /** No global revision or hidden-row count in a filtered projection. A revoke and re-grant invalidates an old edit. */
@@ -235,14 +276,23 @@ export function revision(
 ): string {
     if (data.grants) {
         const visible = Object.entries(data.grants).filter(([, item]) =>
-            permission(item, audience!),
+            recordPermission(item, audience!),
         );
 
         return digest([
             source,
             load,
             audience!.actor,
-            visible.map(([id, item]) => [id, item.revision]),
+            visible.map(([id, item]) => [
+                id,
+                item.revision,
+                !audience!.owner && audience!.sharing?.record(item, audience!.actor)?.stamp,
+                audience!.others?.map((user) => [
+                    user,
+                    audience!.sharing?.record(item, user)?.stamp,
+                ]),
+            ]),
+            audience!.owner && !audience!.others ? audience!.sharing?.tree : undefined,
         ]);
     }
 
@@ -262,11 +312,19 @@ export function snapshot(
     for (const [id, fields] of Object.entries(data.rows)) {
         const item = data.grants?.[id];
 
-        if (!item || permission(item, audience!)) {
+        if (!item || recordPermission(item, audience!)) {
             rows.push({
                 id,
                 fields: project(fields, reader, full),
                 ...(item && audience?.manage ? { grants: { ...item.users } } : {}),
+                ...(item?.groups && audience?.manage && Object.keys(item.groups).length
+                    ? { groups: { ...item.groups } }
+                    : {}),
+                ...(item?.place &&
+                audience?.declaring &&
+                (audience.manage || audience.sharing?.place(item.place, audience.actor))
+                    ? { place: item.place }
+                    : {}),
             });
         }
     }
@@ -288,7 +346,7 @@ export function applyChanges(
     const affected = new Set<string>();
 
     const readers = (id: string) => {
-        for (const user of Object.keys(grants?.[id]?.users ?? {})) {
+        for (const user of Object.keys((audience?.sharing ?? directOnly).readers(grants?.[id]))) {
             affected.add(user);
         }
     };
@@ -298,14 +356,30 @@ export function applyChanges(
             const { id } = change;
 
             if (grants) {
-                if (!audience?.manage) {
+                if (
+                    !audience?.manage &&
+                    !(
+                        change.place &&
+                        audience?.delegate &&
+                        audience.sharing?.place(change.place, audience.actor)?.role === "manage"
+                    )
+                ) {
                     throw new HttpError(
                         403,
                         "Only the owner's route can create or share a protected record.",
                     );
                 }
 
-                grants[id] = { revision: randomUUID(), users: {} };
+                if (change.place && !audience.sharing?.tree.places[change.place]) {
+                    throw new HttpError(404, "No such place.");
+                }
+
+                grants[id] = {
+                    revision: randomUUID(),
+                    users: {},
+                    ...(change.place ? { place: change.place } : {}),
+                };
+                touched.add(id);
             }
 
             rows[id] = advance(change.add, reader.versions.length, full);
@@ -313,14 +387,20 @@ export function applyChanges(
         }
 
         const id =
-            "grant" in change ? change.grant : "replace" in change ? change.replace : change.remove;
+            "grant" in change
+                ? change.grant
+                : "place" in change
+                  ? change.place
+                  : "replace" in change
+                    ? change.replace
+                    : change.remove;
 
         if (grants && !touched.has(id)) {
             touched.add(id);
             readers(id);
         }
 
-        if ("grant" in change) {
+        if ("grant" in change || "place" in change) {
             if (!grants || !audience?.manage) {
                 throw new HttpError(
                     403,
@@ -328,16 +408,48 @@ export function applyChanges(
                 );
             }
 
-            const item = grants[change.grant];
+            const item = grants[id];
+            const graph = audience.sharing?.tree ?? directOnly.tree;
 
-            if (!item || (change.access && !audience.eligible?.(change.user))) {
+            if (!item) {
                 throw new HttpError(404, "No such record or eligible account.");
             }
 
-            if (change.access === null) {
+            if ("place" in change) {
+                if (change.parent && !graph.places[change.parent]) {
+                    throw new HttpError(404, "No such place.");
+                }
+
+                if (
+                    Object.keys(item.groups ?? {}).some(
+                        (group) => !groupFits(graph, group, change.parent ?? undefined),
+                    )
+                ) {
+                    throw new HttpError(
+                        409,
+                        "Revoke the scoped group grant before moving this record.",
+                    );
+                }
+
+                if (change.parent) {
+                    item.place = change.parent;
+                } else {
+                    delete item.place;
+                }
+            } else if ("group" in change) {
+                if (change.access === null) {
+                    delete item.groups?.[change.group];
+                } else if (groupFits(graph, change.group, item.place)) {
+                    (item.groups ??= {})[change.group] = change.access;
+                } else {
+                    throw new HttpError(404, "No such eligible group.");
+                }
+            } else if (change.access === null) {
                 delete item.users[change.user];
-            } else {
+            } else if (audience.eligible?.(change.user)) {
                 item.users[change.user] = change.access;
+            } else {
+                throw new HttpError(404, "No such record or eligible account.");
             }
 
             item.revision = randomUUID();
@@ -349,7 +461,7 @@ export function applyChanges(
         if (grants) {
             const item = grants[id];
 
-            if (!item || permission(item, audience!) !== "edit") {
+            if (!item || recordPermission(item, audience!) !== "edit") {
                 throw new HttpError(404, "No such editable record.");
             }
 

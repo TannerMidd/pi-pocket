@@ -515,6 +515,15 @@ export function PeopleSheet() {
                 <${Icon} name="plus" size=${16} /> Invite someone
             </button>`
         }
+        ${
+            !scoped() &&
+            html`<button
+                class="button wide"
+                onClick=${() => openSheet({ type: "record-share", id: "spaces", module: "@pocket" })}
+            >
+                Workspaces & groups…
+            </button>`
+        }
         <${PeopleList} />
         <button
             class="button ghost wide sheet-footer"

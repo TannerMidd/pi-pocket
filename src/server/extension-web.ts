@@ -29,6 +29,7 @@ import type {
     ToolCallRef,
 } from "../../types/pocket.d.ts";
 import { declaration, SETS } from "./record-schema.ts";
+import { nativeTree } from "./sharing-docs.ts";
 import { linkedCollections } from "./record-references.ts";
 import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
 import {
@@ -475,6 +476,7 @@ interface Options {
     recordTool?: (api: ToolCallRef, name: string, context: Context) => RecordCall;
     recordRecipient?: (id: string, source?: ConversationId) => boolean;
     recordRecipients?: (source?: ConversationId) => RecordRecipient[];
+    recordViewer?: (id: string) => boolean;
     recordChanged?: (change: RecordChange) => void;
     serviceChanged?: (name: string) => void;
     /** Browser modules changed: each affected tab must hear which to load. */
@@ -579,6 +581,29 @@ export class ExtensionWebs {
             }
         };
 
+        const sharingLoad = randomUUID();
+        const sharing = (input: WebRequest) =>
+            this.stores.sharing(
+                {
+                    module: nativeTree,
+                    app: true,
+                    load: sharingLoad,
+                    access: (write) => {
+                        const user = this.request(input, write ? "steer" : "view", web);
+                        const { documents, source, access } = this.#requests.get(input)!;
+
+                        if (write && documents.method === "GET") {
+                            throw new HttpError(403, "Use a non-GET request to change sharing.");
+                        }
+
+                        return this.sharingAccess(user, access === "owner", {
+                            ...documents,
+                            source,
+                        });
+                    },
+                },
+                [],
+            );
         const web: ExtensionWeb = {
             api: POCKET_API,
             module: part.module,
@@ -600,6 +625,10 @@ export class ExtensionWebs {
 
                 route.conversation = parameter;
                 part.routes.push(route);
+            },
+            sharing: {
+                read: (request) => sharing(request).read(),
+                change: (request, revision, change) => sharing(request).change(revision, change),
             },
             records: (name, versions) => {
                 open("records");
@@ -624,7 +653,7 @@ export class ExtensionWebs {
                 );
 
                 // Keep the original methods even if the module decorates its own handle.
-                this.#recordHandles.set(binding, { ...handle });
+                this.#recordHandles.set(binding, { ...handle, sharing: { ...handle.sharing } });
 
                 // declaration() checked and detached the exact schema from which the author type is inferred.
                 return handle as ConversationRecords<RecordFields<typeof versions>>;
@@ -1035,6 +1064,7 @@ export class ExtensionWebs {
         }
 
         const manage = own && owner && access === "owner";
+        const delegate = own && user.role === "guest";
         const recipientScope = binding.reader.scope === "app" ? undefined : source;
 
         return {
@@ -1044,8 +1074,16 @@ export class ExtensionWebs {
                 actor: user.id,
                 owner,
                 manage,
+                declaring: own,
+                delegate,
                 eligible: (id) => this.#options.recordRecipient?.(id, recipientScope) ?? false,
             },
+            delegate,
+            viewer: this.#options.recordViewer,
+            directory:
+                own && binding.reader.grants
+                    ? () => this.#options.recordRecipients?.(recipientScope) ?? []
+                    : undefined,
             recipients:
                 manage && binding.reader.grants
                     ? () => this.#options.recordRecipients?.(recipientScope) ?? []
@@ -1103,6 +1141,30 @@ export class ExtensionWebs {
         }
 
         return source;
+    }
+
+    /** An owner action on a broad route is not an owner-only request. No caller chooses the actor. */
+    sharingAccess(
+        user: User,
+        ownerOnly: boolean,
+        documents: Omit<RecordAccess, "source"> & { source?: ConversationId },
+    ): ManagedAccess {
+        return {
+            ...documents,
+            audience: {
+                actor: user.id,
+                owner: user.role === "owner",
+                manage: ownerOnly && user.role === "owner",
+                eligible: (id) => this.#options.recordRecipient?.(id) ?? false,
+            },
+            delegate: user.role === "guest",
+            viewer: this.#options.recordViewer,
+            directory: () => this.#options.recordRecipients?.() ?? [],
+        };
+    }
+
+    recordBindings(module: string) {
+        return this.#parts.get(module)?.records ?? [];
     }
 
     /** Live module, binding and declaring handle for host-managed record sharing. */

@@ -181,7 +181,7 @@ For an independent replacement, also copy [project-forecast.ts](../examples/proj
 
 ## Share individual rows
 
-For a new collection, opt into `grants: true`. Each new row starts private to the owner. The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total or unfiltered lookup by id. [Listen for visible changes](#keep-a-chart-live) instead of broadcasting a write.
+For a new collection, opt into `grants: true`. Each new row starts private to the owner unless you [place it](#sharing-trees). The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total or unfiltered lookup by id. [Listen for visible changes](#keep-a-chart-live) instead of broadcasting a write.
 
 ```ts
 const fruit = web.records("fruit", {
@@ -210,7 +210,7 @@ function Share({ row, conversationId }) {
 
 The owner can let someone read or edit, or remove access. If the list changed since the sheet opened, review the current permissions before choosing again. For an app collection omit `conversationId`.
 
-For a custom server workflow, only an **owner-only route of the declaring module** can create or share protected rows, or call `fruit.recipients(request)` to list eligible full accounts as `{ id, name }[]` (scoped to the bound conversation or the app, excluding the owner, session-invite accounts, pending invites and inaccessible users). Non-owner routes, tools and other modules cannot discover that list. In the declaring module's owner-only route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
+For a custom server workflow, only an **owner-only route of the declaring module** can create private rows, issue direct row grants, move existing rows, or call `fruit.recipients(request)` to list eligible full accounts as `{ id, name }[]` (scoped to the bound conversation or the app, excluding the owner, session-invite accounts, pending invites and inaccessible users). Non-owner routes, tools and other modules cannot discover that list. In the declaring module's owner-only route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
 
 ```ts
 // In an owner-only POST, after validating the input. Use null instead of "edit" to revoke.
@@ -220,6 +220,42 @@ await fruit.save(request, revision, [{ grant: rowId, user: accountId, access: "e
 - A reader sees only their rows. An editor can also replace or remove their rows through an authorized write path. A viewer still cannot write. No grant overrides route access, steering, the turn or session visibility. The owner sees all rows through human routes.
 - A hidden id and an unknown id give the same failure. A hidden row change does not change another person's revision. Revocation applies to the next operation, including a save using a previously valid revision. No grant recalls copies already delivered.
 - In a browser, fetch the current list before displaying a count. Use that list for detail views too. Do not cache results across people, display stale data after access fails, or broadcast records, ids, counts or private activity with `web.send`. The host cannot retract an old response or filter arbitrary text a trusted module sends.
+
+### Sharing trees
+
+Use **People → Workspaces & groups** to create a workspace, project or group. Select a place to create a child. Grant a person or group **Read**, **Edit** or **Manage**. A parent grants its role to new and existing children. At each child, the owner can cap inheritance at Read or turn it off. The strongest remaining grant wins. Change the group roster once to update its descendants, including open views. Removing a parent or group grant never removes a separate direct grant. **Effective access** shows the strongest grant and one source for each eligible full account. A place here is a sharing rule, not a folder permission, a workspace URI or a person's sidebar layout.
+
+Only an owner can give Manage. A manager can create children, assign Read or Edit to owner-selected candidates and manage groups scoped to that place. Select **People managers can share with** to choose those candidates. Removing a candidate only ends the manager's ability to assign that person: review existing grants separately. A scoped group can grant access only at its own place or directly to rows there. It cannot grant Manage. Top-level groups have owner-managed rosters. Moves, inheritance limits, deletion, session bindings, direct row grants, candidate lists and complete roster replacement are owner-only. There is no group nesting. A tree holds up to 256 places and groups, 16 levels, 512 KiB. Use at most 1,000 accounts in a roster replacement.
+
+For records, the declaring module has a separate tree per scope: one for its app collections and one per conversation for its conversation collections. It cannot address another module's tree. Open **Groups & inherited access** in a Share sheet, or open the tree with `pocket.shareRecord({ collection: "fruit", conversationId })`. This second form also works for a full account managing a project. `fruit.sharing.read(request)` returns just the visible tree. `fruit.sharing.read(request, rowId)` also shows an owner's row report. Use a live declaring route and pass the original request; set `access: "steer"` for managers, omit `access` for owner-only operations. Use the revision from the screen the person reviewed. On 409 show it again, never replay a grant automatically.
+
+```ts
+// In a declaring owner-only POST. A manager can create a child under an existing managed place.
+const tree = await fruit.sharing.change(request, treeRevision, {
+    create: "project",
+    name: "Market",
+    parent: workspace,
+});
+// In a later POST use the selected project's id and a fresh row revision, not tree.revision.
+await fruit.save(request, listRevision, [{ add: { name: "Pear" }, place: project }]);
+```
+
+`{ place: rowId, parent: project }` moves an existing row. Use `parent: null` to make it independent. `{ grant: rowId, group, access: "read" }` adds a direct group grant. Only a manager or owner can add a placed row. A protected link must not reveal a hidden target: place both rows together, grant the target to every directly granted group and person on the source, and keep those grants until you unlink. Checkpoints restore row placements and direct grants, not old memberships. Recovery previews use the current tree and become stale if it changes.
+
+For sessions, **Session access** binds an existing session to one app tree. Choose **Private** to stop inheritance while keeping direct access. **Normal access** explicitly returns to ordinary server access and clears this session's binding. A session-specific invite remains an independent grant and a ceiling: it never opens other sessions or managed collections. Only the owner can issue new invites into a restricted session. Full-account viewers need Read or stronger; steering accounts need Edit or stronger, because they can steer any session they can open. Forks and linked children copy the source binding and direct grants at creation. A later group removal affects them all. A later change to one session's **direct** grants affects just that session. Binding an old session cannot retract already delivered data, existing invitations or public links.
+
+**Replace the workflow.** Copy [roster.ts](../examples/roster.ts) and [roster.js](../examples/roster.js) into the extensions folder. Create a group in People, give it Edit on a workspace, and bind a test session to that workspace. Enable the module. In **Cast**, choose the group and toggle someone on stage. The module submits its own complete roster through the typed `web.sharing` contract. Disable it and return to People: the same membership, session rules and owner controls remain. Use ids, not display names, for external roster imports.
+
+```ts
+// web.sharing targets the native People tree. Use list.sharing instead for that module's own app tree.
+web.route("POST", "apply", (r) => {
+    const { revision, change } = r.body;
+    // A real UI should also validate its own form, and expose only the operations it needs.
+    return web.sharing.change(r, String(revision), change as RecordSharingChange);
+});
+```
+
+See [RecordSharingChange](reference/web.md#recordsharingchange). Examples: `{ member: group, user, include: false }`, `{ grant: project, group, access: null }`, `{ session: id, place: project }`, `{ session: id, user, allow: true }`. On an owner route `request.createSession({ cwd, place: project })` binds a new session to a **native** place in its creation commit. Use `place: "private"` for an owner-only start. The host owns account identity, validation, durable edges, final authorization, delivery and revocation. A provider cannot supply its own actor, broaden a tool or service policy, or suppress the native fallback. With a module off the owner can still manage its app tree in People. Re-enable compatible code to inspect its records or a conversation tree.
 
 ### Pass a request to a service
 
