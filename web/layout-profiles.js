@@ -103,8 +103,19 @@ function keepDraft() {
     }
 }
 
-function restore() {
-    scope++;
+function restore(accountChanged = false) {
+    const hadLayout = base || draft || preview;
+
+    readSelection();
+
+    // Phone and wide have separate profile drafts, but share one browser-only layout. A resize
+    // between two unselected sizes must not invalidate Undo for that layout.
+    if (accountChanged || hadLayout || base) {
+        scope++;
+    }
+}
+
+function readSelection() {
     base = draft = preview = undo = problem = undefined;
 
     if (!signedIn()) {
@@ -288,6 +299,8 @@ export async function saveLayout(action, name, values) {
     }
 
     const start = scope;
+    // Even a first Save as from the shared browser layout selects a profile for one size only.
+    const target = size;
     const sent = activeLayout();
 
     busy = true;
@@ -298,7 +311,7 @@ export async function saveLayout(action, name, values) {
 
         receive(data);
 
-        if (start === scope && activeLayout() === sent) {
+        if (start === scope && target === size && activeLayout() === sent) {
             preview = undefined;
             follow(data.items.find((item) => item.id === data.changed));
 
@@ -339,7 +352,8 @@ export function startLayouts(redraw) {
 
     function observe(state) {
         const id = stopped ? undefined : state.me?.id;
-        const changed = person !== id || size !== sizeOf();
+        const accountChanged = person !== id;
+        const changed = accountChanged || size !== sizeOf();
         const opening = state.sheet?.type === "appearance";
         const refresh =
             changed ||
@@ -354,14 +368,14 @@ export function startLayouts(redraw) {
         revision = state.layoutRevision;
 
         if (changed) {
-            if (person !== id) {
+            if (accountChanged) {
                 read++;
                 catalog = error = undefined;
             }
 
             person = id;
             size = sizeOf();
-            restore();
+            restore(accountChanged);
             reconcile();
             update();
         }
