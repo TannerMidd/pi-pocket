@@ -56,7 +56,7 @@ async function archive(path) {
     try {
         const stat = await file.stat();
 
-        if (!stat.isFile() || stat.size > NPM_LIMITS.archive) {
+        if (!stat.isFile() || stat.size > NPM_LIMITS.application.archive) {
             throw invalid();
         }
 
@@ -281,13 +281,18 @@ export async function installNpmTrial(app, owner, current) {
         releases.push(current.previous);
     }
 
-    for (const { entry, bytes } of releases) {
+    for (const { entry, bytes, manifest } of releases) {
         const { name, version, integrity } = entry;
         const tarball = `${base}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
 
         registry.set(
             `${base}/${name.replace("/", "%2f")}/${version}`,
-            JSON.stringify({ name, version, dist: { tarball, integrity } }),
+            JSON.stringify({
+                name,
+                version,
+                piPocket: manifest.piPocket,
+                dist: { tarball, integrity },
+            }),
         );
         registry.set(tarball, bytes);
     }
