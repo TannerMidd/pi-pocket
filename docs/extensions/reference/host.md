@@ -2406,6 +2406,8 @@ Unreleased · Experimental
 
 Loads a prebuilt native addon of the module that `web` belongs to, after it checks the addon against the module's build receipt. Feature `depBuilder`.
 
+`addonName` is a key of `piPocket.build.nativeAddons`. The addon must be the exact file of the build the owner approved: a changed byte refuses it. Node cannot unload an addon: after an update or an Undo that changes it, the server still holds the old one, and Pi Pocket says that a restart is required.
+
 ### `knots`
 
 ```ts
