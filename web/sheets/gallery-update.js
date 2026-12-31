@@ -215,6 +215,7 @@ export function GalleryUpdateSheet({ name }) {
                 Yours here, edited since it was installed or never part of it: <span class="mono">${data.edited.join(", ")}</span>. The diff is against your files, and the update replaces them.
             </div>`
         }
+        ${data.browser?.length > 0 && html`<p class="small">${data.browser.join(" ")}</p>`}
         ${
             data.declares === null
                 ? html`<p class="muted small">Previous version moves to themes/.removed/.</p>`

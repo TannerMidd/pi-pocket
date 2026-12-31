@@ -1,11 +1,15 @@
 /** Check the module graph in an npm release without loading it. This is not a sandbox. */
 import { type AnyNode, getLineInfo, type Program } from "acorn";
 import { isBuiltin } from "node:module";
-import { posix } from "node:path";
+import { extname, posix } from "node:path";
+import { audience, type BrowserReview, routeKey, widerAudience } from "./browser-review.ts";
 import { literal, parseCode } from "./dropin-code.ts";
 import { checkNames } from "./dropin-digest.ts";
 import { HttpError } from "./errors.ts";
+import { WEB_FILE_TYPES } from "./extension-web.ts";
+import { LIMITS } from "./gallery/entry.ts";
 import { importProblems } from "./gallery/share.ts";
+import { cssReferences, themeFile } from "./themes/css.ts";
 
 const bad = (message: string) => new HttpError(400, message);
 
@@ -56,7 +60,34 @@ function exportsOf(program: Program, path: string, api: number) {
     return hasDefault;
 }
 
-/** Return the scripts served by a literal web.client entry that are not also server helpers. */
+/** Resolve the builder's CSS against the same client folder as the stylesheet. */
+function checkStyle(module: string, path: string, text: string, files: ReadonlySet<string>) {
+    const refs = cssReferences(text);
+
+    for (const ref of [...refs.imports, ...refs.assets]) {
+        if (ref.url === "/vendor/katex.css") {
+            continue;
+        }
+
+        const target = themeFile(ref.url, path.slice(module.length + 1));
+
+        if (target === "fragment" || target === "data") {
+            continue;
+        }
+
+        if (
+            !target ||
+            !files.has(`${module}/${target.file}`) ||
+            !WEB_FILE_TYPES[extname(target.file).toLowerCase()]
+        ) {
+            throw bad(`${path}:${ref.line}: name a file in the ${module}/ browser folder.`);
+        }
+    }
+}
+
+const WASM_HEADER = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+
+/** Shared by npm and the gallery for browser bundles. Never load a module to classify it. */
 export function checkNpmCode(
     module: string,
     api: number,
@@ -64,6 +95,11 @@ export function checkNpmCode(
     packages: ReadonlySet<string>,
 ) {
     const entries = new Set([`${module}.ts`]);
+    const clients: { name: string; client: string; access: BrowserReview["client"] }[] = [];
+    const routes: { name: string; route: string; access: BrowserReview["client"] }[] = [];
+    const pages = new Set<string>();
+    let workers = false;
+    let wasm = false;
     const defaults = new Set<string>();
     const covered = new Set(files.keys());
     const sources = [...files].map(([name, bytes]) => {
@@ -76,6 +112,11 @@ export function checkNpmCode(
         const text = bytes.toString("utf8");
         const browser = /\.m?js$/i.test(name);
         const code = parseCode(name, text, 400);
+
+        if (browser) {
+            workers ||= code.workers;
+            wasm ||= code.wasm;
+        }
 
         if (exportsOf(code.program, name, api)) {
             defaults.add(name);
@@ -112,6 +153,13 @@ export function checkNpmCode(
         for (const { kind, node, source } of code.references) {
             if (kind === "import") {
                 add(source);
+            } else if (kind === "URL") {
+                // A Worker or WebAssembly read from a server-reachable .js helper also counts.
+                const spec = literal(source);
+
+                if (typeof spec === "string" && /^\.\.?\/.*\.(?:m?js|wasm)(?:[?#]|$)/i.test(spec)) {
+                    imports.set(spec.replace(/[?#].*$/, ""), false);
+                }
             } else if (kind === "require") {
                 if (browser) {
                     const { line, column } = getLineInfo(text, node.start);
@@ -123,6 +171,7 @@ export function checkNpmCode(
 
                 add(source, true);
             } else if (browser && (kind === "Worker" || kind === "SharedWorker")) {
+                workers = true;
                 // A plain relative worker name resolves against the app page, not the client module.
                 const url = source;
 
@@ -143,6 +192,16 @@ export function checkNpmCode(
                 }
 
                 add(url.arguments[0]);
+            } else if (kind === "route" || kind === "conversationRoute") {
+                const [method, path, , options] = node.arguments;
+
+                routes.push({
+                    name,
+                    route: routeKey(literal(method), literal(path)),
+                    access: audience(options),
+                });
+            } else if (kind === "publicPage") {
+                pages.add(name);
             } else if (browser && kind === "importScripts") {
                 throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
             } else if (
@@ -162,7 +221,10 @@ export function checkNpmCode(
                     throw bad(`${name}: use web.client with the module's own file or folder name.`);
                 }
 
-                entries.add(client === module ? `${module}/index.js` : client);
+                const entry = client === module ? `${module}/index.js` : client;
+
+                entries.add(entry);
+                clients.push({ name, client, access: audience(node.arguments[1]) });
             }
         }
 
@@ -191,21 +253,101 @@ export function checkNpmCode(
     const server = new Set([`${module}.ts`]);
 
     for (const name of server) {
-        for (const spec of imports.get(name)?.keys() ?? []) {
+        for (const [spec, required] of imports.get(name) ?? []) {
             if (/^\.\.?\//.test(spec)) {
-                server.add(posix.join(posix.dirname(name), spec));
+                const target = posix.join(posix.dirname(name), spec);
+
+                server.add(target);
+
+                if (required && !covered.has(target)) {
+                    // importProblems also accepts extensionless CommonJS and a folder's index.
+                    server.add(`${target}.js`);
+                    server.add(posix.join(target, "index.js"));
+                }
             }
         }
     }
 
-    const folder = entries.has(`${module}/index.js`);
+    const served = new Set<string>();
+    const access = new Map<string, BrowserReview["client"]>();
+    let audienceLimit: BrowserReview["client"] = null;
 
-    return new Set(
-        [...files.keys()].filter(
-            (name) =>
-                /\.m?js$/i.test(name) &&
-                !server.has(name) &&
-                (entries.has(name) || (folder && name.startsWith(`${module}/`))),
-        ),
-    );
+    for (const registration of clients) {
+        if (server.has(registration.name)) {
+            served.add(registration.client);
+            audienceLimit = widerAudience(audienceLimit, registration.access);
+        }
+    }
+
+    for (const registration of routes) {
+        if (server.has(registration.name)) {
+            const previous = access.get(registration.route) ?? null;
+
+            access.set(registration.route, widerAudience(previous, registration.access));
+        }
+    }
+
+    const folder = served.has(module);
+    let possible = 0;
+    let bytes = 0;
+    let bundle = 0;
+
+    for (const [path, data] of files) {
+        const type = extname(path).toLowerCase();
+        const client =
+            served.has(path) || (folder && path.startsWith(`${module}/`) && WEB_FILE_TYPES[type]);
+        const script = client && !server.has(path) && /\.(?:m?js|wasm)$/i.test(path);
+
+        if (WEB_FILE_TYPES[type] && !server.has(path)) {
+            possible += data.length;
+        }
+
+        if (type === ".wasm") {
+            if (!script) {
+                throw bad(
+                    `${path}: WebAssembly must be in a web.client folder and not imported by the server.`,
+                );
+            }
+
+            if (
+                !data.subarray(0, 8).equals(WASM_HEADER) ||
+                !WebAssembly.validate(new Uint8Array(data))
+            ) {
+                throw bad(
+                    `${path}: invalid WebAssembly module. Use a complete version 1 .wasm file.`,
+                );
+            }
+
+            wasm = true;
+        }
+
+        if (data.length > LIMITS.file && !script) {
+            throw bad(
+                `${path}: only browser JavaScript or WebAssembly declared with web.client and not imported by the server can exceed ${LIMITS.file} bytes.`,
+            );
+        }
+
+        if (client) {
+            bytes += data.length;
+
+            if (script) {
+                bundle += data.length;
+            } else if (type === ".css") {
+                checkStyle(module, path, data.toString("utf8"), covered);
+            }
+        }
+    }
+
+    // Small legacy packages can use aliases. Warn for all potentially served bytes in that
+    // case, but never infer eligibility for the larger budget or WebAssembly from filenames.
+    return {
+        bytes: bytes || possible,
+        bundle,
+        wasm,
+        workers,
+        client: audienceLimit ?? (possible ? "unknown" : null),
+        entries: served,
+        routes: access,
+        page: [...pages].some((path) => server.has(path)),
+    } satisfies BrowserReview & { bundle: number };
 }

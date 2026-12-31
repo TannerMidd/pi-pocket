@@ -316,7 +316,48 @@ function AddsSection({ declares: d }) {
     </section>`;
 }
 
-function TurnOnDialog({ title, declares, found, installed, busy, leaving, onCancel, onOff, onOn }) {
+function TurnOnDialog({
+    name,
+    pin,
+    title,
+    declares,
+    found,
+    installed,
+    busy,
+    leaving,
+    onCancel,
+    onOff,
+    onOn,
+}) {
+    const [browser, setBrowser] = useState(null);
+    const [problem, setProblem] = useState(null);
+    const reviewing = pin !== undefined && !browser;
+
+    useEffect(() => {
+        if (pin === undefined) {
+            return;
+        }
+
+        const stop = new AbortController();
+
+        galleryApi(`source/${encodeURIComponent(name)}`, undefined, { signal: stop.signal }).then(
+            (source) => {
+                if (stop.signal.aborted) {
+                    return;
+                }
+
+                if (pin !== (installed ? source.commit : source.pin)) {
+                    setProblem("The version changed. Open it again to review it.");
+                } else {
+                    setBrowser(source.browser ?? []);
+                }
+            },
+            (error) => !stop.signal.aborted && setProblem(error.message),
+        );
+
+        return () => stop.abort();
+    }, [name, pin, installed]);
+
     const box = useRef(null);
     const rows = reachRows(declares, found);
     // While it installs or turns on, the question stays: closing it would hide code about to run.
@@ -387,6 +428,9 @@ function TurnOnDialog({ title, declares, found, installed, busy, leaving, onCanc
         >
             <h3 id="ext-dialog-title">${installed ? "Turn on" : "Install and turn on"} ${title}?</h3>
             <p>${RISK}</p>
+            ${problem && html`<p role="alert" class="ext-why warn">${problem}</p>`}
+            ${reviewing && !problem && html`<p role="status">Checking the browser files…</p>`}
+            ${browser?.length > 0 && html`<p>${browser.join(" ")}</p>`}
             ${
                 installed?.changed.length > 0 &&
                 html`<p class="ext-why warn">
@@ -426,8 +470,8 @@ function TurnOnDialog({ title, declares, found, installed, busy, leaving, onCanc
                 }
                 <button
                     class="button small primary"
-                    aria-disabled=${busy ? "true" : undefined}
-                    onClick=${() => !busy && onOn()}
+                    aria-disabled=${busy || reviewing ? "true" : undefined}
+                    onClick=${() => !busy && !reviewing && onOn()}
                 >
                     ${busy ? (installed ? "Turning on…" : "Installing…") : installed ? "Turn on" : "Install and turn on"}
                 </button>
@@ -683,6 +727,13 @@ export function GalleryEntrySheet({
         ${
             askingShown &&
             html`<${TurnOnDialog}
+                key=${installed?.commit ?? entry.pin}
+                name=${name}
+                pin=${
+                    declares.client || files?.some((file) => /\.(?:m?js|wasm)$/i.test(file.name))
+                        ? (installed?.commit ?? entry.pin)
+                        : undefined
+                }
                 title=${title}
                 declares=${declares}
                 found=${found}

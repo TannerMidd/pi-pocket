@@ -63,7 +63,8 @@ import {
     themePalette,
     usable,
 } from "./gallery/reach.ts";
-import { shareDraft, shareThemeDraft } from "./gallery/share.ts";
+import { checkGalleryBundle, shareDraft, shareThemeDraft } from "./gallery/share.ts";
+import { browserSummary } from "./browser-review.ts";
 import {
     changedThemeFiles,
     innerPath,
@@ -693,6 +694,35 @@ export class Gallery {
 
     // ─── Reading an extension's code ─────────────────────────────────────────────────
 
+    /** Only read the full browser payload when the owner asks for its source or approves it.
+     * The background Gallery scan intentionally skips binary files. */
+    async #browser(entry: Entry, files: Fetched[], update = false) {
+        if (!files.some((file) => /\.(?:m?js|wasm)$/i.test(file.name))) {
+            return [];
+        }
+
+        const packages = new Set(Object.keys(pocketPackage.dependencies ?? {}));
+        const bundle = await checkGalleryBundle(
+            entry.name,
+            entry.pocketApi,
+            files,
+            packages,
+            entry.declares,
+            "review",
+        );
+
+        if (bundle) {
+            return browserSummary(bundle, this.#app.webs.live(`${entry.name}.ts`), update);
+        }
+
+        // Original Gallery packages need not use npm syntax. Be conservative on those.
+        const bytes = files.reduce((n, file) => n + file.bytes.length, 0);
+
+        return [
+            `Browser: up to ${bytes} bytes. Access is not fixed. Check the source for WebAssembly and workers.`,
+        ];
+    }
+
     /** An extension's files, to read: as installed here, or, before it is, from its pinned commit (checked). */
     async source(name: string, signal?: AbortSignal) {
         const provenance = await this.#provenance(name);
@@ -743,16 +773,30 @@ export class Gallery {
 
         if (provenance !== undefined) {
             const files = [];
+            const local: Fetched[] = [];
 
             for (const file of provenance.entry.files) {
                 const bytes = await readInstalled(this.#dropIns(), name, file.name);
+
+                if (bytes) {
+                    local.push({ name: file.name, bytes });
+                }
 
                 files.push(
                     shown(file.name, bytes, bytes !== undefined && sha256(bytes) === file.sha256),
                 );
             }
 
-            return { name, title: provenance.entry.title, from: "installed" as const, files };
+            return {
+                name,
+                title: provenance.entry.title,
+                from: "installed" as const,
+                files,
+                commit: provenance.entry.source.commit,
+                browser: await this.#browser(provenance.entry, local).catch(() => [
+                    "Browser files changed. Check the source before turning it on.",
+                ]),
+            };
         }
 
         const { entry } = await this.#listed(name);
@@ -762,6 +806,8 @@ export class Gallery {
             name,
             title: entry.title,
             from: "index" as const,
+            pin: pinOf(entry),
+            browser: await this.#browser(entry, files),
             files: files.map((file) => shown(file.name, file.bytes, true)),
         };
     }
@@ -838,6 +884,14 @@ export class Gallery {
 
             const files = await this.#fetchFiles(entry, signal);
 
+            await checkGalleryBundle(
+                entry.name,
+                entry.pocketApi,
+                files,
+                new Set(Object.keys(pocketPackage.dependencies ?? {})),
+                entry.declares,
+            );
+
             // Off before its files appear, so the loader never loads it on its own.
             this.#app.config.setExtensionEnabled(`${name}.ts`, false);
 
@@ -884,7 +938,10 @@ export class Gallery {
             throw new HttpError(409, "The index changed since you looked: look at it again");
         }
 
-        return { provenance, entry, read, files: await this.#fetchFiles(entry, signal) };
+        const files = await this.#fetchFiles(entry, signal);
+        const browser = await this.#browser(entry, files, true);
+
+        return { provenance, entry, read, files, browser };
     }
 
     /**
@@ -899,7 +956,7 @@ export class Gallery {
             }
         }
 
-        const { provenance, entry, files } = await this.#offered(name, signal);
+        const { provenance, entry, files, browser } = await this.#offered(name, signal);
         const before = provenance.entry;
 
         // As the update would refuse: a change that could not be put back waits for the next start.
@@ -1008,6 +1065,7 @@ export class Gallery {
             files: changes,
             edited,
             declares: { before: before.declares, after: entry.declares },
+            browser,
             enabled: this.#app.loader.enabled(`${name}.ts`),
         };
     }

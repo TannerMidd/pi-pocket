@@ -138,7 +138,8 @@ function appPolicy(html: string): string {
 
     return [
         "default-src 'self'",
-        ["script-src 'self'", ...hashes].join(" "),
+        // Compile WebAssembly in the app without allowing JavaScript eval or other origins.
+        ["script-src 'self' 'wasm-unsafe-eval'", ...hashes].join(" "),
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' data: blob:",

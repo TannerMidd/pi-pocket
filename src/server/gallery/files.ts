@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { describe, HttpError } from "../errors.ts";
-import { fileProblem, LIMITS } from "./entry.ts";
+import { fileProblem, galleryFileLimit } from "./entry.ts";
 
 /** One file of a version, as it is written. */
 export type Written = { name: string; bytes: Uint8Array };
@@ -109,8 +109,10 @@ export async function readInstalled(
         return undefined;
     }
 
-    if (stat.size > LIMITS.file) {
-        throw new HttpError(409, `${file} is larger than ${LIMITS.file} bytes now`);
+    const limit = galleryFileLimit(file);
+
+    if (stat.size > limit) {
+        throw new HttpError(409, `${file} is larger than ${limit} bytes now`);
     }
 
     return readFile(path);

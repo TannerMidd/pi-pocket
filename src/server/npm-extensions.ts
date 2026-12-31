@@ -3,9 +3,12 @@ import { readdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { PocketApp } from "./app.ts";
+import { browserSummary, withinReview } from "./browser-review.ts";
 import type { ExtensionActivation, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import type { WebPart } from "./extension-web.ts";
+import { checkNpmCode } from "./npm-code.ts";
+import { pocketPackage } from "./versions.ts";
 import {
     compatible,
     contract,
@@ -86,6 +89,26 @@ function source(item: Receipt) {
     return `npm · ${item.name}@${item.version}${needs.length ? ". Requires " + needs.join(", ") : ""}`;
 }
 
+/** A disabled installation has no live web part. Read the local files, not the registry or an
+ * asserted receipt field. An old or edited tree can need a manual review. */
+function onAgain(directory: string, item: Receipt) {
+    try {
+        const files = read(directory, `${item.module}.ts`);
+
+        files.delete(`${item.module}.npm.json`);
+        const facts = checkNpmCode(
+            item.module,
+            item.api,
+            files,
+            new Set(Object.keys(pocketPackage.dependencies ?? {})),
+        );
+
+        return browserSummary(facts, undefined, false).join(" ");
+    } catch {
+        return "Could not verify browser access and files. Check the installed code before turning it on.";
+    }
+}
+
 /** Source information for the owner's turn-on prompt. */
 export function npmSource(directory: string, file: string): string | undefined {
     if (!dropIn.test(file)) {
@@ -94,7 +117,7 @@ export function npmSource(directory: string, file: string): string | undefined {
 
     const item = installedAt(realpathSync.native(directory), file.slice(0, -3));
 
-    return item && source(item);
+    return item && [source(item), onAgain(directory, item)].filter(Boolean).join("\n");
 }
 
 /** Look up by publisher's exact package name, never just the local file name. */
@@ -128,7 +151,10 @@ export function npmDetails(
     modules = app.loader.list(),
     leaving?: ReadonlySet<string>,
 ) {
-    const details = new Map<string, { npm?: string; dependents?: string[] }>();
+    const details = new Map<
+        string,
+        { npm?: string; browserReview?: string; dependents?: string[] }
+    >();
     const active = new Map<string, Receipt>();
 
     for (const { file, enabled, path } of modules) {
@@ -138,7 +164,15 @@ export function npmDetails(
 
         const item = dropIn.test(file) ? installedAt(dirname(path), file.slice(0, -3)) : undefined;
 
-        details.set(file, item ? { npm: source(item) } : {});
+        details.set(
+            file,
+            item
+                ? {
+                      npm: source(item),
+                      ...(!enabled && !leaving && { browserReview: onAgain(dirname(path), item) }),
+                  }
+                : {},
+        );
 
         if (item && enabled) {
             active.set(item.name, item);
@@ -403,6 +437,9 @@ export async function prepareNpm(
     const needs = peers(app, directory, item, list, remove);
     const summary = [
         `${file} · npm${old && !remove ? ` · replaces ${old.version}` : ""}`,
+        ...(release
+            ? browserSummary(release.browser, app.webs.live(file), action === "update")
+            : []),
         ...needs.lines,
         ...(item.contract && "capability" in item.contract
             ? [`Provides ${serviceKey(item.contract)} contract ${item.contract.version}.`]
@@ -445,6 +482,12 @@ export async function prepareNpm(
     }
 
     function checkService(part: WebPart) {
+        if (release && !withinReview(release.browser, part)) {
+            throw conflict(
+                `${file} registered access outside its preview. Use explicit web.client and web.route registrations.`,
+            );
+        }
+
         if (
             item.contract &&
             "capability" in item.contract &&
