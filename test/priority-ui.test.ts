@@ -446,14 +446,9 @@ test(
 
         // Someone who sees only one session of the family sees no lead and no path.
         const viewer = app.config.addUser("Reader", "viewer", [String(deep)]);
-        const guests = new Browsers({
-            dataDir: mkdtempSync(join(root, "priority-guest-")),
-            load: async () => undefined,
-            save: () => {},
-        });
 
         try {
-            const guest = await guests.open(1);
+            const guest = await browsers.open(2);
 
             await guest.navigate(`${base}/login?token=${encodeURIComponent(viewer.token)}`);
             await guest.navigate(`${base}/`);
@@ -478,7 +473,7 @@ test(
                 { leads: 0, crumb: false, depth: "", leaked: false },
             );
         } finally {
-            await guests.closeAll({ final: true });
+            await browsers.close(2);
         }
 
         for (const each of [...app.approvals.all()]) {
@@ -664,18 +659,9 @@ test("a look made offline goes to the server when the page loads again", real, a
 });
 
 test("opening a finished session in one browser reads it in another", real, async () => {
-    // A second profile is a second device: its own storage, its own tab, the same person.
-    const devices = new Browsers({
-        dataDir: mkdtempSync(join(root, "priority-ui-device-")),
-        load: async () => undefined,
-        save: () => {},
-        args: [
-            "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
-        ],
-    });
-
+    // A separate browser context has its own cookies and storage.
     try {
-        const device = await devices.open(1);
+        const device = await browsers.open(2);
         const deviceHas = async (selector: string) =>
             JSON.parse(
                 await device.evaluate(
@@ -715,7 +701,7 @@ test("opening a finished session in one browser reads it in another", real, asyn
 
             navigate(null);
         `);
-        await devices.closeAll({ final: true });
+        await browsers.close(2);
     }
 });
 
@@ -798,14 +784,9 @@ test("the owner reviews a complete worker command in the lead", real, async () =
     assert.equal(await text(".approval .approval-ask"), "Review worker command");
     assert.equal(await text(".approval .cmd"), subject);
     const viewer = app.config.addUser("Shared guest", "guest", [String(id)]);
-    const guests = new Browsers({
-        dataDir: mkdtempSync(join(root, "review-guest-")),
-        load: async () => undefined,
-        save: () => {},
-    });
 
     try {
-        const guest = await guests.open(1);
+        const guest = await browsers.open(2);
 
         await guest.navigate(`${base}/login?token=${encodeURIComponent(viewer.token)}`);
         await guest.navigate(`${base}/s/${id}`);
@@ -821,7 +802,7 @@ test("the owner reviews a complete worker command in the lead", real, async () =
             JSON.stringify({ actions: 0, command: false }),
         );
     } finally {
-        await guests.closeAll({ final: true });
+        await browsers.close(2);
     }
 
     await click(".approval .approval-actions .primary");

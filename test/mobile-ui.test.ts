@@ -46,11 +46,18 @@ async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
 
-/** Launch a separate Chromium profile and attach one tab over the DevTools pipe. */
-async function separateTab(profile: string, scheme: "dark" | "light" = "dark") {
-    const chrome = await Chromium.launch(chromium!, join(root, profile), []);
-    const cdp = chrome.connection;
-    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+let themeBrowser: Chromium | undefined;
+
+/** Use one browser process. Only tabs in the same context share storage. */
+async function separateTab(context?: string) {
+    themeBrowser ??= await Chromium.launch(chromium!, join(root, "themes-browser"), []);
+    const cdp = themeBrowser.connection;
+    const browserContextId =
+        context ?? (await cdp.send("Target.createBrowserContext")).browserContextId;
+    const { targetId } = await cdp.send("Target.createTarget", {
+        url: "about:blank",
+        browserContextId,
+    });
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const send = (method: string, params: Record<string, unknown> = {}) =>
         cdp.send(method, params, sessionId);
@@ -82,9 +89,13 @@ async function separateTab(profile: string, scheme: "dark" | "light" = "dark") {
 
     await send("Page.enable");
     await send("Runtime.enable");
-    await emulate(scheme);
+    await emulate("dark");
+    const close = async () => {
+        cdp.unlisten(sessionId);
+        await cdp.send("Target.disposeBrowserContext", { browserContextId });
+    };
 
-    return { chrome, cdp, sessionId, send, run, poll, emulate };
+    return { cdp, sessionId, send, run, poll, emulate, browserContextId, close };
 }
 
 /** Sign a separate tab in and wait until the server's themes are listed. */
@@ -227,6 +238,12 @@ before(async () => {
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
     const dataThemes = join(root, "data", "themes");
 
+    mkdirSync(join(dataThemes, "slow"), { recursive: true });
+    writeFileSync(
+        join(dataThemes, "slow", "theme.json"),
+        JSON.stringify({ themeApi: 1, name: "Slow" }),
+    );
+    writeFileSync(join(dataThemes, "slow", "theme.css"), ":root { --bg: #a1b2c3; }\n");
     mkdirSync(join(dataThemes, "paired-css"), { recursive: true });
     writeFileSync(
         join(dataThemes, "paired-css", "theme.json"),
@@ -288,6 +305,8 @@ before(async () => {
 
 after(async () => {
     await browsers?.closeAll({ final: true });
+    themeBrowser?.kill();
+    await themeBrowser?.exited;
     server?.closeAllConnections();
     server?.close();
     await app?.close();
@@ -1110,14 +1129,9 @@ test(
     real,
     async () => {
         const viewer = app.config.addUser("Navigation reader", "viewer", [String(first)]);
-        const guests = new Browsers({
-            dataDir: mkdtempSync(join(root, "places-viewer-")),
-            load: async () => undefined,
-            save: () => {},
-        });
 
         try {
-            const guest = await guests.open(1);
+            const guest = await browsers.open(2);
             const places = async () =>
                 JSON.parse(
                     await guest.evaluate(
@@ -1150,7 +1164,7 @@ test(
             assert.match(settings, /Appearance/);
             assert.doesNotMatch(settings, /Providers|Restart server|Refresh models/);
         } finally {
-            await guests.closeAll({ final: true });
+            await browsers.close(2);
             app.config.removeUser(viewer.user.id);
         }
     },
@@ -1280,16 +1294,11 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
     const theirs = await newSession(app);
     const guest = app.config.addUser("Ivy", "guest", [String(theirs), String(other)]);
     const owners = page;
-    const guests = new Browsers({
-        dataDir: mkdtempSync(join(root, "mobile-ui-guest-")),
-        load: async () => undefined,
-        save: () => {},
-    });
 
     await say(app, theirs, "shared for now");
 
     try {
-        page = await guests.open(1);
+        page = await browsers.open(2);
         await page.setViewport(VIEWPORTS.mobile);
         await page.navigate(`${base}/login?token=${encodeURIComponent(guest.token)}`);
         await until(
@@ -1388,7 +1397,7 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
 
         assert.ok(!keptAfter, "not kept once it is no longer shared");
     } finally {
-        await guests.closeAll({ final: true });
+        await browsers.close(2);
         page = owners;
         app.config.removeUser(guest.user.id);
     }
@@ -1644,11 +1653,73 @@ test(
     },
 );
 
+test("canceling a preview leaves another tab's palette in the shared cache", real, async () => {
+    const first = await separateTab();
+
+    try {
+        await openTabApp(first, "paired-css");
+        const second = await separateTab(first.browserContextId);
+
+        await openTabApp(second, "paired-css");
+        await second.run(`(async () => {
+            (await import("/theme.js")).setPrefs({ theme: "catppuccin-latte" });
+        })()`);
+        const cached = `JSON.parse(localStorage.getItem("pocket.themeCache"))`;
+        const selected = await second.run(cached);
+
+        assert.equal(selected.attrs.colors, "catppuccin-latte");
+        await first.run(`(async () => {
+            const { preview } = await import("/theme.js");
+            preview("tokyo-night");
+            preview(null);
+        })()`);
+        assert.equal(await first.run(`${cached}.color`), selected.color);
+    } finally {
+        await first.close();
+    }
+});
+
+test("a late stylesheet replaces the fallback tint after timeout", real, async () => {
+    const tab = await separateTab();
+
+    try {
+        await openTabApp(tab, "slow");
+        let request: string | undefined;
+
+        tab.cdp.listen(tab.sessionId, (method, params) => {
+            if (method === "Fetch.requestPaused") {
+                request = params.requestId;
+            }
+        });
+        await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*themes/slow/*" }] });
+        const tint = `document.querySelector('meta[name="theme-color"]').content`;
+        const cached = `JSON.parse(localStorage.getItem("pocket.themeCache")).color`;
+        const fallback = await tab.run(tint);
+
+        await tab.run(`(async () => {
+            const { setPrefs } = await import("/theme.js");
+            document.addEventListener("pocket:theme", () => window.settled = true, { once: true });
+            setPrefs({ look: "slow" });
+        })()`);
+        await until(
+            async () => !!request && (await tab.poll("window.settled")) === true,
+            "stylesheet timeout",
+            10_000,
+        );
+        assert.equal(await tab.run(tint), fallback);
+        await tab.send("Fetch.continueRequest", { requestId: request });
+        await until(async () => (await tab.poll(tint)) === "#a1b2c3", "late theme");
+        assert.equal(await tab.run(cached), "#a1b2c3");
+    } finally {
+        await tab.close();
+    }
+});
+
 test(
     "apply keeps the inactive pair half's resolved override when switching modes",
     real,
     async () => {
-        const tab = await separateTab("theme-pair-override-browser", "dark");
+        const tab = await separateTab();
 
         try {
             await openTabApp(tab, "paired-css");
@@ -1777,8 +1848,7 @@ test(
             assert.equal(reopened.cache.pair.dark.color, "#123456");
             assert.equal(reopened.cache.pair.light.color, "#654321");
         } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
+            await tab.close();
         }
     },
 );
@@ -1787,7 +1857,7 @@ test(
     "with forced colors, the top bar's active button has the system's Highlight",
     real,
     async () => {
-        const tab = await separateTab("forced-colors");
+        const tab = await separateTab();
 
         try {
             await tab.send("Emulation.setDeviceMetricsOverride", {
@@ -1843,8 +1913,7 @@ test(
                 10_000,
             );
         } finally {
-            tab.chrome.kill();
-            await tab.chrome.exited;
+            await tab.close();
         }
     },
 );
