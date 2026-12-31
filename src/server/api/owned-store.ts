@@ -33,7 +33,8 @@ export interface OwnedQueryDef<
 > {
     readonly table: TableDefinition<C, readonly string[], number>;
     readonly args: Schema<A>;
-    readonly build: (args: A) => Query<C>;
+    /** A method, so that a query of concrete arguments fits `Record<string, OwnedQueryDef>`. */
+    build(args: A): Query<C>;
     /** Columns to read, to decode less. */
     readonly reads?: readonly (keyof C & string)[];
 }
@@ -93,6 +94,7 @@ export interface OwnedStoreTx {
         table: TableDefinition<C, K, number>,
         key: KeyOf<C, K>,
     ): void;
+    /** Runs `fn` after the callback, before the commit: a throw refuses the whole transaction. */
     check(fn: () => void | Promise<void>): void;
 }
 
@@ -156,12 +158,18 @@ export interface StoreOpLedgerEntry {
 /** `pocket.store-op-ledger.<module>` (`owned-store-docs.ts`). */
 export interface StoreOpLedgerDoc {
     readonly lastOpSeq: number;
+    /** Counts the ledger commits that applied an op; an entry's `durableSeq` is this count at its commit. */
+    readonly lastDurableSeq: number;
     /** The 1,024 newest ops. */
     readonly recent: readonly StoreOpLedgerEntry[];
     /** The highest `opSeq` ever evicted from `recent`; never decreases. */
     readonly evictedThroughOpSeq: number;
     /** By retained snapshot id. */
     readonly pinned: Readonly<Record<string, readonly StoreOpLedgerEntry[]>>;
+    /** By retained snapshot id: its pending ops that Durable had not applied yet when it was registered. */
+    readonly awaitingPin: Readonly<
+        Record<string, readonly { readonly op: string; readonly opSeq: number }[]>
+    >;
 }
 
 export interface OwnedStoreSnapshotManifest {
