@@ -1,7 +1,7 @@
 /** Ordered indexes are disposable views of one authorized projection. Never store permission decisions here. */
 import type { RecordQueryResult, RecordSnapshot } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
-import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
+import type { ManagedAccess, RecordBinding, RecordChange } from "./record-stores.ts";
 
 export type Row = RecordSnapshot["rows"][number];
 export type Value = Row["fields"][string];
@@ -25,11 +25,11 @@ export function order(a: Row, b: Row, columns: readonly string[]) {
 }
 
 export class RecordIndex {
-    readonly page: RecordSnapshot;
+    readonly page: RecordSnapshot & { prior?: { version: number; stamp: string } };
     readonly #ids = new Map<string, Row>();
     readonly #orders = new Map<string, Row[]>();
 
-    constructor(page: RecordSnapshot) {
+    constructor(page: RecordIndex["page"]) {
         this.page = page;
 
         for (const row of page.rows) {
@@ -95,15 +95,23 @@ export function bound(
 // One shared LRU. Bound both the serialized rows and index slots even for tiny schemas and many audiences.
 const MAX_WEIGHT = 96 * 1024 * 1024;
 
-type Entry = { module: string; weight: number; index: RecordIndex };
+type Entry = Pick<RecordChange, "module" | "collection" | "source"> & {
+    weight: number;
+    index: RecordIndex;
+};
 
 export class RecordIndexes {
     readonly #entries = new Map<string, Entry>();
     #weight = 0;
 
-    invalidate(module: string) {
+    invalidate(module: string, change?: RecordChange) {
         for (const [key, entry] of this.#entries) {
-            if (entry.module === module) {
+            if (
+                entry.module === module &&
+                (!change ||
+                    change.sharing ||
+                    (entry.collection === change.collection && entry.source === change.source))
+            ) {
                 this.#entries.delete(key);
                 this.#weight -= entry.weight;
             }
@@ -115,7 +123,8 @@ export class RecordIndexes {
         module: string,
         binding: RecordBinding,
         access: () => ManagedAccess,
-        read: () => Promise<RecordSnapshot>,
+        read: () => Promise<RecordIndex["page"]>,
+        prior = false,
     ) {
         const identity = () => {
             const { source, audience } = access();
@@ -127,6 +136,7 @@ export class RecordIndexes {
                 module,
                 binding.reader.name,
                 binding.load,
+                prior,
                 source,
                 actor,
                 owner,
@@ -160,7 +170,17 @@ export class RecordIndexes {
             const weight =
                 Buffer.byteLength(JSON.stringify(page)) + page.rows.length * (128 + orders * 8);
 
-            entry = { module, weight, index: new RecordIndex(page) };
+            // App tables can be queried from many bound conversations. Their cache identities must
+            // stay separate, but a write invalidates every projection of that one physical table.
+            const source = binding.reader.scope === "app" ? undefined : access().source;
+
+            entry = {
+                module,
+                collection: binding.reader.name,
+                source,
+                weight,
+                index: new RecordIndex(page),
+            };
 
             if (weight <= MAX_WEIGHT) {
                 while (this.#entries.size >= 64 || this.#weight + weight > MAX_WEIGHT) {

@@ -266,6 +266,22 @@ export function recordsPolicy(web: Web, req: WebRequest, api: ToolCallRef) {
         },
     });
     void tasks.query(req, { where: { status: "ready", done: false }, orderBy: ["name"] });
+    void tasks.rewritePage(req, { key: "status" }, ({ rows }) =>
+        rows.map(({ id, fields }) => ({
+            id,
+            fields: {
+                name: String(fields.name),
+                link: String(fields.link),
+                status: "ready" as const,
+            },
+        })),
+    );
+    const missing = [{ id: "id", fields: { name: "Missing" } }];
+
+    // @ts-expect-error Each computed row needs the final schema, including the link.
+    void tasks.rewritePage(req, { key: "status" }, () => missing);
+    // @ts-expect-error Tools cannot discard private staging generations.
+    void tasks.discardRewrite(api, "token");
     void tasks.save(req, "r", [{ add: { name: "Check", status: "waiting", link: "id" } }]);
     // @ts-expect-error The last schema has no such field.
     void tasks.query(req, { orderBy: ["missing"] });

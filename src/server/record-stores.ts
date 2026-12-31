@@ -28,6 +28,15 @@ import { nativeTree } from "./sharing-docs.ts";
 import { RecordIndexes } from "./record-index.ts";
 import { prepareQuery } from "./record-query.ts";
 import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
+import {
+    appendPage,
+    clearStage,
+    consumeStage,
+    encodePage,
+    planRewrite,
+    rewriteSource,
+    stageDraft,
+} from "./record-rewrite-pages.ts";
 import { bindReferences, checkReferences } from "./record-references.ts";
 import {
     type Adoption,
@@ -349,7 +358,16 @@ async function readPage(
     const data = openRows(saved, binding.stored, schema);
     const page = snapshot(data, prior ? schema : reader, source, binding.load!, audience, schema);
 
-    return { page, version: data.version };
+    return {
+        page,
+        version: data.version,
+        prior: prior
+            ? {
+                  version: data.version,
+                  stamp: rewriteSource(module, reader, data, source, audience),
+              }
+            : undefined,
+    };
 }
 
 export class RecordStores {
@@ -361,9 +379,9 @@ export class RecordStores {
         this.#onChange = onChange;
     }
 
-    /** Called after commit, still under the module fence. Drop all projections before notifying any listener. */
+    /** Under the module fence, drop affected projections before notifying any listener. */
     publish(change: RecordChange) {
-        this.#indexes.invalidate(change.module);
+        this.#indexes.invalidate(change.module, change);
         this.#onChange?.(change);
     }
 
@@ -730,6 +748,35 @@ export class RecordStores {
                     ? await writeSharing(module, scope === undefined, tx, scope)
                     : undefined;
 
+                // Resolve only host-issued tokens, never a document or staged rows from the caller.
+                for (const write of writes) {
+                    if (!write.rewrite) {
+                        continue;
+                    }
+
+                    const stage = await stageDraft(tx, module, write.full, source);
+                    const audience = {
+                        ...access(write.binding, true).audience,
+                        sharing: write.full.grants ? sharing : undefined,
+                    };
+                    const data = rows.get(write.name)!;
+                    const origin = rewriteSource(module, write.full, data, source, audience);
+
+                    if (write.staged) {
+                        write.edits = consumeStage(
+                            stage,
+                            write.staged,
+                            origin,
+                            write.full,
+                            Object.keys(data.rows).length,
+                        );
+                    } else if (stage.token) {
+                        // A successful one-shot rewrite supersedes any staged alternative. Recovery
+                        // must not revive those pages even if it restores the exact original rows.
+                        clearStage(stage, stage.token);
+                    }
+                }
+
                 authorizeBatch(bindings, entries, access);
                 const results = writes.map(({ binding, full, name, expected, edits, rewrite }) => {
                     const audience = { ...access(binding, true).audience, sharing };
@@ -894,6 +941,73 @@ export class RecordStores {
                     );
 
                     return { ...page, version };
+                }),
+            rewritePage: async (request, options, compute) => {
+                const manager = () => {
+                    const live = access(request, true);
+
+                    requireManager(live.audience);
+
+                    return live;
+                };
+
+                const plan = await this.#run(module, async () => {
+                    const { index } = await this.#indexes.open(
+                        module,
+                        binding,
+                        manager,
+                        async () => {
+                            const { page, prior } = await readPage(module, binding, manager, true);
+
+                            return { ...page, prior };
+                        },
+                        true,
+                    );
+
+                    return planRewrite(module, reader, manager, index.page, options);
+                });
+
+                if (plan.ready) {
+                    return plan.result;
+                }
+
+                // No extension code runs on a draft or under the module fence. A rejected computation
+                // leaves the preceding page intact and can never expose part of the replacement.
+                const output = await compute(structuredClone(plan.input));
+                const encoded = encodePage(plan, output, reader);
+
+                return this.#run(module, async () => {
+                    const { commit, source } = manager();
+                    const { ledger, shared, records } = documents(module, binding);
+                    const app = reader.scope === "app";
+
+                    return commit(async (tx) => {
+                        const full = verify(binding, await tx.doc(ledger), module);
+                        const data = app ? await tx.doc(shared) : await tx.doc(records, source!);
+                        const sharing = reader.grants
+                            ? await writeSharing(module, app, tx, source)
+                            : undefined;
+                        const stage = await stageDraft(tx, module, reader, source);
+                        const audience = { ...manager().audience, sharing };
+
+                        requireRewrite(full, data);
+                        const origin = rewriteSource(module, full, data, source, audience);
+
+                        return appendPage(stage, plan, encoded, origin, reader);
+                    });
+                });
+            },
+            discardRewrite: (request, token) =>
+                this.#run(module, async () => {
+                    const { commit, source, audience } = access(request, true);
+
+                    requireManager(audience);
+                    await commit(async (tx) => {
+                        const stage = await stageDraft(tx, module, reader, source);
+
+                        requireManager(access(request, true).audience);
+                        clearStage(stage, token);
+                    });
                 }),
             save: async (request, revision, changes) => {
                 const pages = await this.save(

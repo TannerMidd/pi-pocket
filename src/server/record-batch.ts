@@ -66,15 +66,29 @@ export function prepareBatch(
     return entries.map(({ binding, name, expected, changes }) => {
         const change = changes[0];
 
-        if (!single && changes.length === 1 && exact(change, ["rewrite"])) {
+        if (
+            !single &&
+            changes.length === 1 &&
+            (exact(change, ["rewrite"]) || exact(change, ["rewriteStaged"]))
+        ) {
             requireManager(access(binding, true).audience);
+            const staged = Object.hasOwn(change, "rewriteStaged");
+
+            if (
+                staged &&
+                (typeof change.rewriteStaged !== "string" ||
+                    !/^[a-f0-9]{64}$/.test(change.rewriteStaged))
+            ) {
+                throw new HttpError(400, "Give the completed rewrite token.");
+            }
 
             return {
                 binding,
                 name,
                 expected,
                 rewrite: true,
-                edits: checkedRewrite(change.rewrite, binding.reader),
+                staged: staged ? (change.rewriteStaged as string) : undefined,
+                edits: staged ? [] : checkedRewrite(change.rewrite, binding.reader),
             };
         }
 
