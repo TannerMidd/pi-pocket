@@ -11,6 +11,7 @@ import { checkNpmCode } from "./npm-code.ts";
 import { recordReview } from "./npm-records.ts";
 import { pocketPackage } from "./versions.ts";
 import {
+    bundledSummary,
     compatible,
     contract,
     type Contract,
@@ -102,9 +103,17 @@ function onAgain(directory: string, item: Receipt) {
             item.api,
             files,
             new Set(Object.keys(pocketPackage.dependencies ?? {})),
+            undefined,
+            {
+                application: item.application,
+                server: item.server === "bundle",
+                bundled: item.bundled,
+            },
         );
 
-        return browserSummary(facts, undefined, false).join(" ");
+        return [...browserSummary(facts, undefined, false), ...bundledSummary(item.bundled)].join(
+            " ",
+        );
     } catch {
         return "Could not verify browser access and files. Check the installed code before turning it on.";
     }

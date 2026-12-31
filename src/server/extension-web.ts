@@ -41,6 +41,7 @@ import {
 } from "./record-stores.ts";
 import { describe, HttpError } from "./errors.ts";
 import { readChecked } from "./http/io.ts";
+import { serverBundle } from "./npm-server-bundle.ts";
 import type {
     CommandInfo,
     ConversationWebRequest,
@@ -2783,6 +2784,13 @@ function checkClient(part: WebPart, entry: unknown, access: unknown = "owner"): 
 
     if (typeof access !== "string" || !ACCESS.has(access)) {
         throw new Error(`web.client: access is "owner", "steer", or "view", not ${String(access)}`);
+    }
+
+    if (
+        /\.mjs$/i.test(entry) &&
+        serverBundle(part.directory, entry.slice(0, -4).toLowerCase(), part.staged)
+    ) {
+        throw new Error("web.client: an npm server bundle is not a browser module");
     }
 
     const root = join(part.directory, entry);

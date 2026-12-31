@@ -30,11 +30,12 @@ const project = process.argv[2] === "plugin";
 const USAGE = project
     ? `Usage: pi-pocket plugin install|update|remove <npm-name[@version]> [--preview]
        pi-pocket plugin new <folder> [--npm <package-name> [--bundle]]
-       pi-pocket plugin build <folder>  (bundle src/client and optional src/worker with local esbuild)
-       pi-pocket plugin check <folder> [peers...]  (files only)
-       pi-pocket plugin test <folder> [peers...] [--browser] [--pack <output>] [--from <previous pack>]
+       pi-pocket plugin build <folder> [--lock | --locked]  (local esbuild: client, workers, server library)
+       pi-pocket plugin check <folder> [peers...] [--archive <release.tgz> | --pack <output.tgz>]  (files only)
+       pi-pocket plugin test <folder> [peers...] [--archive <release.tgz>] [--browser] [--pack <output>] [--from <previous pack>]
 For npm, put npm and tsc on PATH. Give peers as project folders or .tgz files. Use .tgz for --from and --pack.
---bundle makes an npm source project. Only build runs its esbuild, with your rights; check and test use the output.
+--bundle makes an npm source project. Only build runs its esbuild, with your rights; --lock records dependency inputs, --locked checks them.
+--archive uses a prebuilt release instead of npm pack. See docs/extensions/npm.md for application budgets and piPocket.server.
 For Gallery, use pack folders. Undo restores files, not data.
 Test runs the plugin, peers, previous pack and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
     : "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
@@ -51,6 +52,9 @@ try {
                   pack: { type: "string" },
                   npm: { type: "string" },
                   bundle: { type: "boolean" },
+                  lock: { type: "boolean" },
+                  locked: { type: "boolean" },
+                  archive: { type: "string" },
                   help: { type: "boolean" },
               }
             : {
@@ -80,9 +84,18 @@ if (project) {
         (["new", "build"].includes(command) && positionals.length !== 2) ||
         (values.bundle && !values.npm) ||
         positionals.length > 18 ||
-        Object.keys(values).some((key) =>
-            key === "npm" || key === "bundle" ? command !== "new" : command !== "test",
+        (values.lock && values.locked) ||
+        (command === "check" && values.archive && values.pack) ||
+        Object.keys(values).some(
+            (key) =>
+                !{
+                    new: ["npm", "bundle"],
+                    build: ["lock", "locked"],
+                    check: ["pack", "archive"],
+                    test: ["pack", "archive", "browser", "from"],
+                }[command].includes(key),
         ) ||
+        values.archive === "" ||
         values.npm === "" ||
         values.from === "" ||
         values.pack === ""

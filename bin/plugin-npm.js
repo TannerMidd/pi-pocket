@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { lstat, mkdir, mkdtemp, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { browserSummary } from "../src/server/browser-review.ts";
 import { dropInCompilerOptions } from "../src/server/dropin-config.ts";
 import { openNoFollow } from "../src/server/no-follow.ts";
 import { applyNpm, prepareNpm } from "../src/server/npm-extensions.ts";
@@ -56,7 +57,7 @@ async function archive(path) {
     try {
         const stat = await file.stat();
 
-        if (!stat.isFile() || stat.size > NPM_LIMITS.archive) {
+        if (!stat.isFile() || stat.size > NPM_LIMITS.application.archive) {
             throw invalid();
         }
 
@@ -74,7 +75,16 @@ async function archive(path) {
 
     const release = await checkNpmArchive(bytes);
 
-    console.log(`${release.entry.name}@${release.entry.version}: npm archive and imports checked.`);
+    console.log(
+        `${release.entry.name}@${release.entry.version}: npm archive and imports checked. ${bytes.length} packed bytes. ${release.entry.integrity}`,
+    );
+
+    for (const line of [
+        ...browserSummary(release.browser, undefined, false),
+        ...release.provided,
+    ]) {
+        console.log(line);
+    }
 
     return { ...release, bytes };
 }
@@ -229,7 +239,7 @@ function requiredPeers(current, previous, supplied) {
 }
 
 export async function inspectNpm(root, options, modules) {
-    const current = await packed(root);
+    const current = options.archive ? await archive(resolve(options.archive)) : await packed(root);
     const previous = options.from ? await archive(resolve(options.from)) : undefined;
     const { name, version, module } = current.entry;
 
@@ -281,13 +291,18 @@ export async function installNpmTrial(app, owner, current) {
         releases.push(current.previous);
     }
 
-    for (const { entry, bytes } of releases) {
+    for (const { entry, bytes, manifest } of releases) {
         const { name, version, integrity } = entry;
         const tarball = `${base}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
 
         registry.set(
             `${base}/${name.replace("/", "%2f")}/${version}`,
-            JSON.stringify({ name, version, dist: { tarball, integrity } }),
+            JSON.stringify({
+                name,
+                version,
+                piPocket: manifest.piPocket,
+                dist: { tarball, integrity },
+            }),
         );
         registry.set(tarball, bytes);
     }
@@ -312,7 +327,10 @@ export async function installNpmTrial(app, owner, current) {
 
     await apply("install", current.previous ?? current);
 
-    return () => apply("update", current);
+    return {
+        update: () => apply("update", current),
+        remove: () => apply("remove", current.previous ?? current),
+    };
 }
 
 /** The installed files and the journaled receipt must both match, including after staged Undo. */
