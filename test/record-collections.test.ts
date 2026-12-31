@@ -2,12 +2,14 @@
 import {
     cleanUp,
     context,
+    fakeTab,
     lastText,
     newSession,
     openApp,
     owner,
     root,
     scriptedModel,
+    until,
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
@@ -252,8 +254,110 @@ test("native session rules are atomic, survive a fork and respect invite and ser
         app.sessions(guest.user).find((item) => item.id === Number(child.id))?.forkedFrom,
         undefined,
     );
-    await edit({ session: Number(child.id), user: guest.user.id, allow: false });
-    assert.equal(app.canSee(guest.user, child.id), false);
+    // A guest who sees only the fork must not receive its source id, even in later view updates.
+    const reader = fakeTab(child.id, guest.user);
+    const admin = fakeTab(child.id, owner(app));
+
+    const source = (tab: typeof reader) => {
+        const info = tab.field("conversation") as { id: number; forkedFrom?: { id: number } };
+
+        assert.equal(info.id, Number(child.id));
+
+        return info.forkedFrom?.id;
+    };
+
+    await app.attach(reader.client);
+    await app.attach(admin.client);
+
+    try {
+        assert.equal(source(reader), undefined);
+        assert.equal(source(admin), Number(parent.id));
+        const room = await app.openRoom(child.id);
+
+        assert.ok(room);
+        room.push(reader.client, false);
+        assert.equal(source(reader), undefined);
+        await edit({ roster: band, users: members });
+        await until(() => source(reader) === Number(parent.id), "source link becomes visible");
+        await edit({ roster: band, users: [] });
+        await until(
+            () => source(reader) === undefined,
+            "source link is removed from the open fork",
+        );
+        room.push(reader.client, false);
+        room.push(admin.client, false);
+        assert.equal(source(reader), undefined);
+        assert.equal(source(admin), Number(parent.id));
+        await edit({ session: Number(child.id), user: guest.user.id, allow: false });
+        assert.equal(app.canSee(guest.user, child.id), false);
+    } finally {
+        app.detach(reader.client);
+        app.detach(admin.client);
+    }
+});
+
+test("delegated group grants check the complete live roster, not the members shown to the manager", async (t) => {
+    const { app, api, first, guest, install } = await setup(t, "delegated-roster");
+    const manager = app.config.addUser("Manager", "guest");
+    const outsider = app.config.addUser("Outside", "guest");
+    const user = guest.user.id;
+    const tree = (token?: string) =>
+        api<RecordSharingView>(token ? "lists/team" : "lists/tree", undefined, token);
+    const change = async (
+        command: object,
+        token?: string,
+        status = 200,
+        prior?: RecordSharingView,
+    ) =>
+        api<RecordSharingView>(
+            token ? "lists/team" : "lists/tree",
+            {
+                revision: (prior ?? (await tree(token))).revision,
+                change: command,
+            },
+            token,
+            status,
+        );
+
+    await install("lists", teamwork);
+    const project = (await change({ create: "project", name: "Tour" })).places[0]!.id;
+    const group = (await change({ create: "group", name: "Crew", parent: project })).groups[0]!.id;
+    const grant = (access: "read" | "edit" | null) => ({ grant: project, group, access });
+
+    await change({ grant: project, user: manager.user.id, access: "manage" });
+    await change({ candidate: project, user, allow: true });
+    await change({ member: group, user, include: true }, manager.token);
+    const reviewed = await tree(manager.token);
+
+    // An owner import can change the roster without changing the manager's visible revision.
+    await change({ roster: group, users: [user, outsider.user.id] });
+    assert.deepEqual((await tree(manager.token)).groups[0]!.members, [user]);
+    await change(grant("read"), manager.token, 404, reviewed);
+    assert.equal((await tree(outsider.token)).places.length, 0);
+    await change(grant("edit"));
+    assert.equal((await tree(outsider.token)).places[0]?.role, "edit");
+    await change(grant("read"), manager.token);
+    await change(grant("edit"), manager.token, 404);
+    assert.equal((await tree(outsider.token)).places[0]?.role, "read");
+    await change(grant(null), manager.token);
+    await change({ roster: group, users: [user] });
+    await change(grant("read"), manager.token);
+    const beforeRemoval = await tree(manager.token);
+
+    await change({ candidate: project, user, allow: false });
+    await change(grant("edit"), manager.token, 409, beforeRemoval);
+    await change(grant("edit"), manager.token, 404);
+    await change(grant(null), manager.token);
+    await change(grant("read"), manager.token, 404);
+    await change({ candidate: project, user, allow: true });
+    await change(grant("read"), manager.token);
+    await change(grant("edit"), manager.token);
+    await change(grant(null), manager.token);
+    app.config.updateUser(user, { sessions: [String(first)] });
+    await change(grant("read"), manager.token, 404);
+    await change({ candidate: project, user: manager.user.id, allow: true });
+    await change({ roster: group, users: [manager.user.id] });
+    await change(grant("read"), manager.token, 404);
 });
 
 test("project managers, membership changes and inherited access stay scoped through removal and restart", async (t) => {
