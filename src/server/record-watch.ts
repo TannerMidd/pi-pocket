@@ -75,7 +75,7 @@ export class RecordWatch {
             return false;
         }
 
-        const access = recordServiceAccess(entry.binding, spec.consumer);
+        const access = recordServiceAccess(entry.binding, spec.consumer, user.role === "owner");
 
         return (
             spec.consumer === provider ||

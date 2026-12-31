@@ -24,6 +24,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationRecords, RecordRecipient, ToolCallRef } from "../../types/pocket.d.ts";
 import { declaration, SETS } from "./record-schema.ts";
+import { linkedCollections } from "./record-references.ts";
 import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
 import {
     RecordStores,
@@ -241,8 +242,17 @@ export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess)
 }
 
 /** Service calls and their browser invalidations use the same policy on the actual caller. */
-export function recordServiceAccess(binding: RecordBinding, consumer: string) {
-    return binding.services === "read" ? "read" : binding.services?.[consumer];
+export function recordServiceAccess(binding: RecordBinding, consumer: string, ownerOnly: boolean) {
+    const permission = (set: RecordBinding) =>
+        set.services === "read" ? "read" : set.services?.[consumer];
+
+    for (const set of linkedCollections(binding)) {
+        if (!permission(set) || (!ownerOnly && !set.reader.grants)) {
+            return undefined;
+        }
+    }
+
+    return permission(binding);
 }
 
 /** The narrower of two audiences: whoever is in both. */
@@ -600,8 +610,8 @@ export class ExtensionWebs {
 
                 sets.push(binding);
 
-                const handle = this.stores.handle(part.module, binding, (input, write) =>
-                    this.#managedAccess(input, part, binding, write),
+                const handle = this.stores.handle(part.module, sets, binding, (input, set, write) =>
+                    this.#managedAccess(input, part, set, write),
                 );
 
                 // Keep the original methods even if the module decorates its own handle.
@@ -609,6 +619,10 @@ export class ExtensionWebs {
 
                 return handle;
             },
+            saveRecords: (input, batch) =>
+                this.stores.save(part.module, part.records ?? [], batch, (set, write) =>
+                    this.#managedAccess(input, part, set, write),
+                ),
             adoptRecords: (name, token, versions) => {
                 open("adoptRecords");
 
@@ -967,20 +981,21 @@ export class ExtensionWebs {
         const tool = this.#recordCalls.get(input as ToolCallRef);
 
         if (tool) {
+            const sets = linkedCollections(binding);
+            const needsOwner = sets.some((set) => !set.reader.grants);
+
             if (
                 tool.part !== part ||
                 (write && tool.readOnly) ||
-                !permits(binding.tools?.[tool.name])
+                !permits(binding.tools?.[tool.name]) ||
+                sets.some((set) => !set.tools?.[tool.name])
             ) {
                 throw denied();
             }
 
             const access = tool.call.access();
 
-            if (
-                !binding.reader.grants &&
-                (!access.audience.owner || access.audience.others?.length)
-            ) {
+            if (needsOwner && (!access.audience.owner || access.audience.others?.length)) {
                 throw denied();
             }
 
@@ -992,15 +1007,13 @@ export class ExtensionWebs {
         const { part: caller, source, documents, access } = this.#requests.get(request)!;
         const own = caller === part;
         const owner = user.role === "owner";
-        const serviceAccess = recordServiceAccess(binding, caller.module);
 
         if (
             (write && documents.method === "GET") ||
             (binding.reader.scope !== "app" && source === undefined) ||
             (!own &&
                 (!part.service ||
-                    !permits(serviceAccess) ||
-                    (!binding.reader.grants && access !== "owner")))
+                    !permits(recordServiceAccess(binding, caller.module, access === "owner"))))
         ) {
             throw denied();
         }

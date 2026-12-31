@@ -1271,6 +1271,7 @@ export interface ExtensionWeb {
     ): void;
     /** This drop-in's managed collections. Only live, authorized requests or tool calls. */
     records: import("../../types/pocket.d.ts").Web["records"];
+    saveRecords: import("../../types/pocket.d.ts").Web["saveRecords"];
     adoptRecords: import("../../types/pocket.d.ts").Web["adoptRecords"];
     /** Bind a named path parameter to a conversation before calling the handler. */
     conversationRoute(

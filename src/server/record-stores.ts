@@ -6,11 +6,16 @@ import type {
     AdoptedRecords,
     ConversationRecords,
     ConversationWebRequest,
+    RecordBatch,
     RecordRecipient,
+    RecordSnapshot,
     ToolCallRef,
     WebRequest,
 } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
+import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
+import { checkpointRecords } from "./record-checkpoint.ts";
+import { bindReferences, checkReferences } from "./record-references.ts";
 import {
     type Adoption,
     joinRows,
@@ -61,6 +66,8 @@ export type ManagedAccess = Omit<RecordAccess, "source"> & {
 export type RecordBinding = RecordPolicy & {
     reader: History;
     stored?: History;
+    load?: string;
+    targets?: RecordBinding[];
     /** All declarations of this generation share one ordered, preflighted ledger. */
     catalog?: History[];
     token?: Adoption["token"];
@@ -177,9 +184,12 @@ export function preflight(bindings: RecordBinding[] = [], stored: History[] = []
     }
 
     for (const binding of bindings) {
+        binding.load = randomUUID();
         binding.catalog = stored;
         binding.stored = stored.find((entry) => entry.name === binding.reader.name);
     }
+
+    bindReferences(bindings);
 }
 
 // A fresh marker is private to this call. It cannot be mistaken for a stored malformed or empty document.
@@ -196,7 +206,7 @@ function ledgerDocument(module: string) {
     return { fresh, ledger };
 }
 
-function documents(module: string, binding: RecordBinding) {
+export function documents(module: string, binding: Pick<RecordBinding, "catalog" | "reader">) {
     const { fresh, ledger } = ledgerDocument(module);
     const options = {
         version: 1,
@@ -248,6 +258,45 @@ function committed(binding: RecordBinding, full: History) {
 
     sets.splice(0, sets.length, ...nextCatalog(binding, full));
     binding.stored = full;
+}
+
+/** tx.doc creates missing documents. Probe existence under the module fence, then re-open inside the transaction. */
+async function existingRelatives(
+    module: string,
+    bindings: RecordBinding[],
+    changed: ReadonlySet<string>,
+    request: ManagedAccess,
+) {
+    const relatives: History[] = [];
+    const { snapshot: read, context, source } = request;
+
+    for (const binding of bindings) {
+        const { stored } = binding;
+
+        if (
+            !stored ||
+            changed.has(stored.name) ||
+            !bindings.some(
+                (set) =>
+                    changed.has(set.reader.name) &&
+                    (set.targets?.includes(binding) || binding.targets?.includes(set)),
+            )
+        ) {
+            continue;
+        }
+
+        const { records, shared } = documents(module, binding);
+        const prior =
+            stored.scope === "app"
+                ? await read(shared, context)
+                : await read(records, source!, context);
+
+        if (prior !== undefined) {
+            relatives.push(stored);
+        }
+    }
+
+    return relatives;
 }
 
 export class RecordStores {
@@ -440,13 +489,156 @@ export class RecordStores {
         };
     }
 
+    /** Single saves and batches use the same fence, ledger, access checks, transaction and events. */
+    save(
+        module: string,
+        bindings: RecordBinding[],
+        batch: RecordBatch,
+        access: Access,
+        single = false,
+    ): Promise<Record<string, RecordSnapshot>> {
+        return this.#run(module, async () => {
+            const entries = prepareBatch(bindings, batch, access, single);
+
+            authorizeBatch(bindings, entries, access);
+            const first = entries[0]!.binding;
+            const request = access(first, true);
+            const { source, commit } = request;
+            const scope = first.reader.scope === "app" ? undefined : source;
+            const changed = new Set(entries.map(({ name }) => name));
+            const before = first.catalog!;
+            const after = [...before];
+
+            // Pick the legacy (unsuffixed) document exactly once, including on a first multi-set save.
+            const writes = entries.map((entry) => {
+                const { binding } = entry;
+                const full = binding.stored
+                    ? compatible(binding.reader, binding.stored)
+                    : binding.reader;
+
+                after[binding.stored ? after.indexOf(binding.stored) : after.length] = full;
+
+                return { ...entry, full };
+            });
+            const relatives = await existingRelatives(module, bindings, changed, request);
+            const { fresh, ledger } = ledgerDocument(module);
+            const saved = await commit(async (tx) => {
+                const meta = await tx.doc(ledger);
+
+                verify(first, meta.schema === fresh ? undefined : meta, module);
+                const rows = new Map<string, SavedRows>();
+                const originals = new Map<string, Readonly<SavedRows> | undefined>();
+                const drafts = new Map<string, SavedRows>();
+
+                for (const full of [...writes.map((item) => item.full), ...relatives]) {
+                    const name = full.name;
+                    const docs = documents(module, { reader: full, catalog: after });
+                    const draft =
+                        scope === undefined
+                            ? await tx.doc(docs.shared)
+                            : await tx.doc(docs.records, scope);
+                    const original = draft.schema === docs.fresh ? undefined : draft;
+
+                    if (changed.has(name)) {
+                        originals.set(name, original);
+                        drafts.set(name, draft);
+                    } else if (!original) {
+                        unavailable();
+                    }
+
+                    rows.set(
+                        name,
+                        openRows(
+                            original,
+                            before.find((set) => set.name === name),
+                            full,
+                        ),
+                    );
+                }
+
+                authorizeBatch(bindings, entries, access);
+                const results = writes.map(({ binding, full, name, expected, edits }) => {
+                    const { audience } = access(binding, true);
+                    const data = rows.get(name)!;
+
+                    if (expected !== revision(data, source, binding.load!, audience)) {
+                        throw new HttpError(
+                            409,
+                            "The list or module changed. Read the records again.",
+                        );
+                    }
+
+                    const affected = applyChanges(data, edits, binding.reader, full, audience);
+
+                    return { binding, full, name, data, affected, audience, edits };
+                });
+
+                checkReferences(after, rows, changed);
+                await checkpointRecords(tx, module, scope, before, after, originals);
+                authorizeBatch(bindings, entries, access);
+
+                for (const { binding, name, data, audience, edits } of results) {
+                    const current = access(binding, true).audience;
+
+                    if (
+                        JSON.stringify(current) !== JSON.stringify(audience) ||
+                        edits.some(
+                            (edit) =>
+                                "grant" in edit && edit.access && !current.eligible?.(edit.user),
+                        )
+                    ) {
+                        throw new HttpError(403, "This call cannot use these records.");
+                    }
+
+                    Object.assign(drafts.get(name)!, data);
+                }
+
+                if (writes.some(({ binding, full }) => full !== binding.stored)) {
+                    meta.schema = encode(after);
+                }
+
+                return results;
+            });
+
+            before.splice(0, before.length, ...after);
+
+            for (const { binding, full } of saved) {
+                binding.stored = full;
+            }
+
+            for (const { name, affected } of saved) {
+                this.#onChange?.({ module, collection: name, source: scope, users: affected });
+            }
+
+            return Object.fromEntries(
+                saved.map(({ name, binding, data, full }) => [
+                    name,
+                    snapshot(
+                        data,
+                        binding.reader,
+                        source,
+                        binding.load!,
+                        access(binding, true).audience,
+                        full,
+                    ),
+                ]),
+            );
+        });
+    }
+
     handle(
         module: string,
+        bindings: RecordBinding[],
         binding: RecordBinding,
-        access: (request: WebRequest | ToolCallRef, write: boolean) => ManagedAccess,
+        authorizeRequest: (
+            request: WebRequest | ToolCallRef,
+            binding: RecordBinding,
+            write: boolean,
+        ) => ManagedAccess,
     ): ConversationRecords {
         const { reader } = binding;
-        const load = randomUUID();
+        const access = (request: WebRequest | ToolCallRef, write: boolean) =>
+            authorizeRequest(request, binding, write);
 
         return {
             read: (request) =>
@@ -469,64 +661,22 @@ export class RecordStores {
                         openRows(saved, binding.stored, full),
                         reader,
                         source,
-                        load,
+                        binding.load!,
                         audience,
+                        full,
                     );
                 }),
-            save: (request, expected, changes) =>
-                this.#run(module, async () => {
-                    const { commit, source } = access(request, true);
-                    const edits = checkedChanges(changes, reader);
-                    const { fresh, ledger, records, shared } = documents(module, binding);
-                    const { data, full, affected } = await commit(async (tx) => {
-                        access(request, true);
-                        const meta = await tx.doc(ledger);
-                        const full = verify(
-                            binding,
-                            meta.schema === fresh ? undefined : meta,
-                            module,
-                        );
-                        const draft =
-                            reader.scope === "app"
-                                ? await tx.doc(shared)
-                                : await tx.doc(records, source!);
+            save: async (request, revision, changes) => {
+                const pages = await this.save(
+                    module,
+                    bindings,
+                    { [reader.name]: { revision, changes } },
+                    (set, write) => authorizeRequest(request, set, write),
+                    true,
+                );
 
-                        const { audience } = access(request, true);
-                        const data = openRows(
-                            draft.schema === fresh ? undefined : draft,
-                            binding.stored,
-                            full,
-                        );
-
-                        if (expected !== revision(data, source, load, audience)) {
-                            throw new HttpError(
-                                409,
-                                "The list or module changed. Read the records again.",
-                            );
-                        }
-
-                        const affected = applyChanges(data, edits, reader, full, audience);
-
-                        if (full.versions.length > (binding.stored?.versions.length ?? 0)) {
-                            meta.schema = encode(nextCatalog(binding, full));
-                        }
-
-                        Object.assign(draft, data);
-
-                        return { data, full, affected };
-                    });
-
-                    committed(binding, full);
-                    this.#onChange?.({
-                        module,
-                        collection: reader.name,
-                        source: reader.scope === "app" ? undefined : source,
-                        users: affected,
-                    });
-                    const { audience } = access(request, true);
-
-                    return snapshot(data, reader, source, load, audience);
-                }),
+                return pages[reader.name]!;
+            },
             recipients: async (request) => {
                 const { recipients } = access(request, false);
 

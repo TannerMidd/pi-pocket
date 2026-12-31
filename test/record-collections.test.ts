@@ -174,6 +174,406 @@ const grant = (id: string, user: string, access: "read" | "edit" | null) => ({
     access,
 });
 
+const linked = `export default (_, web) => {
+    const policy = { grants: true, services: { reader: "read", editor: "edit" } };
+    const task = { title:"string", state:{enum:["open", "done"]}, project:{ref:"projects"}, due:{type:"string", optional:true} };
+    const tasks = web.records("tasks", { ...policy, versions:[{version:1, fields:task}] });
+    const projects = web.records("projects", { ...policy, versions:[{version:1, fields:{name:"string"}}] });
+    const library = web.records("library", {scope:"app", versions:[{version:1,fields:{name:"string"}}]});
+    const books = web.records("books", {scope:"app", versions:[{version:1,fields:{title:"string", library:{ref:"library", optional:true}}}]});
+    const owner = { conversation:"id" };
+    const view = { conversation:"id", access:"view" };
+    const steer = { conversation:"id", access:"steer" };
+    const batch = (r) => web.saveRecords(r, r.body);
+    web.provide({ read: tasks.read, save: batch });
+    web.conversationRoute("POST", "batch/:id", batch, owner);
+    web.conversationRoute("POST", "edit/:id", batch, steer);
+    web.conversationRoute("POST", "copy/:id", r => batch({...r}), owner);
+    web.conversationRoute("GET", "get/:id", r => web.saveRecords(r,{ tasks:{revision:"",changes:[]} }), owner);
+    web.route("GET", "library", library.read);
+    web.route("GET", "books", books.read);
+    web.route("POST", "app", batch);
+    for (const [name, list] of Object.entries({ projects, tasks })) {
+        const save = (r) => list.save(r, r.body.revision, r.body.changes);
+        web.conversationRoute("GET", name+"/:id", list.read, view);
+        web.conversationRoute("POST", name+"/:id", save, steer);
+        web.conversationRoute("GET", "manage-"+name+"/:id", list.read, owner);
+        web.conversationRoute("POST", "manage-"+name+"/:id", save, owner);
+    }
+};`;
+
+type Plan = { projects: RecordSnapshot; tasks: RecordSnapshot };
+const task = (project: string) => ({ title: "@plan", state: "open", project });
+const plan = (projects: RecordSnapshot, tasks: RecordSnapshot) => ({
+    tasks: save(tasks, { add: { ...task("@plan"), due: "Friday" } }),
+    projects: save(projects, { ...add("New"), as: "plan" }),
+});
+
+test("a first batch commits both names once, resolves forward references and checks final state across restart", async (t) => {
+    const s = await setup(t, "linked");
+    const { first, second, api } = s;
+    const projects = `lists/projects/${first}`;
+    const tasks = `lists/tasks/${first}`;
+    const batch = `lists/batch/${first}`;
+    const events = t.mock.method(s.app.recordWatch, "recordChanged");
+
+    await s.install("lists", linked);
+    const start = plan(await api(projects), await api(tasks));
+
+    await api(batch, {}, undefined, 400);
+    await api(batch, { a: {}, b: {}, c: {}, d: {}, e: {} }, undefined, 400);
+    await api(
+        batch,
+        { ...start, library: save(await api("lists/library"), add("no")) },
+        undefined,
+        400,
+    );
+    await api(batch, { ...start, other: start.projects }, undefined, 400);
+    await api(`lists/copy/${first}`, start, undefined, 403);
+    await api(`lists/get/${first}`, undefined, undefined, 403);
+    await api(`lists/batch/${second}`, start, undefined, 409);
+    await api("lists/app", start, undefined, 403);
+    await api(
+        batch,
+        { ...start, projects: { ...start.projects, revision: "stale" } },
+        undefined,
+        409,
+    );
+    await api(
+        batch,
+        { ...start, tasks: save(await api(tasks), { add: task(randomUUID()) }) },
+        undefined,
+        409,
+    );
+    await api(
+        batch,
+        { ...start, projects: save(await api(projects), add("unlabelled")) },
+        undefined,
+        400,
+    );
+    await api(
+        batch,
+        { ...start, tasks: save(await api(tasks), { add: task("@plan"), as: "plan" }) },
+        undefined,
+        400,
+    );
+    await api(
+        batch,
+        { ...start, tasks: save(await api(tasks), { add: task("@wrong"), as: "wrong" }) },
+        undefined,
+        400,
+    );
+    await api(tasks, start.tasks, undefined, 400);
+    await api(projects, start.projects, undefined, 400);
+    assert.equal(events.mock.callCount(), 0);
+    assert.deepEqual((await api(projects)).rows, []);
+    assert.deepEqual((await api(tasks)).rows, []);
+
+    const created = await api<Plan>(batch, start);
+    const id = created.projects.rows[0]!.id;
+    const item = created.tasks.rows[0]!.id;
+
+    assert.deepEqual(created.tasks.rows[0]!.fields, { ...task(id), due: "Friday" });
+    assert.deepEqual(
+        events.mock.calls.map(({ arguments: [event] }) => [event.collection, event.source]),
+        [
+            ["tasks", first],
+            ["projects", first],
+        ],
+    );
+    assert.deepEqual((await api(tasks)).rows[0]!.fields, created.tasks.rows[0]!.fields);
+    const remove = save(created.projects, { remove: id });
+
+    await api(projects, remove, undefined, 409);
+    await api(
+        batch,
+        { projects: remove, tasks: save(created.tasks, { replace: item, fields: task(id) }) },
+        undefined,
+        409,
+    );
+    await api(
+        batch,
+        { projects: remove, tasks: { revision: "stale", changes: [{ remove: item }] } },
+        undefined,
+        409,
+    );
+
+    for (const fields of [
+        { ...task(id), state: "other" },
+        { ...task(id), due: null },
+        { ...task(id), extra: 1 },
+        { title: "missing" },
+    ]) {
+        await api(tasks, save(created.tasks, { replace: item, fields }), undefined, 400);
+    }
+
+    assert.equal(events.mock.callCount(), 2);
+    const cleared = await api(tasks, save(created.tasks, { replace: item, fields: task(id) }));
+
+    assert.deepEqual(cleared.rows[0]!.fields, task(id));
+    // Reading an absent relative for validation must not mint an empty document there.
+    const other = `lists/projects/${second}`;
+
+    await api(`lists/manage-projects/${second}`, save(await api(other), add("separate")));
+    assert.deepEqual((await api(`lists/tasks/${second}`)).rows, []);
+    await api(
+        `lists/manage-tasks/${second}`,
+        save(await api(`lists/tasks/${second}`), { add: task(id) }),
+        undefined,
+        409,
+    );
+    await s.restart();
+    assert.deepEqual((await api(tasks)).rows, [{ id: item, fields: task(id) }]);
+    await api(batch, { projects: remove, tasks: save(cleared, { remove: item }) }, undefined, 409);
+    await api(projects, save(await api(projects), { remove: id }), undefined, 409);
+    const removed = await api<Plan>(batch, {
+        projects: save(await api(projects), { remove: id }),
+        tasks: save(await api(tasks), { remove: item }),
+    });
+
+    assert.deepEqual(removed.projects.rows, []);
+    assert.deepEqual(removed.tasks.rows, []);
+});
+
+test("grants and delegated access cover every reference, including single saves and revocation", async (t) => {
+    const s = await setup(t, "linked-access");
+    const { first, api, guest } = s;
+    const viewer = s.app.config.addUser("View", "viewer");
+    const limited = s.app.config.addUser("Invite", "guest", [String(first)]);
+    const projects = `lists/manage-projects/${first}`;
+    const tasks = `lists/manage-tasks/${first}`;
+    const batch = `lists/batch/${first}`;
+    const edit = `lists/edit/${first}`;
+    const read = `lists/tasks/${first}`;
+    const projectList = `lists/projects/${first}`;
+    const editor = `editor/list/${first}`;
+    const events = t.mock.method(s.app.recordWatch, "recordChanged");
+
+    await s.install("lists", linked);
+    await s.install("editor", consumer);
+    await s.install("reader", consumer);
+    const created = await api<Plan>(batch, plan(await api(projects), await api(tasks)));
+    const project = created.projects.rows[0]!.id;
+    const item = created.tasks.rows[0]!.id;
+    const shareTask = save(created.tasks, grant(item, guest.user.id, "edit"));
+
+    await api(tasks, shareTask, undefined, 409);
+    assert.deepEqual((await api(read, undefined, guest.token)).rows, []);
+    assert.equal(events.mock.callCount(), 2);
+    const shared = await api<Plan>(batch, {
+        tasks: shareTask,
+        projects: save(created.projects, grant(project, guest.user.id, "edit"), add("private")),
+    });
+    const hidden = shared.projects.rows[1]!.id;
+    const visible = await api(read, undefined, guest.token);
+    const targets = await api(projectList, undefined, guest.token);
+    const replace = (id: string) => save(visible, { replace: item, fields: task(id) });
+    const good = { projects: save(targets, change(project, "edited")), tasks: replace(project) };
+
+    assert.deepEqual(visible.rows, [{ id: item, fields: { ...task(project), due: "Friday" } }]);
+    assert.deepEqual(
+        await api(read, replace(hidden), guest.token, 409),
+        await api(read, replace(randomUUID()), guest.token, 409),
+    );
+    await api(edit, { ...good, tasks: replace(hidden) }, guest.token, 409);
+    await api(edit, good, viewer.token, 404);
+    await api(edit, good, limited.token, 404);
+    await api(
+        edit,
+        { ...good, tasks: save(visible, grant(item, viewer.user.id, "read")) },
+        guest.token,
+        403,
+    );
+    await api(edit, { ...good, projects: save(targets, { remove: project }) }, guest.token, 403);
+    await api(`reader/list/${first}`, good, guest.token, 403);
+    await api(projects, save(shared.projects, grant(project, guest.user.id, null)), undefined, 409);
+    assert.equal(events.mock.callCount(), 4);
+    assert.deepEqual(await api(projectList, undefined, guest.token), targets);
+    const edited = await api<Plan>(editor, good, guest.token);
+
+    assert.equal(edited.projects.rows[0]!.fields.name, "edited");
+    assert.equal(edited.projects.rows.length, 1);
+    assert.equal(edited.tasks.rows[0]!.grants, undefined);
+    const latest = await api(tasks);
+
+    await api(batch, {
+        projects: save(await api(projects), grant(project, guest.user.id, null)),
+        tasks: save(latest, grant(item, guest.user.id, null)),
+    });
+    assert.deepEqual((await api(read, undefined, guest.token)).rows, []);
+    await api(edit, good, guest.token, 409);
+    await s.reload(
+        linked.replace('"projects", { ...policy,', '"projects", { ...policy, services:{},'),
+    );
+    await api(editor, undefined, undefined, 403);
+    await api(editor, { tasks: replace(project) }, undefined, 403);
+
+    // The editor has permission for tasks and projects, but not for their nested target.
+    await s.reload(
+        linked.replace(
+            'const projects = web.records("projects", { ...policy, versions:[{version:1, fields:{name:"string"}}] });',
+            `
+        web.records("zones", {grants:true, versions:[{version:1,fields:{name:"string"}}]});
+        const fields = {name:"string"};
+        const projects = web.records("projects", {...policy, versions:[{version:1,fields},{
+            version:2, fields:{...fields,zone:{ref:"zones",optional:true}},migrate:{},earlier:"project"
+        }]});`,
+        ),
+    );
+    await api(editor, undefined, undefined, 403);
+});
+
+test("app links, optional fields and old projections survive schema changes without dangling targets", async (t) => {
+    const s = await setup(t, "linked-app");
+    const { api, reload } = s;
+    const library = "lists/library";
+    const books = "lists/books";
+    const batch = "lists/app";
+    const legacy = linked.replace(
+        'title:"string", library:{ref:"library", optional:true}',
+        'title:"string"',
+    );
+    const newer = legacy.replace(
+        'fields:{title:"string"}}]',
+        'fields:{title:"string"}},{version:2,fields:{title:"string",library:{ref:"library",optional:true}},migrate:{},earlier:"project"}]',
+    );
+
+    await s.install("lists", legacy);
+    await assert.rejects(
+        reload(linked.replace('ref:"library"', 'ref:"projects"')),
+        /module and scope/,
+    );
+    await assert.rejects(
+        reload(linked.replace('ref:"library"', 'ref:"unknown"')),
+        /module and scope/,
+    );
+    await assert.rejects(
+        reload(linked.replace('"tasks", { ...policy,', '"tasks", { ...policy, grants:false,')),
+        /protected collection/,
+    );
+    await assert.rejects(
+        reload(linked.replace('["open", "done"]', '["open", "open"]')),
+        /invalid field/,
+    );
+    await assert.rejects(
+        reload(linked.replace('type:"string", optional:true', 'type:"string", optional:false')),
+        /invalid field/,
+    );
+    await api(batch, {
+        library: save(await api(library), add("North")),
+        books: save(await api(books), { add: { title: "First" } }),
+    });
+    await reload(newer);
+    const id = (await api(library)).rows[0]!.id;
+    const page = await api(books);
+    const book = page.rows[0]!.id;
+
+    assert.deepEqual(page.rows[0]!.fields, { title: "First" });
+    await api(batch, {
+        books: save(page, { replace: book, fields: { title: "Linked", library: id } }),
+    });
+    await reload(legacy);
+    assert.deepEqual((await api(books)).rows[0]!.fields, { title: "Linked" });
+    await api(batch, {
+        books: save(await api(books), { replace: book, fields: { title: "Old writer" } }),
+    });
+    await api(batch, { library: save(await api(library), { remove: id }) }, undefined, 409);
+    await reload(newer);
+    assert.deepEqual((await api(books)).rows[0]!.fields, { title: "Old writer", library: id });
+    await api(batch, {
+        library: save(await api(library), { remove: id }),
+        books: save(await api(books), { replace: book, fields: { title: "Unlinked" } }),
+    });
+    assert.deepEqual((await api(library)).rows, []);
+});
+
+test("a tool batch needs both edit policies and the whole live audience", async (t) => {
+    const s = await setup(t, "linked-tool");
+    const { first, api, guest, tool } = s;
+    const code =
+        `import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+        import { obj, str } from "@earendil-works/pi-schema";
+        export const pocketApi = 2;
+        ` +
+        linked.replace("const policy = {", 'const policy = { tools:{sample_list:"edit"},').replace(
+            /\n};$/,
+            `
+        const edit = defineTool({
+            name:"sample_list", description:"Edit the plan", parameters:obj({action:str()}),
+            async execute({action}, api) {
+                const a = await projects.read(api);
+                const b = await tasks.read(api);
+                if (!a.rows.length || !b.rows.length) {
+                    return {output:[{type:"text",text:"not shared"}]};
+                }
+                const pages = await web.saveRecords(api, {
+                    tasks:{revision:b.revision, changes:[{replace:b.rows[0].id, fields:{...b.rows[0].fields,title:action}}]},
+                    projects:{revision:a.revision, changes:[{replace:a.rows[0].id, fields:{name:action}}]},
+                });
+                return {output:[{type:"text",text:pages.tasks.rows[0].fields.title}]};
+            },
+        });
+        return defineExtension({name:"linked-tool",tools:[edit]});
+    };`,
+        );
+    const batch = `lists/batch/${first}`;
+    const projects = `lists/manage-projects/${first}`;
+    const tasks = `lists/manage-tasks/${first}`;
+
+    await s.install("lists", code);
+    const initial = await api<Plan>(batch, plan(await api(projects), await api(tasks)));
+
+    await api(batch, {
+        projects: save(
+            initial.projects,
+            grant(initial.projects.rows[0]!.id, guest.user.id, "edit"),
+        ),
+        tasks: save(initial.tasks, grant(initial.tasks.rows[0]!.id, guest.user.id, "edit")),
+    });
+    assert.equal(await tool("updated"), "updated");
+    assert.equal((await api(projects)).rows[0]!.fields.name, "updated");
+    await s.reload(
+        code.replace(
+            '"projects", { ...policy,',
+            '"projects", { ...policy, tools:{sample_list:"read"},',
+        ),
+    );
+    assert.match(await tool("blocked"), /cannot use these records/);
+    assert.equal((await api(tasks)).rows[0]!.fields.title, "updated");
+    await s.reload(code);
+    s.app.config.addUser("Viewer", "viewer");
+    assert.equal(await tool("blocked"), "not shared");
+    assert.equal((await api(projects)).rows[0]!.fields.name, "updated");
+});
+
+test("a four-collection cycle resolves batch aliases and cannot be broken by a single deletion", async (t) => {
+    const s = await setup(t, "linked-cycle");
+    const { api } = s;
+    const code = `export default (_, web) => {
+        for (const [name, target] of [["a","b"],["b","c"],["c","d"],["d","a"]]) {
+            const list = web.records(name,{scope:"app",versions:[{version:1,fields:{to:{ref:target}}}]});
+            web.route("GET", name, list.read);
+            web.route("POST", name, r => list.save(r, r.body.revision, r.body.changes));
+        }
+        web.route("POST", "batch", r => web.saveRecords(r,r.body));
+    };`;
+
+    await s.install("lists", code);
+    const create = async (as: string, to: string) =>
+        save(await api(`lists/${as}`), { add: { to }, as });
+    const result = await api<Record<"a" | "b" | "c" | "d", RecordSnapshot>>("lists/batch", {
+        a: await create("a", "@b"),
+        b: await create("b", "@c"),
+        c: await create("c", "@d"),
+        d: await create("d", "@a"),
+    });
+
+    assert.equal(result.d.rows[0]!.fields.to, result.a.rows[0]!.id);
+    assert.equal(result.a.rows[0]!.fields.to, result.b.rows[0]!.id);
+    await api("lists/b", save(result.b, { remove: result.b.rows[0]!.id }), undefined, 409);
+    assert.deepEqual(await api("lists/b"), result.b);
+});
+
 test("named sets retain their own schemas, rows and scope across projections, reordering and restart", async (t) => {
     const { first, second, api, install, reload, restart } = await setup(t, "catalog");
     const local = `lists/local/${first}`;

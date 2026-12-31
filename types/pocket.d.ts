@@ -3453,14 +3453,27 @@ export interface PresentEntry {
 }
 
 /**
+ * A scalar, optional scalar, string choice, or row id in a named collection in this module and scope.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordField =
+    | "string"
+    | "number"
+    | "boolean"
+    | { readonly type: "string" | "number" | "boolean"; readonly optional: true }
+    | { readonly enum: readonly string[]; readonly optional?: true }
+    | { readonly ref: string; readonly optional?: true };
+
+/**
  * One complete, closed schema in the history of a drop-in's records. After v1, supply a default
- * for each added field. Opt in to projection only for independent additions.
+ * for each added required field. Opt in to projection only for independent additions.
  * @since 1.0.0
  * @experimental
  */
 export interface RecordVersion {
     readonly version: number;
-    readonly fields: Readonly<Record<string, "string" | "boolean" | "number">>;
+    readonly fields: Readonly<Record<string, RecordField>>;
     readonly migrate?: Readonly<Record<string, string | boolean | number>>;
     readonly earlier?: "project" | "refuse";
 }
@@ -3522,6 +3535,24 @@ export interface ConversationRecords {
     ): Promise<RecordSnapshot>;
     recipients(request: WebRequest): Promise<RecordRecipient[]>;
 }
+
+/**
+ * One to four managed collections in one scope. Only a reference field can resolve `@alias` in this batch.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordBatch = Readonly<
+    Record<
+        string,
+        {
+            readonly revision: string;
+            readonly changes: readonly (
+                | Parameters<ConversationRecords["save"]>[2][number]
+                | { add: Record<string, string | number | boolean>; as: string }
+            )[];
+        }
+    >
+>;
 
 /**
  * A bridge to this module's existing list. Pass the exact result of this request's snapshot, even if absent.
@@ -3593,6 +3624,15 @@ export interface Web {
      * @experimental
      */
     records(name: string, versions: readonly RecordVersion[] | RecordOptions): ConversationRecords;
+    /**
+     * Save a batch in one transaction. Key both changes and returned snapshots by collection name.
+     * @since 1.0.0
+     * @experimental
+     */
+    saveRecords(
+        request: WebRequest | ToolCallRef,
+        batch: RecordBatch,
+    ): Promise<Record<string, RecordSnapshot>>;
     /**
      * Opt into checked evolution of this drop-in's existing v1 list. Keep its original token and retire raw writers.
      * @since 1.0.0

@@ -1,6 +1,17 @@
 /** Closed, declarative migrations. A transition must work for every valid old row, without running module code. */
 import type { RecordOptions, RecordVersion } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
+import {
+    exact,
+    plain,
+    validName,
+    SIZE,
+    fieldType,
+    sameField,
+    optional,
+    scalar,
+    reference,
+} from "./record-fields.ts";
 
 export type Fields = Record<string, string | boolean | number>;
 export type History = {
@@ -15,49 +26,9 @@ export type History = {
 export const SETS = 16;
 export type RecordPolicy = Pick<RecordOptions, "services" | "tools">;
 
-// Bound the complete declaration too: its defaults can occur in every row. Sizes count UTF-8 bytes.
-export const SIZE = 4096;
+export { exact, plain, SIZE } from "./record-fields.ts";
+
 const WIDTH = 32;
-const NAME = /^[A-Za-z][a-zA-Z0-9_-]*$/;
-
-export function plain(value: unknown): value is Record<string, unknown> {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        [Object.prototype, null].includes(Object.getPrototypeOf(value)) &&
-        Reflect.ownKeys(value).every((key) => {
-            const property = Object.getOwnPropertyDescriptor(value, key);
-
-            return typeof key === "string" && property?.enumerable === true && "value" in property;
-        })
-    );
-}
-
-/** Require all and only these own properties. Never fill a missing field from a prototype. */
-export function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
-    return (
-        plain(value) &&
-        Object.keys(value).length === keys.length &&
-        keys.every((key) => Object.hasOwn(value, key))
-    );
-}
-
-function validName(key: unknown): key is string {
-    return (
-        typeof key === "string" &&
-        NAME.test(key) &&
-        !Object.hasOwn(Object.prototype, key) &&
-        key !== "prototype"
-    );
-}
-
-function scalar(value: unknown, type: unknown): value is Fields[string] {
-    return (
-        typeof value === type &&
-        (type !== "number" || (Number.isFinite(value) && !Object.is(value, -0))) &&
-        (typeof value !== "string" || Buffer.byteLength(value) <= SIZE)
-    );
-}
 
 function invalid(problem: string, mode?: History["mode"]): never {
     const method = mode === "adopt" ? "web.adoptRecords" : "web.records";
@@ -120,16 +91,16 @@ export function history(
         const next: Record<string, RecordVersion["fields"][string]> = {};
 
         for (const key of names) {
-            const type = fields[key];
+            const type = fieldType(fields[key]);
 
-            if (!validName(key) || (type !== "string" && type !== "number" && type !== "boolean")) {
-                invalid(`invalid field name or scalar type in version ${version}`);
+            if (!validName(key) || !type || (adoption && typeof type !== "string")) {
+                invalid(`invalid field name or type in version ${version}`);
             }
 
             next[key] = type;
         }
 
-        if (Object.keys(prior).some((key) => next[key] !== prior[key])) {
+        if (Object.keys(prior).some((key) => !next[key] || !sameField(next[key]!, prior[key]!))) {
             invalid(`version ${version} must keep all previous fields and types`);
         }
 
@@ -142,18 +113,20 @@ export function history(
         if (version === 1) {
             ordered.push({ version, fields: next });
         } else {
-            if (!exact(migrate, added) || (earlier !== "project" && earlier !== "refuse")) {
+            const required = added.filter((key) => !optional(next[key]!));
+
+            if (!exact(migrate, required) || (earlier !== "project" && earlier !== "refuse")) {
                 invalid(
-                    `version ${version}: migrate must default only the added fields; earlier must be project or refuse`,
+                    `version ${version}: migrate must default only new required fields; earlier must be project or refuse`,
                 );
             }
 
             const defaults: Fields = {};
 
-            for (const key of added) {
+            for (const key of required) {
                 const value = migrate[key];
 
-                if (!scalar(value, next[key])) {
+                if (reference(next[key]!) || !scalar(value, next[key]!)) {
                     invalid(`wrong migration default type in version ${version}`);
                 }
 
@@ -308,16 +281,22 @@ export function checkFields(value: unknown, versions: RecordVersion[], stored: b
                 : "Check the record's fields, types and size.",
         );
 
-    if (!exact(value, names)) {
+    if (!plain(value) || Object.keys(value).some((key) => !Object.hasOwn(fields, key))) {
         throw fail();
     }
 
     const copy: Fields = {};
 
     for (const key of names) {
+        const type = fields[key]!;
+
+        if (optional(type) && !Object.hasOwn(value, key)) {
+            continue;
+        }
+
         const item = value[key];
 
-        if (!scalar(item, fields[key])) {
+        if (!Object.hasOwn(value, key) || !scalar(item, type)) {
             throw fail();
         }
 
@@ -352,8 +331,12 @@ export function advance(fields: Fields, from: number, full: History): Fields {
     return next;
 }
 
-export function project(fields: Fields, reader: History): Fields {
+export function project(fields: Fields, reader: History, full = reader): Fields {
+    const schema = full.versions[reader.versions.length - 1]!.fields;
+
     return Object.fromEntries(
-        Object.keys(reader.versions.at(-1)!.fields).map((key) => [key, fields[key]!]),
+        Object.keys(schema)
+            .filter((key) => Object.hasOwn(fields, key))
+            .map((key) => [key, fields[key]!]),
     );
 }
