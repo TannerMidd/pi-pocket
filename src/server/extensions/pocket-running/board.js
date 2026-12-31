@@ -217,10 +217,7 @@ export function createRunning(pocket) {
             />`;
         const { summary: work, tasks } = model;
         const BoardRow = pocket.usePoint(point);
-        const rowParts = useMemo(
-            () => Object.freeze({ Question: parts.Question }),
-            [parts.Question],
-        );
+        const rowParts = useMemo(() => Object.freeze({ ...parts }), [parts]);
         const visible = new Map(shown.map((each) => [each.id, each]));
         const upcoming = schedules.filter((each) => visible.has(each.session));
         const next = upcoming.find((each) => !each.held && each.paused === null);
@@ -991,16 +988,18 @@ export function createRunning(pocket) {
                 ${
                     steer &&
                     run?.busy &&
-                    html`<button
-                        class="rb-stop"
-                        title="Stop the run"
-                        aria-label=${`Stop the run in ${row.title}`}
-                        aria-expanded=${asks("run", null)}
-                        onClick=${() => actions.stop(row.id)}
-                    >
-                        <${Icon} name="stop" size=${14} />
-                        <span>Stop</span>
-                    </button>`
+                    (parts[`stop:${row.id}`]
+                        ? html`<${parts[`stop:${row.id}`]} />`
+                        : html`<button
+                              class="rb-stop"
+                              title="Stop the run"
+                              aria-label=${`Stop the run in ${row.title}`}
+                              aria-expanded=${asks("run", null)}
+                              onClick=${() => actions.stop(row.id)}
+                          >
+                              <${Icon} name="stop" size=${14} />
+                              <span>Stop</span>
+                          </button>`)
                 }
             </div>
             <div class="rb-cell" role="cell">

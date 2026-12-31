@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { applyCustomization } from "./live-apply.js";
 import { personStorage } from "./person-storage.js";
+import { control, decisionProps } from "./control-view.js";
 import { ResetReview, reviewIndex, reviewProps } from "./review.js";
 import { safeMode } from "./safe-mode.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
@@ -334,82 +335,94 @@ function AskCard({ approval, fresh, section }) {
             .finally(() => setBusy(false));
     };
 
+    const canAnswer = me && canSteer();
+    const fields = {
+        Title: html`<span class="approval-ask">${form.title}</span>`,
+        Reason: form.text && html`<span class="approval-reason">${form.text}</span>`,
+        Fields:
+            mine &&
+            html`${form.fields.map((field) =>
+                field.choices
+                    ? html`<${AskChoices}
+                          key=${field.name}
+                          field=${field}
+                          target=${first === field ? target : null}
+                          chosen=${values[field.name]}
+                          busy=${busy}
+                          onChange=${(chosen) => change({ ...values, [field.name]: chosen })}
+                      />`
+                    : html`<label class="ask-field" key=${field.name}>
+                          <span>${field.label}</span>
+                          <input
+                              type=${field.secret ? "password" : "text"}
+                              name=${field.name}
+                              ref=${first === field ? target : null}
+                              value=${values[field.name]}
+                              placeholder=${field.placeholder ?? ""}
+                              autocomplete=${field.autocomplete ?? "off"}
+                              autocapitalize="off"
+                              spellcheck="false"
+                              disabled=${busy}
+                              onInput=${(event) =>
+                                  change({
+                                      ...values,
+                                      [field.name]: event.currentTarget.value,
+                                  })}
+                          />
+                      </label>`,
+            )}`,
+        Notice: !mine
+            ? html`<div class="muted small">Waiting for ${who} to answer.</div>`
+            : plain &&
+              html`<div class="muted small">
+                  What you type goes to the page or tool that asked. Pi does not see it.
+              </div>`,
+        Cancel:
+            canAnswer &&
+            html`<button
+                type="button"
+                class="button deny"
+                disabled=${busy}
+                onClick=${() => answer(false)}
+            >Decline</button>`,
+        Confirm:
+            canAnswer &&
+            mine &&
+            html`<button
+                type="submit"
+                class="button primary"
+                disabled=${busy || !ready}
+                onClick=${(event) => {
+                    // requestSubmit() can produce a trusted submit. A custom tree needs the actual
+                    // button click (also sent for Enter), not an event on the form.
+                    if (guard) {
+                        event.preventDefault();
+
+                        if (event.isTrusted && ready && !busy && canSteer()) {
+                            answer(true);
+                        }
+                    }
+                }}
+            >${form.submit}</button>`,
+    };
+    const custom = cardLayout("question", fields, busy);
+    const guard = decisionProps(custom, "question");
+
     return html`<form
         class=${`approval ask ${fresh ? "arriving" : ""}`}
         data-part="approval"
         data-review-section=${section}
         ...${reviewProps("approval")}
+        ...${guard}
         onSubmit=${(event) => {
             event.preventDefault();
 
-            if (mine && ready && !busy) {
+            if (!guard && mine && ready && !busy) {
                 answer(true);
             }
         }}
     >
-        <div class="approval-head">
-            <${ResetReview} flow="approval" />
-            <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
-            <div class="approval-title">
-                <span class="approval-ask">${form.title}</span>
-                ${form.text && html`<span class="approval-reason">${form.text}</span>`}
-            </div>
-        </div>
-        ${
-            mine
-                ? html`${form.fields.map((field) =>
-                      field.choices
-                          ? html`<${AskChoices}
-                                key=${field.name}
-                                field=${field}
-                                target=${first === field ? target : null}
-                                chosen=${values[field.name]}
-                                busy=${busy}
-                                onChange=${(chosen) => change({ ...values, [field.name]: chosen })}
-                            />`
-                          : html`<label class="ask-field" key=${field.name}>
-                                <span>${field.label}</span>
-                                <input
-                                    type=${field.secret ? "password" : "text"}
-                                    name=${field.name}
-                                    ref=${first === field ? target : null}
-                                    value=${values[field.name]}
-                                    placeholder=${field.placeholder ?? ""}
-                                    autocomplete=${field.autocomplete ?? "off"}
-                                    autocapitalize="off"
-                                    spellcheck="false"
-                                    disabled=${busy}
-                                    onInput=${(event) =>
-                                        change({
-                                            ...values,
-                                            [field.name]: event.currentTarget.value,
-                                        })}
-                                />
-                            </label>`,
-                  )}
-                  ${
-                      plain &&
-                      html`<div class="muted small">
-                          What you type goes to the page or tool that asked. Pi does not see it.
-                      </div>`
-                  }`
-                : html`<div class="muted small">Waiting for ${who} to answer.</div>`
-        }
-        ${
-            me &&
-            canSteer() &&
-            html`<div class="approval-actions">
-                <button type="button" class="button deny" disabled=${busy} onClick=${() => answer(false)}>
-                    Decline
-                </button>
-                ${
-                    mine &&
-                    html`<button type="submit" class="button primary" disabled=${busy || !ready}>
-                        ${form.submit}
-                    </button>`
-                }
-            </div>`
-        }
+        ${cardBody(fields, custom)}
     </form>`;
 }
 
@@ -516,6 +529,29 @@ export function approvalIndex(approvals, column) {
     return reviewIndex("approval", sections, column, () => column.current?.focus());
 }
 
+function cardLayout(flow, fields, busy) {
+    return control(flow, fields, {
+        busy,
+        optional: { Shield: html`<${Icon} name="shield" size=${16} />` },
+    });
+}
+
+function cardBody(fields, custom) {
+    const reset = html`<${ResetReview} flow="approval" />`;
+
+    if (custom) {
+        return [custom.reset, reset, custom.body];
+    }
+
+    return html`<div class="approval-head">
+        ${reset}
+        <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
+        <div class="approval-title">${fields.Title}${fields.Reason}</div>
+    </div>
+    ${fields.Subject}${fields.Choice}${fields.Fields}${fields.Notice}
+    ${fields.Cancel && html`<div class="approval-actions">${fields.Cancel}${fields.Confirm}</div>`}`;
+}
+
 export function ApprovalCard({ approval, section }) {
     const [fresh] = useState(() => settledFor === approval.conversationId);
 
@@ -594,22 +630,12 @@ export function ApprovalCard({ approval, section }) {
             ? `Allow this ${approval.tool} call?`
             : `Lancet Guard asks before this ${approval.tool} call`;
 
-    return html`<div
-        class=${`approval ${fresh ? "arriving" : ""}`}
-        data-part="approval"
-        data-review-section=${section}
-        ...${reviewProps("approval")}
-    >
-        <div class="approval-head">
-            <${ResetReview} flow="approval" />
-            <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
-            <div class="approval-title">
-                <span class="approval-ask">${pending ? "Preparing the approved change…" : title}</span>
-                <span class="approval-reason">${pending ? "Keep this session open in the original tab. Pi waits up to 10 minutes for it to return." : approval.reason}</span>
-            </div>
-        </div>
-        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}${edit && `\n\n${edit.files.join("\n")}`}${group && `\n\n${changesOf(customization)}`}</pre>
-        ${
+    const steer = canSteer();
+    const fields = {
+        Title: html`<span class="approval-ask">${pending ? "Preparing the approved change…" : title}</span>`,
+        Reason: html`<span class="approval-reason">${pending ? "Keep this session open in the original tab. Pi waits up to 10 minutes for it to return." : approval.reason}</span>`,
+        Subject: html`<pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}${edit && `\n\n${edit.files.join("\n")}`}${group && `\n\n${changesOf(customization)}`}</pre>`,
+        Choice:
             choice &&
             html`<${ApprovalPicker}
                 key=${choice.id}
@@ -617,33 +643,41 @@ export function ApprovalCard({ approval, section }) {
                 selected=${selected}
                 change=${change}
                 busy=${busy || !canSteer()}
-            />`
-        }
-        ${
-            !canSteer()
-                ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
-                : html`${
-                      ownCall &&
-                      html`<div class="muted small">
-                                Someone else has to allow this: it came from your message. You can deny it.
-                            </div>`
-                  }
-                <div class="approval-actions">
-                    <button class="button deny" disabled=${busy && !pending} onClick=${() => answer(false)}>
-                        ${pending ? "Cancel" : customization ? "Decline" : "Deny"}
-                    </button>
-                    ${
-                        !pending &&
-                        !ownCall &&
-                        html`<button
-                            class="button primary"
-                            disabled=${busy || (customization && safeMode())}
-                            onClick=${() => answer(true)}
-                        >
-                            ${customization?.disable ? "Turn off" : customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : group?.undo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
-                        </button>`
-                    }
-                </div>`
-        }
+            />`,
+        Notice: !steer
+            ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
+            : ownCall &&
+              html`<div class="muted small">
+                Someone else has to allow this: it came from your message. You can deny it.
+            </div>`,
+        Cancel:
+            steer &&
+            html`<button
+                class="button deny"
+                disabled=${busy && !pending}
+                onClick=${() => answer(false)}
+            >${pending ? "Cancel" : customization ? "Decline" : "Deny"}</button>`,
+        Confirm:
+            steer &&
+            !pending &&
+            !ownCall &&
+            html`<button
+                class="button primary"
+                disabled=${busy || (customization && safeMode())}
+                onClick=${() => answer(true)}
+            >
+                ${customization?.disable ? "Turn off" : customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : group?.undo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
+            </button>`,
+    };
+    const custom = cardLayout("approval", fields, busy);
+
+    return html`<div
+        class=${`approval ${fresh ? "arriving" : ""}`}
+        data-part="approval"
+        data-review-section=${section}
+        ...${reviewProps("approval")}
+        ...${decisionProps(custom, "approval")}
+    >
+        ${cardBody(fields, custom)}
     </div>`;
 }

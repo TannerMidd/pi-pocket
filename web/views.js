@@ -209,6 +209,25 @@ export function readBehavior(slot, read) {
     }
 }
 
+/** A selected control presenter gets no VNodes or actions. Quarantine a broken tree just like
+ * a broken view, without waiting a frame or mounting any of its output. */
+export function readControl(slot, read) {
+    const view = active(slot);
+
+    if (!view?.spec.run || !slot.startsWith("core:controls/")) {
+        return null;
+    }
+
+    try {
+        return read(view.spec.run, view.key);
+    } catch (error) {
+        failed.add(view.spec);
+        source.failed(view, error);
+
+        return null;
+    }
+}
+
 /** The version that decides now, as `readBehavior` names it: null for the app's own. */
 export const behaviorKey = (slot) => {
     const view = viewChoice(slot) ? active(slot) : standard(slot);

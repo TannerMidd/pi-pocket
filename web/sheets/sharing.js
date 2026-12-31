@@ -1,5 +1,6 @@
 // Full accounts can inspect their own places. Management controls come from the server, never from a module.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { control, decisionProps } from "../control-view.js";
 import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
@@ -66,10 +67,11 @@ function SharingControls({ view, save, rowSave, busy }) {
     };
 
     const personToggle = (label, ids, change) =>
-        people.map(
-            ({ id, name }) => html`<div class="widget-row" key=${id}>
-                <span class="grow">${name}</span>
-                <button
+        people.map(({ id, name }) =>
+            accessRow(
+                id,
+                name,
+                html`<button
                     class="button small"
                     aria-label=${`${label}: ${name}`}
                     aria-pressed=${ids.includes(id)}
@@ -77,8 +79,10 @@ function SharingControls({ view, save, rowSave, busy }) {
                     onClick=${() => save(change(id, !ids.includes(id)))}
                 >
                     ${ids.includes(id) ? "Remove" : "Add"}
-                </button>
-            </div>`,
+                </button>`,
+                null,
+                busy,
+            ),
         );
 
     const grant = ({ id, name }, type, edges, row = false, allowManage = false) => {
@@ -86,20 +90,19 @@ function SharingControls({ view, save, rowSave, busy }) {
         const change = (access) =>
             row ? rowSave({ group: id, access }) : save({ grant: chosen, [type]: id, access });
 
-        return html`<div class="widget-row" key=${id}>
-            <span class="grow">${name}</span>
-            <select
-                aria-label=${`${row ? "Record group" : "Role"} for ${name}`}
-                value=${role ?? ""}
-                disabled=${busy || (!owner && role === "manage")}
-                onChange=${(event) => change(event.target.value || null)}
-            >
-                <option value="">No grant</option>
-                <option value="read">Read</option>
-                <option value="edit">Edit</option>
-                ${(allowManage || role === "manage") && html`<option value="manage">Manage</option>`}
-            </select>
-        </div>`;
+        const select = html`<select
+            aria-label=${`${row ? "Record group" : "Role"} for ${name}`}
+            value=${role ?? ""}
+            disabled=${busy || (!owner && role === "manage")}
+            onChange=${(event) => change(event.target.value || null)}
+        >
+            <option value="">No grant</option>
+            <option value="read">Read</option>
+            <option value="edit">Edit</option>
+            ${(allowManage || role === "manage") && html`<option value="manage">Manage</option>`}
+        </select>`;
+
+        return accessRow(id, name, select, null, busy);
     };
 
     return html`<div class="widget-form" ref=${root}>
@@ -333,6 +336,34 @@ function SharingControls({ view, save, rowSave, busy }) {
         </details>`
         }
     </div>`;
+}
+
+export function grantForm(Identity, Access, Confirm, busy) {
+    const custom = control(
+        "sharing",
+        { Identity, Access, Confirm },
+        { busy, optional: { Hint: "Access" } },
+    );
+    const props = decisionProps(custom, "sharing");
+    const original = html`${Identity}<div class="widget-row">${Access}${Confirm}</div>`;
+
+    return props ? html`<div ...${props}>${custom?.body ?? original}</div>` : original;
+}
+
+export function accessRow(key, name, access, remove, busy, section) {
+    const fields = {
+        Identity: html`<span class="grow">${name}</span>`,
+        Access: access,
+        Remove: remove,
+    };
+    const custom = control("sharing", fields, { busy, optional: { Hint: "Access" } });
+
+    return html`<div
+        class="widget-row"
+        key=${key}
+        data-review-section=${section}
+        ...${decisionProps(custom, "sharing")}
+    >${custom?.body ?? [fields.Identity, access, remove]}</div>`;
 }
 
 export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {

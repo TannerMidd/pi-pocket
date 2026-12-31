@@ -11,6 +11,7 @@ import {
     closeBoard,
     PHONE,
     useMatches,
+    stopPart,
     useQuestion,
 } from "./board-frame.js";
 import { messageGist } from "./message-gist.js";
@@ -456,9 +457,10 @@ function PlainRunning({ model, actions, parts }) {
                     ${
                         steer &&
                         run?.busy &&
-                        html`<button class="button small" onClick=${() => actions.stop(id)}>
+                        (parts[`stop:${id}`]?.() ??
+                            html`<button class="button small" onClick=${() => actions.stop(id)}>
                             Stop
-                        </button>`
+                        </button>`)
                     }
                     ${asking?.session === id && parts.Question()}
                 </div>`,
@@ -644,6 +646,19 @@ export function RunningBoard() {
         asking: question.asking,
     };
     const parts = { Question: question.Place };
+
+    for (const { id, title, run } of rows) {
+        if (model.steer && run?.busy) {
+            stopPart(
+                parts,
+                "running",
+                id,
+                `Stop the run in ${title}`,
+                question.asking?.session === id && question.asking.kind === "run",
+                actions.stop,
+            );
+        }
+    }
 
     return html`<${BoardFrame}
         part="running-board"

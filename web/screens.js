@@ -1,6 +1,7 @@
 // The public names and shapes of screen bodies, also readable without starting a browser. A module's
 // name is only a potential target: its page, sheet or panel must actually be registered in this client.
 import { BINDINGS_SCHEMA, COMMAND_SCREEN, readBindings } from "./command-bindings.js";
+import { CONTROLS, controlSlot } from "./control-tree.js";
 import { MATCH_SCHEMA, readMatch } from "./find-match.js";
 import { FLOWS, readReview, REVIEW, REVIEW_SCHEMA } from "./protected-layout.js";
 import { screenAddress, screenTarget } from "./screen-address.js";
@@ -640,10 +641,13 @@ export const drawingSlot = (target) =>
         : target;
 
 export const screenSlot = (spec) =>
-    spec.behavior ||
-    (CORE_SCREENS[spec.point]?.composition?.alongside === "data" && spec.component === undefined)
-        ? behaviorSlot(spec.point)
-        : drawingSlot(spec.point);
+    spec.point === CONTROLS
+        ? controlSlot(spec.key)
+        : spec.behavior ||
+            (CORE_SCREENS[spec.point]?.composition?.alongside === "data" &&
+                spec.component === undefined)
+          ? behaviorSlot(spec.point)
+          : drawingSlot(spec.point);
 
 export const screenSlots = (screen) =>
     screen.composition

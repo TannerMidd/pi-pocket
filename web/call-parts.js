@@ -1,6 +1,9 @@
 // A call that waits, on a peek tile and in the work bar: the call itself, and its answer. Both are the app's own mounts.
 // A view places them, and gets no way to answer: Allow is there only while the whole call shows beside it.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { controlSlot } from "./control-tree.js";
+import { viewKey } from "./views.js";
+import { control, decisionProps } from "./control-view.js";
 import { actions, attempt, store } from "./store.js";
 import { openApproval } from "./transcript-approvals.js";
 import { html, Icon } from "./ui.js";
@@ -20,20 +23,22 @@ const shown = new Map();
 const listeners = new Set();
 const changed = () => [...listeners].forEach((run) => run());
 
-function useShown(id) {
+function useShown(id, customized) {
     const ref = useRef(null);
 
     useLayoutEffect(() => {
         const places = shown.get(id) ?? new Set();
         const sizes = new ResizeObserver(changed);
 
-        shown.set(id, places.add(ref.current));
-        sizes.observe(ref.current);
+        const node = ref.current;
+
+        shown.set(id, places.add(node));
+        sizes.observe(node);
         changed();
 
         return () => {
             sizes.disconnect();
-            places.delete(ref.current);
+            places.delete(node);
 
             if (places.size === 0) {
                 shown.delete(id);
@@ -41,7 +46,7 @@ function useShown(id) {
 
             changed();
         };
-    }, [id]);
+    }, [id, customized]);
 
     return ref;
 }
@@ -77,7 +82,21 @@ const readable = (id) =>
 
 /** The call a session waits on, in full when it is short, and why the guard asks. */
 export function TileCall({ approval, compact, who }) {
-    const words = useShown(approval.id);
+    const words = useShown(approval.id, viewKey(controlSlot("peek")));
+
+    const custom = control(
+        "peek",
+        {
+            Tool: html`<strong>${approval.tool}${who !== undefined && ` · ${who} asks`}</strong>`,
+            Subject: html`<code ref=${words}>${approval.subject}</code>`,
+            Reason: approval.reason,
+        },
+        { compact, optional: { Shield: html`<${Icon} name="shield" size=${12} />` } },
+    );
+
+    if (custom) {
+        return html`<div class="peek-ask" ...${custom.props}>${custom.body}</div>`;
+    }
 
     return html`<div class="peek-ask" title=${`${approval.subject}\n\n${approval.reason}`}>
         <span class="peek-ask-tool mono">
@@ -98,7 +117,21 @@ export function TileCall({ approval, compact, who }) {
 
 /** The same in a row of the work bar. */
 export function RowCall({ approval }) {
-    const words = useShown(approval.id);
+    const words = useShown(approval.id, viewKey(controlSlot("call")));
+
+    const custom = control(
+        "call",
+        {
+            Tool: html`<strong>${approval.tool}</strong>`,
+            Subject: html`<code ref=${words}>${approval.subject}</code>`,
+            Reason: approval.reason,
+        },
+        { optional: { Shield: html`<${Icon} name="shield" size=${11} />` } },
+    );
+
+    if (custom) {
+        return html`<span class="team-ask" ...${custom.props}>${custom.body}</span>`;
+    }
 
     return html`<span class="team-ask">
         <code class=${wholeOnTile(approval) ? "whole" : ""} ref=${words}>
@@ -146,36 +179,32 @@ export function CallAnswer({ approval, name, tag = "span" }) {
     };
 
     // An extension's question (`host.ask`) is answered on its card, where its fields are: from here, open it or decline.
-    if (approval.form || approval.customization) {
-        return html`<${tag} class=${name} ref=${box}>
-            <button class="button small" disabled=${busy} onClick=${() => answer(false)}>
-                Decline
-            </button>
-            <button
-                class="button small primary"
-                title="Answer it where it waits"
-                onClick=${open}
-            >
-                Open
-            </button>
-        <//>`;
-    }
+    const form = approval.form || approval.customization;
+    const approvedHere = !form && wholeOnTile(approval) && whole;
+    const Cancel = html`<button class="button small" disabled=${busy} onClick=${() => answer(false)}>
+        ${form ? "Decline" : "Deny"}
+    </button>`;
+    const Confirm = approvedHere
+        ? !ownCall &&
+          html`<button class="button small primary" disabled=${busy} onClick=${allow}>
+            Allow
+        </button>`
+        : html`<button
+            class="button small primary"
+            title=${form ? "Answer it where it waits" : "See the whole command where it waits"}
+            onClick=${open}
+        >Open</button>`;
+    const custom = control(
+        "answer",
+        { Cancel, Confirm },
+        {
+            busy,
+            active: Boolean(approvedHere && !ownCall),
+            optional: { Shield: html`<${Icon} name="shield" size=${12} />` },
+        },
+    );
 
-    return html`<${tag} class=${name} ref=${box}>
-        <button class="button small" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
-        ${
-            wholeOnTile(approval) && whole
-                ? !ownCall &&
-                  html`<button class="button small primary" disabled=${busy} onClick=${allow}>
-                      Allow
-                  </button>`
-                : html`<button
-                      class="button small primary"
-                      title="See the whole command where it waits"
-                      onClick=${open}
-                  >
-                      Open
-                  </button>`
-        }
+    return html`<${tag} class=${name} ref=${box} ...${decisionProps(custom, "answer", name === "peek-actions" ? "peek" : "call")}>
+        ${custom?.body ?? [Cancel, Confirm]}
     <//>`;
 }
