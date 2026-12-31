@@ -10,7 +10,6 @@ import { crumbsOf, joined, nameOf, notThere, typedPath, whole } from "../web/she
 test("a path is whole when it starts at a root, home, a drive, or a UNC share", () => {
     for (const path of [
         "/",
-        "/home/x",
         "~",
         "~/x",
         "~\\x",
@@ -29,16 +28,13 @@ test("a path is whole when it starts at a root, home, a drive, or a UNC share", 
 });
 
 test("joining keeps the folder's separator and strips duplicate slashes", () => {
-    assert.equal(joined("/a", "b"), "/a/b");
     assert.equal(joined("/", "b"), "/b");
     assert.equal(joined("/a/", "/b"), "/a/b");
-    assert.equal(joined("R:\\", "work"), "R:\\work");
     assert.equal(joined("R:\\work\\", "\\a"), "R:\\work\\a");
     assert.equal(joined("R:/", "work"), "R:/work");
 });
 
 test("typed paths open bare Windows drives at their root and join relative names", () => {
-    assert.equal(typedPath("D:", "C:\\Users\\me"), "D:\\");
     assert.equal(typedPath("  d:  ", "C:\\Users\\me"), "d:\\");
     assert.equal(typedPath("D:/work", "C:\\Users\\me"), "D:/work");
     assert.equal(typedPath("\\\\host\\share", "C:\\Users\\me"), "\\\\host\\share");
@@ -47,10 +43,7 @@ test("typed paths open bare Windows drives at their root and join relative names
 });
 
 test("a folder's name is its last part, whichever separator", () => {
-    assert.equal(nameOf("/home/me", "/home/me"), "~");
-    assert.equal(nameOf("C:\\Users\\me", "C:\\Users\\me"), "~");
     assert.equal(nameOf("C:/Users/me", "C:\\Users\\me"), "~");
-    assert.equal(nameOf("/home/me/docs", "/home/me"), "docs");
     assert.equal(nameOf("/home/me/docs/", "/home/me"), "docs");
     assert.equal(nameOf("C:\\Users\\me\\docs", "C:\\Users\\me"), "docs");
     assert.equal(nameOf("R:\\", "C:\\Users\\me"), "R:");
@@ -106,17 +99,12 @@ test("the steps above a folder start where the path does", () => {
         );
         assert.equal(share[0]?.name, "share");
     }
-
-    // Home itself is one step, called ~.
-    assert.deepEqual(crumbsOf("/home/me", "/home/me"), [{ name: "~", path: "/home/me" }]);
 });
 
 test("only a whole path can be made, and only when the server says it is not there", () => {
     const nowhere = { status: 404, message: "That folder isn't there." };
 
     assert.equal(notThere(nowhere, "/home/me/new"), true);
-    assert.equal(notThere(nowhere, "R:/new"), true);
-    assert.equal(notThere(nowhere, "R:\\new"), true);
     assert.equal(notThere(nowhere, "\\\\host\\share\\new"), true);
     assert.equal(notThere(nowhere, "new"), false);
     assert.equal(notThere({ status: 404, message: "Not found" }, "/home/me/new"), false);

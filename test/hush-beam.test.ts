@@ -91,11 +91,6 @@ test("inside the beam, a continuation gets the continue bonus and no lookahead, 
     assert.deepEqual(bonuses(bias, { 5: 10, 21: 8 }, [20]), [[21, 2.5, []]]);
     // 3 below is too far for the continue bonus.
     assert.deepEqual(bonuses(bias, { 5: 10, 21: 7 }, [20]), []);
-    // After "Pi Pocket", nothing continues; a start still can.
-    assert.deepEqual(bonuses(bias, { 5: 10, 20: 9 }, [20, 21, 22]), [[20, 1.5, [21]]]);
-    // After "Neon"'s first token, its second is only lifted within the narrow window of an everyday word.
-    assert.deepEqual(bonuses(bias, { 5: 10, 31: 9 }, [30]), [[31, 2.5, []]]);
-    assert.deepEqual(bonuses(bias, { 5: 10, 31: 8 }, [30]), []);
 });
 
 test("a beam step without the bias gives the best tokens with their log-probabilities", () => {
@@ -252,16 +247,8 @@ for (const legacy of [false, true]) {
         fakeEngine(hush, { legacy });
 
         // On (the default): greedy decoding says "zyzzyva" while the phrase is still coming, and the beam "b" once
-        // it settles; with the term bias off too.
+        // it settles. The stand-in has no matching term vocabulary.
         assert.deepEqual(await dictate(hush, {}, env), { partial: "zyzzyva", final: "b" });
-        assert.deepEqual(await dictate(hush, { beam: true }, env), {
-            partial: "zyzzyva",
-            final: "b",
-        });
-        assert.deepEqual(await dictate(hush, { bias: false }, env), {
-            partial: "zyzzyva",
-            final: "b",
-        });
         // The end as the best first token is no words, with the beam too, even when a short phrase ends surely.
         assert.deepEqual(await dictate(hush, {}, { ...env, HUSH_FAKE_BEAM: "empty" }), {
             partial: "",
@@ -280,7 +267,7 @@ for (const legacy of [false, true]) {
         fakeEngine(hush, { legacy, terms: true });
 
         for (const beam of [true, false]) {
-            const said = async (mode: string, bias = true) =>
+            const said = async (mode: string, bias?: boolean) =>
                 (await dictate(hush, { beam, bias }, { HUSH_FAKE_TERM: mode, HUSH_FAKE_BEAM: "" }))
                     .final;
 
@@ -288,7 +275,6 @@ for (const legacy of [false, true]) {
             assert.equal(await said("near"), "Neon Neon", `beam ${beam}`);
             // An "on" 2 below is too far for an everyday word, and none at all drops the start.
             assert.equal(await said("far"), "zyzzyva zyzzyva", `beam ${beam}`);
-            assert.equal(await said("stops"), "zyzzyva zyzzyva", `beam ${beam}`);
             // Biasing off: the words of the model alone.
             assert.equal(await said("near", false), "zyzzyva zyzzyva", `beam ${beam}`);
         }

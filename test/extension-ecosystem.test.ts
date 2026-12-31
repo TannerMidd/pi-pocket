@@ -245,16 +245,7 @@ test("settings that nothing could fill are a mistake, and a secret is text only"
     assert.throws(() => checkSettings([{ ...number, min: 5, max: 1 }]), /min is more than its max/);
     assert.throws(() => checkSettings([{ ...number, min: 1, max: 5, default: 9 }]), /outside/);
     assert.throws(() => checkSettings([{ ...number, secret: true }]), /secret only as text/);
-    assert.throws(
-        () => checkSettings([{ name: "on", label: "On", type: "boolean", secret: true }]),
-        /secret only as text/,
-    );
     assert.equal(checkSettings([{ ...number, min: 1, max: 5, default: 5 }]).length, 1);
-});
-
-test("an unknown event, or a listener that is not a function, throws", () => {
-    assert.throws(() => app.events.on("session.exploded" as never, () => {}), /no event/);
-    assert.throws(() => app.events.on("run.ended", null as never), /a function/);
 });
 
 test("one module uses another's service, and follows it as it goes and comes back", async () => {

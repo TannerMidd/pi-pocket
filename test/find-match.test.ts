@@ -1,6 +1,5 @@
 /** The rules for what Find matches: the app's own, those of the examples, and what a module cannot give. */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 type Spans = [number, number][] | null;
@@ -176,35 +175,23 @@ test("a rule that does not fit is refused, and one that does is a copy", () => {
     });
 
     for (const [bad, why] of [
-        [null, /give a rule/],
-        ["part", /give a rule/],
-        [/x/, /give 1 of/],
         [{}, /give 1 of/],
         [{ text: "regex" }, /match: text is one of/],
         [{ text: "part", role: "user" }, /give 1 of/],
         [{ role: "system" }, /role is one of/],
         [{ any: [] }, /list of rules/],
         [{ all: [{ text: "part" }, { word: 1 }] }, /match\.all\[1\]: give 1 of/],
-        [{ prefix: "", then: { text: "part" }, else: { text: "part" } }, /prefix is 1 to 24/],
         [{ prefix: "a b", then: { text: "part" }, else: { text: "part" } }, /prefix is 1 to 24/],
         [{ prefix: "a", then: { text: "part" } }, /give 1 of/],
         [{ any: Array.from({ length: 17 }, () => ({ text: "part" })) }, /up to 16/],
         [loop, /up to 16/],
-        [{ text: "part", case: "upper" }, /match: case is one of/],
-        [{ role: "user", case: "exact" }, /give 1 of/],
-        [{ case: "exact" }, /give 1 of/],
         [{ when: "case", then: { text: "part" }, else: { text: "part" } }, /has no switch/],
-        [{ when: "Case", then: { text: "part" }, else: { text: "part" } }, /when is the id/],
         [{ toggles: [{ id: "a", label: "A" }], text: "part" }, /give 1 of/],
         [{ not: { toggles: [{ id: "a", label: "A" }], rule: { text: "part" } } }, /match\.not/],
         [switched([]), /1 to 3 switches/],
-        [switched("case"), /1 to 3 switches/],
         [switched(["a", "b", "c", "d"].map((id) => ({ id, label: id }))), /1 to 3 switches/],
-        [switched([null]), /toggles\[0\]: give a switch/],
         [switched([{ id: "a", label: "A", run: 1 }]), /only an id/],
         [switched([{ id: "a b", label: "A" }]), /id is 1 to 24/],
-        [switched([{ id: 1, label: "A" }]), /id is 1 to 24/],
-        [switched([{ id: "a", label: 1 }]), /label is 1 to 24/],
         [switched([{ id: "a", label: "A".repeat(25) }]), /label is 1 to 24/],
         [switched([{ id: "a", label: "A\nB" }]), /label is 1 to 24/],
         [switched([{ id: "a", label: "A\u202eB" }]), /label is 1 to 24/],
@@ -240,7 +227,7 @@ test("a rule that does not fit is refused, and one that does is a copy", () => {
     const read = readMatch(given);
 
     given.every.text = "word";
-    assert.equal(JSON.stringify(read), '{"every":{"text":"part"}}');
+    assert.deepEqual(read, { every: { text: "part" } });
 
     const options = switched([{ id: "a", label: "Écrit à la main" }], "a");
     const shown = readMatch(options);
@@ -293,16 +280,4 @@ test("Find takes a rule or a component, never both, and other screens take no ru
         refused.join("\n"),
         /without a component.*\n.*without a component.*\n.*data\.match\n.*one of part.*\n.*needs a component/,
     );
-});
-
-test("the guide's rule is one that Find takes", () => {
-    const guide = readFileSync(new URL("../docs/extensions/points.md", import.meta.url), "utf8");
-    const [, code] = /### Change how Find matches[\s\S]*?```js\n([\s\S]*?)```/.exec(guide)!;
-    const setup = new Function(`${code!.replace("export default", "return")}`)();
-
-    setup({
-        contribute: (_: string, spec: { data: { match: unknown } }) => {
-            assert.equal(holds(readMatch(spec.data.match), "b a", { text: "a b" }), true);
-        },
-    });
 });

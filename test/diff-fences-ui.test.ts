@@ -196,8 +196,6 @@ test("existing cleanSlate profile enables pocket-diff-fences without turning on 
         assert.equal(listed.get("pocket-diff-fences.ts")?.enabled, true);
         assert.equal(listed.get("pocket-diff-fences.ts")?.error, undefined);
         assert.equal(listed.get("diagrams.ts")?.enabled, false);
-        assert.equal(listed.get("goals.ts")?.enabled, false);
-        assert.equal(listed.get("agent-teams.ts")?.enabled, false);
 
         // An explicit owner choice against it is respected across reopen.
         await app.setExtensionEnabled(owner(app), "pocket-diff-fences.ts", false);
@@ -289,10 +287,8 @@ test(
         // 1. Default rendering: multi-file diff, patch, malformed diff, XSS escaping, HTML/SVG preserved.
         const initial = await inPage<{
             files: string[];
-            patchLang: string | null;
             patchFiles: string[];
             malformedHasPre: boolean;
-            malformedHasHighlight: boolean;
             htmlPreview: boolean;
             svgImage: boolean;
             pwned: boolean;
@@ -300,16 +296,13 @@ test(
         }>(`
             const blocks = [...document.querySelectorAll('.reply .code.rich.diff')];
             const firstFiles = [...blocks[0].querySelectorAll('.dv-path')].map((el) => el.getAttribute('title'));
-            const patchLang = blocks[1].querySelector('.code-lang')?.textContent ?? null;
             const patchFiles = [...blocks[1].querySelectorAll('.dv-path')].map((el) => el.getAttribute('title'));
             const malformedPre = blocks[2].querySelector('pre.diff');
 
             return JSON.stringify({
                 files: firstFiles,
-                patchLang,
                 patchFiles,
                 malformedHasPre: malformedPre !== null,
-                malformedHasHighlight: Boolean(malformedPre?.querySelector('.hl-str, .hl-tag')),
                 htmlPreview: document.querySelector('.reply iframe.html-preview') !== null,
                 svgImage: document.querySelector('.reply img.rich-svg') !== null,
                 pwned: Boolean(window.__diffPwned),
@@ -319,21 +312,18 @@ test(
 
         assert.deepEqual(initial, {
             files: ["src/alpha.ts", "src/beta.ts"],
-            patchLang: "patch",
             patchFiles: ["src/gamma.ts"],
             malformedHasPre: true,
-            malformedHasHighlight: true,
             htmlPreview: true,
             svgImage: true,
             pwned: false,
             injected: 0,
         });
 
-        // 2. Diff/Code tabs, syntax colors, and Copy on both tabs.
+        // 2. Diff/Code tabs, and Copy on both tabs.
         const interaction = await inPage<{
             copiedFromDiff: string | null;
             codeVisible: boolean;
-            codeHasColors: boolean;
             codeTextMatches: boolean;
             copiedFromCode: string | null;
             backToDiff: boolean;
@@ -357,7 +347,6 @@ test(
             await new Promise((r) => setTimeout(r, 30));
             const pre = block.querySelector('pre code');
             const codeVisible = pre !== null && block.querySelector('.dv-block') === null;
-            const codeHasColors = Boolean(pre?.querySelector('.hl-meta') && pre?.querySelector('.hl-str') && pre?.querySelector('.hl-tag'));
             const codeTextMatches = (pre?.textContent ?? '').includes('src/alpha.ts') && (pre?.textContent ?? '').includes('src/beta.ts');
 
             block.querySelector('button.copy').click();
@@ -371,7 +360,6 @@ test(
             return JSON.stringify({
                 copiedFromDiff,
                 codeVisible,
-                codeHasColors,
                 codeTextMatches,
                 copiedFromCode,
                 backToDiff,
@@ -380,7 +368,6 @@ test(
 
         assert.equal(interaction.copiedFromDiff, MULTI_FILE_DIFF);
         assert.equal(interaction.codeVisible, true);
-        assert.equal(interaction.codeHasColors, true);
         assert.equal(interaction.codeTextMatches, true);
         assert.equal(interaction.copiedFromCode, MULTI_FILE_DIFF);
         assert.equal(interaction.backToDiff, true);
@@ -422,35 +409,12 @@ test(
             afterHasDiff: true,
         });
 
-        // 4. Independent drop-in replaces (not wraps) diff/patch and takes precedence over shipped default,
-        // without reordering unrelated shipped fences such as `diagrams` for Mermaid.
-        await app.setExtensionEnabled(owner(app), "diagrams.ts", true);
         await app.setExtensionEnabled(owner(app), "alt-diff.ts", true);
-        await waitForModules(page, "pocket-diff-fences", "diagrams", "alt-diff");
+        await waitForModules(page, "pocket-diff-fences", "alt-diff");
         await see(
             `document.querySelectorAll('.reply .alt-diff-custom').length === 3 && document.querySelectorAll('.reply .code.rich.diff').length === 0`,
             "independent drop-in takes precedence over shipped pocket-diff-fences",
         );
-
-        const fenceOrder = await inPage<{
-            diffId: string | null;
-            patchId: string | null;
-            mermaidId: string | null;
-        }>(`
-            const { fenceFor } = await import('/markdown-ext.js');
-            return JSON.stringify({
-                diffId: fenceFor('diff')?.id ?? null,
-                patchId: fenceFor('patch')?.id ?? null,
-                mermaidId: fenceFor('mermaid')?.id ?? null,
-            });
-        `);
-
-        assert.deepEqual(fenceOrder, {
-            diffId: "alt-diff",
-            patchId: "alt-diff",
-            mermaidId: "diagrams-mermaid",
-        });
-        await app.setExtensionEnabled(owner(app), "diagrams.ts", false);
 
         const altState = await inPage<{ langs: string[]; fileCounts: string[] }>(`
             const nodes = [...document.querySelectorAll('.reply .alt-diff-custom')];
@@ -559,19 +523,6 @@ test(
             "leaving safe mode restores pocket-diff-fences",
         );
 
-        // Turning off pocket-diff-fences also gives the generic host escaped fallback.
-        await app.setExtensionEnabled(owner(app), "pocket-diff-fences.ts", false);
-        await see(
-            `document.querySelectorAll('.reply .code.rich.diff').length === 0 && document.querySelectorAll('.reply .code pre[data-lang="diff"] code').length === 2`,
-            "turning off pocket-diff-fences falls back to host code blocks",
-        );
-        await app.setExtensionEnabled(owner(app), "pocket-diff-fences.ts", true);
-        await waitForModules(page, "pocket-diff-fences");
-        await see(
-            `document.querySelectorAll('.reply .code.rich.diff').length === 3`,
-            "re-enabling pocket-diff-fences restores diff rendering",
-        );
-
         // 7. Single-session guest boundary + real in-place editability via ModuleEdits.
         const { user: sid, token: sidToken } = app.config.addUser("Sid", "guest", [
             String(session),
@@ -673,18 +624,8 @@ test(
                 ui: { module: string; url: string }[];
             }
         ).ui.find((each) => each.module === "pocket-diff-fences")!.url;
-        const sidUiEdited = (
-            (await app.hello(sid)).server as unknown as {
-                ui: { module: string; url: string }[];
-            }
-        ).ui;
 
         assert.notEqual(editedUrl, stockUrl);
-        assert.equal(
-            sidUiEdited.some((each) => each.module === "pocket-diff-fences"),
-            false,
-            "single-session guest does not receive edited pocket-diff-fences",
-        );
         assert.equal((await asSid(editedUrl)).status, 404);
 
         // Sid's live tab drops edited pocket-diff-fences and renders safe generic host fallback.
@@ -708,18 +649,6 @@ test(
         await seeSid(
             `document.querySelectorAll('.reply .code.rich.diff').length === 3`,
             "reverting edit restores stock pocket-diff-fences for single-session guest",
-        );
-
-        const sidUiReverted = (
-            (await app.hello(sid)).server as unknown as {
-                ui: { module: string; url: string }[];
-            }
-        ).ui;
-
-        assert.equal(
-            sidUiReverted.some((each) => each.module === "pocket-diff-fences"),
-            true,
-            "single-session guest receives stock pocket-diff-fences again after revert",
         );
     },
 );

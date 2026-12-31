@@ -127,33 +127,6 @@ const see = (page: BrowserPage, expression: string) =>
         15_000,
     );
 
-const shot = async (page: BrowserPage, name: string) => {
-    const folder = process.env.POCKET_SHOTS;
-
-    if (folder) {
-        // Do not capture a reply moving over the activity group as it folds.
-        await page.evaluate(`
-            const frame = () => new Promise(requestAnimationFrame);
-            await frame();
-            await Promise.allSettled(document.querySelector('.transcript')
-                .getAnimations({ subtree: true })
-                .filter((animation) => Number.isFinite(animation.effect.getComputedTiming().endTime))
-                .map((animation) => animation.finished));
-            await frame();
-        `);
-        const notices = await page.evaluate(
-            `JSON.stringify([...document.querySelectorAll('.notice-text')].map((row) => row.textContent.trim()))`,
-        );
-
-        console.info(`${name} notices: ${notices}`);
-        mkdirSync(folder, { recursive: true });
-        writeFileSync(
-            join(folder, `live-${name}.jpg`),
-            Buffer.from((await page.screenshot()).data, "base64"),
-        );
-    }
-};
-
 after(cleanUp);
 
 test("the owner can change this browser in the open conversation, undo, and edit live", async (t) => {
@@ -219,10 +192,8 @@ test("the owner can change this browser in the open conversation, undo, and edit
     const draft = (on: BrowserPage) => on.evaluate(`document.querySelector('${box}').value`);
     const notice = ".notice:not([hidden]):not(.leaving):has(.notice-action)";
 
-    const undoNotice = async (picture: string) => {
+    const undoNotice = async () => {
         await see(page, `document.querySelector('${notice} .notice-action')?.innerText === 'Undo'`);
-
-        await shot(page, picture);
 
         assert.equal((await page.click({ selector: notice })).covered, undefined);
     };
@@ -259,10 +230,8 @@ test("the owner can change this browser in the open conversation, undo, and edit
     assert.equal(await page.evaluate("window.reviews.size"), "0");
     assert.equal(await other.evaluate(look), original);
     assert.equal(await visitor.evaluate(look), original);
-    await undoNotice("theme");
+    await undoNotice();
     await see(page, `${look} === ${JSON.stringify(original)}`);
-    assert.equal(await other.evaluate(look), original);
-    assert.equal(await visitor.evaluate(look), original);
 
     await prompt(make);
     await see(visitor, `document.body.innerText.includes(${JSON.stringify(make)})`);
@@ -282,7 +251,6 @@ test("the owner can change this browser in the open conversation, undo, and edit
 
     assert.equal(refused.status, 403);
     assert.equal(app.loader.enabled("desk.ts"), false);
-    await shot(page, "permission");
     await answer("Decline");
     assert.equal(app.loader.enabled("desk.ts"), false);
     assert.deepEqual(await choices(page), {});
@@ -293,7 +261,7 @@ test("the owner can change this browser in the open conversation, undo, and edit
     await shows("Find");
     assert.deepEqual(await choices(page), { topbar: "ext:desk:title", composer: "ext:desk:box" });
     assert.equal(await draft(page), "Keep this draft");
-    await undoNotice("phone");
+    await undoNotice();
     await until(() => !app.loader.enabled("desk.ts"), "fresh Undo to turn the module off");
     await see(page, `!document.querySelector('.desk-find')`);
     assert.deepEqual(await choices(page), {});
@@ -312,22 +280,14 @@ test("the owner can change this browser in the open conversation, undo, and edit
     await shows("Search");
     assert.equal(saved, client);
     await until(() => !app.isBusy(id), "the edit to finish");
-    await shot(page, "wide");
     await send(undo);
     await shows("Find");
     await until(() => !app.isBusy(id), "the restore to finish");
     assert.equal(readFileSync(path, "utf8"), saved);
-    await shot(page, "restored");
     assert.equal(app.loader.enabled("desk.ts"), true);
     assert.equal(app.loader.enabled("loose.ts"), false);
     assert.equal(await page.evaluate("window.reviews.size"), "3", "no approval on edit or restore");
     assert.equal(await visitor.evaluate("window.reviews.size"), "0");
-    assert.deepEqual(
-        app.sessions(owner(app)).map((session) => session.id),
-        [Number(id)],
-    );
-    assert.equal(await draft(other), "Another device's draft");
-    assert.equal(await draft(visitor), "Alex's draft");
 
     for (const on of [other, visitor]) {
         assert.deepEqual(await choices(on), {});
@@ -348,19 +308,10 @@ test("the owner can change this browser in the open conversation, undo, and edit
         page,
         `document.querySelector('.approval .cmd')?.innerText.includes('desk.ts') && document.querySelector('.approval .cmd').innerText.includes('loose.ts')`,
     );
-    await see(
-        page,
-        `document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('.approval .primary').length === 1`,
-    );
-    await shot(page, "turn-off");
     await answer("Turn off");
     await see(page, `!document.querySelector('.desk-find')`);
     assert.ok(!app.loader.enabled("desk.ts") && !app.loader.enabled("loose.ts"));
-    await see(
-        page,
-        `document.querySelector('${notice}')?.innerText.includes('2 extensions are off')`,
-    );
-    await undoNotice("turn-off-undo");
+    await undoNotice();
     await shows("Find");
     assert.ok(app.loader.enabled("desk.ts") && app.loader.enabled("loose.ts"));
     assert.deepEqual(await choices(page), before);

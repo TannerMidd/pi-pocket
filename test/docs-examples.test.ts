@@ -125,33 +125,12 @@ test("the example extensions load as drop-ins, off until the owner turns them on
     );
 
     assert.deepEqual(
-        listed.map((module) => [module.file, module.enabled]),
-        [
-            ["approval-monitor.ts", false],
-            ["atlas.ts", false],
-            ["by-file.ts", false],
-            ["clock.ts", false],
-            ["find-case.ts", false],
-            ["find-compact.ts", false],
-            ["find-exact.ts", false],
-            ["find-from.ts", false],
-            ["find-people.ts", false],
-            ["find-screen.ts", false],
-            ["link-check.ts", false],
-            ["my-words.ts", false],
-            ["no-force-push.ts", false],
-            ["quick-pick.ts", false],
-            ["quiet-note.ts", false],
-            ["read-page.ts", false],
-            ["readings.ts", false],
-            ["server-status.ts", false],
-            ["session-mention.ts", false],
-            ["session-next.ts", false],
-            ["time-gap.ts", false],
-            ["workbench-next.ts", false],
-            ["workbench.ts", false],
-        ],
+        listed.map((module) => module.file).sort(),
+        readdirSync(EXAMPLES)
+            .filter((name) => name.endsWith(".ts"))
+            .sort(),
     );
+    assert.ok(listed.every((module) => !module.enabled));
 
     for (const file of [
         "approval-monitor.ts",

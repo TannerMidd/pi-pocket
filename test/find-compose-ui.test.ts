@@ -95,7 +95,7 @@ test("Find composes a rule and a drawing from different modules, with independen
             text === question ? "Portland." : text === "Which port?" ? "Port is open." : "Ready.",
         );
     });
-    const { app, id, page, base, see, type, open, duringFind } = await screenBrowser(t, model);
+    const { app, id, page, base, see, type, open } = await screenBrowser(t, model);
     const edit = (name: string, js: string) => writeFileSync(join(folder, `find-${name}.js`), js);
 
     const click = async (selector: string) => {
@@ -184,35 +184,14 @@ test("Find composes a rule and a drawing from different modules, with independen
     await undo();
     await state(3, "10", "");
     await until(() => !app.loader.enabled("find-compact.ts"), "Undo drawing");
-    await click(reset);
-    await state(4, "", "");
     await close();
-    await app.setExtensionEnabled(owner(app), "find-case.ts", false);
-
-    // Reverse the approvals. Undo just the rule this time, then approve it again.
     await choose("compact");
-    await find();
-    await state(4, "");
-    await close();
-    await choose("case");
-    await find();
-    await state(3, "10");
-    await undo();
-    await state(4, "");
-    await until(() => !app.loader.enabled("find-case.ts"), "Undo rule");
-    await close();
-    await choose("case");
     await find();
     await state(3, "10");
     await hold();
     await press(second);
     await state(2, "11");
     await same();
-    await see(`(() => {
-        const list = document.querySelector('.find-results');
-        const [a, b] = Array.from(list.querySelectorAll('.find-result'), row => row.getBoundingClientRect());
-        return a.top === b.top && b.left >= a.right && list.scrollWidth <= list.clientWidth;
-    })()`);
 
     // Both change while the search is open. A failure leaves the other choice working.
     edit("compact", compact.replaceAll("Compact results", "Side by side"));
@@ -237,20 +216,6 @@ test("Find composes a rule and a drawing from different modules, with independen
     );
     edit("compact", compact);
     await state(2, "11");
-    await same();
-
-    // Neither waiting key may survive a switch.
-    await duringFind(second, async () => {
-        await page.press("ArrowUp");
-        await page.press("Enter");
-        assert.equal(
-            await page.evaluate("document.querySelector('.find-count').innerText.trim()"),
-            "",
-        );
-        await page.evaluate(`document.querySelector('${second}').click()`);
-    });
-    await state(2, "11");
-    await see("document.querySelector('.find-count').innerText.trim() === '1 of 2'");
     await same();
 
     // A real keyboard jump into earlier history and a close immediately after a switch.

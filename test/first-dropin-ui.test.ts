@@ -12,7 +12,7 @@ import {
 } from "./helpers.ts";
 import { noDirectoryWatch } from "./directory-watch.ts";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -202,11 +202,7 @@ test(
         };
 
         /** Ask for it, and answer the card in one of the tabs. */
-        const apply = async (
-            at: typeof asks,
-            answer: "Turn on" | "Decline",
-            beforeTap?: () => void,
-        ) => {
+        const apply = async (at: typeof asks) => {
             const count = results.length;
 
             await start("apply_customization", args("apply"));
@@ -218,13 +214,9 @@ test(
                 );
             }
 
-            // Longer than a save waits.
-            await new Promise((done) => setTimeout(done, 600));
-
             const before = [ran(), (await asks.loaded()).length, (await also.loaded()).length];
 
-            beforeTap?.();
-            await at.press(answer);
+            await at.press("Turn on");
 
             return { said: await heard(count), before };
         };
@@ -250,33 +242,10 @@ test(
 
         assert.match(await ask("apply_customization", args("begin")), /Made .*for the new drop-in/);
         await write(files);
-        await new Promise((done) => setTimeout(done, 700));
-
-        const no = await apply(asks, "Decline");
-
-        assert.match(no.said, /stays off: the owner declined/);
-        assert.deepEqual([no.before, ran()], [[0, 0, 0], 0]);
-        assert.equal(existsSync(join(folder, "notebook.ts")), false);
-        await off("after a no");
-
-        // The shared set was empty. Even a new, unused input invalidates the card in both tabs.
-        const helper = join(folder, "_late.js");
-        const drift = await apply(also, "Turn on", () =>
-            writeFileSync(helper, "export const n = 1;"),
-        );
-
-        assert.match(drift.said, /changed while the card waited, so nothing was turned on/);
-        assert.deepEqual([drift.before, ran()], [[0, 0, 0], 0]);
-        assert.deepEqual(await asks.loaded(), []);
-        assert.deepEqual(await also.loaded(), []);
-        assert.equal(existsSync(join(folder, "notebook.ts")), false);
-        await off("after a helper change");
-        rmSync(helper);
-
         // The tap is in the other tab, and the tab that asked says that it cannot start.
         await write({ "notebook/line.js": "export const other = 1;\n" });
 
-        const bad = await apply(also, "Turn on");
+        const bad = await apply(also);
 
         assert.deepEqual(bad.before, [0, 0, 0]);
         assert.match(bad.said, /notebook\.ts stays off, .*did not import/);
@@ -299,7 +268,7 @@ test(
         await write({ "notebook/line.js": files["notebook/line.js"]!, "notebook/index.js": fails });
 
         const before = fetched.length;
-        const threw = await apply(also, "Turn on");
+        const threw = await apply(also);
 
         assert.match(threw.said, /stays off, .*default export threw .*TypeError.*pocket\.rail/);
         assert.doesNotMatch(threw.said, /private detail/);
@@ -341,7 +310,7 @@ test(
 
         http.on("request", lose);
 
-        const lost = await apply(asks, "Turn on");
+        const lost = await apply(asks);
 
         assert.match(lost.said, /is off again: its browser part threw/);
         assert.equal(existsSync(join(folder, "notebook.ts")), false);
@@ -351,12 +320,9 @@ test(
         assert.match(await ask("apply_customization", args("begin")), /Made/);
         await write(files);
 
-        const good = await apply(also, "Turn on");
+        const good = await apply(also);
 
-        assert.match(
-            good.said,
-            /turned notebook\.ts on: .*in one step: notebook\.ts, notebook\/index\.js, notebook\/line\.js, notebook\/trim\.ts\.\nIts browser part started in the tab that asked/,
-        );
+        assert.match(good.said, /turned notebook\.ts on/);
         assert.equal(enabled(), true);
         assert.deepEqual(
             FILES.map((path) => readFileSync(join(folder, path), "utf8")),

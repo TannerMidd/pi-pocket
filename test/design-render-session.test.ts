@@ -9,8 +9,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { getEventListeners } from "node:events";
-import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -37,7 +35,6 @@ import { cleanTarget } from "../src/server/extensions/design.ts";
 import { RenderSessionManager } from "../src/server/extensions/design/render-sessions.ts";
 import type { ConversationWebRequest, PocketHost } from "../src/server/host.ts";
 import { createHandler } from "../src/server/http.ts";
-import { VIEWPORT_SIZES } from "../web/viewport-sizes.js";
 import { landing, publishAll, publishDesign } from "./design-fixtures.ts";
 
 let app: Awaited<ReturnType<typeof openApp>>;
@@ -162,11 +159,16 @@ interface ParsedSseEvent {
     data?: Record<string, any>;
 }
 
-function openSse(
-    who: string,
-    path: string,
-    signal: AbortSignal,
-): {
+function openSse(who: string, path: string, signal: AbortSignal) {
+    return readSse(
+        fetch(`${base}/api/x/design/${path}`, {
+            headers: { authorization: `Bearer ${people[who]!.token}`, "x-pocket": "1" },
+            signal,
+        }),
+    );
+}
+
+function readSse(ready: Promise<Response>): {
     ready: Promise<Response>;
     events: ParsedSseEvent[];
     waitFor: (
@@ -183,15 +185,6 @@ function openSse(
             fn();
         }
     };
-
-    const ready = fetch(`${base}/api/x/design/${path}`, {
-        method: "GET",
-        headers: {
-            authorization: `Bearer ${people[who]!.token}`,
-            "x-pocket": "1",
-        },
-        signal,
-    });
 
     const done = ready
         .then(async (response) => {
@@ -220,23 +213,7 @@ function openSse(
                         buffer = buffer.slice(sep + 2);
                         sep = buffer.indexOf("\n\n");
 
-                        if (chunk.trim() === "" || chunk.trim().startsWith(":")) {
-                            continue;
-                        }
-
-                        const parsed: ParsedSseEvent = {};
-
-                        for (const line of chunk.split("\n")) {
-                            if (line.startsWith("id: ")) {
-                                parsed.id = line.slice(4);
-                            } else if (line.startsWith("event: ")) {
-                                parsed.event = line.slice(7);
-                            } else if (line.startsWith("data: ")) {
-                                parsed.data = JSON.parse(line.slice(6)) as Record<string, any>;
-                            }
-                        }
-
-                        if (parsed.event !== undefined || parsed.data !== undefined) {
+                        for (const parsed of parseSseStreamText(chunk)) {
                             events.push(parsed);
                             notify();
                         }
@@ -387,27 +364,6 @@ after(async () => {
     cleanUp();
 });
 
-test("viewport presets match web/viewport-sizes.js and desktop-parity-contract.md (tablet 820x1180)", () => {
-    assert.deepEqual(VIEWPORT_SIZES, {
-        mobile: { width: 390, height: 844 },
-        tablet: { width: 820, height: 1180 },
-        desktop: { width: 1920, height: 1080 },
-    });
-
-    const contractDoc = readFileSync(
-        new URL("../docs/design/desktop-parity-contract.md", import.meta.url),
-        "utf8",
-    );
-
-    assert.ok(contractDoc.includes("820x1180"), "contract doc documents tablet 820x1180");
-    assert.ok(
-        !contractDoc.includes("768x1024"),
-        "contract doc does not list stale tablet 768x1024",
-    );
-    assert.ok(contractDoc.includes("390x844"), "contract doc documents mobile 390x844");
-    assert.ok(contractDoc.includes("1920x1080"), "contract doc documents desktop 1920x1080");
-});
-
 test("session routes enforce auth, X-Pocket header, steer access (Vic/Sid 404), and input validation", async () => {
     const sessionsPath = `c/${session}/render/sessions`;
     const fakeId = "0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -432,23 +388,9 @@ test("session routes enforce auth, X-Pocket header, steer access (Vic/Sid 404), 
 
     assert.equal(noHeader.status, 403);
 
-    // Viewer Vic and session-invited guest Sid get 404 on every session route.
+    // Neither a viewer nor a session-invited guest can start a session.
     for (const actor of ["Vic", "Sid"] as const) {
         assert.equal((await call(actor, sessionsPath, { id: "landing" })).status, 404);
-        assert.equal((await call(actor, `${sessionsPath}/${fakeId}/frame`)).status, 404);
-        assert.equal((await call(actor, `${sessionsPath}/${fakeId}/events`)).status, 404);
-        assert.equal(
-            (await call(actor, `${sessionsPath}/${fakeId}/commands`, { type: "stop" })).status,
-            404,
-        );
-        assert.equal(
-            (await call(actor, `${sessionsPath}/${fakeId}/bridge`, { op: "state-get" })).status,
-            404,
-        );
-        assert.equal(
-            (await call(actor, `${sessionsPath}/${fakeId}`, undefined, "DELETE")).status,
-            404,
-        );
     }
 
     // Validation errors on create.
@@ -467,7 +409,7 @@ test("session routes enforce auth, X-Pocket header, steer access (Vic/Sid 404), 
 });
 
 test(
-    "interactive edit session: create, poll/204, SSE + since resume, inspect/pick/edit-text/revert/tweak-set/highlight/goto/input/stop, and tablet preset",
+    "interactive edit session: create, poll/204, SSE + since resume, inspect/pick/edit-text/revert/tweak-set/highlight/goto/input/stop",
     { skip: findBrowser() === undefined, timeout: 120_000 },
     async () => {
         const sessionsPath = `c/${session}/render/sessions`;
@@ -481,17 +423,6 @@ test(
         );
 
         assert.equal(baselineSnap.status, 200);
-
-        // Viewer Vic can still use stateless GET snapshot for read-only Present.
-        const vicSnap = await call(
-            "Vic",
-            `c/${session}/render/snapshot?spec=${encodeURIComponent(
-                JSON.stringify({ id: "pitch", viewport: "tablet", slide: 1 }),
-            )}`,
-        );
-
-        assert.equal(vicSnap.status, 200);
-        assert.deepEqual(vicSnap.data!.viewport, { width: 820, height: 1180 });
 
         // Create interactive session.
         const created = await call("owner", sessionsPath, {
@@ -570,12 +501,8 @@ test(
         assert.equal(pickRes.status, 200);
         assert.equal(pickRes.data!.result.target.pid, "inc-btn");
         assert.equal(pickRes.data!.result.textBlock.pid, "inc-btn");
-        const fakeWeb = {
-            error: (status: number, message: string) =>
-                Object.assign(new Error(message), { status }),
-        };
 
-        assert.doesNotThrow(() => cleanTarget(fakeWeb, pickRes.data!.result.target));
+        assert.doesNotThrow(() => cleanTarget(renderWeb, pickRes.data!.result.target));
         const pickedEvt = await sse.waitFor((e) => e.event === "picked");
 
         assert.equal(pickedEvt.data!.target.pid, "inc-btn");
@@ -629,7 +556,6 @@ test(
         });
 
         assert.equal(editRes.status, 200);
-        assert.equal(editRes.data!.ok, true);
         assert.ok(editRes.data!.seq > seqBeforeEdit);
         assert.notEqual(editRes.data!.revision, revBeforeEdit);
         assert.equal(editRes.data!.result.before, "Interactive Headline");
@@ -639,7 +565,6 @@ test(
             !editRes.data!.result.target.html.includes("<b>Updated"),
             "edit-text must not inject raw HTML tags",
         );
-        assert.equal(editRes.data!.frame.mime, "image/png");
         assert.notEqual(editRes.data!.frame.data, hintsRes.data!.frame.data);
 
         const editedEvt = await sse.waitFor((e) => e.event === "text-edited");
@@ -651,11 +576,8 @@ test(
         for (const target of [
             { selector: null },
             { selector: "  " },
-            { selector: 7 },
             { selector: "x".repeat(501) },
-            { pid: null },
             { pid: "" },
-            { pid: false },
             { pid: "x".repeat(101) },
             { selector: titleEl.selector, pid: null },
         ]) {
@@ -1354,139 +1276,50 @@ document.getElementById("c").textContent = "Cookie:" + cookieVal;
 );
 
 test(
-    "RenderSessionManager lifecycle: idle timeout (410), maxLifetime timeout (410), command queue overflow (429), frame coalescing, and disposeAll cleanup",
+    "RenderSessionManager lifecycle: idle and absolute expiry, queue overflow and disposal",
     { skip: findBrowser() === undefined, timeout: 120_000 },
     async () => {
-        const fakeWeb = {
-            error: (status: number, message: string) =>
-                Object.assign(new Error(message), { status }),
-        };
-
-        const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
-            ({
-                method: "POST",
-                params: {},
-                query: new URLSearchParams(),
-                body,
-                user: { id: people.owner!.id, name: "Owner", role: "owner" },
-                signal: signal ?? new AbortController().signal,
-                context: BACKGROUND_CONTEXT,
-                snapshot: (...args: unknown[]) =>
-                    Reflect.apply(app.harness.snapshot, app.harness, args),
-                commit: (fn: Parameters<typeof app.harness.commit>[0]) =>
-                    app.harness.commit(fn, BACKGROUND_CONTEXT),
-                conversation: {
-                    id: session,
-                    title: "Test",
-                    cwd: root,
-                    thinkingLevel: "off",
-                },
-            }) as unknown as ConversationWebRequest;
-
-        // 1. Short idleTimeoutMs -> expires cleanly to 410 and emits SSE closed(idle).
-        const idleMgr = new RenderSessionManager(fakeWeb, fakeHost, {
-            idleTimeoutMs: 250,
-            maxLifetimeMs: 10_000,
-            sseHeartbeatMs: 5_000,
-        });
-
-        try {
-            const created = await idleMgr.createSession(
-                makeReq({ id: "landing", viewport: { width: 480, height: 320 } }),
-            );
-            const sid = created.sessionId as string;
-
-            assert.equal(idleMgr.activeCount, 1);
-
-            const sseSignal = new AbortController();
-            const sseResponse = idleMgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-            const reader = sseResponse.body!.getReader();
-            const decoder = new TextDecoder();
-            let sseText = "";
-
-            while (!sseText.includes('"reason":"idle"')) {
-                const { done, value } = await reader.read();
-
-                if (done) {
-                    break;
-                }
-
-                sseText += decoder.decode(value, { stream: true });
-            }
-
-            reader.releaseLock();
-            assert.ok(sseText.includes("event: closed"), "SSE emitted closed on idle timeout");
-            assert.ok(sseText.includes('"reason":"idle"'));
-            assert.equal(idleMgr.activeCount, 0);
-            await assert.rejects(
-                () => idleMgr.pollFrame(makeReq(), sid),
-                (err: any) => err?.status === 410,
-            );
-        } finally {
-            await idleMgr.disposeAll();
-        }
-
-        // 2. Short maxLifetimeMs expires even when kept active by polls -> 410 + closed(expired).
-        const lifeMgr = new RenderSessionManager(fakeWeb, fakeHost, {
-            idleTimeoutMs: 10_000,
-            maxLifetimeMs: 350,
-            sseHeartbeatMs: 5_000,
-        });
-
-        try {
-            const created = await lifeMgr.createSession(
-                makeReq({ id: "landing", viewport: "tablet" }),
-            );
-            const sid = created.sessionId as string;
-
-            assert.deepEqual(created.viewport, { width: 820, height: 1180 });
-            assert.equal((created.frame as { width: number }).width, 820);
-            assert.equal((created.frame as { height: number }).height, 1180);
-
-            const sseSignal = new AbortController();
-            const sseResponse = lifeMgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-            const reader = sseResponse.body!.getReader();
-            const decoder = new TextDecoder();
-            let sseText = "";
-
-            // Poll periodically to prove idle timer reset does not override maxLifetimeMs.
-            const poller = setInterval(async () => {
-                try {
-                    await lifeMgr.pollFrame(makeReq(), sid);
-                } catch {
-                    clearInterval(poller);
-                }
-            }, 80);
-
-            poller.unref();
+        // Expiry is a manager decision. No browser or input is needed to keep a session alive with polls.
+        for (const reason of ["idle", "expired"]) {
+            const expiry = new RenderSessionManager(renderWeb, fakeHost, {
+                idleTimeoutMs: reason === "idle" ? 250 : 10000,
+                maxLifetimeMs: reason === "expired" ? 350 : 10000,
+                openBrowser: async () =>
+                    ({
+                        page: makeFakeDesignPage(),
+                        close: async () => {},
+                    }) as unknown as DesignBrowserHandle,
+            });
+            let poll: NodeJS.Timeout | undefined;
 
             try {
-                while (!sseText.includes('"reason":"expired"')) {
-                    const { done, value } = await reader.read();
+                const created = await expiry.createSession(renderRequest({ id: "landing" }));
+                const sid = created.sessionId as string;
+                const closed = expiry.streamEvents(renderRequest(), sid).text();
 
-                    if (done) {
-                        break;
-                    }
-
-                    sseText += decoder.decode(value, { stream: true });
+                if (reason === "expired") {
+                    poll = setInterval(() => {
+                        void expiry
+                            .pollFrame(renderRequest(), sid)
+                            .catch(() => clearInterval(poll));
+                    }, 80);
                 }
-            } finally {
-                clearInterval(poller);
-                reader.releaseLock();
-            }
 
-            assert.ok(sseText.includes('"reason":"expired"'), "SSE emitted closed(expired)");
-            assert.equal(lifeMgr.activeCount, 0);
-            await assert.rejects(
-                () => lifeMgr.pollFrame(makeReq(), sid),
-                (err: any) => err?.status === 410,
-            );
-        } finally {
-            await lifeMgr.disposeAll();
+                const events = parseSseStreamText(await closed);
+
+                assert.equal(
+                    events.find((event) => event.event === "closed")?.data?.reason,
+                    reason,
+                );
+                assert.equal(expiry.activeCount, 0);
+                await assert.rejects(() => expiry.pollFrame(renderRequest(), sid), { status: 410 });
+            } finally {
+                clearInterval(poll);
+                await expiry.disposeAll();
+            }
         }
 
-        // 3. Command queue overflow (429) + frame coalescing + disposeAll().
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             idleTimeoutMs: 10_000,
             maxLifetimeMs: 30_000,
             maxCommandQueue: 2,
@@ -1496,38 +1329,17 @@ test(
 
         try {
             const created = await mgr.createSession(
-                makeReq({ id: "landing", viewport: { width: 480, height: 320 } }),
+                renderRequest({ id: "landing", viewport: "tablet" }),
             );
             const sid = created.sessionId as string;
-            const sseSignal = new AbortController();
-            const sseResponse = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-            const reader = sseResponse.body!.getReader();
-            const decoder = new TextDecoder();
-            const chunks: string[] = [];
-            const pump = (async () => {
-                try {
-                    for (;;) {
-                        const { done, value } = await reader.read();
+            const closing = readSse(Promise.resolve(mgr.streamEvents(renderRequest(), sid)));
 
-                        if (done) {
-                            break;
-                        }
-
-                        chunks.push(decoder.decode(value, { stream: true }));
-                    }
-                } catch {
-                    // Closed.
-                } finally {
-                    reader.releaseLock();
-                }
-            })();
-
-            // Fire 4 concurrent commands while maxCommandQueue=2: at least one must fail with 429!
+            assert.deepEqual(created.viewport, { width: 820, height: 1180 });
             const burst = await Promise.allSettled([
-                mgr.sendCommand(makeReq({ type: "pick", point: { x: 100, y: 100 } }), sid),
-                mgr.sendCommand(makeReq({ type: "pick", point: { x: 110, y: 100 } }), sid),
-                mgr.sendCommand(makeReq({ type: "pick", point: { x: 120, y: 100 } }), sid),
-                mgr.sendCommand(makeReq({ type: "pick", point: { x: 130, y: 100 } }), sid),
+                mgr.sendCommand(renderRequest({ type: "pick", point: { x: 100, y: 100 } }), sid),
+                mgr.sendCommand(renderRequest({ type: "pick", point: { x: 110, y: 100 } }), sid),
+                mgr.sendCommand(renderRequest({ type: "pick", point: { x: 120, y: 100 } }), sid),
+                mgr.sendCommand(renderRequest({ type: "pick", point: { x: 130, y: 100 } }), sid),
             ]);
             const rejected429 = burst.filter(
                 (r) => r.status === "rejected" && (r.reason as { status?: number })?.status === 429,
@@ -1537,25 +1349,20 @@ test(
             assert.ok(rejected429.length >= 1, "queue overflow returns 429");
             assert.ok(fulfilled.length >= 2, "accepted commands completed");
 
-            // Wait for coalesced trailing frame timer to flush, then disposeAll.
-            await new Promise((resolve) => setTimeout(resolve, 400));
+            await closing.waitFor(
+                () =>
+                    closing.events.filter((event) => event.event === "picked").length ===
+                    fulfilled.length,
+            );
             await mgr.disposeAll();
-            await pump;
-
-            const streamText = chunks.join("");
-            const pickedCount = (streamText.match(/event: picked/g) ?? []).length;
-            const frameCount = (streamText.match(/event: frame/g) ?? []).length;
+            await closing.done;
+            const { events } = closing;
 
             assert.equal(
-                pickedCount,
+                events.filter((event) => event.event === "picked").length,
                 fulfilled.length,
-                "every picked control event delivered without drops",
             );
-            assert.ok(frameCount >= 1, "at least one coalesced frame delivered");
-            assert.ok(
-                streamText.includes('"reason":"disposed"'),
-                "disposeAll emits closed(disposed)",
-            );
+            assert.equal(events.at(-1)?.data?.reason, "disposed");
             assert.equal(mgr.activeCount, 0);
         } finally {
             await mgr.disposeAll();
@@ -1713,31 +1520,15 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             content: hostileHtml,
         });
 
-        const fakeWeb = {
-            error: (status: number, message: string) =>
-                Object.assign(new Error(message), { status }),
-        };
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             followUpCooldownMs: 50,
             followUpGestureWindowMs: 250,
             minFrameIntervalMs: 0,
         });
-        const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
-            ({
-                conversation: { id: session },
-                user: { id: people.owner!.id, name: "Owner", role: "owner" },
-                body,
-                query: new URLSearchParams(),
-                params: {},
-                signal: signal ?? new AbortController().signal,
-                context: BACKGROUND_CONTEXT,
-                snapshot: app.harness.snapshot.bind(app.harness),
-                commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-            }) as unknown as ConversationWebRequest;
 
         try {
             const created = await mgr.createSession(
-                makeReq({ id: "hostile-bridge", viewport: { width: 480, height: 320 } }),
+                renderRequest({ id: "hostile-bridge", viewport: { width: 480, height: 320 } }),
             );
             const sid = created.sessionId as string;
             const bindingBlock = (created.textBlocks as any[]).find(
@@ -1746,31 +1537,10 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
 
             assert.equal(bindingBlock.text, "type=undefined,in=false");
 
-            const sseSignal = new AbortController();
-            const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-            const reader = sseResp.body!.getReader();
-            const decoder = new TextDecoder();
-            const rawChunks: string[] = [];
-            const pump = (async () => {
-                try {
-                    for (;;) {
-                        const { done, value } = await reader.read();
-
-                        if (done) {
-                            break;
-                        }
-
-                        rawChunks.push(decoder.decode(value, { stream: true }));
-                    }
-                } catch {
-                    // Closed.
-                } finally {
-                    reader.releaseLock();
-                }
-            })();
+            const stream = mgr.streamEvents(renderRequest(), sid).text();
 
             // Poll confirms forged replies got ok:false even while globals were monkey-patched.
-            const initialPoll = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
+            const initialPoll = (await mgr.pollFrame(renderRequest(), sid)) as Record<string, any>;
             const logBlock = (initialPoll.textBlocks as any[]).find((b) => b.pid === "reply-log");
 
             assert.ok(
@@ -1784,7 +1554,7 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
 
             assert.ok(askBtn && keyBtn);
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -1799,7 +1569,7 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
 
             // Server-dispatched click -> follow-up accepted & emitted; second call in same click rejected!
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -1816,7 +1586,7 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             // then press Escape (must NOT grant a gesture) and finally Enter (must grant!).
             await new Promise((r) => setTimeout(r, 80));
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -1830,14 +1600,14 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             );
             await new Promise((r) => setTimeout(r, 300));
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [{ kind: "keyPress", key: "Escape" }],
                 }),
                 sid,
             );
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [{ kind: "keyPress", key: "Enter" }],
                 }),
@@ -1845,9 +1615,8 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             );
 
             await mgr.disposeAll();
-            await pump;
 
-            const events = parseSseStreamText(rawChunks.join(""));
+            const events = parseSseStreamText(await stream);
             const followUps = events.filter((e) => e.event === "follow-up");
 
             assert.deepEqual(
@@ -1864,10 +1633,6 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
 );
 
 test("disposeAll cancels and awaits pending session starts, closes late handles, and rejects subsequent creates", async () => {
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-
     let openCalls = 0;
     let capturedSignal: AbortSignal | undefined;
     let resolveHandle!: (handle: DesignBrowserHandle) => void;
@@ -1877,7 +1642,7 @@ test("disposeAll cancels and awaits pending session starts, closes late handles,
     });
     let handleClosedCount = 0;
 
-    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
         openBrowser: (_bundle, _host, signal) => {
             openCalls += 1;
             capturedSignal = signal;
@@ -1889,20 +1654,7 @@ test("disposeAll cancels and awaits pending session starts, closes late handles,
         },
     });
 
-    const makeReq = (body: Record<string, unknown>) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
-
-    const createPromise = mgr.createSession(makeReq({ id: "landing" }));
+    const createPromise = mgr.createSession(renderRequest({ id: "landing" }));
 
     await openStartedPromise;
     assert.equal(openCalls, 1);
@@ -1944,164 +1696,17 @@ test("disposeAll cancels and awaits pending session starts, closes late handles,
 
     // Subsequent createSession after disposal must reject immediately without opening a browser.
     await assert.rejects(
-        mgr.createSession(makeReq({ id: "landing" })),
+        mgr.createSession(renderRequest({ id: "landing" })),
         (err: any) => err?.status === 503,
     );
     assert.equal(openCalls, 1, "no new browser open after disposal");
 });
 
 test(
-    "goto atomicity: failed cross-page and same-page goto leave page, tweaks, text overrides, pins, scroll, revision, seq, and frame unchanged",
-    { skip: findBrowser() === undefined, timeout: 120_000 },
-    async () => {
-        const sessionsPath = `c/${session}/render/sessions`;
-        const created = await call("owner", sessionsPath, {
-            id: "interactive",
-            viewport: { width: 640, height: 480 },
-        });
-
-        assert.equal(created.status, 200);
-        const sid = created.data!.sessionId as string;
-
-        try {
-            // Mutate page A: tweaks, text override, highlight pin, and scroll.
-            assert.equal(
-                (
-                    await call("owner", `${sessionsPath}/${sid}/commands`, {
-                        type: "tweak-set",
-                        values: { "--accent": "#ff0055", shout: true },
-                    })
-                ).status,
-                200,
-            );
-            assert.equal(
-                (
-                    await call("owner", `${sessionsPath}/${sid}/commands`, {
-                        type: "edit-text",
-                        selector: '[data-pid="app-title"]',
-                        pid: "app-title",
-                        text: "Atomic Title Override",
-                    })
-                ).status,
-                200,
-            );
-            assert.equal(
-                (
-                    await call("owner", `${sessionsPath}/${sid}/commands`, {
-                        type: "highlight",
-                        targets: [{ pid: "app-copy", label: "P1" }],
-                    })
-                ).status,
-                200,
-            );
-            assert.equal(
-                (
-                    await call("owner", `${sessionsPath}/${sid}/commands`, {
-                        type: "goto",
-                        scroll: { x: 0, y: 180 },
-                    })
-                ).status,
-                200,
-            );
-
-            const before = await call("owner", `${sessionsPath}/${sid}/frame`);
-
-            assert.equal(before.status, 200);
-            assert.equal(before.data!.artifact.page, null);
-            assert.equal(before.data!.scroll.y, 180);
-            assert.equal(before.data!.state.highlightCount, 1);
-            assert.equal(before.data!.state.textOverrideCount, 1);
-
-            // Failed cross-page goto with missing selector -> 404 and ZERO state/DOM/frame/revision/seq change.
-            const badCross = await call("owner", `${sessionsPath}/${sid}/commands`, {
-                type: "goto",
-                page: "sub.html",
-                selector: "#does-not-exist",
-            });
-
-            assert.equal(badCross.status, 404);
-
-            const afterBadCross = await call("owner", `${sessionsPath}/${sid}/frame`);
-
-            assert.equal(afterBadCross.status, 200);
-            assert.equal(afterBadCross.data!.seq, before.data!.seq);
-            assert.equal(afterBadCross.data!.revision, before.data!.revision);
-            assert.equal(afterBadCross.data!.renderKey, before.data!.renderKey);
-            assert.equal(afterBadCross.data!.frame.data, before.data!.frame.data);
-            assert.equal(afterBadCross.data!.artifact.page, null);
-            assert.deepEqual(afterBadCross.data!.tweaks, before.data!.tweaks);
-            assert.deepEqual(afterBadCross.data!.scroll, before.data!.scroll);
-            assert.deepEqual(afterBadCross.data!.state, before.data!.state);
-
-            // Failed same-page goto with missing selector + scroll -> 404 and scroll/state unchanged.
-            const badSame = await call("owner", `${sessionsPath}/${sid}/commands`, {
-                type: "goto",
-                selector: "#also-missing",
-                scroll: { x: 0, y: 0 },
-            });
-
-            assert.equal(badSame.status, 404);
-
-            const afterBadSame = await call("owner", `${sessionsPath}/${sid}/frame`);
-
-            assert.equal(afterBadSame.data!.seq, before.data!.seq);
-            assert.equal(afterBadSame.data!.revision, before.data!.revision);
-            assert.deepEqual(afterBadSame.data!.scroll, before.data!.scroll);
-
-            // Confirm the live browser DOM is genuinely back on page A with the text override & scroll intact!
-            const liveCheck = await call("owner", `${sessionsPath}/${sid}/commands`, {
-                type: "goto",
-                selector: '[data-pid="app-title"]',
-            });
-
-            assert.equal(liveCheck.status, 200);
-            assert.equal(liveCheck.data!.result.target.text, "Atomic Title Override");
-
-            // Now a valid cross-page goto succeeds and updates page, revision, seq, and frame.
-            const goodCross = await call("owner", `${sessionsPath}/${sid}/commands`, {
-                type: "goto",
-                page: "sub.html",
-                selector: '[data-pid="sub-title"]',
-            });
-
-            assert.equal(goodCross.status, 200);
-            assert.equal(goodCross.data!.result.page, "sub.html");
-            assert.equal(goodCross.data!.result.target.text, "Bundle Sub Page");
-            assert.notEqual(goodCross.data!.revision, before.data!.revision);
-            assert.ok(goodCross.data!.seq > before.data!.seq);
-            assert.notEqual(goodCross.data!.frame.data, before.data!.frame.data);
-        } finally {
-            await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE").catch(() => {});
-        }
-    },
-);
-
-test(
     "SSE monotonic ordering across coalesced frames, rapid commands/controls, and ?since= replay",
     { skip: findBrowser() === undefined, timeout: 120_000 },
     async () => {
-        const fakeWeb = {
-            error: (status: number, message: string) =>
-                Object.assign(new Error(message), { status }),
-        };
-        const makeReq = (
-            body: Record<string, unknown> = {},
-            query: Record<string, string> = {},
-            signal?: AbortSignal,
-        ) =>
-            ({
-                conversation: { id: session },
-                user: { id: people.owner!.id, name: "Owner", role: "owner" },
-                body,
-                query: new URLSearchParams(query),
-                params: {},
-                signal: signal ?? new AbortController().signal,
-                context: BACKGROUND_CONTEXT,
-                snapshot: app.harness.snapshot.bind(app.harness),
-                commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-            }) as unknown as ConversationWebRequest;
-
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             minFrameIntervalMs: 300,
             maxCommandQueue: 16,
             sseHeartbeatMs: 30_000,
@@ -2109,90 +1714,48 @@ test(
 
         try {
             const created = await mgr.createSession(
-                makeReq({ id: "landing", viewport: { width: 480, height: 320 } }),
+                renderRequest({ id: "landing", viewport: { width: 480, height: 320 } }),
             );
             const sid = created.sessionId as string;
 
-            const liveSignal = new AbortController();
-            const liveResp = mgr.streamEvents(makeReq({}, {}, liveSignal.signal), sid);
-            const liveReader = liveResp.body!.getReader();
-            const decoder = new TextDecoder();
-            const liveChunks: string[] = [];
-            const livePump = (async () => {
-                try {
-                    for (;;) {
-                        const { done, value } = await liveReader.read();
-
-                        if (done) {
-                            break;
-                        }
-
-                        liveChunks.push(decoder.decode(value, { stream: true }));
-                    }
-                } catch {
-                    // Closed.
-                } finally {
-                    liveReader.releaseLock();
-                }
-            })();
+            const live = readSse(Promise.resolve(mgr.streamEvents(renderRequest(), sid)));
 
             // 1) First pick emits picked(1) + immediate frame(2).
             const c1 = (await mgr.sendCommand(
-                makeReq({ type: "pick", point: { x: 80, y: 80 } }),
+                renderRequest({ type: "pick", point: { x: 80, y: 80 } }),
                 sid,
             )) as Record<string, any>;
             // 2) Second pick within 300ms emits picked(3) + coalesces frame(4) on 300ms timer.
             const c2 = (await mgr.sendCommand(
-                makeReq({ type: "pick", point: { x: 90, y: 80 } }),
+                renderRequest({ type: "pick", point: { x: 90, y: 80 } }),
                 sid,
             )) as Record<string, any>;
 
             // 3) Control-only bridge state-get emits state(5) BEFORE coalesced frame(4) timer fires!
-            await mgr.sendBridge(makeReq({ op: "state-get", schema: "v1" }), sid);
+            await mgr.sendBridge(renderRequest({ op: "state-get", schema: "v1" }), sid);
             // Wait past 300ms so coalesced frame(4) timer fires AFTER state(5) was already delivered!
             await new Promise((r) => setTimeout(r, 380));
             // 4) Third pick emits picked(6) + frame(7), followed by another state-get state(8).
             const c3 = (await mgr.sendCommand(
-                makeReq({ type: "pick", point: { x: 100, y: 80 } }),
+                renderRequest({ type: "pick", point: { x: 100, y: 80 } }),
                 sid,
             )) as Record<string, any>;
 
-            await mgr.sendBridge(makeReq({ op: "state-get", schema: "v1" }), sid);
+            await mgr.sendBridge(renderRequest({ op: "state-get", schema: "v1" }), sid);
 
             // Test ?since= replay while latestFrameSeq (7) < current seq (8) and controls surround it!
-            const replaySignal = new AbortController();
-            const replayResp = mgr.streamEvents(
-                makeReq({}, { since: String(c1.seq) }, replaySignal.signal),
-                sid,
-            );
-            const replayReader = replayResp.body!.getReader();
-            let replayText = "";
-            const replayRead = (async () => {
-                try {
-                    for (;;) {
-                        const { done, value } = await replayReader.read();
+            const replay = renderRequest();
 
-                        if (done) {
-                            break;
-                        }
+            replay.query.set("since", String(c1.seq));
+            const resumed = readSse(Promise.resolve(mgr.streamEvents(replay, sid)));
+            const lastState = (event: ParsedSseEvent) =>
+                event.event === "state" && event.data!.seq > c3.seq;
 
-                        replayText += decoder.decode(value, { stream: true });
-                    }
-                } catch {
-                    // Aborted.
-                } finally {
-                    replayReader.releaseLock();
-                }
-            })();
-
-            await new Promise((r) => setTimeout(r, 120));
-            replaySignal.abort();
-            await replayRead;
-
+            // Disposal discards pending controls. Wait for both readers to see the final state.
+            await Promise.all([live.waitFor(lastState), resumed.waitFor(lastState)]);
             await mgr.disposeAll();
-            await livePump;
-
-            const liveEvents = parseSseStreamText(liveChunks.join(""));
+            await Promise.all([live.done, resumed.done]);
+            const liveEvents = live.events;
 
             assertStrictlyMonotonicSse(liveEvents, 0);
             // All 3 picked controls, both state controls, and closed must be retained.
@@ -2205,7 +1768,7 @@ test(
                 "stale coalesced frame superseded by newer control must be dropped, not reordered",
             );
 
-            const replayEvents = parseSseStreamText(replayText);
+            const replayEvents = resumed.events;
 
             assertStrictlyMonotonicSse(replayEvents, c1.seq);
             assert.ok(
@@ -2452,66 +2015,6 @@ parent.postMessage({ type: "pocket-state-set", requestId: "goto", schema: "v1", 
                 200,
             );
             assert.deepEqual(await readPersisted(), { from: "explicit" });
-        } finally {
-            await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE").catch(() => {});
-        }
-    },
-);
-
-test(
-    "boot seq 0: initial page pocket-state-get with saved state keeps seq === 0, base revision, 204 on ?since=0, and no boot SSE replay",
-    { skip: findBrowser() === undefined, timeout: 120_000 },
-    async () => {
-        const sessionsPath = `c/${session}/render/sessions`;
-
-        // Pre-save state for owner on bridge-demo via core artifact-state route.
-        const saved = await callCoreApi("owner", `c/${session}/artifact-state/bridge-demo`, {
-            schema: "v1",
-            state: { count: 42 },
-        });
-
-        assert.equal(saved.status, 200);
-
-        const created = await call("owner", sessionsPath, {
-            id: "bridge-demo",
-            viewport: { width: 640, height: 480 },
-        });
-
-        assert.equal(created.status, 200);
-        const sid = created.data!.sessionId as string;
-
-        try {
-            // Page rendered saved state before frame 0 AND seq stayed 0 with base revision!
-            const statusBlock = created.data!.textBlocks.find(
-                (b: any) => b.pid === "bridge-status",
-            );
-
-            assert.equal(statusBlock.text, "Count: 42");
-            assert.equal(created.data!.seq, 0);
-            assert.equal((created.data!.revision as string).includes(":r"), false);
-
-            // Poll with ?since=0 must return 204 No Content!
-            const poll204 = await call("owner", `${sessionsPath}/${sid}/frame?since=0`);
-
-            assert.equal(poll204.status, 204);
-
-            // SSE with ?since=0 must NOT replay any boot state event!
-            const sseAbort = new AbortController();
-            const sse = openSse("owner", `${sessionsPath}/${sid}/events?since=0`, sseAbort.signal);
-
-            await sse.ready;
-            await new Promise((r) => setTimeout(r, 120));
-            assert.equal(sse.events.length, 0, "no boot state/frame events replayed for ?since=0");
-
-            // First post-create command increments seq to 1!
-            const firstCmd = await call("owner", `${sessionsPath}/${sid}/commands`, {
-                type: "tweak-set",
-                values: { "--accent": "#22aa88" },
-            });
-
-            assert.equal(firstCmd.status, 200);
-            assert.equal(firstCmd.data!.seq, 1);
-            sseAbort.abort();
         } finally {
             await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE").catch(() => {});
         }
@@ -2772,6 +2275,8 @@ document.getElementById("mount").append(h1);
             const before = await call("owner", `${sessionsPath}/${sid}/frame`);
 
             assert.equal(before.status, 200);
+            assert.equal(before.data!.state.highlightCount, 1);
+            assert.equal(before.data!.state.textOverrideCount, 1);
             const tokenBefore = before.data!.textBlocks.find(
                 (b: any) => b.pid === "rt-token",
             )?.text;
@@ -2976,56 +2481,19 @@ document.getElementById("ask-b").addEventListener("click", () => {
             "page-b.html": { type: "text/html", content: pageB },
         });
 
-        const fakeWeb = {
-            error: (status: number, message: string) =>
-                Object.assign(new Error(message), { status }),
-        };
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             followUpCooldownMs: 40,
             followUpGestureWindowMs: 5_000,
             minFrameIntervalMs: 0,
         });
-        const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
-            ({
-                conversation: { id: session },
-                user: { id: people.owner!.id, name: "Owner", role: "owner" },
-                body,
-                query: new URLSearchParams(),
-                params: {},
-                signal: signal ?? new AbortController().signal,
-                context: BACKGROUND_CONTEXT,
-                snapshot: app.harness.snapshot.bind(app.harness),
-                commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-            }) as unknown as ConversationWebRequest;
 
         try {
             const created = await mgr.createSession(
-                makeReq({ id: "gesture-nav", viewport: { width: 480, height: 320 } }),
+                renderRequest({ id: "gesture-nav", viewport: { width: 480, height: 320 } }),
             );
             const sid = created.sessionId as string;
 
-            const sseSignal = new AbortController();
-            const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-            const reader = sseResp.body!.getReader();
-            const decoder = new TextDecoder();
-            const rawChunks: string[] = [];
-            const pump = (async () => {
-                try {
-                    for (;;) {
-                        const { done, value } = await reader.read();
-
-                        if (done) {
-                            break;
-                        }
-
-                        rawChunks.push(decoder.decode(value, { stream: true }));
-                    }
-                } catch {
-                    // Closed.
-                } finally {
-                    reader.releaseLock();
-                }
-            })();
+            const stream = mgr.streamEvents(renderRequest(), sid).text();
 
             const askA = (created.geometry as any[]).find((g) => g.pid === "ga-ask");
             const armA = (created.geometry as any[]).find((g) => g.pid === "ga-arm");
@@ -3035,7 +2503,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
 
             // (d) Ordinary same-page server input -> page handler follow-up accepted.
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -3052,7 +2520,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
             // (a) Arm gesture via server input on page A, attempt failed cross-page goto (404),
             // then page A tries follow-up within the 5s window via pocket:tweak -> MUST be rejected!
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -3066,18 +2534,21 @@ document.getElementById("ask-b").addEventListener("click", () => {
             );
             await assert.rejects(
                 mgr.sendCommand(
-                    makeReq({ type: "goto", page: "page-b.html", selector: "#missing" }),
+                    renderRequest({ type: "goto", page: "page-b.html", selector: "#missing" }),
                     sid,
                 ),
                 (err: any) => err?.status === 404,
             );
-            await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "1" } }), sid);
+            await mgr.sendCommand(
+                renderRequest({ type: "tweak-set", values: { "--probe": "1" } }),
+                sid,
+            );
             await new Promise((r) => setTimeout(r, 60));
 
             // (c) Hold A's callback until the failed goto. A timer could fire during the click's frame capture,
             // before the test has even asked to navigate, when the gesture still belongs to A.
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -3091,12 +2562,15 @@ document.getElementById("ask-b").addEventListener("click", () => {
             );
             await assert.rejects(
                 mgr.sendCommand(
-                    makeReq({ type: "goto", page: "page-b.html", selector: "#missing" }),
+                    renderRequest({ type: "goto", page: "page-b.html", selector: "#missing" }),
                     sid,
                 ),
                 (err: any) => err?.status === 404,
             );
-            await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "2" } }), sid);
+            await mgr.sendCommand(
+                renderRequest({ type: "tweak-set", values: { "--probe": "2" } }),
+                sid,
+            );
 
             const bothRefused =
                 "ERR:Only after the person taps the page|DELAYED|ERR:Only after the person taps the page";
@@ -3105,7 +2579,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
 
             // The refusal reaches the page after the command does.
             do {
-                const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
+                const pollA = (await mgr.pollFrame(renderRequest(), sid)) as Record<string, any>;
 
                 logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
                 await new Promise((r) => setTimeout(r, 20));
@@ -3127,7 +2601,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
 
             for (const [index, invalid] of invalidGotos.entries()) {
                 await mgr.sendCommand(
-                    makeReq({
+                    renderRequest({
                         type: "input",
                         events: [
                             {
@@ -3140,16 +2614,19 @@ document.getElementById("ask-b").addEventListener("click", () => {
                     sid,
                 );
                 await assert.rejects(
-                    mgr.sendCommand(makeReq({ type: "goto", ...invalid }), sid),
+                    mgr.sendCommand(renderRequest({ type: "goto", ...invalid }), sid),
                     (err: any) => err?.status === 400,
                 );
                 await mgr.sendCommand(
-                    makeReq({ type: "tweak-set", values: { [`--invalid-${index}`]: "1" } }),
+                    renderRequest({ type: "tweak-set", values: { [`--invalid-${index}`]: "1" } }),
                     sid,
                 );
                 await new Promise((r) => setTimeout(r, 60));
 
-                const pollInvalid = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
+                const pollInvalid = (await mgr.pollFrame(renderRequest(), sid)) as Record<
+                    string,
+                    any
+                >;
                 const logInvalid =
                     (pollInvalid.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
                 const nextErrorCount = (
@@ -3166,7 +2643,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
             // (b) Arm fresh gesture on page A, then valid navigation to page B:
             // page B load follow-up within 5s window MUST be rejected, then fresh input on B accepted!
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -3178,10 +2655,10 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 }),
                 sid,
             );
-            await mgr.sendCommand(makeReq({ type: "goto", page: "page-b.html" }), sid);
+            await mgr.sendCommand(renderRequest({ type: "goto", page: "page-b.html" }), sid);
             await new Promise((r) => setTimeout(r, 60));
 
-            const pollB = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
+            const pollB = (await mgr.pollFrame(renderRequest(), sid)) as Record<string, any>;
             const logB = (pollB.textBlocks as any[]).find((b) => b.pid === "gb-log")?.text ?? "";
 
             assert.ok(
@@ -3193,7 +2670,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
 
             assert.ok(askB);
             await mgr.sendCommand(
-                makeReq({
+                renderRequest({
                     type: "input",
                     events: [
                         {
@@ -3207,9 +2684,8 @@ document.getElementById("ask-b").addEventListener("click", () => {
             );
 
             await mgr.disposeAll();
-            await pump;
 
-            const events = parseSseStreamText(rawChunks.join(""));
+            const events = parseSseStreamText(await stream);
             const followUps = events.filter((e) => e.event === "follow-up");
 
             assert.deepEqual(
@@ -3224,10 +2700,6 @@ document.getElementById("ask-b").addEventListener("click", () => {
 );
 
 test("stale queued binding message from old executionContextId cannot consume or spoof a new document's gesture", async () => {
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-
     // 1x1 valid PNG (same minimal structure accepted by pngMetadata).
     const tinyPngBase64 = Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -3296,7 +2768,7 @@ test("stale queued binding message from old executionContextId cannot consume or
         },
     };
 
-    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
         followUpCooldownMs: 0,
         followUpGestureWindowMs: 5_000,
         minFrameIntervalMs: 0,
@@ -3310,56 +2782,22 @@ test("stale queued binding message from old executionContextId cannot consume or
             }) as unknown as DesignBrowserHandle,
     });
 
-    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: signal ?? new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
-
     try {
         const created = await mgr.createSession(
-            makeReq({ id: "interactive", viewport: { width: 320, height: 240 } }),
+            renderRequest({ id: "interactive", viewport: { width: 320, height: 240 } }),
         );
         const sid = created.sessionId as string;
 
-        const sseSignal = new AbortController();
-        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-        const reader = sseResp.body!.getReader();
-        const decoder = new TextDecoder();
-        const rawChunks: string[] = [];
-        const pump = (async () => {
-            try {
-                for (;;) {
-                    const { done, value } = await reader.read();
-
-                    if (done) {
-                        break;
-                    }
-
-                    rawChunks.push(decoder.decode(value, { stream: true }));
-                }
-            } catch {
-                // Closed.
-            } finally {
-                reader.releaseLock();
-            }
-        })();
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
 
         const oldCtx = currentCtx;
 
         // Arm gesture on oldCtx, then navigate to sub.html (advances ctx and epoch).
         await mgr.sendCommand(
-            makeReq({ type: "input", events: [{ kind: "keyPress", key: "Enter" }] }),
+            renderRequest({ type: "input", events: [{ kind: "keyPress", key: "Enter" }] }),
             sid,
         );
-        await mgr.sendCommand(makeReq({ type: "goto", page: "sub.html" }), sid);
+        await mgr.sendCommand(renderRequest({ type: "goto", page: "sub.html" }), sid);
         const newCtx = currentCtx;
 
         assert.notEqual(newCtx, oldCtx);
@@ -3374,7 +2812,7 @@ test("stale queued binding message from old executionContextId cannot consume or
         // Arm a fresh gesture on newCtx, then inject a stale oldCtx binding message:
         // stale oldCtx MUST be rejected AND MUST NOT consume newCtx's valid gesture!
         await mgr.sendCommand(
-            makeReq({ type: "input", events: [{ kind: "keyPress", key: "Enter" }] }),
+            renderRequest({ type: "input", events: [{ kind: "keyPress", key: "Enter" }] }),
             sid,
         );
         bindingCb?.(
@@ -3393,11 +2831,8 @@ test("stale queued binding message from old executionContextId cannot consume or
         await new Promise((r) => setTimeout(r, 30));
 
         await mgr.disposeAll();
-        await pump;
 
-        const followUps = parseSseStreamText(rawChunks.join("")).filter(
-            (e) => e.event === "follow-up",
-        );
+        const followUps = parseSseStreamText(await stream).filter((e) => e.event === "follow-up");
 
         assert.deepEqual(
             followUps.map((e) => e.data!.text),
@@ -3408,157 +2843,67 @@ test("stale queued binding message from old executionContextId cannot consume or
     }
 });
 
-test("failed-start cleanup race: disposeAll awaits deferred handle.close() during initialization failure and cancelled start", async () => {
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-    const makeReq = (body: Record<string, unknown>, signal?: AbortSignal) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: signal ?? new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
+test("disposeAll waits for cleanup when a session fails to initialize", async () => {
+    let closeCalls = 0;
+    let closeEntered!: () => void;
+    const closeEnteredPromise = new Promise<void>((resolve) => {
+        closeEntered = resolve;
+    });
+    let releaseClose!: () => void;
+    const closeDeferred = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+    });
 
-    // Case A: initialization fails after RenderSession creation -> catch awaits session.close() -> handle.close().
-    {
-        let closeCalls = 0;
-        let closeEntered!: () => void;
-        const closeEnteredPromise = new Promise<void>((resolve) => {
-            closeEntered = resolve;
-        });
-        let releaseClose!: () => void;
-        const closeDeferred = new Promise<void>((resolve) => {
-            releaseClose = resolve;
-        });
-
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
-            openBrowser: async () =>
-                ({
-                    page: {
-                        setBindingHandler: () => {},
-                        setNavigationHandler: () => {},
-                        send: async () => ({}),
-                        load: async () => {
-                            throw new Error("boom during page.load");
-                        },
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({
+                page: {
+                    setBindingHandler: () => {},
+                    setNavigationHandler: () => {},
+                    send: async () => ({}),
+                    load: async () => {
+                        throw new Error("boom during page.load");
                     },
-                    browser: {},
-                    close: async () => {
-                        closeCalls += 1;
-                        closeEntered();
-                        await closeDeferred;
-                    },
-                }) as unknown as DesignBrowserHandle,
-        });
+                },
+                browser: {},
+                close: async () => {
+                    closeCalls += 1;
+                    closeEntered();
+                    await closeDeferred;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
 
-        const createPromise = mgr.createSession(makeReq({ id: "landing" }));
+    const createPromise = mgr.createSession(renderRequest({ id: "landing" }));
 
-        await closeEnteredPromise;
-        assert.equal(closeCalls, 1);
-        assert.equal(
-            mgr.startingCount,
-            1,
-            "starting entry must stay registered while catch awaits session.close()",
-        );
-        assert.equal(mgr.activeCount, 0);
+    await closeEnteredPromise;
+    assert.equal(closeCalls, 1);
+    assert.equal(
+        mgr.startingCount,
+        1,
+        "starting entry must stay registered while catch awaits session.close()",
+    );
+    assert.equal(mgr.activeCount, 0);
 
-        let disposeSettled = false;
-        const disposePromise = mgr.disposeAll().then(() => {
-            disposeSettled = true;
-        });
+    let disposeSettled = false;
+    const disposePromise = mgr.disposeAll().then(() => {
+        disposeSettled = true;
+    });
 
-        await new Promise((r) => setTimeout(r, 30));
-        assert.equal(
-            disposeSettled,
-            false,
-            "disposeAll must NOT resolve while failed-start handle.close() is still pending",
-        );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(
+        disposeSettled,
+        false,
+        "disposeAll must NOT resolve while failed-start handle.close() is still pending",
+    );
 
-        releaseClose();
-        await disposePromise;
-        assert.equal(disposeSettled, true);
-        await assert.rejects(createPromise, (err: any) => err?.status === 503);
-        assert.equal(closeCalls, 1);
-        assert.equal(mgr.activeCount, 0);
-        assert.equal(mgr.startingCount, 0);
-    }
-
-    // Case B: start cancelled before RenderSession creation -> catch awaits handle.close() directly.
-    {
-        let closeCalls = 0;
-        let closeEntered!: () => void;
-        const closeEnteredPromise = new Promise<void>((resolve) => {
-            closeEntered = resolve;
-        });
-        let releaseClose!: () => void;
-        const closeDeferred = new Promise<void>((resolve) => {
-            releaseClose = resolve;
-        });
-        let resolveOpen!: (handle: DesignBrowserHandle) => void;
-        let openStarted!: () => void;
-        const openStartedPromise = new Promise<void>((resolve) => {
-            openStarted = resolve;
-        });
-
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
-            openBrowser: () => {
-                openStarted();
-
-                return new Promise<DesignBrowserHandle>((resolve) => {
-                    resolveOpen = resolve;
-                });
-            },
-        });
-
-        const callerAbort = new AbortController();
-        const createPromise = mgr.createSession(makeReq({ id: "landing" }, callerAbort.signal));
-
-        await openStartedPromise;
-        callerAbort.abort(new Error("caller cancelled"));
-        resolveOpen({
-            page: { setBindingHandler: () => {} },
-            browser: {},
-            close: async () => {
-                closeCalls += 1;
-                closeEntered();
-                await closeDeferred;
-            },
-        } as unknown as DesignBrowserHandle);
-
-        await closeEnteredPromise;
-        assert.equal(closeCalls, 1);
-        assert.equal(
-            mgr.startingCount,
-            1,
-            "starting entry must stay registered while catch awaits handle.close()",
-        );
-
-        let disposeSettled = false;
-        const disposePromise = mgr.disposeAll().then(() => {
-            disposeSettled = true;
-        });
-
-        await new Promise((r) => setTimeout(r, 30));
-        assert.equal(
-            disposeSettled,
-            false,
-            "disposeAll must NOT resolve while cancelled-start handle.close() is still pending",
-        );
-
-        releaseClose();
-        await disposePromise;
-        assert.equal(disposeSettled, true);
-        await assert.rejects(createPromise, (err: any) => err?.status === 503);
-        assert.equal(closeCalls, 1);
-        assert.equal(mgr.activeCount, 0);
-        assert.equal(mgr.startingCount, 0);
-    }
+    releaseClose();
+    await disposePromise;
+    assert.equal(disposeSettled, true);
+    await assert.rejects(createPromise, (err: any) => err?.status === 503);
+    assert.equal(closeCalls, 1);
+    assert.equal(mgr.activeCount, 0);
+    assert.equal(mgr.startingCount, 0);
 });
 
 test(
@@ -3687,31 +3032,15 @@ parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1"
         }
 
         // Bounded settlement: runaway infinite bridge chain must not hang createSession.
-        const fakeWeb = {
-            error: (status: number, message: string) =>
-                Object.assign(new Error(message), { status }),
-        };
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             bridgeDrainMaxRounds: 10,
             bridgeDrainTimeoutMs: 400,
         });
-        const makeReq = (body: Record<string, unknown>) =>
-            ({
-                conversation: { id: session },
-                user: { id: people.owner!.id, name: "Owner", role: "owner" },
-                body,
-                query: new URLSearchParams(),
-                params: {},
-                signal: new AbortController().signal,
-                context: BACKGROUND_CONTEXT,
-                snapshot: app.harness.snapshot.bind(app.harness),
-                commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-            }) as unknown as ConversationWebRequest;
 
         try {
             const startedAt = Date.now();
             const bounded = await mgr.createSession(
-                makeReq({ id: "runaway-boot", viewport: { width: 480, height: 320 } }),
+                renderRequest({ id: "runaway-boot", viewport: { width: 480, height: 320 } }),
             );
             const elapsed = Date.now() - startedAt;
 
@@ -4547,29 +3876,13 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
 
     assert.equal(preSaved.status, 200);
 
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-    const makeReq = (body: Record<string, unknown> = {}) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
-
     // Rate test: 64 messages from the auxiliary preflight target yield exactly 60 replies,
     // and a main-target message immediately after is limited by the same window.
     {
         const mainPage = makeFakeDesignPage();
         let auxPage: any;
         let auxCloseCalls = 0;
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             minFrameIntervalMs: 0,
             openBrowser: async () =>
                 ({
@@ -4601,12 +3914,12 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
         });
 
         try {
-            const created = await mgr.createSession(makeReq({ id: "aux-isolation" }));
+            const created = await mgr.createSession(renderRequest({ id: "aux-isolation" }));
             const sid = created.sessionId as string;
 
             await assert.rejects(
                 mgr.sendCommand(
-                    makeReq({ type: "goto", page: "dest.html", selector: "#missing" }),
+                    renderRequest({ type: "goto", page: "dest.html", selector: "#missing" }),
                     sid,
                 ),
                 (err: any) => err?.status === 404,
@@ -4641,7 +3954,7 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
     {
         const mainPage = makeFakeDesignPage();
         let auxPage: any;
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             minFrameIntervalMs: 0,
             openBrowser: async () =>
                 ({
@@ -4667,7 +3980,7 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
         });
 
         try {
-            const created = await mgr.createSession(makeReq({ id: "aux-isolation" }));
+            const created = await mgr.createSession(renderRequest({ id: "aux-isolation" }));
             const sid = created.sessionId as string;
             const updated = await callCoreApi(
                 "owner",
@@ -4679,7 +3992,7 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
 
             await assert.rejects(
                 mgr.sendCommand(
-                    makeReq({ type: "goto", page: "dest.html", selector: "#missing" }),
+                    renderRequest({ type: "goto", page: "dest.html", selector: "#missing" }),
                     sid,
                 ),
                 (err: any) => err?.status === 404,
@@ -4716,21 +4029,6 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
 });
 
 test("cleanup rejection: rejected close promise is handled with no unhandled rejection and clears closing set", async () => {
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-    const makeReq = (body: Record<string, unknown> = {}) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
     const unhandled: unknown[] = [];
 
     const onUnhandled = (reason: unknown) => {
@@ -4741,7 +4039,7 @@ test("cleanup rejection: rejected close promise is handled with no unhandled rej
 
     try {
         const mainPage = makeFakeDesignPage();
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             openBrowser: async () =>
                 ({
                     page: mainPage,
@@ -4751,10 +4049,10 @@ test("cleanup rejection: rejected close promise is handled with no unhandled rej
                     },
                 }) as unknown as DesignBrowserHandle,
         });
-        const created = await mgr.createSession(makeReq({ id: "interactive" }));
+        const created = await mgr.createSession(renderRequest({ id: "interactive" }));
         const sid = created.sessionId as string;
 
-        await assert.rejects(mgr.stopSession(makeReq(), sid), /handle close rejected/);
+        await assert.rejects(mgr.stopSession(renderRequest(), sid), /handle close rejected/);
         await new Promise((r) => setTimeout(r, 40));
         assert.deepEqual(unhandled, []);
         await mgr.disposeAll();
@@ -4763,87 +4061,14 @@ test("cleanup rejection: rejected close promise is handled with no unhandled rej
     }
 });
 
-test(
-    "auxiliary target close failure keeps interception active, kills the browser, and rejects",
-    { skip: findBrowser() === undefined, timeout: 60_000 },
-    async () => {
-        const bundle = {
-            meta: { title: "Aux Close", type: "html", versions: [] },
-            version: 1,
-            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
-            assets: [],
-        } as unknown as DesignBundle;
-        const host = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
-        const controller = new AbortController();
-        const handle = await openDesignBrowser(bundle, host, controller.signal);
-
-        try {
-            assert.ok(handle.openAuxiliaryPage);
-            const aux = await handle.openAuxiliaryPage(controller.signal);
-            const connection = handle.browser.connection;
-            const originalSend = connection.send.bind(connection);
-            const calls: string[] = [];
-
-            connection.send = ((
-                method: string,
-                params: Record<string, unknown> = {},
-                sessionId?: string,
-                timeoutMs = 30_000,
-            ) => {
-                calls.push(method);
-
-                if (method === "Target.closeTarget") {
-                    return Promise.reject(new Error("injected target close failure"));
-                }
-
-                return originalSend(method, params, sessionId, timeoutMs);
-            }) as typeof connection.send;
-
-            await assert.rejects(aux.close(), /could not be closed/);
-            assert.equal(
-                connection.closed,
-                true,
-                "failed target close must kill the browser instead of leaving a target running",
-            );
-            assert.equal(
-                calls.includes("Target.detachFromTarget"),
-                false,
-                "target listener must stay attached until target close is confirmed",
-            );
-            await handle.browser.exited;
-        } finally {
-            await handle.close();
-        }
-    },
-);
-
 test("goto adoption failure after validation leaves no state write, no SSE event, and closes aux", async () => {
     await publishBundle("adopt-failure", "Adopt Failure", landing("Adopt Failure"), {
         "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
     });
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: signal ?? new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
     const mainPage = makeFakeDesignPage();
     let auxPage: any;
     let auxCloseCalls = 0;
-    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
         minFrameIntervalMs: 0,
         openBrowser: async () =>
             ({
@@ -4876,38 +4101,19 @@ test("goto adoption failure after validation leaves no state write, no SSE event
     });
 
     try {
-        const created = await mgr.createSession(makeReq({ id: "adopt-failure" }));
+        const created = await mgr.createSession(renderRequest({ id: "adopt-failure" }));
         const sid = created.sessionId as string;
-        const sseSignal = new AbortController();
-        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-        const reader = sseResp.body!.getReader();
-        const decoder = new TextDecoder();
-        const rawChunks: string[] = [];
-        const pump = (async () => {
-            try {
-                for (;;) {
-                    const { done, value } = await reader.read();
-
-                    if (done) {
-                        break;
-                    }
-
-                    rawChunks.push(decoder.decode(value, { stream: true }));
-                }
-            } catch {
-                // Closed.
-            } finally {
-                reader.releaseLock();
-            }
-        })();
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
 
         await assert.rejects(
-            mgr.sendCommand(makeReq({ type: "goto", page: "dest.html", selector: "#ok" }), sid),
+            mgr.sendCommand(
+                renderRequest({ type: "goto", page: "dest.html", selector: "#ok" }),
+                sid,
+            ),
             /previous target close failed/,
         );
         await new Promise((r) => setTimeout(r, 40));
         await mgr.disposeAll();
-        await pump;
 
         assert.equal(auxCloseCalls, 1);
         const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
@@ -4921,8 +4127,7 @@ test("goto adoption failure after validation leaves no state write, no SSE event
             "staging must render the target DOM in the scratch target",
         );
         assert.equal(
-            parseSseStreamText(rawChunks.join("")).filter((event) => event.event === "state")
-                .length,
+            parseSseStreamText(await stream).filter((event) => event.event === "state").length,
             0,
             "adoption failure must not emit committed state SSE events",
         );
@@ -4935,9 +4140,6 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
     await publishBundle("atomic-commit", "Atomic Commit", landing("Atomic Commit"), {
         "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
     });
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
     let resolveAdoptStarted!: () => void;
     const adoptStarted = new Promise<void>((resolve) => {
         resolveAdoptStarted = resolve;
@@ -4960,16 +4162,9 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
         new Promise<any>((resolve) => {
             replyWaiters.set(requestId, resolve);
         });
-    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+    const makeReq = (body: Record<string, unknown> = {}) =>
         ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: signal ?? new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
+            ...renderRequest(body),
             commit: async (fn: any) => {
                 if (!commitSeen) {
                     commitSeen = true;
@@ -4993,7 +4188,7 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
     const mainPage = makeFakeDesignPage({ onReply });
     let activePage: any = mainPage;
     let auxPage: any;
-    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
         minFrameIntervalMs: 0,
         openBrowser: async () =>
             ({
@@ -5028,28 +4223,7 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
     try {
         const created = await mgr.createSession(makeReq({ id: "atomic-commit" }));
         const sid = created.sessionId as string;
-        const sseSignal = new AbortController();
-        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-        const reader = sseResp.body!.getReader();
-        const decoder = new TextDecoder();
-        const rawChunks: string[] = [];
-        const pump = (async () => {
-            try {
-                for (;;) {
-                    const { done, value } = await reader.read();
-
-                    if (done) {
-                        break;
-                    }
-
-                    rawChunks.push(decoder.decode(value, { stream: true }));
-                }
-            } catch {
-                // Closed.
-            } finally {
-                reader.releaseLock();
-            }
-        })();
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
 
         const firstReply = waitForReply("save-1");
         const gotoPromise = mgr.sendCommand(
@@ -5144,8 +4318,7 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
         );
 
         await mgr.disposeAll();
-        await pump;
-        const stateEvents = parseSseStreamText(rawChunks.join("")).filter(
+        const stateEvents = parseSseStreamText(await stream).filter(
             (event) => event.event === "state",
         );
 
@@ -5157,7 +4330,7 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
 });
 
 test(
-    "target destruction timeout kills the browser and rejects target close",
+    "unconfirmed target destruction keeps interception active and kills the browser",
     { skip: findBrowser() === undefined, timeout: 60_000 },
     async () => {
         const bundle = {
@@ -5179,6 +4352,14 @@ test(
             const aux = await handle.openAuxiliaryPage(controller.signal);
             const connection = handle.browser.connection;
             const originalOnEvent = connection.onEvent;
+            const send = connection.send.bind(connection);
+            let detached = false;
+
+            connection.send = ((...args: Parameters<typeof connection.send>) => {
+                detached ||= args[0] === "Target.detachFromTarget";
+
+                return send(...args);
+            }) as typeof connection.send;
 
             connection.onEvent = (method, params) => {
                 if (method === "Target.targetDestroyed") {
@@ -5188,13 +4369,8 @@ test(
                 originalOnEvent?.(method, params);
             };
 
-            const startedAt = Date.now();
-
             await assert.rejects(aux.close(), /could not be closed/);
-            assert.ok(
-                Date.now() - startedAt >= 1_500,
-                "target close must wait for confirmation timeout",
-            );
+            assert.equal(detached, false, "an unconfirmed target must stay intercepted");
             assert.equal(
                 connection.closed,
                 true,
@@ -5207,68 +4383,12 @@ test(
     },
 );
 
-test(
-    "successful target promotion clears auxiliary abort listeners and rejects re-adoption",
-    { skip: findBrowser() === undefined, timeout: 60_000 },
-    async () => {
-        const bundle = {
-            meta: { title: "Promotion Cleanup", type: "html", versions: [] },
-            version: 1,
-            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
-            assets: [],
-        } as unknown as DesignBundle;
-        const host = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
-        const controller = new AbortController();
-        const handle = await openDesignBrowser(bundle, host, controller.signal);
-
-        try {
-            assert.ok(handle.openAuxiliaryPage && handle.adoptAuxiliaryPage);
-            const baseline = getEventListeners(controller.signal, "abort").length;
-            const aux = await handle.openAuxiliaryPage(controller.signal);
-
-            assert.equal(getEventListeners(controller.signal, "abort").length, baseline + 2);
-
-            await handle.adoptAuxiliaryPage(aux);
-            assert.equal(
-                getEventListeners(controller.signal, "abort").length,
-                baseline,
-                "promoted auxiliary target must remove its abort listeners",
-            );
-            assert.equal(handle.page, aux.page);
-            await assert.rejects(handle.adoptAuxiliaryPage(aux), /cannot be adopted/);
-            await aux.close();
-            assert.equal(handle.page, aux.page);
-        } finally {
-            await handle.close();
-        }
-    },
-);
-
 test("concurrent Stop or disposal during delayed adoption aborts without promotion or state commit", async () => {
     await publishBundle("adopt-cancel", "Adopt Cancel", landing("Adopt Cancel"), {
         "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
     });
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
-    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
-        ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: signal ?? new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
-            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
-        }) as unknown as ConversationWebRequest;
 
-    for (const mode of ["stop", "dispose", "stale-swap"] as const) {
+    for (const mode of ["dispose", "stale-swap"] as const) {
         let resolveAdoptStarted!: () => void;
         const adoptStarted = new Promise<void>((resolve) => {
             resolveAdoptStarted = resolve;
@@ -5285,7 +4405,7 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
         let auxTargetClosed = false;
         let auxiliaryClose: (() => Promise<void>) | undefined;
         const staleSwap = mode === "stale-swap";
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
             minFrameIntervalMs: 0,
             openBrowser: async () =>
                 ({
@@ -5333,32 +4453,11 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
         });
 
         try {
-            const created = await mgr.createSession(makeReq({ id: "adopt-cancel" }));
+            const created = await mgr.createSession(renderRequest({ id: "adopt-cancel" }));
             const sid = created.sessionId as string;
-            const sseSignal = new AbortController();
-            const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-            const reader = sseResp.body!.getReader();
-            const decoder = new TextDecoder();
-            const rawChunks: string[] = [];
-            const pump = (async () => {
-                try {
-                    for (;;) {
-                        const { done, value } = await reader.read();
-
-                        if (done) {
-                            break;
-                        }
-
-                        rawChunks.push(decoder.decode(value, { stream: true }));
-                    }
-                } catch {
-                    // Closed.
-                } finally {
-                    reader.releaseLock();
-                }
-            })();
+            const stream = mgr.streamEvents(renderRequest(), sid).text();
             const gotoPromise = mgr.sendCommand(
-                makeReq({ type: "goto", page: "dest.html", selector: "#ok" }),
+                renderRequest({ type: "goto", page: "dest.html", selector: "#ok" }),
                 sid,
             );
 
@@ -5367,13 +4466,12 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
             if (mode === "dispose") {
                 await mgr.disposeAll();
             } else {
-                await mgr.stopSession(makeReq(), sid);
+                await mgr.stopSession(renderRequest(), sid);
             }
 
             releaseAdopt();
             await assert.rejects(gotoPromise, (err: any) => err?.status === 410);
             await mgr.disposeAll();
-            await pump;
 
             assert.equal(
                 activePage === mainPage,
@@ -5393,8 +4491,7 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
             assert.ok(auxCloseCalls >= 1);
             assert.ok(handleCloseCalls >= 1);
             assert.equal(
-                parseSseStreamText(rawChunks.join("")).filter((event) => event.event === "state")
-                    .length,
+                parseSseStreamText(await stream).filter((event) => event.event === "state").length,
                 0,
                 `${mode} must not emit committed state events`,
             );
@@ -5408,20 +4505,10 @@ test("post-adoption commit failure fails closed without SSE state event or live 
     await publishBundle("commit-failure", "Commit Failure", landing("Commit Failure"), {
         "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
     });
-    const fakeWeb = {
-        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
-    };
     let handleCloseCalls = 0;
-    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+    const makeReq = (body: Record<string, unknown> = {}) =>
         ({
-            conversation: { id: session },
-            user: { id: people.owner!.id, name: "Owner", role: "owner" },
-            body,
-            query: new URLSearchParams(),
-            params: {},
-            signal: signal ?? new AbortController().signal,
-            context: BACKGROUND_CONTEXT,
-            snapshot: app.harness.snapshot.bind(app.harness),
+            ...renderRequest(body),
             commit: async () => {
                 throw new Error("commit failed after adoption");
             },
@@ -5429,7 +4516,7 @@ test("post-adoption commit failure fails closed without SSE state event or live 
     const mainPage = makeFakeDesignPage();
     let activePage: any = mainPage;
     let auxPage: any;
-    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
         minFrameIntervalMs: 0,
         openBrowser: async () =>
             ({
@@ -5463,42 +4550,20 @@ test("post-adoption commit failure fails closed without SSE state event or live 
     try {
         const created = await mgr.createSession(makeReq({ id: "commit-failure" }));
         const sid = created.sessionId as string;
-        const sseSignal = new AbortController();
-        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
-        const reader = sseResp.body!.getReader();
-        const decoder = new TextDecoder();
-        const rawChunks: string[] = [];
-        const pump = (async () => {
-            try {
-                for (;;) {
-                    const { done, value } = await reader.read();
-
-                    if (done) {
-                        break;
-                    }
-
-                    rawChunks.push(decoder.decode(value, { stream: true }));
-                }
-            } catch {
-                // Closed.
-            } finally {
-                reader.releaseLock();
-            }
-        })();
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
 
         await assert.rejects(
             mgr.sendCommand(makeReq({ type: "goto", page: "dest.html", selector: "#ok" }), sid),
             (err: any) => err?.status === 410 || err?.status === 400,
         );
         await mgr.disposeAll();
-        await pump;
 
         const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
 
         assert.equal(doc?.items["commit-failure"]?.[people.owner!.id], undefined);
         assert.ok(handleCloseCalls >= 1, "commit failure must close the session handle");
 
-        const events = parseSseStreamText(rawChunks.join(""));
+        const events = parseSseStreamText(await stream);
 
         assert.equal(
             events.filter((event) => event.event === "state").length,

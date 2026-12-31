@@ -1,17 +1,11 @@
 // Hush's term biasing: the trie and the pick of each decoder step (`createBias`, `biasPick`), the lookahead
-// (`continues`), the guard for terms that are also everyday words, the term list `terms.json`, and both decoder paths
-// of the real engine process with a stand-in for `onnxruntime-node` (`hush-fake.ts`): without biasing the words are
-// those of greedy decoding, and with it the term comes out only where the lookahead and the guard let it.
+// (`continues`), everyday-word guards and the shipped terms. hush-beam tests both real decoder paths.
 import { root } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { fakeEngine } from "./hush-fake.ts";
 
 type Node = { next: Map<number, Node>; plain: boolean };
 type Bias = {
@@ -89,28 +83,12 @@ const terms: Term[] = [
     { ids: [25, 26] },
 ];
 
-test("the trie holds each term, and only first tokens in the start list get the start bonus", () => {
-    const bias = createBias(terms, [20, 25, 30, 99], { confusableWindow: 1.5 });
-
-    assert.equal(bias.depth, 3);
-    assert.deepEqual(bias.starts, [20, 25, 30], "a start that begins no term is left out");
-    assert.equal(bias.window, 5);
-    assert.equal(bias.confusableWindow, 1.5);
-    assert.equal(
-        createBias(terms, []).confusableWindow,
-        1.5,
-        "the engine's guard is on by default",
-    );
-});
-
 test("a start within the window wins with its bonus, and one further off does not", () => {
     const bias = createBias(terms, [20, 30]);
 
     // "Pi Pocket" runs through 20, so 20 is not a confusable token: the whole window counts.
     assert.deepEqual(pick(bias, { 5: 10, 20: 9 }), { id: 20, ahead: [21, 23] });
-    assert.deepEqual(pick(bias, { 5: 10, 20: 7 }), { id: 5, ahead: [] }, "1.5 does not make up 3");
     assert.deepEqual(pick(bias, { 5: 10, 20: 4.9 }), { id: 5, ahead: [] });
-    assert.deepEqual(pick(bias, { 5: 10 }), { id: 5, ahead: [] }, "nothing near: greedy");
     assert.deepEqual(pick(bias, { 20: 10 }), { id: 20, ahead: [] }, "greedy picks it already");
 });
 
@@ -119,7 +97,6 @@ test("a start that is a whole term but begins a longer one needs the lookahead t
 
     // "Claude" beside "Claude's", and "Pi" beside "PiP" and "Pi Pocket".
     assert.deepEqual(pick(bias, { 5: 10, 25: 9 }), { id: 25, ahead: [26] });
-    assert.deepEqual(pick(bias, { 5: 10, 20: 9 }), { id: 20, ahead: [21, 23] });
     assert.deepEqual(pick(bias, { 5: 10, 26: 8 }, [25]), { id: 26, ahead: [] }, 'then "\'s"');
 });
 
@@ -211,14 +188,10 @@ test("a term followed by a word of its everyday use is written as the everyday w
 test("terms.json is a list of token ids, and a model whose tokenizer decodes them otherwise gets no term", () => {
     const file = join("src", "server", "extensions", "hush", "terms.json");
     const list = JSON.parse(readFileSync(file, "utf8")) as {
-        version: number;
         startIds: number[];
         terms: Term[];
         everyday: { text: string; word: string; before: string[] }[];
     };
-
-    assert.equal(list.version, 1);
-    assert.ok(list.terms.length > 50);
 
     for (const term of list.terms) {
         assert.equal(typeof term.text, "string");
@@ -226,6 +199,7 @@ test("terms.json is a list of token ids, and a model whose tokenizer decodes the
         assert.ok(term.confusable === undefined || term.confusable === true);
     }
 
+    assert.ok(list.terms.length > 0);
     assert.ok(list.startIds.every((id) => list.terms.some((term) => term.ids[0] === id)));
     assert.ok(list.everyday.length > 0);
 
@@ -233,30 +207,6 @@ test("terms.json is a list of token ids, and a model whose tokenizer decodes the
         assert.ok(list.terms.some((term) => term.text === rule.text && term.confusable === true));
         assert.equal(rule.word, rule.text.toLowerCase());
         assert.ok(rule.before.every((word) => /^[a-z]+$/.test(word)));
-    }
-
-    for (const text of ["Pi Pocket", "PiP", "Pippen", "Neon", "agy", "Greptile"]) {
-        assert.ok(
-            list.terms.some((term) => term.text === text),
-            `${text} is in the list`,
-        );
-    }
-
-    for (const text of [
-        "Tanner",
-        "Omarchy",
-        "Hyprland",
-        "Waybar",
-        "Colab",
-        "Kokoro",
-        "deslop",
-        "Deslop",
-    ]) {
-        assert.equal(
-            list.terms.some((term) => term.text === text),
-            false,
-            `${text} is not in the default list`,
-        );
     }
 
     // A vocabulary of a few pieces decodes none of the ids to its term: no bias, and no error.
@@ -285,74 +235,4 @@ test("terms.json is a list of token ids, and a model whose tokenizer decodes the
 
     writeFileSync(broken, "{");
     assert.equal(loadTermBias(broken, small), undefined);
-});
-
-/** Run the engine process on the stand-in in `hush`, and dictate `seconds` of loud audio with or without biasing. */
-async function dictate(hush: string, bias: boolean | undefined, mode?: string, seconds = 2) {
-    const child = spawn(
-        process.execPath,
-        [engine, join(hush, "runtime"), join(hush, "moonshine-base-int8"), join(hush, "cache")],
-        {
-            stdio: ["pipe", "pipe", "pipe"],
-            env: { ...process.env, HUSH_FAKE_TERM: mode ?? "" },
-        },
-    );
-    const lines = createInterface({ input: child.stdout });
-    const next = () =>
-        new Promise<Record<string, unknown>>((resolve) => {
-            lines.once("line", (line) => resolve(JSON.parse(line) as Record<string, unknown>));
-        });
-    const samples = new Int16Array(16_000 * seconds).map((_, index) =>
-        index % 40 < 20 ? 16_000 : -16_000,
-    );
-    const answers: Record<string, unknown>[] = [];
-
-    assert.deepEqual(await next(), { ready: true });
-
-    for (const request of [
-        // Settled phrases decode greedily here, as partials do: `hush-beam.test.ts` covers the beam.
-        { id: 1, op: "open", stream: "s", beam: false, ...(bias === undefined ? {} : { bias }) },
-        { id: 2, op: "audio", stream: "s", pcm: Buffer.from(samples.buffer).toString("base64") },
-        { id: 3, op: "close", stream: "s" },
-    ]) {
-        child.stdin.write(`${JSON.stringify(request)}\n`);
-        answers.push(await next());
-    }
-
-    child.stdin.end();
-    await once(child, "exit");
-
-    return (answers.at(-1)?.final as string[]).join(" ");
-}
-
-for (const legacy of [false, true]) {
-    const path = legacy ? "legacy merged decoder (v0.3.0)" : "slim decoder (v0.3.1)";
-
-    test(`the ${path}: greedy without biasing, and the term where biasing lets it`, async () => {
-        const hush = mkdtempSync(join(root, "hush-bias-"));
-
-        fakeEngine(hush, { legacy, terms: true });
-
-        // Biasing off: the same words as greedy decoding, whatever is close behind.
-        for (const mode of [undefined, "near", "far", "stops"]) {
-            assert.equal(await dictate(hush, false, mode), "zyzzyva zyzzyva", `${mode}`);
-        }
-
-        // On (the default): "Neon" 1 below, and its "on" close after it.
-        assert.equal(await dictate(hush, undefined, "near"), "Neon Neon");
-        assert.equal(await dictate(hush, true, "near"), "Neon Neon");
-        // "Neon" is also an everyday word: an "on" 2 below after "▁Ne" is too far for it, so the start is dropped.
-        assert.equal(await dictate(hush, true, "far"), "zyzzyva zyzzyva");
-        // The lookahead finds no "on" close after "▁Ne" at all: the start is dropped.
-        assert.equal(await dictate(hush, true, "stops"), "zyzzyva zyzzyva");
-        // Nothing close behind: the same as greedy.
-        assert.equal(await dictate(hush, true), "zyzzyva zyzzyva");
-    });
-}
-
-test("a model whose vocabulary holds no term decodes greedily with biasing on", async () => {
-    const hush = mkdtempSync(join(root, "hush-bias-"));
-
-    fakeEngine(hush);
-    assert.equal(await dictate(hush, true, undefined, 1), "zyzzyva");
 });

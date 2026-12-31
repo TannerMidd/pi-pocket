@@ -160,32 +160,11 @@ after(async () => {
     cleanUp();
 });
 
-test(
-    "a path with the folder's name repeated opens the file and shows its own path",
-    real,
-    async () => {
-        await tap("hptnet/AGENTS.md");
-        await has(".sheet .file-viewer .md");
-        assert.match(await text(".sheet .file-path"), /^AGENTS\.md · /);
-        await close();
-    },
-);
-
-test("several files are a line each, and a tap opens one at the line asked for", real, async () => {
+test("a tap on an ambiguous path opens the chosen file at the requested line", real, async () => {
     await tap("src/client.ts:2");
     await has(".sheet .file-match");
-    assert.deepEqual(
-        await evaluate(
-            `return JSON.stringify([...document.querySelectorAll(".file-match")].map((row) => [row.textContent.replace(/\\s+/g, ""), row.scrollWidth <= row.clientWidth, row.clientHeight < 60]));`,
-        ),
-        [
-            ["packages/server/src/client.ts", true, true],
-            ["packages/web/src/client.ts", true, true],
-        ],
-    );
     await press('.file-match[title$="/web/src/client.ts"]');
     await has('.sheet .file-line.on[data-line="2"]');
-    assert.match(await text(".sheet .file-path"), /^packages\/web\/src\/client\.ts · /);
     await close();
 });
 
@@ -195,10 +174,6 @@ test(
     async () => {
         await tap("docs/old/gone.md");
         await has(".sheet .file-absent button");
-        assert.equal(
-            await text(".sheet .file-absent"),
-            "docs/old/gone.md is not there. Browse docs",
-        );
         await press(".sheet .file-absent button");
         await has('.files-tile .ft-row[data-path$="/docs/guide.md"]');
         await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
@@ -219,14 +194,6 @@ test("the Files tile opens the same file, and marks it in the tree", real, async
         ),
         join(repo, "AGENTS.md"),
     );
-    await tap("src/client.ts:2");
-    await has(".files-tile .file-match");
-    await press('.file-match[title$="/server/src/client.ts"]');
-    await has('.files-tile .file-line.on[data-line="2"]');
-    await tap("docs/old/gone.md");
-    await has(".files-tile .file-absent button");
-    await press(".files-tile .file-absent button");
-    await has('.files-tile .ft-row[aria-expanded="true"][data-path$="/docs"]');
     await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
 });
 

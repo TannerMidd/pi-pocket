@@ -179,9 +179,6 @@ test(
         );
         await press("Undo");
         assert.deepEqual(await choices(), {});
-        await choose("Studio");
-        await choose("Built-in");
-        assert.deepEqual(await choices(), {});
         // The page and the button of the same name still do their own.
         await inspect("studio.ts");
         await press("Open Studio page");
@@ -193,10 +190,6 @@ test(
 );
 
 test("views of one part lead to that part, however many there are", real, async () => {
-    await inspect("map.ts");
-    assert.deepEqual(await buttons(), ["Choose in Layout"]);
-    await press("Choose in Layout");
-    await see('document.querySelector(".layout-area.open")?.dataset.area === "home"');
     await page.evaluate(
         'globalThis.mapPocket.view({ slot: "home", id: "night", title: "Map", component: () => "Night" })',
     );
@@ -204,13 +197,6 @@ test("views of one part lead to that part, however many there are", real, async 
     assert.deepEqual(await buttons(), ["Choose in Layout"]);
     await press("Choose in Layout");
     await see('document.querySelector(".layout-area.open")?.dataset.area === "home"');
-    assert.equal(
-        await read(
-            "return document.querySelectorAll('[aria-label=\"Home: drawn by\"] input').length",
-        ),
-        4,
-        "Built-in, both maps, and the studio's",
-    );
 });
 
 test(

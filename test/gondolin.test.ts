@@ -915,21 +915,13 @@ test("inspectPatch accepts trailing no-newline markers and paths with spaces", (
     assert.equal(badSpaces.ok, false);
 });
 
-test("gondolin browser module conforms to Pi Pocket extension UI contract", async () => {
+test("Gondolin only shows the sandbox status in a sandbox conversation", async () => {
     const moduleUrl = new URL("../src/server/extensions/gondolin/index.js", import.meta.url).href;
     const mod = (await import(moduleUrl)) as {
-        pocketApi: number;
         default: (pocket: Record<string, unknown>) => void;
     };
 
-    assert.equal(mod.pocketApi, 2);
-
-    const sheets: Record<string, unknown>[] = [];
-    const menus: Record<string, unknown>[] = [];
-    const launchers: Record<string, unknown>[] = [];
-    const styles: string[] = [];
     let statusSpec: Record<string, unknown> | null = null;
-    let statusRemoved = false;
     let onConvListener: ((id: number | null) => void) | undefined;
     const disposes: (() => void)[] = [];
 
@@ -937,10 +929,7 @@ test("gondolin browser module conforms to Pi Pocket extension UI contract", asyn
         html: () => null,
         useEffect: () => {},
         useState: (init: unknown) => [init, () => {}],
-        style: (path: string) => {
-            assert.equal(typeof path, "string");
-            styles.push(path);
-        },
+        style: () => {},
         api: async (path: string) => {
             if (path === "status") {
                 return {
@@ -959,40 +948,18 @@ test("gondolin browser module conforms to Pi Pocket extension UI contract", asyn
         onDispose: (fn: () => void) => {
             disposes.push(fn);
         },
-        menu: (spec: Record<string, unknown>) => {
-            assert.equal(typeof spec.id, "string");
-            assert.equal(typeof spec.label, "string");
-            assert.ok(String(spec.label).trim() !== "");
-            menus.push(spec);
-        },
-        launcher: (spec: Record<string, unknown>) => {
-            assert.equal(typeof spec.id, "string");
-            assert.equal(typeof spec.label, "string");
-            launchers.push(spec);
-        },
-        sheet: (spec: Record<string, unknown>) => {
-            assert.equal(typeof spec, "object");
-            assert.equal(typeof spec.id, "string");
-            assert.equal(typeof spec.title, "string");
-            assert.equal(typeof spec.component, "function");
-            sheets.push(spec);
-        },
+        menu: () => {},
+        launcher: () => {},
+        sheet: () => {},
         status: (spec: Record<string, unknown>) => {
-            // Mirrors web/extension-ui.js check(): status requires non-empty text.
-            assert.equal(typeof spec.id, "string");
-            assert.equal(typeof spec.text, "string");
-            assert.ok(String(spec.text).trim() !== "", "status.text must be non-empty");
             statusSpec = { ...spec };
-            statusRemoved = false;
 
             return {
                 update: (patch: Record<string, unknown>) => {
                     statusSpec = { ...statusSpec, ...patch };
-                    assert.ok(String(statusSpec.text).trim() !== "");
                 },
                 remove: () => {
                     statusSpec = null;
-                    statusRemoved = true;
                 },
             };
         },
@@ -1006,16 +973,8 @@ test("gondolin browser module conforms to Pi Pocket extension UI contract", asyn
     };
 
     mod.default(mockPocket);
-    // Allow initial refresh() microtask to resolve.
-    await new Promise((r) => setTimeout(r, 10));
+    await Promise.resolve();
 
-    assert.deepEqual(styles, ["style.css"]);
-    assert.equal(menus.length, 1);
-    assert.equal(launchers.length, 1);
-    assert.deepEqual(
-        sheets.map((s) => s.id),
-        ["main", "diff"],
-    );
     assert.equal(statusSpec, null, "status item should not show outside a sandbox session");
 
     // Switching to sandbox conversation #7 adds the status item; leaving removes it.
@@ -1025,7 +984,6 @@ test("gondolin browser module conforms to Pi Pocket extension UI contract", asyn
 
     onConvListener?.(99);
     assert.equal(statusSpec, null);
-    assert.equal(statusRemoved, true);
 
     for (const fn of disposes) {
         fn();

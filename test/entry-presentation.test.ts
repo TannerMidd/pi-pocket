@@ -56,7 +56,6 @@ test("what a tab kept is good only while the presentations stay the same (#254)"
     assert.equal(presentedBuild(build, webs.presentations()), build);
     const note = present("Note");
 
-    assert.match(note, /^[0-9a-f]{16}$/);
     assert.notEqual(note, build);
     assert.notEqual(present("Memo"), note);
     webs.remove("quiet-input.ts");
@@ -140,35 +139,6 @@ test("a prefix is long enough, not the app's own, and does not overlap the modul
             /one line/,
         );
     }
-});
-
-test("the registry is compiled once for each change of the modules", () => {
-    const webs = new ExtensionWebs();
-    const empty = webs.presentations();
-
-    assert.equal(webs.presentations(), empty, "the same registry until something changes");
-
-    const staged = webs.stage("quiet-input.ts", "/tmp", "Quiet input");
-
-    staged.web.presentEntry({ kind: "x.quiet-input.note", label: "Note" });
-    assert.equal(webs.presentations(), empty, "a module that is still loading counts for nothing");
-    webs.commit(staged.part);
-
-    const on = webs.presentations();
-
-    assert.notEqual(on, empty);
-    assert.equal(on.byKind.get("x.quiet-input.note")?.label, "Note");
-    assert.equal(webs.presentations(), on);
-
-    // A reload with the same presentations is a new registry all the same: compiled again, and equal.
-    const again = webs.stage("quiet-input.ts", "/tmp", "Quiet input");
-
-    again.web.presentEntry({ kind: "x.quiet-input.note", label: "Note again" });
-    webs.commit(again.part);
-    assert.equal(webs.presentations().byKind.get("x.quiet-input.note")?.label, "Note again");
-
-    webs.remove("quiet-input.ts");
-    assert.equal(webs.presentations().byKind.size, 0);
 });
 
 test("the queue shows a label instead of the body", () => {

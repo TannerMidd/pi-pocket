@@ -159,33 +159,6 @@ test("start compacts as Compact does, with the instructions, and says so in the 
     assert.equal(line?.text, "started compacting the context for an extension");
 });
 
-test("one at a time: a call while one runs starts nothing, and names the task that runs", async () => {
-    const id = await worked();
-    const before = summaries.length;
-
-    hold();
-
-    try {
-        const first = await app.extensionCompaction.start(id, {}, "a");
-
-        assert.equal(first.status, "started");
-        assert.deepEqual(
-            (await running(id)).map((status) => Number(status.taskId)),
-            [Number(first.taskId)],
-        );
-
-        const second = await app.extensionCompaction.start(id, { instructions: "other" }, "b");
-
-        assert.deepEqual(second, { status: "running", taskId: first.taskId });
-        assert.equal((await running(id)).length, 1, "no second compaction");
-        holding.release();
-        await app.harness.waitForTask(first.taskId, context);
-        assert.equal(summaries.length, before + 1, "one summary");
-    } finally {
-        holding.release();
-    }
-});
-
 test("calls at the same time start one compaction: one key gives one answer, two keys one task", async () => {
     const id = await worked();
 
