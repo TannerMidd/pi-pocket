@@ -147,6 +147,7 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
     for (const name of ["tasks", "timer", "gauge", "lens"]) {
         await app.setExtensionEnabled(owner(app), name + ".ts", true);
     }
+
     const press = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);
         await see(

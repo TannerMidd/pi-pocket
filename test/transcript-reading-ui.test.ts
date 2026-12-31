@@ -54,6 +54,7 @@ test(
 
             await handle(request, response);
         });
+
         t.after(async () => {
             await browsers.close(1);
             server.closeAllConnections();
@@ -276,6 +277,7 @@ test(
 
             await handle(request, response);
         });
+
         t.after(async () => {
             server.closeAllConnections();
             server.close();
@@ -287,6 +289,7 @@ test(
         );
         const id = await newSession(app);
         const chart = `/api/c/${id}/file?path=chart.svg`;
+
         await appendTurns(
             app,
             id,

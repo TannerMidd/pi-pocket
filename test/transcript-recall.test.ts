@@ -1255,6 +1255,7 @@ test("inline images cannot leak into recall, user-only search ignores tool noise
         { query: "BASE64_PAYLOAD_MARKER_XYZ" },
         { turnKey: "perf-1" },
     );
+
     assert.equal(imgSearch.details.totalHits, 2);
     assert.equal(base64Probe.details.totalHits, 0);
     assert.ok(imgRead.text.includes("[image #1: image/png]"), imgRead.text);

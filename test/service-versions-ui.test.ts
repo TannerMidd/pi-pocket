@@ -310,10 +310,12 @@ test("a pending choice binds to the same session through a refused and a compati
 
     // Even a failed import leaves the last provider working in both tabs.
     save('throw new Error("unexpected import");' + v2);
+
     for (const each of both) {
         await each.see("document.body.textContent.includes('unexpected import')");
         await each.shows("Numbered shelf");
     }
+
     await check(7, 5, 4);
 
     // An actual role loss retires the guest's reader and provider, not the owner's.

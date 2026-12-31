@@ -1358,6 +1358,7 @@ test("usage refresh sends only eligible credentials to each provider, including 
 
             if (url.includes("grok.com/v1/billing")) {
                 assert.equal(headers.get("x-xai-token-auth"), "xai-grok-cli");
+
                 return Response.json({
                     config: {
                         currentPeriod: {
@@ -1491,6 +1492,7 @@ test("usage refresh sends only eligible credentials to each provider, including 
                 .sort(),
             ["deepseek", "opencode-go", "zai"],
         );
+
         const refresh = async (provider?: string) => {
             const response = await fetch(`${base}/api/usage/refresh`, {
                 method: "POST",
@@ -1506,6 +1508,7 @@ test("usage refresh sends only eligible credentials to each provider, including 
                 providers: { id: string; windows: { left?: number; detail?: string }[] }[];
             };
         };
+
         const firstRefresh = await refresh();
 
         assert.deepEqual(firstRefresh.refreshed.sort(), ["deepseek", "opencode-go", "zai"]);

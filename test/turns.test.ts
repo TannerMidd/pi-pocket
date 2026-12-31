@@ -133,6 +133,7 @@ test("an artifact_inline call is its own item between the words and the steps ar
         kind: "assistant",
         blocks: [said("Here:"), call("page", INLINE)],
     });
+
     assert.equal(writing.at(-1)!.key, items[3]!.key);
 });
 

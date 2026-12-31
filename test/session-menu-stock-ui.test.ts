@@ -58,6 +58,7 @@ test("the session menu shows its rows and does what they say", real, async (t) =
         see(
             `[...document.querySelectorAll('.notice')].some((each) => each.innerText.includes(${JSON.stringify(text)}))`,
         );
+
     await press(third, "Mark unread");
     await see(`(await import('/store.js')).isUnread(${third})`);
     await press(third, "Mark read", false);
@@ -71,6 +72,7 @@ test("the session menu shows its rows and does what they say", real, async (t) =
     const pinned = JSON.parse(
         await page.evaluate(`JSON.stringify(${"(await import('/store.js')).store.state.pinned"})`),
     );
+
     await press(pinned[2], "Move pin to top");
     await see(`(await import('/store.js')).store.state.pinned[0] === ${pinned[2]}`);
     await press(pinned[2], "Move pin to bottom");

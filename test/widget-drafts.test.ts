@@ -312,6 +312,7 @@ test(
     real,
     async () => {
         const { id, view } = await begin("Sleep");
+
         await view.ask(id, { blur: true, deaf: true });
 
         const back = await crowd(view, id);

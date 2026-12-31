@@ -168,6 +168,7 @@ async function workspace(t: TestContext, name: string, model = scriptedModel()) 
     const app = await openApp(model, join(root, name));
     const listen = { host: loopback, port: 0 };
     const server = createServer(createHandler({ app, listen, restart: () => {} }));
+
     t.after(async () => {
         await browsers.close(1);
         server.closeAllConnections();
@@ -176,6 +177,7 @@ async function workspace(t: TestContext, name: string, model = scriptedModel()) 
     });
     await new Promise<void>((resolve) => server.listen(listen, resolve));
     const base = `http://${loopback}:${(server.address() as { port: number }).port}`;
+
     return { app, base, page: await browsers.open(1) };
 }
 
@@ -538,6 +540,7 @@ const editor = ".composer textarea";
 const scroll = ".workspace-reader-scroll";
 const open = ".workspace-reader header button";
 const paneText = "Only in the first editor";
+
 test("an opt-in workspace mounts live readers, one sender, and no hidden or stale session effects", async (t) => {
     if (!findBrowser()) {
         t.skip("Chromium not installed");
@@ -550,6 +553,7 @@ test("an opt-in workspace mounts live readers, one sender, and no hidden or stal
     const a = await newSession(app);
     const b = await newSession(app);
     const c = await newSession(app);
+
     mkdirSync(folder, { recursive: true });
     writeFileSync(
         join(folder, "split.ts"),
@@ -686,6 +690,7 @@ export default function setup(pocket) {
         context,
     );
     const deny = '[data-part="approval"] .deny';
+
     await see(q(deny));
     await click(open);
     await see(

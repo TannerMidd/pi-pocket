@@ -233,6 +233,7 @@ test(
         );
         assert.match(await stage("apply", "view:bar"), /view check: not_shown:/);
         const before = posts.length;
+
         await type(".launcher input", "#");
         await see("document.querySelector('.launcher .row-extra .flag')?.textContent === 'newer'");
         assert.equal(posts.length, before, "no report on a later opening");

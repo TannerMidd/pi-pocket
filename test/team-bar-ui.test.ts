@@ -87,6 +87,7 @@ before(async () => {
         listen: { host: "127.0.0.1", port: 0 },
         restart: () => {},
     });
+
     server = createServer(appHandler);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;

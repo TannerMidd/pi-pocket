@@ -466,6 +466,7 @@ test(
             );
 
         const tab = page;
+
         await closeSheets(tab);
         await until(async () => (await suggested("until", tab)).length === 1, "/until");
         await tab.evaluate(

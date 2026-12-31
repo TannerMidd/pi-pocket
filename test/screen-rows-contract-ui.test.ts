@@ -158,6 +158,7 @@ test("additions stand beside a module's own rows, in its body and in another aut
     for (const name of ["queue", "marks", "board"]) {
         await app.setExtensionEnabled(owner(app), name + ".ts", true);
     }
+
     const press = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);
         await page.evaluate(

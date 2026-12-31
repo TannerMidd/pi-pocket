@@ -511,6 +511,7 @@ test("a press grants only one tap, never before release or after cancellation", 
         await send("Input.dispatchMouseEvent", { ...edge, type: "mouseReleased" });
         assert.equal(await run("clicks"), 1);
         assert.equal(await run("taps.spendTap()"), true);
+
         // Passive touch listeners let Chromium acknowledge Input.dispatchTouchEvent before the
         // main thread delivers the pointer/touch event, so wait for the matching DOM event.
         const touch = async (type: string, point?: { x: number; y: number }) => {

@@ -399,6 +399,7 @@ before(async () => {
         ({ enabled: true, reserveTokens: 16384, keepRecentTokens: 50 }) as never;
 
     const handler = createHandler({ app, listen: { host: loopback, port: 0 }, restart: () => {} });
+
     server = createServer((request, response) => {
         const path = request.url ?? "";
         const wait = path.startsWith("/x/pocket-transcript/")
@@ -779,13 +780,16 @@ test(
             userTurn("Old rules"),
             assistantTurn("Read only."),
         ]);
+
         await appendTurns(app, id, [
             compactionTurn(first!, "## Goal\n- Keep the archive read-only."),
             userTurn("Current context"),
         ]);
         const ready = Promise.withResolvers<void>();
         const divider = ".divider[id] button.link";
+
         held = ready.promise;
+
         try {
             await page.navigate(`${base}/s/${id}`);
             await tap(divider);
@@ -795,6 +799,7 @@ test(
             ready.resolve();
             held = undefined;
         }
+
         await until(
             async () =>
                 (await page.evaluate(
@@ -810,6 +815,7 @@ test(
             await page.evaluate("!!document.querySelector('.divider-body .evidence-footer')"),
             "false",
         );
+
         for (const [to, present] of [
             [seedSession, false],
             [id, true],
@@ -822,6 +828,7 @@ test(
                 "session change",
             );
         }
+
         assert.equal(await page.evaluate("!!document.querySelector('.divider-body')"), "false");
     },
 );

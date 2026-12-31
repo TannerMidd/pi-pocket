@@ -404,6 +404,7 @@ test(
         await page.press("ArrowRight");
         await see(`${width} < ${before}`);
         const resized = await read<number>(width);
+
         await page.navigate(`${base}/s/${id}`);
         await see(`document.querySelector(".workbench-grip") && ${width} === ${resized}`);
         // The earlier call of the tool, from the stored session: its group, its line, and what the module draws of it.

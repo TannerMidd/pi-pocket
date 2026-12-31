@@ -246,6 +246,7 @@ test("on any other model, the card tool still loads into the list: a script cann
     await say(app, id, "and now?");
 
     const { offered } = await agent(id);
+
     assert.ok(offered.includes("ui"), "offered to Pi to call directly");
     assert.doesNotMatch(result?.text ?? "", /codemode script/);
 });

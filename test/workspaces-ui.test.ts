@@ -25,6 +25,7 @@ const browsers = new Browsers({
     load: async () => undefined,
     save: () => {},
 });
+
 after(async () => {
     await browsers.closeAll({ final: true });
     cleanUp();
