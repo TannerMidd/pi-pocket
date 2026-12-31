@@ -378,7 +378,7 @@ export class ExtensionLoader {
     readonly #dropIn: string | undefined;
     readonly #choice: (file: string) => boolean | undefined;
     readonly #webs: ExtensionWebs;
-    readonly #recordHistory?: (module: string) => Promise<History | undefined>;
+    readonly #recordHistory?: (module: string) => Promise<History[] | undefined>;
     /** Extension names each file installed, to uninstall the ones a new version no longer provides. */
     readonly #installed = new Map<string, Extension[]>();
     readonly #errors = new Map<string, string>();
@@ -454,7 +454,7 @@ export class ExtensionLoader {
         choice: (file: string) => boolean | undefined = () => undefined,
         options: {
             webs?: ExtensionWebs;
-            recordHistory?: (module: string) => Promise<History | undefined>;
+            recordHistory?: (module: string) => Promise<History[] | undefined>;
             notify?: (level: "info" | "warning" | "error", message: string) => void;
             /** How long a load may take; tests make it short. */
             loadLimitMs?: number;
@@ -2503,7 +2503,9 @@ export class ExtensionLoader {
 
             // A new array, so that one the module froze or keeps is not changed.
             const installed = (
-                module.source === "drop-in" ? extensions.map(keepsContent) : extensions
+                module.source === "drop-in"
+                    ? extensions.map((extension) => keepsContent(extension, this.#webs, part))
+                    : extensions
             ).map((extension) => resolveMessageRecovery(extension, module));
 
             if (swap?.group !== undefined && staged !== undefined) {
@@ -3262,7 +3264,7 @@ class Overtaken extends Error {
  * Pi Durable 1.2 renamed a tool result's `content` to `output`. A drop-in written before still returns `content`, and
  * would give the model nothing: read it as `output`, so those modules keep working.
  */
-function keepsContent(extension: Extension): Extension {
+function keepsContent(extension: Extension, webs: ExtensionWebs, part: WebPart): Extension {
     if (extension.tools === undefined) {
         return extension;
     }
@@ -3270,7 +3272,17 @@ function keepsContent(extension: Extension): Extension {
     const tools = extension.tools.map((tool) =>
         withValues(tool, {
             execute: async (...args: Parameters<typeof tool.execute>) => {
-                const result = await tool.execute(...args);
+                const readOnly =
+                    (tool as { annotations?: { readOnlyHint?: unknown } }).annotations
+                        ?.readOnlyHint === true;
+                const close = webs.bindRecordTool(part, tool.name, args[1], args[2], readOnly);
+                let result;
+
+                try {
+                    result = await tool.execute(...args);
+                } finally {
+                    close?.();
+                }
 
                 if (typeof result !== "object" || result === null) {
                     return result;

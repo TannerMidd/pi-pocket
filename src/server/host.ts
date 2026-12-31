@@ -1255,7 +1255,7 @@ export interface ExtensionWeb {
         handle: WebHandler,
         options?: { access?: WebAccess },
     ): void;
-    /** This drop-in's versioned records, through its own conversation routes only. */
+    /** This drop-in's managed collections. Only live, authorized requests or tool calls. */
     records: import("../../types/pocket.d.ts").Web["records"];
     adoptRecords: import("../../types/pocket.d.ts").Web["adoptRecords"];
     /** Bind a named path parameter to a conversation before calling the handler. */

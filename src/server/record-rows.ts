@@ -18,11 +18,21 @@ export const BYTES = 8 * 1024 * 1024;
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 type Changes = Parameters<ConversationRecords["save"]>[2];
+export type Audience = {
+    actor: string;
+    owner: boolean;
+    manage: boolean;
+    // Tool results go to the whole current session, not just its requester.
+    others?: string[];
+    eligible?: (id: string) => boolean;
+};
+type Grants = { revision: string; users: Record<string, "read" | "edit"> };
 export type SavedRows = {
     revision: string;
     version: number;
     schema: string;
     rows: Record<string, Fields>;
+    grants?: Record<string, Grants>;
 };
 
 export function digest(value: unknown): string {
@@ -54,13 +64,27 @@ export function checkedChanges(changes: unknown, reader: History): Changes {
             };
         }
 
-        throw new HttpError(400, "Add, replace or remove a record by its id.");
+        if (
+            reader.grants &&
+            exact(item, ["grant", "user", "access"]) &&
+            rowId(item.grant) &&
+            rowId(item.user) &&
+            (item.access === "read" || item.access === "edit" || item.access === null)
+        ) {
+            return { grant: item.grant, user: item.user, access: item.access };
+        }
+
+        throw new HttpError(400, "Check the record change and its id.");
     });
 }
 
 /** Every conversation carries a stamp for its exact prefix. A missing or short history cannot explain newer rows. */
 export function stamp(full: History, version: number): string {
     const prefix = full.versions.slice(0, version);
+
+    if (full.scope || full.grants) {
+        return digest([full.name, full.scope, full.grants, prefix]);
+    }
 
     return full.mode === "adopt" ? digest([full.primaryKind, prefix]) : digest([full.name, prefix]);
 }
@@ -77,10 +101,17 @@ export function openRows(
         );
 
     const rows: SavedRows["rows"] = {};
+    const grants: Record<string, Grants> = {};
 
     if (saved !== undefined) {
         if (
-            !exact(saved, ["revision", "version", "schema", "rows"]) ||
+            !exact(saved, [
+                "revision",
+                "version",
+                "schema",
+                "rows",
+                ...(full.grants ? ["grants"] : []),
+            ]) ||
             !plain(saved.rows) ||
             Object.keys(saved.rows).length > MOST ||
             Buffer.byteLength(JSON.stringify(saved)) > BYTES
@@ -103,9 +134,30 @@ export function openRows(
 
         const prior = stored.versions.slice(0, version);
 
+        if (full.grants && !exact(saved.grants, Object.keys(saved.rows))) {
+            throw bad();
+        }
+
         for (const [id, fields] of Object.entries(saved.rows)) {
             if (!rowId(id)) {
                 throw bad();
+            }
+
+            if (full.grants) {
+                const item = saved.grants![id];
+
+                if (
+                    !exact(item, ["revision", "users"]) ||
+                    !rowId(item.revision) ||
+                    !plain(item.users) ||
+                    Object.entries(item.users).some(
+                        ([key, role]) => !rowId(key) || (role !== "read" && role !== "edit"),
+                    )
+                ) {
+                    throw bad();
+                }
+
+                grants[id] = { revision: item.revision, users: { ...item.users } };
             }
 
             rows[id] = advance(checkFields(fields, prior, true), version, full);
@@ -117,27 +169,67 @@ export function openRows(
         version: full.versions.length,
         schema: stamp(full, full.versions.length),
         rows,
+        ...(full.grants ? { grants } : {}),
     };
 }
 
-/** Bind even the first edit of an empty list to its actual source and module load. */
-export function revision(data: SavedRows, source: ConversationId, load: string): string {
+function permission(item: Grants, audience: Audience) {
+    if (audience.others?.some((id) => !Object.hasOwn(item.users, id))) {
+        return undefined;
+    }
+
+    return audience.owner
+        ? "edit"
+        : Object.hasOwn(item.users, audience.actor)
+          ? item.users[audience.actor]
+          : undefined;
+}
+
+/** No global revision or hidden-row count in a filtered projection. A revoke and re-grant invalidates an old edit. */
+export function revision(
+    data: SavedRows,
+    source: ConversationId | undefined,
+    load: string,
+    audience?: Audience,
+): string {
+    if (data.grants) {
+        const visible = Object.entries(data.grants).filter(([, item]) =>
+            permission(item, audience!),
+        );
+
+        return digest([
+            source,
+            load,
+            audience!.actor,
+            visible.map(([id, item]) => [id, item.revision]),
+        ]);
+    }
+
     return digest([source, load, data.revision]);
 }
 
 export function snapshot(
     data: SavedRows,
     reader: History,
-    source: ConversationId,
+    source: ConversationId | undefined,
     load: string,
+    audience?: Audience,
 ): RecordSnapshot {
-    return {
-        revision: revision(data, source, load),
-        rows: Object.entries(data.rows).map(([id, fields]) => ({
-            id,
-            fields: project(fields, reader),
-        })),
-    };
+    const rows: RecordSnapshot["rows"] = [];
+
+    for (const [id, fields] of Object.entries(data.rows)) {
+        const item = data.grants?.[id];
+
+        if (!item || permission(item, audience!)) {
+            rows.push({
+                id,
+                fields: project(fields, reader),
+                ...(item && audience?.manage ? { grants: { ...item.users } } : {}),
+            });
+        }
+    }
+
+    return { revision: revision(data, source, load, audience), rows };
 }
 
 export function applyChanges(
@@ -145,17 +237,69 @@ export function applyChanges(
     changes: Changes,
     reader: History,
     full: History,
+    audience?: Audience,
 ): void {
-    const { rows } = data;
+    const { rows, grants } = data;
 
     for (const change of changes) {
         if ("add" in change) {
-            rows[randomUUID()] = advance(change.add, reader.versions.length, full);
+            const id = randomUUID();
+
+            if (grants) {
+                if (!audience?.manage) {
+                    throw new HttpError(
+                        403,
+                        "Only the owner's route can create or share a protected record.",
+                    );
+                }
+
+                grants[id] = { revision: randomUUID(), users: {} };
+            }
+
+            rows[id] = advance(change.add, reader.versions.length, full);
+            continue;
+        }
+
+        if ("grant" in change) {
+            if (!grants || !audience?.manage) {
+                throw new HttpError(
+                    403,
+                    "Only the owner's route can create or share a protected record.",
+                );
+            }
+
+            const item = grants[change.grant];
+
+            if (!item || (change.access && !audience.eligible?.(change.user))) {
+                throw new HttpError(404, "No such record or eligible account.");
+            }
+
+            if (change.access === null) {
+                delete item.users[change.user];
+            } else {
+                item.users[change.user] = change.access;
+            }
+
+            item.revision = randomUUID();
             continue;
         }
 
         const id = "replace" in change ? change.replace : change.remove;
         const old = rows[id];
+
+        if (grants) {
+            const item = grants[id];
+
+            if (!item || permission(item, audience!) !== "edit") {
+                throw new HttpError(404, "No such editable record.");
+            }
+
+            if ("replace" in change) {
+                item.revision = randomUUID();
+            } else {
+                delete grants[id];
+            }
+        }
 
         if (old === undefined) {
             throw new HttpError(409, "That record is gone. Read the list again.");
@@ -169,12 +313,12 @@ export function applyChanges(
     }
 
     if (Object.keys(rows).length > MOST) {
-        throw new HttpError(409, `A conversation holds at most ${MOST} records.`);
+        throw new HttpError(409, `A collection holds at most ${MOST} records.`);
     }
 
     data.revision = randomUUID();
 
     if (Buffer.byteLength(JSON.stringify(data)) > BYTES) {
-        throw new HttpError(409, "The records do not fit in the conversation.");
+        throw new HttpError(409, "The records do not fit in the collection.");
     }
 }

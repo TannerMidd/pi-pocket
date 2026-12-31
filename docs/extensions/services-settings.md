@@ -67,18 +67,23 @@ For independent publishers, keep the type in one place. The table publisher expo
 ```ts
 import type { Table } from "@orchard/table/contract";
 
-web.route("GET", "chart/:id", async (request) => {
-    const table = web.use<Table>("fruit-table");
+web.conversationRoute(
+    "GET",
+    "chart/:id",
+    async (request) => {
+        const table = web.use<Table>("fruit-table");
 
-    if (typeof table?.counts !== "function") {
-        throw web.error(409, "Turn on the fruit table to see this chart.");
-    }
+        if (typeof table?.counts !== "function") {
+            throw web.error(409, "Turn on the fruit table to see this chart.");
+        }
 
-    return table.counts(request);
-});
+        return table.counts(request);
+    },
+    { conversation: "id", access: "view" },
+);
 ```
 
-TypeScript checks the chart against the table's declaration. Removing `counts` breaks that check. The type import vanishes before execution. As with `pocket.use<T>` in the browser, `T` says what you expect, not what is running. The table still checks the original caller and session. No access passes with a name or a type.
+TypeScript checks the chart against the table's declaration. Removing `counts` breaks that check. The type import vanishes before execution. As with `pocket.use<T>` in the browser, `T` says what you expect, not what is running. The [table](npm/table/fruit-table.ts) declares `services: { "fruit-chart": "read" }` and passes the original request to `fruit.read`. The host checks the caller, session and [row grants](records.md#share-individual-rows) before the table counts. No access passes with a name or a type.
 
 - **A module provides one service**, while it loads. `web.use(name)` gives it by the module's name, while that module is on.
 - **Ask for it each time.** A reload of the other module replaces its service, and turning it off removes it. Do not keep what `use` gave you in a variable for later.

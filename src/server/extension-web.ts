@@ -21,9 +21,16 @@ import { fileURLToPath } from "node:url";
 import { editRefusal } from "./api/module-edits.ts";
 import type { User } from "./config.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { history } from "./record-schema.ts";
+import type { Context } from "@earendil-works/chord/context";
+import type { ToolCallRef } from "../../types/pocket.d.ts";
+import { declaration, SETS } from "./record-schema.ts";
 import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
-import { RecordStores, type RecordAccess, type RecordBinding } from "./record-stores.ts";
+import {
+    RecordStores,
+    type ManagedAccess,
+    type RecordAccess,
+    type RecordBinding,
+} from "./record-stores.ts";
 import { describe, HttpError } from "./errors.ts";
 import { readChecked } from "./http/io.ts";
 import type {
@@ -364,7 +371,7 @@ export class WebPart {
     /** The files of all modules that change in the same step as it, when there are several. */
     readonly with: ReadonlySet<string>;
     readonly routes: Route[] = [];
-    records?: RecordBinding;
+    records?: RecordBinding[];
     writes?: RawWrites;
     client: Client | undefined;
     /** What draws the module's public pages (`web.publicPage`), for anyone with one of its links. */
@@ -436,7 +443,11 @@ export class WebPart {
 export type RouteMatch =
     { route: Route; part: WebPart; params: Record<string, string> } | { allow: WebMethod[] };
 
+type RecordCall = { access: () => ManagedAccess; close: () => void };
+
 interface Options {
+    recordTool?: (api: ToolCallRef, name: string, context: Context) => RecordCall;
+    recordRecipient?: (id: string) => boolean;
     /** Browser modules changed: each affected tab must hear which to load. */
     changed?: (access: WebAccess[] | "all") => void;
     /** Send a browser module's event to the tabs it loads in (`to`: one person's). */
@@ -464,6 +475,10 @@ export class ExtensionWebs {
     #serviceOrder = 0;
     #groupId = 0;
     readonly #identities = new WeakMap<ExtensionWeb, WebPart>();
+    readonly #recordCalls = new WeakMap<
+        ToolCallRef,
+        { part: WebPart; name: string; readOnly: boolean; call: RecordCall }
+    >();
     readonly #requests = new WeakMap<
         WebRequest,
         {
@@ -558,14 +573,23 @@ export class ExtensionWebs {
             records: (name, versions) => {
                 open("records");
 
-                if (part.records) {
-                    throw new Error("web.records: declare one record set per drop-in");
+                const binding = declaration(name, versions);
+                const sets = (part.records ??= []);
+
+                if (
+                    sets.length >= SETS ||
+                    sets[0]?.token ||
+                    sets.some(({ reader }) => reader.name === name)
+                ) {
+                    throw new Error(
+                        `web.records: declare up to ${SETS} distinct names, without an adoption bridge`,
+                    );
                 }
 
-                part.records = { reader: history(name, versions) };
+                sets.push(binding);
 
-                return this.stores.handle(part.module, part.records, (input, write) =>
-                    this.#recordAccess(input, web, write),
+                return this.stores.handle(part.module, binding, (input, write) =>
+                    this.#managedAccess(input, part, binding, write),
                 );
             },
             adoptRecords: (name, token, versions) => {
@@ -577,7 +601,7 @@ export class ExtensionWebs {
 
                 const binding = adoption(part.module, name, token, versions);
 
-                part.records = binding;
+                part.records = [binding];
 
                 return this.stores.adopt(part.module, binding, (input, write) =>
                     this.#recordAccess(input, web, write),
@@ -842,7 +866,7 @@ export class ExtensionWebs {
         const previous = this.#parts.get(part.module);
         const writes = this.#raw.get(part.module);
 
-        if (!writes || (!part.records?.token && !previous?.records?.token)) {
+        if (!writes || (!part.records?.[0]?.token && !previous?.records?.[0]?.token)) {
             return;
         }
 
@@ -867,10 +891,10 @@ export class ExtensionWebs {
         source?: ConversationId,
     ): void {
         const { snapshot, context, commit, method } = input;
-        const token = part.records?.token;
+        const adopted = part.records?.[0];
         const primary =
-            token && source !== undefined
-                ? trackPrimary(input, source, { token, reader: part.records!.reader })
+            adopted?.token && source !== undefined
+                ? trackPrimary(input, source, { token: adopted.token, reader: adopted.reader })
                 : undefined;
 
         // Keep host commits on the existing records fence. Track only the raw capability exposed to handlers.
@@ -885,6 +909,94 @@ export class ExtensionWebs {
             source,
             documents: { snapshot, context, commit, method, primary },
         });
+    }
+
+    /** Only execute's actual api, for the duration of this tool call. Never accept a copied task or actor. */
+    bindRecordTool(
+        part: WebPart,
+        name: string,
+        api: ToolCallRef,
+        context: Context,
+        readOnly: boolean,
+    ) {
+        if (!this.#options.recordTool || !part.records?.some((set) => set.tools?.[name])) {
+            return;
+        }
+
+        const call = this.#options.recordTool(api, name, context);
+
+        this.#recordCalls.set(api, { part, name, readOnly, call });
+
+        return () => {
+            this.#recordCalls.delete(api);
+            call.close();
+        };
+    }
+
+    #managedAccess(
+        input: WebRequest | ToolCallRef,
+        part: WebPart,
+        binding: RecordBinding,
+        write: boolean,
+    ): ManagedAccess {
+        const denied = () => new HttpError(403, "This call cannot use these records.");
+        const permits = (limit?: "read" | "edit") =>
+            limit === "edit" || (!write && limit === "read");
+
+        if (this.#closed || part.disposed || this.#parts.get(part.module) !== part) {
+            throw denied();
+        }
+
+        const tool = this.#recordCalls.get(input as ToolCallRef);
+
+        if (tool) {
+            if (
+                tool.part !== part ||
+                (write && tool.readOnly) ||
+                !permits(binding.tools?.[tool.name])
+            ) {
+                throw denied();
+            }
+
+            const access = tool.call.access();
+
+            if (
+                !binding.reader.grants &&
+                (!access.audience.owner || access.audience.others?.length)
+            ) {
+                throw denied();
+            }
+
+            return access;
+        }
+
+        const request = input as WebRequest;
+        const user = this.request(request, write ? "steer" : "view");
+        const { part: caller, source, documents, access } = this.#requests.get(request)!;
+        const own = caller === part;
+        const owner = user.role === "owner";
+
+        if (
+            (write && documents.method === "GET") ||
+            (binding.reader.scope !== "app" && source === undefined) ||
+            (!own &&
+                (!part.service ||
+                    !permits(binding.services?.[caller.module]) ||
+                    (!binding.reader.grants && access !== "owner")))
+        ) {
+            throw denied();
+        }
+
+        return {
+            ...documents,
+            source,
+            audience: {
+                actor: user.id,
+                owner,
+                manage: own && owner && access === "owner",
+                eligible: this.#options.recordRecipient,
+            },
+        };
     }
 
     #recordAccess(input: ConversationWebRequest, web: ExtensionWeb, write: boolean): RecordAccess {

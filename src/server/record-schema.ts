@@ -1,5 +1,5 @@
 /** Closed, declarative migrations. A transition must work for every valid old row, without running module code. */
-import type { RecordVersion } from "../../types/pocket.d.ts";
+import type { RecordOptions, RecordVersion } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
 
 export type Fields = Record<string, string | boolean | number>;
@@ -8,7 +8,12 @@ export type History = {
     versions: RecordVersion[];
     mode?: "adopt";
     primaryKind?: string;
+    scope?: "app";
+    grants?: true;
 };
+
+export const SETS = 16;
+export type RecordPolicy = Pick<RecordOptions, "services" | "tools">;
 
 // Bound the complete declaration too: its defaults can occur in every row. Sizes count UTF-8 bytes.
 export const SIZE = 4096;
@@ -65,6 +70,7 @@ export function history(
     name: unknown,
     versions: unknown,
     adoption?: { module: string; kind: unknown },
+    options?: Pick<RecordOptions, "scope" | "grants">,
 ): History {
     if (
         !validName(name) ||
@@ -177,11 +183,69 @@ export function history(
         checked.primaryKind = adoption.kind;
     }
 
+    if (options?.scope === "app") {
+        checked.scope = "app";
+    }
+
+    if (options?.grants) {
+        checked.grants = true;
+    }
+
     if (Buffer.byteLength(JSON.stringify(checked)) > SIZE) {
         invalid(`the history exceeds ${SIZE} bytes of JSON`);
     }
 
     return checked;
+}
+
+/** Object form fails closed on older hosts that only accept an array. No authority comes from a name alone. */
+export function declaration(name: string, input: readonly RecordVersion[] | RecordOptions) {
+    if (Array.isArray(input)) {
+        return { reader: history(name, input) };
+    }
+
+    if (
+        !plain(input) ||
+        Object.keys(input).some(
+            (key) => !["versions", "scope", "grants", "services", "tools"].includes(key),
+        ) ||
+        (input.scope !== undefined && input.scope !== "conversation" && input.scope !== "app") ||
+        (input.grants !== undefined && typeof input.grants !== "boolean")
+    ) {
+        invalid("check the record options, scope and grants");
+    }
+
+    function permissions(value: unknown) {
+        const result: Record<string, "read" | "edit"> = Object.create(null);
+
+        if (value !== undefined) {
+            if (!plain(value) || Object.keys(value).length > WIDTH) {
+                invalid("give up to 32 service consumers or tool names");
+            }
+
+            for (const [key, access] of Object.entries(value)) {
+                if (
+                    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key) ||
+                    (access !== "read" && access !== "edit")
+                ) {
+                    invalid("give an exact name and read or edit access");
+                }
+
+                result[key] = access;
+            }
+        }
+
+        return result;
+    }
+
+    return {
+        reader: history(name, input.versions, undefined, {
+            scope: input.scope,
+            grants: input.grants,
+        }),
+        services: permissions(input.services),
+        tools: permissions(input.tools),
+    };
 }
 
 /** Bind the exact common prefix, including defaults and rollback decisions. Never truncate the history on disk. */
@@ -200,6 +264,10 @@ export function compatible(candidate: History | undefined, stored: History): His
 
     if (candidate.mode !== stored.mode || candidate.primaryKind !== stored.primaryKind) {
         invalid(restore ?? "restore the original storage mode and primary document", stored.mode);
+    }
+
+    if (candidate.scope !== stored.scope || candidate.grants !== stored.grants) {
+        invalid("restore the original scope and item grants");
     }
 
     for (const step of stored.versions) {

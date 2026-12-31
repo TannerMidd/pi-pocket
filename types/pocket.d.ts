@@ -3451,29 +3451,48 @@ export interface RecordVersion {
 }
 
 /**
- * A copy of this conversation's rows in the declared schema. Keep the revision that came with them.
+ * Named managed collection. Tool names and service consumers are explicit, additional limits, not authority.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordOptions {
+    readonly versions: readonly RecordVersion[];
+    readonly scope?: "conversation" | "app";
+    readonly grants?: boolean;
+    readonly services?: Readonly<Record<string, "read" | "edit">>;
+    readonly tools?: Readonly<Record<string, "read" | "edit">>;
+}
+
+/**
+ * A copy of the visible rows in the declared schema. Keep the revision that came with them.
  * @since 1.0.0
  * @experimental
  */
 export interface RecordSnapshot {
     revision: string;
-    rows: { id: string; fields: Record<string, string | boolean | number> }[];
+    rows: {
+        id: string;
+        fields: Record<string, string | boolean | number>;
+        /** Present only on a protected collection in the declaring module's owner-only route. */
+        grants?: Record<string, "read" | "edit">;
+    }[];
 }
 
 /**
- * Only in the declaring module's live conversation routes. A save is one transaction; await it.
+ * Pass the original route request or a permitted tool's live execute API. A save is one transaction; await it.
  * @since 1.0.0
  * @experimental
  */
 export interface ConversationRecords {
-    read(request: ConversationWebRequest): Promise<RecordSnapshot>;
+    read(request: WebRequest | ToolCallRef): Promise<RecordSnapshot>;
     save(
-        request: ConversationWebRequest,
+        request: WebRequest | ToolCallRef,
         revision: string,
         changes: readonly (
             | { add: Record<string, string | boolean | number> }
             | { replace: string; fields: Record<string, string | boolean | number> }
             | { remove: string }
+            | { grant: string; user: string; access: "read" | "edit" | null }
         )[],
     ): Promise<RecordSnapshot>;
 }
@@ -3493,7 +3512,10 @@ export interface AdoptedRecords<T extends JsonObject> {
         request: ConversationWebRequest,
         primary: Readonly<T> | undefined,
         revision: string,
-        changes: Parameters<ConversationRecords["save"]>[2],
+        changes: readonly Exclude<
+            Parameters<ConversationRecords["save"]>[2][number],
+            { grant: string }
+        >[],
     ): Promise<RecordSnapshot>;
     reconcile(
         request: ConversationWebRequest,
@@ -3544,7 +3566,7 @@ export interface Web {
      * @since 1.0.0
      * @experimental
      */
-    records(name: string, versions: readonly RecordVersion[]): ConversationRecords;
+    records(name: string, versions: readonly RecordVersion[] | RecordOptions): ConversationRecords;
     /**
      * Opt into checked evolution of this drop-in's existing v1 list. Keep its original token and retire raw writers.
      * @since 1.0.0

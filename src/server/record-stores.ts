@@ -1,4 +1,4 @@
-/** Versioned drop-in records. Only a live conversation request can write, never registration or activation. */
+/** Versioned drop-in records. Only a live route or checked tool can write, never registration or activation. */
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineDoc, type ConversationId, type Storage } from "@earendil-works/pi-durable";
@@ -6,6 +6,7 @@ import type {
     AdoptedRecords,
     ConversationRecords,
     ConversationWebRequest,
+    ToolCallRef,
     WebRequest,
 } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
@@ -19,9 +20,18 @@ import {
     sidecar,
     type Sidecar,
 } from "./record-adoption.ts";
-import { compatible, exact, history, type History, SIZE } from "./record-schema.ts";
+import {
+    compatible,
+    exact,
+    history,
+    type History,
+    type RecordPolicy,
+    SETS,
+    SIZE,
+} from "./record-schema.ts";
 import {
     applyChanges,
+    type Audience,
     checkedChanges,
     digest,
     openRows,
@@ -34,9 +44,20 @@ export type RecordAccess = Pick<WebRequest, "snapshot" | "commit" | "context"> &
     source: ConversationId;
     primary?: (value: unknown) => ReturnType<typeof primaryRows>;
 };
-export type RecordBinding = { reader: History; stored?: History; token?: Adoption["token"] };
+export type ManagedAccess = Omit<RecordAccess, "source"> & {
+    source?: ConversationId;
+    audience: Audience;
+    authorize?: () => Promise<void>;
+};
+export type RecordBinding = RecordPolicy & {
+    reader: History;
+    stored?: History;
+    /** All declarations of this generation share one ordered, preflighted ledger. */
+    catalog?: History[];
+    token?: Adoption["token"];
+};
 
-// The file, not a declaration in it, determines both addresses. A different name cannot hide earlier history.
+// One ledger per file, including every committed set. A different name cannot hide earlier history.
 const ledgerKind = (module: string) => `pocket.record-history.${module}`;
 
 function unavailable(): never {
@@ -46,24 +67,47 @@ function unavailable(): never {
     );
 }
 
-function decode(doc: unknown, module: string): History {
+function encode(sets: History[]) {
+    // Keep the original format for a single declaration, including the adoption bridge.
+    return JSON.stringify(sets.length === 1 ? sets[0] : sets);
+}
+
+function decode(doc: unknown, module: string): History[] {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
-        Buffer.byteLength(doc.schema) > SIZE
+        Buffer.byteLength(doc.schema) > (SIZE + 1) * SETS + 1
     ) {
         unavailable();
     }
 
     try {
         const parsed = JSON.parse(doc.schema);
-        const checked = history(
-            parsed.name,
-            parsed.versions,
-            parsed.mode === "adopt" ? { module, kind: parsed.primaryKind } : undefined,
-        );
+        const entries = Array.isArray(parsed) ? parsed : [parsed];
 
-        if (JSON.stringify(checked) === doc.schema) {
+        if (!entries.length || entries.length > SETS) {
+            unavailable();
+        }
+
+        const checked = entries.map((entry) => {
+            const adopted = entry.mode === "adopt";
+
+            if (adopted && (entries.length > 1 || entry.scope || entry.grants)) {
+                unavailable();
+            }
+
+            return history(
+                entry.name,
+                entry.versions,
+                adopted ? { module, kind: entry.primaryKind } : undefined,
+                entry,
+            );
+        });
+
+        if (
+            new Set(checked.map((entry) => entry.name)).size === checked.length &&
+            encode(checked) === doc.schema
+        ) {
             return checked;
         }
     } catch {
@@ -77,7 +121,7 @@ function decode(doc: unknown, module: string): History {
 export async function recordHistory(
     storage: Storage | undefined,
     module: string,
-): Promise<History | undefined> {
+): Promise<History[] | undefined> {
     if (!storage) {
         unavailable();
     }
@@ -118,18 +162,19 @@ export async function recordHistory(
     return decode(doc.value, module);
 }
 
-export function preflight(binding: RecordBinding | undefined, stored: History | undefined): void {
-    if (stored) {
-        compatible(binding?.reader, stored);
+export function preflight(bindings: RecordBinding[] = [], stored: History[] = []): void {
+    for (const entry of stored) {
+        compatible(bindings.find(({ reader }) => reader.name === entry.name)?.reader, entry);
     }
 
-    if (binding) {
-        binding.stored = stored;
+    for (const binding of bindings) {
+        binding.catalog = stored;
+        binding.stored = stored.find((entry) => entry.name === binding.reader.name);
     }
 }
 
 // A fresh marker is private to this call. It cannot be mistaken for a stored malformed or empty document.
-function documents(module: string) {
+function ledgerDocument(module: string) {
     const fresh = randomUUID();
     const ledger = defineDoc({
         kind: ledgerKind(module),
@@ -138,28 +183,62 @@ function documents(module: string) {
         initial: (): { schema: string } => ({ schema: fresh }),
         checkpointWhen: () => true,
     });
-    const records = defineDoc<SavedRows>({
-        kind: `pocket.record-rows.${module}`,
+
+    return { fresh, ledger };
+}
+
+function documents(module: string, binding: RecordBinding) {
+    const { fresh, ledger } = ledgerDocument(module);
+    const options = {
         version: 1,
+        initial: (): SavedRows => ({ revision: "", version: 0, schema: fresh, rows: {} }),
+        checkpointWhen: () => true,
+    };
+    // A legacy set is always first in the ledger, regardless of registration order.
+    const { name } = binding.reader;
+    const first = binding.catalog?.[0];
+    const suffix = first && first.name !== name ? `.${name}` : "";
+    const records = defineDoc<SavedRows>({
+        ...options,
+        kind: `pocket.record-rows.${module}${suffix}`,
         scope: "conversation",
         history: "latest",
         fork: "current",
-        initial: () => ({ revision: "", version: 0, schema: fresh, rows: {} }),
-        checkpointWhen: () => true,
+    });
+    const shared = defineDoc<SavedRows>({
+        ...options,
+        kind: `pocket.record-app.${module}.${name}`,
+        scope: "session",
     });
 
-    return { fresh, ledger, records };
+    return { fresh, ledger, records, shared };
 }
 
 /** Do not let a missing or changed ledger between load and use turn into a fresh set. */
 function verify(binding: RecordBinding, doc: unknown, module: string): History {
-    const stored = doc === undefined ? undefined : decode(doc, module);
+    const sets = doc === undefined ? [] : decode(doc, module);
 
-    if (JSON.stringify(stored) !== JSON.stringify(binding.stored)) {
+    if (JSON.stringify(sets) !== JSON.stringify(binding.catalog)) {
         unavailable();
     }
 
-    return stored ? compatible(binding.reader, stored) : binding.reader;
+    return binding.stored ? compatible(binding.reader, binding.stored) : binding.reader;
+}
+
+/** Return the ledger to commit, without changing the running copy until that commit settles. */
+function nextCatalog(binding: RecordBinding, full: History): History[] {
+    const sets = [...binding.catalog!];
+
+    sets[binding.stored ? sets.indexOf(binding.stored) : sets.length] = full;
+
+    return sets;
+}
+
+function committed(binding: RecordBinding, full: History) {
+    const sets = binding.catalog!;
+
+    sets.splice(0, sets.length, ...nextCatalog(binding, full));
+    binding.stored = full;
 }
 
 export class RecordStores {
@@ -244,7 +323,7 @@ export class RecordStores {
                 const absent = value === undefined;
                 const edits =
                     "changes" in action ? checkedChanges(action.changes, reader) : undefined;
-                const { fresh, ledger } = documents(module);
+                const { fresh, ledger } = ledgerDocument(module);
                 const extra = sidecar(module, fresh);
                 const written = await commit(async (tx) => {
                     access(request, true);
@@ -310,7 +389,7 @@ export class RecordStores {
                     return { answer, target };
                 });
 
-                binding.stored = written.target;
+                committed(binding, written.target);
                 access(request, true);
 
                 return written.answer;
@@ -321,7 +400,7 @@ export class RecordStores {
                 this.#run(module, async () => {
                     const { snapshot: read, source, context, primary } = access(request, false);
                     const original = primary!(value);
-                    const { fresh, ledger } = documents(module);
+                    const { fresh, ledger } = ledgerDocument(module);
                     const full = verify(binding, await read(ledger, context), module);
 
                     access(request, false);
@@ -350,7 +429,7 @@ export class RecordStores {
     handle(
         module: string,
         binding: RecordBinding,
-        access: (request: ConversationWebRequest, write: boolean) => RecordAccess,
+        access: (request: WebRequest | ToolCallRef, write: boolean) => ManagedAccess,
     ): ConversationRecords {
         const { reader } = binding;
         const load = randomUUID();
@@ -358,23 +437,34 @@ export class RecordStores {
         return {
             read: (request) =>
                 this.#run(module, async () => {
-                    const { snapshot: read, source, context } = access(request, false);
-                    const { ledger, records } = documents(module);
+                    const { snapshot: read, source, context, authorize } = access(request, false);
+
+                    await authorize?.();
+                    const { ledger, records, shared } = documents(module, binding);
                     const full = verify(binding, await read(ledger, context), module);
 
                     access(request, false);
-                    const saved = await read(records, source, context);
+                    const saved =
+                        reader.scope === "app"
+                            ? await read(shared, context)
+                            : await read(records, source!, context);
 
-                    access(request, false);
+                    const { audience } = access(request, false);
 
-                    return snapshot(openRows(saved, binding.stored, full), reader, source, load);
+                    return snapshot(
+                        openRows(saved, binding.stored, full),
+                        reader,
+                        source,
+                        load,
+                        audience,
+                    );
                 }),
             save: (request, expected, changes) =>
                 this.#run(module, async () => {
                     const { commit, source } = access(request, true);
                     const edits = checkedChanges(changes, reader);
-                    const { fresh, ledger, records } = documents(module);
-                    const { result, full } = await commit(async (tx) => {
+                    const { fresh, ledger, records, shared } = documents(module, binding);
+                    const { data, full } = await commit(async (tx) => {
                         access(request, true);
                         const meta = await tx.doc(ledger);
                         const full = verify(
@@ -382,39 +472,40 @@ export class RecordStores {
                             meta.schema === fresh ? undefined : meta,
                             module,
                         );
-                        const draft = await tx.doc(records, source);
+                        const draft =
+                            reader.scope === "app"
+                                ? await tx.doc(shared)
+                                : await tx.doc(records, source!);
 
-                        access(request, true);
+                        const { audience } = access(request, true);
                         const data = openRows(
                             draft.schema === fresh ? undefined : draft,
                             binding.stored,
                             full,
                         );
 
-                        if (expected !== revision(data, source, load)) {
+                        if (expected !== revision(data, source, load, audience)) {
                             throw new HttpError(
                                 409,
                                 "The list or module changed. Read the records again.",
                             );
                         }
 
-                        applyChanges(data, edits, reader, full);
+                        applyChanges(data, edits, reader, full, audience);
 
                         if (full.versions.length > (binding.stored?.versions.length ?? 0)) {
-                            meta.schema = JSON.stringify(full);
+                            meta.schema = encode(nextCatalog(binding, full));
                         }
-
-                        const result = snapshot(data, reader, source, load);
 
                         Object.assign(draft, data);
 
-                        return { result, full };
+                        return { data, full };
                     });
 
-                    binding.stored = full;
-                    access(request, true);
+                    committed(binding, full);
+                    const { audience } = access(request, true);
 
-                    return result;
+                    return snapshot(data, reader, source, load, audience);
                 }),
         };
     }
