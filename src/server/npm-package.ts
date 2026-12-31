@@ -1,0 +1,395 @@
+/** Read an npm release as data. No npm process, config, hooks, install tree, or extraction to disk. */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
+import { modulesWith } from "./config.ts";
+import { counts } from "./dropin-digest.ts";
+import { HttpError } from "./errors.ts";
+import { OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
+import { fileProblem, LIMITS, NAME } from "./gallery/entry.ts";
+import { download, type Fetcher } from "./gallery/fetch.ts";
+import { textOf } from "./gallery/files.ts";
+import { stripComments } from "./gallery/reach.ts";
+import { importProblems } from "./gallery/share.ts";
+import { shippedPlugins } from "./plugin-metadata.ts";
+import { pocketPackage, pocketVersion } from "./versions.ts";
+import { checkFiles, digestsOf, type Digests } from "./staged-dropins.ts";
+
+const semver: {
+    valid(version: string): string | null;
+    validRange(range: string): string | null;
+    satisfies(version: string, range: string, options?: { includePrerelease: boolean }): boolean;
+    gt(next: string, before: string): boolean;
+} = createRequire(import.meta.url)("semver");
+
+export { semver };
+const REGISTRY = "https://registry.npmjs.org";
+const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const bad = (why: string) => new HttpError(400, why);
+const validName = (name: unknown): name is string =>
+    typeof name === "string" && name.length <= 214 && PACKAGE.test(name);
+const release = (value: unknown): value is string =>
+    typeof value === "string" && value.length <= 80 && semver.valid(value) === value;
+
+export function packageSpec(input: unknown): { name: string; version?: string } {
+    const match =
+        typeof input === "string" &&
+        input.length <= 300 &&
+        /^(?:npm:)?(.+?)(?:@([^@/]+))?$/.exec(input);
+    const name = match && match[1];
+    const version = match && match[2];
+
+    if (!validName(name) || (version !== undefined && !release(version))) {
+        throw bad(
+            "Give an npm package name, optionally with an exact version, such as @orchard/table@1.0.0.",
+        );
+    }
+
+    return { name, version };
+}
+
+/** Only npm's regular ustar files. Never interpret links, special records, path overrides or other tar extensions. */
+async function archive(bytes: Uint8Array) {
+    const invalid = () =>
+        bad("Not a supported npm archive. Use regular files under package/ and no links.");
+    const tar = await promisify(gunzip)(bytes, { maxOutputLength: LIMITS.index }).catch(() => {
+        throw invalid();
+    });
+    const files = new Map<string, Buffer>();
+    const folded = new Set<string>();
+
+    const octal = (field: Buffer) => {
+        const text = field
+            .toString("latin1")
+            .replace(/[\0 ]+$/, "")
+            .trim();
+
+        if (!/^[0-7]+$/.test(text)) {
+            throw invalid();
+        }
+
+        return parseInt(text, 8);
+    };
+
+    const path = (field: Buffer) => field.toString("latin1").replace(/\0+$/, "");
+    let at = 0;
+
+    while (at + 512 <= tar.length) {
+        const header = tar.subarray(at, at + 512);
+
+        if (header.every((byte) => byte === 0)) {
+            if (tar.length % 512 || tar.length - at < 1024 || tar.subarray(at).some(Boolean)) {
+                throw invalid();
+            }
+
+            return files;
+        }
+
+        const sum = header.reduce((n, byte, i) => n + (i >= 148 && i < 156 ? 32 : byte), 0);
+        const size = octal(header.subarray(124, 136));
+        const prefix = path(header.subarray(345, 500));
+        const full = (prefix ? `${prefix}/` : "") + path(header.subarray(0, 100));
+        const name = full.slice("package/".length);
+
+        if (
+            sum !== octal(header.subarray(148, 156)) ||
+            header.toString("latin1", 257, 263) !== "ustar\0" ||
+            (header[156] !== 48 && header[156] !== 0) ||
+            !full.startsWith("package/") ||
+            name
+                .split("/")
+                .some(
+                    (part) =>
+                        !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part) ||
+                        part.toLowerCase() === "node_modules",
+                ) ||
+            folded.has(name.toLowerCase()) ||
+            files.size >= LIMITS.files + 10 ||
+            size > LIMITS.file
+        ) {
+            throw invalid();
+        }
+
+        folded.add(name.toLowerCase());
+        at += 512;
+        files.set(name, tar.subarray(at, at + size));
+        at += Math.ceil(size / 512) * 512;
+    }
+
+    throw invalid();
+}
+
+function object(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw bad("Use a Pi Pocket extension with a piPocket object in package.json.");
+    }
+
+    return value as Record<string, unknown>;
+}
+
+function json(bytes?: Uint8Array) {
+    try {
+        return object(JSON.parse((bytes && textOf(bytes)) || ""));
+    } catch {
+        throw bad("Cannot read the npm package metadata as JSON.");
+    }
+}
+
+/** A receipt belongs to the same change as the code. No package can supply that file. */
+export interface Receipt {
+    name: string;
+    version: string;
+    integrity: string;
+    module: string;
+    api: number;
+    requires: Record<string, string>;
+    files: Digests;
+}
+
+function requirements(value: unknown, own: string): Record<string, string> {
+    const entries = Object.entries(object(value === undefined ? {} : value));
+
+    if (
+        entries.length > 16 ||
+        entries.some(
+            ([name, range]) =>
+                !validName(name) ||
+                name === own ||
+                typeof range !== "string" ||
+                !/^[0-9A-Za-z.*+~^|=<> -]{1,80}$/.test(range) ||
+                !range.trim() ||
+                !semver.validRange(range),
+        )
+    ) {
+        throw bad(
+            "Use up to 16 other npm extension names and version ranges in piPocket.requires.",
+        );
+    }
+
+    return Object.fromEntries(entries) as Record<string, string>;
+}
+
+/** npm libraries are not extension dependencies. Only libraries already supplied by Pocket can be required. */
+function libraries(manifest: Record<string, unknown>, name: string) {
+    const resolved: string[] = [];
+
+    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+        const dependencies = requirements(manifest[field], name);
+
+        for (const [library, range] of Object.entries(dependencies)) {
+            let version: string | undefined;
+
+            if (library === "pi-pocket") {
+                version = pocketVersion();
+            } else if (Object.hasOwn(pocketPackage.dependencies ?? {}, library)) {
+                const path = join(modulesWith(library), library, "package.json");
+                const installed = json(readFileSync(path));
+
+                if (release(installed.version)) {
+                    version = installed.version;
+                }
+            }
+
+            if (
+                !version ||
+                !semver.satisfies(version, range, { includePrerelease: library === "pi-pocket" })
+            ) {
+                throw bad(
+                    `Pi Pocket does not supply the library ${library} ${range}. Ask the author for a self-contained release. Use piPocket.requires for extensions.`,
+                );
+            }
+
+            resolved.push(`Library: ${library} ${range} (provided: ${version}).`);
+        }
+    }
+
+    return resolved;
+}
+
+function moduleName(value: unknown): string {
+    if (
+        typeof value !== "string" ||
+        !NAME.test(value) ||
+        value.startsWith("pocket-") ||
+        shippedPlugins.names().has(value) ||
+        fileProblem(`${value}.ts`, value) ||
+        value === "node_modules"
+    ) {
+        throw bad("Use a non-reserved drop-in name in piPocket.module.");
+    }
+
+    return value;
+}
+
+export function receipt(bytes: Buffer): Receipt {
+    const entry = json(bytes);
+    const { name, version, integrity, api } = entry;
+    const module = moduleName(entry.module);
+    const files = object(entry.files);
+
+    if (
+        !validName(name) ||
+        !release(version) ||
+        typeof integrity !== "string" ||
+        !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity) ||
+        typeof api !== "number" ||
+        !Number.isSafeInteger(api) ||
+        !Object.hasOwn(files, `${module}.ts`) ||
+        Object.entries(files).some(
+            ([path, hash]) =>
+                fileProblem(path, module) ||
+                typeof hash !== "string" ||
+                !/^[a-f0-9]{64}$/.test(hash),
+        )
+    ) {
+        throw bad("Invalid npm extension receipt.");
+    }
+
+    return {
+        name,
+        version,
+        integrity,
+        api,
+        module,
+        requires: requirements(entry.requires, name),
+        files: files as Digests,
+    };
+}
+
+export async function npmPackage(
+    fetcher: Fetcher,
+    spec: ReturnType<typeof packageSpec>,
+    signal?: AbortSignal,
+) {
+    const { name } = spec;
+    const get = (url: string, limit: number) =>
+        download(fetcher, url, limit, name, { signal, sameHost: true });
+    const meta = json(
+        await get(
+            `${REGISTRY}/${name.replace("/", "%2f")}/${spec.version ?? "latest"}`,
+            LIMITS.file,
+        ),
+    );
+    const version = meta.version;
+
+    if (meta.name !== name || !release(version) || (spec.version && spec.version !== version)) {
+        throw bad("The registry did not return the requested npm package and version.");
+    }
+
+    const { integrity, tarball } = object(meta.dist);
+    const url = `${REGISTRY}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
+
+    if (tarball !== url || typeof integrity !== "string" || !integrity.startsWith("sha512-")) {
+        throw bad("Use a public npm release with the registry tarball and SHA-512 integrity.");
+    }
+
+    const packed = await get(url, LIMITS.index);
+
+    if (`sha512-${createHash("sha512").update(packed).digest("base64")}` !== integrity) {
+        throw bad("The npm package failed its integrity check.");
+    }
+
+    const entries = await archive(packed);
+    const manifest = json(entries.get("package.json"));
+    const pocket = object(manifest.piPocket);
+    const module = moduleName(pocket.module);
+    const api = pocket.api;
+
+    if (
+        manifest.name !== name ||
+        manifest.version !== version ||
+        Object.keys(pocket).some((key) => !["module", "api", "requires"].includes(key))
+    ) {
+        throw bad("Check the package name, version and piPocket fields in package.json.");
+    }
+
+    if (
+        typeof api !== "number" ||
+        !Number.isInteger(api) ||
+        api < OLDEST_POCKET_API ||
+        api > POCKET_API
+    ) {
+        throw bad(
+            `This Pi Pocket supports extension API ${OLDEST_POCKET_API} to ${POCKET_API}. Check piPocket.api.`,
+        );
+    }
+
+    const requires = requirements(pocket.requires, name);
+    const provided = libraries(manifest, name);
+    const files = new Map<string, Buffer>();
+    let total = 0;
+
+    for (const [path, bytes] of entries) {
+        if (
+            path === "package.json" ||
+            /^(?:readme|licen[sc]e|changelog|notice)(?:\.(?:md|txt))?$/i.test(path) ||
+            path === "contract.d.ts"
+        ) {
+            continue;
+        }
+
+        const problem = fileProblem(path, module);
+
+        if (problem || !counts(path)) {
+            throw bad(
+                `Cannot install ${path}: ${problem || "not a drop-in file"}. Check package.json files.`,
+            );
+        }
+
+        const text = textOf(bytes);
+
+        if (
+            /\.(?:[cm]?[jt]s|json|css)$/i.test(path) &&
+            (text === undefined || /[\u202a-\u202e\u2066-\u2069]/.test(text))
+        ) {
+            throw bad(`${path} must be plain UTF-8 without direction controls.`);
+        }
+
+        if (/\.[cm]?[jt]s$/i.test(path)) {
+            const declared = /\bexport\s+const\s+pocketApi\s*=\s*(\d+)/.exec(
+                stripComments(text!),
+            )?.[1];
+
+            if (declared && Number(declared) !== api) {
+                throw bad(`${path} declares another pocketApi. Check piPocket.api.`);
+            }
+        }
+
+        files.set(path, bytes);
+        total += bytes.length;
+    }
+
+    if (files.size > LIMITS.files || total > LIMITS.total) {
+        throw bad("The npm extension exceeds the gallery file or size limits.");
+    }
+
+    checkFiles(`${module}.ts`, files, {});
+    const problems = importProblems(
+        module,
+        [...files].map(([name, bytes]) => ({ name, text: textOf(bytes) })),
+        new Set(Object.keys(pocketPackage.dependencies ?? {})),
+    );
+
+    if (problems.length) {
+        throw bad(
+            "This package imports code outside its drop-in or the public Pi Pocket libraries. Ask the publisher to run pi-pocket plugin check.",
+        );
+    }
+
+    const entry: Receipt = {
+        name,
+        version,
+        integrity,
+        api,
+        module,
+        requires,
+        files: digestsOf(files),
+    };
+
+    files.set(`${module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
+
+    return { entry, files, provided };
+}

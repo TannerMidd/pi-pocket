@@ -236,7 +236,8 @@ export class Gallery {
         return this.#app.themes.dir;
     }
 
-    #exclusive<T>(work: () => Promise<T>): Promise<T> {
+    /** Keep npm and gallery changes to the same drop-in folder in one queue. */
+    exclusive<T>(work: () => Promise<T>): Promise<T> {
         const run = this.#queue.then(work, work);
 
         this.#queue = run.catch(() => {});
@@ -802,7 +803,7 @@ export class Gallery {
      * drop-in of that name before does not turn it on.
      */
     install(name: string, pin: unknown, signal?: AbortSignal): Promise<Installed | InstalledTheme> {
-        return this.#exclusive(async () => {
+        return this.exclusive(async () => {
             const theme = await this.#themeOf(name, true);
 
             if (theme?.listed !== undefined) {
@@ -1021,7 +1022,7 @@ export class Gallery {
         enabled: unknown,
         signal?: AbortSignal,
     ): Promise<(Installed | InstalledTheme) & { restart: boolean }> {
-        return this.#exclusive(async () => {
+        return this.exclusive(async () => {
             if ((await this.#provenance(name)) === undefined) {
                 const theme = await themeProvenance(this.#themes(), name);
 
@@ -1075,7 +1076,7 @@ export class Gallery {
 
     /** Remove an extension the gallery installed: turned off first when it is on, then its files and its provenance. */
     uninstall(by: { id: string }, name: string): Promise<void> {
-        return this.#exclusive(async () => {
+        return this.exclusive(async () => {
             const provenance = await this.#provenance(name);
             const theme =
                 provenance === undefined ? await themeProvenance(this.#themes(), name) : undefined;

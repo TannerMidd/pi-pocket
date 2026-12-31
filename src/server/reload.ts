@@ -1032,6 +1032,8 @@ export class ExtensionLoader {
         file: string,
         options: {
             undo?: boolean;
+            /** The approved version in memory, rather than an editable draft. */
+            release?: Staged;
             attempt?: (client: StagedClient) => Promise<void>;
             still: () => void;
             first?: {
@@ -1051,7 +1053,10 @@ export class ExtensionLoader {
             }
 
             const directory = this.#dropIn;
-            const change = first?.change ?? (options.undo ? readUndo : readStage)(directory, file);
+            const change =
+                first?.change ??
+                options.release ??
+                (options.undo ? readUndo : readStage)(directory, file);
 
             // The version that runs is the one that comes back when this one fails: it must be the one on disk.
             const settled = (generation?: number) => {
@@ -1211,6 +1216,11 @@ export class ExtensionLoader {
         }
 
         return running;
+    }
+
+    /** A required npm peer must run the version on its receipt, not just have a switch that is on. */
+    checkPeer(file: string, digests: Readonly<Record<string, string>>): void {
+        this.#runsFrom(this.#dropIn!, file, this.#ran(file), digests, {});
     }
 
     /** Throw when a drop-in does not run exactly these files, own and shared, by path in the folder. */
@@ -2003,7 +2013,12 @@ export class ExtensionLoader {
      */
     withdrawStaged(
         file: string,
-        options: { expected?: string; still: () => void; turnOff: () => Promise<void> },
+        options: {
+            expected?: string;
+            removal?: Staged;
+            still: () => void;
+            turnOff: () => Promise<void>;
+        },
     ): Promise<void> {
         const run = async () => {
             if (this.#dropIn === undefined || this.#closed || this.#paused) {
@@ -2012,7 +2027,11 @@ export class ExtensionLoader {
 
             const directory = this.#dropIn;
             const withdrawing = options.expected !== undefined;
-            const change = readUndo(directory, file, withdrawing);
+            const change = options.removal ?? readUndo(directory, file, withdrawing);
+
+            if (options.removal) {
+                checkStage(directory, change);
+            }
 
             if (
                 !change.first ||
@@ -2391,6 +2410,7 @@ export class ExtensionLoader {
                 const other = swap.staged.change.changes.find(
                     (path) =>
                         !path.endsWith(".ts") &&
+                        path !== file.slice(0, -3) + ".npm.json" &&
                         !staged!.used.has(path) &&
                         swap.staged!.change.files.has(path) &&
                         !this.#webs.serves(part, path),

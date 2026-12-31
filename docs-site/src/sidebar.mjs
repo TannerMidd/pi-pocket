@@ -48,6 +48,7 @@ export const SIDEBAR = [
             ["docs/extensions/cleanups.md", "Cleanups"],
             ["docs/extensions/themes.md", "Themes"],
             ["docs/extensions/testing.md", "Testing"],
+            ["docs/extensions/npm.md", "Install from npm"],
             ["docs/extensions/publishing.md", "Publishing to the gallery"],
             ["docs/extensions/built-in.md", "Making it built in"],
         ],

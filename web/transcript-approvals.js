@@ -527,7 +527,9 @@ export function ApprovalCard({ approval }) {
                     customization?.group?.schema === "group-2" &&
                     Array.isArray(customization.group.helpers)
                         ? { schema: "group-2", digest: customization.group.digest }
-                        : undefined,
+                        : customization?.npm
+                          ? { schema: "npm", digest: customization.npm.digest }
+                          : undefined,
             });
 
             if (
@@ -562,7 +564,9 @@ export function ApprovalCard({ approval }) {
                 : `${group.undo ? "Undo the last change of" : "Change"} ${group.members.length} ${group.members.length === 1 ? "extension" : "extensions"} together?`
             : edit
               ? `Change ${customization.title}?`
-              : `Turn on ${customization.file}?`
+              : customization.npm
+                ? `${customization.title}?`
+                : `Turn on ${customization.file}?`
         : review
           ? "Review worker command"
           : choice
@@ -608,7 +612,7 @@ export function ApprovalCard({ approval }) {
                             disabled=${busy || (customization && safeMode())}
                             onClick=${() => answer(true)}
                         >
-                            ${group?.undo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
+                            ${customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : group?.undo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
                         </button>`
                     }
                 </div>`

@@ -17,14 +17,18 @@ export default function createCustomization(host: Host) {
     const stages = typeof host.stageExtension === "function";
     // Only a server that keeps such a change whole has it. One without it must not take its helper for an extension.
     const groups = stages && typeof host.stageGroup === "function";
+    const npm = typeof host.npmExtension === "function";
     const changes = ["extension", "theme", "layout"] as const;
     const kinds = [
         ...(stages ? (["extension_staged"] as const) : []),
         ...changes,
+        ...(npm ? (["npm"] as const) : []),
         ...(checks ? (["extension_check"] as const) : []),
         ...(groups ? (["extension_group"] as const) : []),
     ];
     const about = [
+        npm &&
+            "npm: install, update or remove a Pi Pocket extension by package name. The owner reviews each change",
         stages &&
             "extension_staged: begin BEFORE writing, edit only the draft, then apply. New/off needs Turn on. extension uses live files; direct saves when on go live separately",
         checks && "extension_check: saved files in asking tab; file alone",
@@ -50,6 +54,9 @@ export default function createCustomization(host: Host) {
                           helpers: opt(arr(str())),
                       }
                     : {}),
+                ...(npm
+                    ? { package: opt(str({ description: "npm name, optionally with @version" })) }
+                    : {}),
                 file: opt(
                     str({
                         description:
@@ -74,9 +81,16 @@ export default function createCustomization(host: Host) {
                     ] as const),
                 ),
                 action: opt(
-                    StringEnum(stages ? ([...actions, "begin", "apply"] as const) : actions, {
-                        description: `layout: show, hide, earlier, later. extension: undo or original for built-in edits${stages ? ". Stages/groups: begin, apply, undo" : ""}`,
-                    }),
+                    StringEnum(
+                        [
+                            ...actions,
+                            ...(stages ? (["begin", "apply"] as const) : []),
+                            ...(npm ? (["install", "update", "remove"] as const) : []),
+                        ] as const,
+                        {
+                            description: `layout: show, hide, earlier, later. extension: undo or original for built-in edits${stages ? ". Stages/groups: begin, apply, undo" : ""}`,
+                        },
+                    ),
                 ),
                 summary:
                     checks || stages
@@ -98,6 +112,30 @@ export default function createCustomization(host: Host) {
 
             if (explicit && kind !== "extension_group") {
                 throw new Error("Use kind extension_group for a group, not a single change.");
+            }
+
+            if (kind === "npm") {
+                if (
+                    !host.npmExtension ||
+                    typeof args.package !== "string" ||
+                    (action !== "install" && action !== "update" && action !== "remove") ||
+                    Object.keys(args).some((key) => !["kind", "package", "action"].includes(key))
+                ) {
+                    throw new Error("npm takes package and action install, update or remove.");
+                }
+
+                const text = await host.npmExtension(args.package, action, api, context);
+
+                return { output: [{ type: "text" as const, text }] };
+            }
+
+            if (
+                args.package !== undefined ||
+                action === "install" ||
+                action === "update" ||
+                action === "remove"
+            ) {
+                throw new Error("Use kind npm for a package change.");
             }
 
             if (kind === "extension_check") {

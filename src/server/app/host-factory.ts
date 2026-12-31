@@ -254,6 +254,11 @@ export function createPocketHost(
 
             return app.customizations.stage(file, action, call, context, summary, id);
         },
+        npmExtension: async (spec, action, call, context) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.npm(spec, action, call, context);
+        },
         ...(!canPrepare(registry)
             ? {}
             : {

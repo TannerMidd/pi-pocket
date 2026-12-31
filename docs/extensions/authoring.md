@@ -37,4 +37,4 @@ Try a failure: add `throw new Error("broken update");` inside `setup` in `my-tit
 
 With `--browser`, the optional named export `browser` runs after registration and the usual view checks. It receives `press("Alt+Shift+J")`, `click({ label: "…" })` and `waitFor({ text: "…" })` as async functions. Assert the boolean from `waitFor`; a registered action alone does not prove that it works.
 
-Nothing here installs or turns on a plugin for anyone. For distribution, use the [existing Gallery process](publishing.md#sharing-yours). The owner still decides what to install, enable and update.
+Nothing here installs or turns on a plugin for anyone. For distribution, [publish to npm](npm.md#publish-an-ordinary-drop-in) or [share in the Gallery](publishing.md#sharing-yours). The owner still decides what to install, enable and update.

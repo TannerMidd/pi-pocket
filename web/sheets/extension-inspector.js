@@ -623,9 +623,11 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         ? "Built in"
         : installed
           ? "Gallery"
-          : installed === null
-            ? "Local drop-in"
-            : "Drop-in";
+          : module.npm
+            ? module.npm
+            : installed === null
+              ? "Local drop-in"
+              : "Drop-in";
     const note = guard && data?.guard ? guardNote(module, data.guard) : null;
     const profileNote = !dropIn && NEW_PROFILE_NOTES[module.file];
     const settings = owner && module.enabled && (guard || pip || module.web?.settings);

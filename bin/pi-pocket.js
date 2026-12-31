@@ -25,7 +25,11 @@ if (fixed && (minor < fixed[0] || (minor === fixed[0] && patch < fixed[1]))) {
 await import("./strip-types.js");
 
 if (process.argv[2] === "plugin") {
-    await import("./try-extension.js");
+    if (["install", "update", "remove"].includes(process.argv[3])) {
+        await import("./npm-extension.js");
+    } else {
+        await import("./try-extension.js");
+    }
 } else {
     await import("../src/launcher/main.ts");
 }

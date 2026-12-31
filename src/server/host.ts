@@ -356,6 +356,8 @@ export interface ApprovalRequest {
         file: string;
         title: string;
         summary: string;
+        /** The exact npm action, package, release and requirements displayed to the owner. */
+        npm?: { action: "install" | "update" | "remove"; digest: string };
         /** It changes a built-in module in place (`module-edits.ts`): the files that change. */
         edit?: { files: string[] };
         /** One approval for these drop-ins and exactly these helper operations. */
@@ -1025,6 +1027,13 @@ export interface PocketHost {
         context: Context,
         summary?: string,
         id?: string,
+    ): Promise<string>;
+    /** Review one npm extension with the owner before installing, updating or removing it. */
+    npmExtension?(
+        spec: string,
+        action: "install" | "update" | "remove",
+        call: ToolCallRef,
+        context: Context,
     ): Promise<string>;
     /** Change enabled drop-ins together. None on a server that cannot keep such a change whole. */
     stageGroup?(

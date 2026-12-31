@@ -639,6 +639,17 @@ export interface Host {
         id?: string,
     ): Promise<string>;
     /**
+     * Ask the owner to install, update or remove an npm extension. Never installs its peers automatically.
+     * @since 1.0.0
+     * @experimental
+     */
+    npmExtension?(
+        spec: string,
+        action: "install" | "update" | "remove",
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /**
      * Change an exact sorted list of enabled drop-ins with zero or more root shared ES helpers. Give both lists;
      * include all enabled consumers. A string names one existing helper with at least 2 consumers. `begin` copies
      * the files into an inert draft. `apply` always waits for the owner's tap in the tab that asked, on a card that

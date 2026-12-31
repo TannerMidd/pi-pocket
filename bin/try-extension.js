@@ -28,7 +28,8 @@ import { parseArgs } from "node:util";
 
 const project = process.argv[2] === "plugin";
 const USAGE = project
-    ? `Usage: pi-pocket plugin new <folder>
+    ? `Usage: pi-pocket plugin install|update|remove <npm-name[@version]> [--preview]
+       pi-pocket plugin new <folder>
        pi-pocket plugin check <folder>  (files only)
        pi-pocket plugin test <folder> [--browser] [--from <earlier pack>] [--pack <new folder>]
 Test runs the plugin and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`

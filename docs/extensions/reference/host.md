@@ -1513,6 +1513,21 @@ Since 1.0.0 · Experimental
 
 For [several files of one drop-in](../customize.md#change-several-files-as-one), call `begin` before writing. Edit only the draft at the returned path. `apply` tries the complete draft (browser setup in the asking tab only), then puts both parts and files live together. A [new or off drop-in](../customize.md#turn-a-new-one-on-as-one) needs `summary` and the owner's tap before evaluation. An enabled one needs no new tap and keeps its view choices. On `apply` only, optional `id: "view:<local-id>"` [checks a new mount](../customize.md#check-one-view) of that view or layer in the asking tab after publication, not appearance or interaction. No receipt means unknown. `undo` puts the previous files back once, not data or direct effects. Core checks who asks as for `applyCustomization`. Look for the member first: older hosts can lack it or ignore `id`.
 
+### `npmExtension`
+
+```ts
+npmExtension?(
+    spec: string,
+    action: "install" | "update" | "remove",
+    call: ToolCallRef,
+    context: Context,
+): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+Ask the owner to install, update or remove an [npm extension](../npm.md). Give its npm name, optionally with an exact version. The same owner and session rules as `applyCustomization` apply. Core shows the version and requirements before asking, never installs peers, and checks the owner's answer against the exact change. Look for this member first on older hosts.
+
 ### `stageGroup`
 
 ```ts

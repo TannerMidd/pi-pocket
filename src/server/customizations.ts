@@ -39,6 +39,7 @@ import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
 import type { StagedGroup } from "./staged-groups.ts";
 import type { ModuleEdit } from "./module-edits.ts";
+import { applyNpm, type NpmAction, npmSource, prepareNpm, turnOn } from "./npm-extensions.ts";
 import type { StagedClient } from "./reload.ts";
 import { beginStage, readFirst, readUndo, type Staged, versionOf } from "./staged-dropins.ts";
 import { clientKey, ownRequest, requestPerson } from "./requests.ts";
@@ -240,6 +241,7 @@ type Asked = {
     file: string;
     digest: string;
     ended?: string;
+    npm?: NpmAction;
     check?: ViewCheck;
     /** `file` is the journal key. Bind a fresh card to its owner, call and exact visit. */
     group?: {
@@ -1356,20 +1358,7 @@ export class Customizations {
                 attempt: trial.attempt,
                 first: {
                     change,
-                    turnOn: () => {
-                        // Left from a file of this name that is gone: it is theirs again by this tap.
-                        const before = app.config.extensionChoice(file) === true;
-
-                        if (!before) {
-                            app.config.setExtensionEnabled(file, true);
-                        }
-
-                        return () => {
-                            if (!before) {
-                                app.config.setExtensionEnabled(file, false);
-                            }
-                        };
-                    },
+                    turnOn: () => turnOn(app, { file }),
                 },
             });
         } catch (error) {
@@ -2119,7 +2108,9 @@ export class Customizations {
             { file, digest: dropInDigest(this.#folder, file), check },
             {
                 title: module.title,
-                line: summaryLine(summary),
+                line: [npmSource(this.#folder, file), summaryLine(summary)]
+                    .filter(Boolean)
+                    .join("\n"),
                 reason: "It runs in Pi Pocket with your rights, and later edits of it go live.",
             },
             api,
@@ -2128,6 +2119,102 @@ export class Customizations {
         );
 
         return refusal ?? this.#state(file, "The owner turned it on.", context, check);
+    }
+
+    /** Only this owner's own request can show the package card. Even an enabled update needs a fresh tap. */
+    async npm(
+        spec: string,
+        action: NpmAction,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<string> {
+        const app = this.#app;
+        const asked: Pick<ViewCheck, "from"> = {};
+        const id = api.conversationId;
+        const signal = context.abortSignal;
+        const by = await this.#requester(id, context, asked);
+        const { from } = asked;
+        const { preview, change } = await prepareNpm(app, action, spec, signal);
+        const { file, title, summary, reason, digest } = preview;
+        const still = () => this.#still(id, by, signal);
+
+        still();
+        this.#needsTab(change, from, signal);
+        const refused = await this.#askToTurnOn(
+            { file, digest: randomUUID() + ":" + digest, npm: action },
+            { title, line: summary, reason },
+            api,
+            by,
+            context,
+        );
+
+        if (refused) {
+            return refused;
+        }
+
+        still();
+        const user = app.steeringUser(id, by)!;
+        const trial = this.#trial(file, id, by, from, still, signal);
+        let result: string;
+
+        try {
+            const plan = await prepareNpm(app, action, spec, signal);
+
+            this.#needsTab(plan.change, from, signal);
+            result = await applyNpm(app, user, plan, digest, trial);
+        } catch (error) {
+            trial.putAway();
+
+            throw error;
+        }
+
+        if (action === "remove") {
+            return result;
+        }
+
+        const { client } = trial;
+        const started = client && (await this.#started(file, id, by, client, from, signal));
+
+        if (client && started === "failed") {
+            const current = () => {
+                still();
+
+                if (this.#url(file) !== client.url) {
+                    throw new Error("Another version is live.");
+                }
+            };
+
+            if (change.first) {
+                await this.#withdraw(file, user, versionOf(change), current);
+            } else {
+                await app.loader.applyStaged(file, { undo: true, still: current });
+                await app.moduleChanged();
+            }
+
+            throw new Error(
+                "Browser startup failed. The previous files are back. Stored data stays.",
+            );
+        }
+
+        const tab = from && this.#asker(from, signal);
+
+        if (
+            change.first &&
+            tab &&
+            this.#dropIn(file)?.enabled &&
+            (!client || this.#url(file) === client.url)
+        ) {
+            this.#send(tab, this.#hint(file, id, by, { undo: this.#keptFirst(file, by) }));
+        }
+
+        return (
+            result +
+            (client
+                ? started === "started"
+                    ? " The browser part started in the asking tab."
+                    : " Browser startup is unconfirmed."
+                : "")
+        );
     }
 
     /** The card “Turn on …?”, for the version that `asked` names. What Pi hears when the owner declined, else none. */
@@ -2152,10 +2239,15 @@ export class Customizations {
                     callId: api.callId,
                     tool: CUSTOMIZATION_TOOL,
                     ownerOnly: true,
-                    subject: `Turn on ${file}: ${line}`,
+                    subject: asked.npm ? title : `Turn on ${file}: ${line}`,
                     reason,
                     createdAt: this.#app.now(),
-                    customization: { file, title, summary: line },
+                    customization: {
+                        file,
+                        title,
+                        summary: line,
+                        ...(asked.npm ? { npm: { action: asked.npm, digest: asked.digest } } : {}),
+                    },
                 },
                 context,
             );
@@ -2165,6 +2257,10 @@ export class Customizations {
             }
 
             if (!answer.allow || answer.userId !== by) {
+                if (asked.npm) {
+                    return "The owner declined the npm change. Nothing changed. Do not ask again unless they bring it up.";
+                }
+
                 return `${file} stays off: the owner declined. Do not ask again unless they bring it up.`;
             }
         } finally {
@@ -2335,7 +2431,11 @@ export class Customizations {
         if (
             !isDeepStrictEqual(
                 group,
-                asked.group === undefined ? undefined : { schema: "group-2", digest: asked.digest },
+                asked.npm
+                    ? { schema: "npm", digest: asked.digest }
+                    : asked.group === undefined
+                      ? undefined
+                      : { schema: "group-2", digest: asked.digest },
             )
         ) {
             throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
@@ -2355,6 +2455,12 @@ export class Customizations {
 
         // One tap takes it: a second one finds nothing.
         this.#asked.delete(id);
+
+        if (asked.npm) {
+            await app.answerApproval(id, true, user, undefined, true);
+
+            return undefined;
+        }
 
         if (asked.group !== undefined) {
             await this.#allowGroup(id, asked, asked.group, request.conversationId, user);

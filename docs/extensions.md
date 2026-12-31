@@ -60,7 +60,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 
 - It stays when Pi Pocket updates.
 - It starts off. Only the owner can turn it on: in Tools → Extensions → **Installed**, or with a tap in the conversation when Pi made it for them ([Changing the app with Pi](extensions/customize.md#3-show-it-in-the-app)). Selecting it in Installed does not run its code.
-- Drop-ins that other people wrote come from the gallery, and the owner can share their own there ([Publishing to the gallery](extensions/publishing.md)).
+- Install by name from [npm](extensions/npm.md), or use the reviewed [gallery](extensions/publishing.md). Both install ordinary drop-ins.
 
 A drop-in runs inside the server, with the owner's rights. It can read `config.json`, with the owner's token, and each session. Lancet Guard never sees what its code does. Its browser module, if it has one, runs in the app's own page, with the rights of the person whose tab loads it. Before you ask the owner to turn on a drop-in, say what it does, and what its server part reads, runs, and calls. Give the paths of its files when the owner wants to read them.
 

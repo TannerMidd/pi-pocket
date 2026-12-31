@@ -65,6 +65,8 @@ export interface Staged {
     readonly undo: boolean;
     /** The drop-in is new or off until this goes live; with `undo`, it was so before that. */
     readonly first: boolean;
+    /** An immutable download, not the owner's editable draft. */
+    readonly fromPackage?: true;
 }
 
 /** What `applying/` and `applied/` say of the change. The files from before are beside it, in `files/`. */
@@ -404,6 +406,32 @@ export function checkIndividualStage(directory: string, file: string): void {
     }
 }
 
+/** A verified npm release takes the same path as a draft. Never replace an owner's pending work. */
+export function packageStage(
+    directory: string,
+    file: string,
+    files: ReadonlyMap<string, Buffer>,
+    base: Digests,
+    first: boolean,
+): Staged {
+    checkGroupOverlap(directory, [file]);
+    checkIndividualStage(directory, file);
+    const removing = files.size === 0;
+    const { sharedDigests } = stageHelpers(directory, files);
+    const change = staged(
+        directory,
+        file,
+        files,
+        base,
+        { undo: removing, first: first || removing },
+        sharedDigests,
+    );
+
+    checkLive(directory, change);
+
+    return { ...change, fromPackage: true };
+}
+
 /** What waits in the staged folder, whole. Throws, in words for Pi, when it cannot go live. */
 export function readStage(directory: string, file: string, first = false): Staged {
     checkGroupOverlap(directory, [file]);
@@ -551,6 +579,12 @@ export function checkOwn(directory: string, { file, base }: Staged): Map<string,
 
 /** Throw when the staged folder is not what was read from it. */
 export function checkStage(directory: string, change: Staged): void {
+    if (change.fromPackage) {
+        checkIndividualStage(directory, change.file);
+
+        return;
+    }
+
     let same = false;
 
     try {
@@ -680,7 +714,7 @@ export function putLive(
             renameSync(applying, applied);
             rmSync(join(applied, "new"), { recursive: true, force: true });
 
-            if (!undo) {
+            if (!undo && !change.fromPackage) {
                 rmSync(join(folder, "files"), { recursive: true, force: true });
                 rmSync(join(folder, "base.json"), { force: true });
             }

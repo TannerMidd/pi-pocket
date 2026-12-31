@@ -19,6 +19,7 @@ import { mayUse } from "../extension-web.ts";
 import type { GuardStatus } from "../lancet.ts";
 import { LOCAL_CLASSIFIER_SPEC, type LocalClassifierStatus } from "../local-classifier.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "../models.ts";
+import { npmSource } from "../npm-extensions.ts";
 import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
@@ -71,7 +72,9 @@ export async function extensions(
         owner
             ? {
                   ...module,
-                  ...(path === undefined ? {} : { path }),
+                  ...(path === undefined
+                      ? {}
+                      : { path, npm: npmSource(join(app.dataDir, "extensions"), module.file) }),
                   ...(web === undefined ? {} : { web }),
                   ...(error === undefined ? {} : { error }),
                   ...(edit === undefined ? {} : { edit }),

@@ -24,6 +24,7 @@ import {
 } from "../auth.ts";
 import type { User } from "../config.ts";
 import { customizeDraft } from "../customize.ts";
+import { applyNpm, prepareNpm } from "../npm-extensions.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
 import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
@@ -1492,6 +1493,40 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (first === "extensions" && second === undefined && method === "GET") {
             return json(response, 200, await app.extensions(user));
+        }
+
+        // The local launcher reviews the same operation as the conversation. A preview never applies it.
+        if (
+            first === "extensions" &&
+            second === "npm" &&
+            third === undefined &&
+            method === "POST"
+        ) {
+            requireOwner(user);
+
+            if (
+                user.sessions !== undefined ||
+                request.headers.cookie !== undefined ||
+                !request.headers.authorization?.startsWith("Bearer ") ||
+                !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
+                    request.socket.remoteAddress ?? "",
+                )
+            ) {
+                throw new HttpError(403, "Use the local launcher or ask in an owner conversation.");
+            }
+
+            const body = await readJson<{ spec?: unknown; action?: unknown; digest?: unknown }>(
+                request,
+            );
+            const plan = await prepareNpm(app, body.action, body.spec);
+
+            return json(
+                response,
+                200,
+                body.digest === undefined
+                    ? plan.preview
+                    : { result: await applyNpm(app, user, plan, body.digest) },
+            );
         }
 
         // Where a session that makes or changes a drop-in works, and what its message box starts with.
