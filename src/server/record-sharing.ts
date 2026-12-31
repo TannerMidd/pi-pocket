@@ -58,13 +58,11 @@ export async function inspectSharing({ module, app, load, access }: SharingConte
     return sharingView(module, load, Number(request.source) || undefined, graph, access(false), app ? doc?.sessions ?? {} : undefined, record);
 }
 
-export async function saveSharing({ module, app, load, access }: SharingContext, expected: string, command: unknown) {
+export async function saveSharing({ module, app, load, access }: SharingContext, expected: string, change: unknown) {
     const request = access(true);
     const scope = Number(request.source) || undefined;
 
     requireDirectory(request);
-    // Capture inputs before any asynchronous checks, without retaining references supplied by an extension.
-    const change = structuredClone(command);
     const result = await request.commit(async (tx) => {
         const shared = app ? await tx.doc(SharingDoc) : undefined;
         const local = app ? undefined : await tx.doc(conversationTree(module), request.source!);

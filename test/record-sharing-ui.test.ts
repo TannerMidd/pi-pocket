@@ -13,7 +13,7 @@ import {
 import { waitForModules } from "./browser-modules.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -347,30 +347,18 @@ test("a replacement roster page can go away; native People keeps enforcing its s
 
     await update({grant:show,group:team,access:"edit"});
     await update({session:Number(id),place:show});
-    await install("roster", `export default (_, web) => {
-        web.route("GET", "cast", r => web.sharing.read(r));
-        web.route("POST", "cast", r => web.sharing.change(r,r.body.revision,{roster:r.body.id,users:r.body.users}));
-        web.client("roster.js");
-    }`, `export default pocket => {
-        const {html, useState, useEffect} = pocket;
-        function Cast() {
-            const [view,set] = useState(null);
-            useEffect(() => { void pocket.api("cast").then(set); }, []);
-            if (!view) return null;
-            const crew = view.groups.find(g => g.name === "Cast");
-            const add = person => pocket.api("cast", {id:crew.id,revision:view.revision,users:[person.id]}).then(set);
-            return html\`<div>\${view.recipients.map(p => html\`<button id=\${"cast-"+p.name} onClick=\${() => add(p)}>\${crew.members.includes(p.id) ? "On stage" : p.name}</button>\`)}</div>\`;
-        }
-        pocket.page({id:"roster",title:"Cast",component:Cast});
-        globalThis.roster = pocket;
-    };`);
+    const example = (extension: string) => readFileSync(new URL(`../docs/examples/roster.${extension}`, import.meta.url), "utf8");
+
+    await install("roster", example("ts"), example("js").replace("function setup(pocket) {", "function setup(pocket) { globalThis.roster = pocket;"));
     const page = await tab(1, app.config.ownerToken);
 
     await see(page, "!!globalThis.roster");
     await page.evaluate(`roster.openPage("roster")`);
-    await see(page, `!!document.querySelector('#cast-Ada')`);
-    await clickNavigation(page, { selector: "#cast-Ada" });
-    await see(page, `document.querySelector('#cast-Ada')?.innerText === 'On stage'`);
+    const toggle = `.widget-form button[aria-pressed]`;
+
+    await see(page, `document.querySelector('${toggle}')?.innerText.includes('Ada')`);
+    await clickNavigation(page, { selector: toggle });
+    await see(page, `document.querySelector('${toggle}')?.innerText.includes('On stage')`);
     assert.equal(app.canSee(guest.user, id), true);
     assert.equal(app.canSee(other.user, id), false);
     const member = fakeTab(id, guest.user);
@@ -378,7 +366,7 @@ test("a replacement roster page can go away; native People keeps enforcing its s
     await app.attach(member.client);
     t.after(() => app.detach(member.client));
     await app.setExtensionEnabled(owner(app), "roster.ts", false);
-    await see(page, `!document.querySelector('#cast-Ada')`);
+    await see(page, `!document.querySelector('${toggle}')`);
     assert.equal(app.canSee(other.user, id), false);
     await page.evaluate(`(await import('/store.js')).openSheet({type:'people'})`);
     await see(page, `[...document.querySelectorAll('.sheet button')].some(b => b.innerText.includes('Workspaces'))`);

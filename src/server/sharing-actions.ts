@@ -29,6 +29,7 @@ export function sharingView(
         throw denied();
     }
 
+    const available = new Set(directory.map(({id}) => id));
     const visible = (id: string) => owner || !!sharing.place(id, actor);
     const manages = (id: string) => owner || (request.delegate && sharing.place(id, actor)?.role === "manage");
     const offered = new Set<string>();
@@ -37,7 +38,9 @@ export function sharingView(
         directory.flatMap(({ id: user }) => {
             const access = decision(user);
 
-            return access ? [{ user, role: access.role, via: access.via }] : [];
+            const role = request.viewer?.(user) ? "read" as const : access?.role;
+
+            return access && role ? [{ user, role, via: access.via }] : [];
         });
     const view: RecordSharingView = { revision: "", owner, places: [], groups: [], recipients: [] };
 
@@ -49,7 +52,7 @@ export function sharingView(
         }
 
         const item: RecordSharingView["places"][number] = {
-            id, name: place.name, kind: place.kind, role: owner ? "manage" : access!.role,
+            id, name: place.name, kind: place.kind, role: owner ? "manage" : request.viewer?.(actor) ? "read" : access!.role,
             ...(place.parent && visible(place.parent) ? { parent: place.parent } : {}),
         };
 
@@ -58,7 +61,7 @@ export function sharingView(
         }
 
         if (manages(id)) {
-            const candidates = [...place.candidates];
+            const candidates = place.candidates.filter((user) => owner || available.has(user));
 
             candidates.forEach((user) => offered.add(user));
             item.controls = {
@@ -87,7 +90,7 @@ export function sharingView(
         view.groups.push({
             id, name: group.name,
             ...(group.parent && visible(group.parent) ? { parent: group.parent } : {}),
-            ...(control ? { members: Object.keys(group.members).filter((user) => owner || places[group.parent!]!.candidates.includes(user)) } : {}),
+            ...(control ? { members: Object.keys(group.members).filter((user) => owner || (available.has(user) && places[group.parent!]!.candidates.includes(user))) } : {}),
         });
     }
 
@@ -126,7 +129,11 @@ export function sharingView(
 
         view.record = {
             id, ...(grants.place ? { place: grants.place } : {}), groups: { ...grants.groups },
-            effective: effective((user) => sharing.record(grants, user)),
+            effective: effective((user) => {
+                const access = sharing.record(grants, user);
+
+                return access?.role === "manage" ? { ...access, role: "edit" } : access;
+            }),
         };
     }
 

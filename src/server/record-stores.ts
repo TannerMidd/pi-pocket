@@ -18,6 +18,7 @@ import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
 import { inspectSharing, readAudience, saveSharing, writeSharing, type SharingContext } from "./record-sharing.ts";
 import { rowId } from "./record-fields.ts";
+import { nativeTree } from "./sharing-docs.ts";
 import { RecordIndexes } from "./record-index.ts";
 import { prepareQuery } from "./record-query.ts";
 import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
@@ -542,6 +543,32 @@ export class RecordStores {
         };
     }
 
+    /** Under the same module fence as row writes. A removed group or place cannot strand a live row. */
+    async #checkRemoval({ module, app, access }: SharingContext, bindings: RecordBinding[], id: string) {
+        const { audience, snapshot: read, context, source } = access(true);
+
+        if (!audience.manage) {
+            throw new HttpError(403, "Only the owner can remove a group or place.");
+        }
+
+        if (module !== nativeTree && !bindings.length) {
+            throw new HttpError(409, "Enable the module to check for records that use this item.");
+        }
+
+        for (const binding of bindings) {
+            if (!binding.stored?.grants || (binding.reader.scope === "app") !== app) {
+                continue;
+            }
+
+            const { records, shared } = documents(module, binding);
+            const rows = app ? await read(shared, context) : await read(records, source!, context);
+
+            if (Object.values(rows?.grants ?? {}).some((row) => row.place === id || row.groups?.[id])) {
+                throw new HttpError(409, `Move the records or remove the group grant in “${binding.reader.name}” first.`);
+            }
+        }
+    }
+
     /** Native and module sharing both use the module fence, the same checks and post-commit publication. */
     sharing(context: SharingContext, bindings: RecordBinding[], binding?: RecordBinding) {
         const { module, access, app } = context;
@@ -571,7 +598,13 @@ export class RecordStores {
             }),
             change: (revision: string, change: RecordSharingChange) => this.#run(module, async () => {
                 const source = app ? undefined : access(true).source;
-                const { view, users } = await saveSharing(context, revision, change);
+                const command = structuredClone(change);
+
+                if (exact(command, ["remove"]) && rowId(command.remove)) {
+                    await this.#checkRemoval(context, bindings, command.remove);
+                }
+
+                const { view, users } = await saveSharing(context, revision, command);
 
                 let first = true;
 

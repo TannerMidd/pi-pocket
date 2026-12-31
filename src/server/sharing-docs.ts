@@ -81,6 +81,15 @@ export class SessionSharing {
         return Object.hasOwn(this.#sessions, id);
     }
 
+    /** A policy edit can only remove access to a session that is restricted afterwards. */
+    lostAccess(before: SessionSharing, user: User) {
+        return Object.keys(this.#sessions).some((id) => {
+            const root = Number(id) as unknown as ConversationId;
+
+            return before.allows(user, root) && !this.allows(user, root);
+        });
+    }
+
     /** The server role remains the ceiling. A read grant must never admit a guest with steering rights. */
     allows(user: User, root: ConversationId) {
         const rule = this.#sessions[String(root)];

@@ -1842,13 +1842,7 @@ export class PocketApp {
                         continue;
                     }
 
-                    const lost = Object.keys(this.#sessions).some((key) => {
-                        const root = Number(key) as unknown as ConversationId;
-
-                        return before.allows(user, root) && !this.#sharing.allows(user, root);
-                    });
-
-                    if (lost) {
+                    if (this.#sharing.lostAccess(before, user)) {
                         void this.#accessChanged(user.id);
                     }
                 }
@@ -3353,9 +3347,9 @@ export class PocketApp {
         return this.config.users
             .filter(
                 (each) =>
-                    scope === undefined ||
-                    (each.sessions === undefined && scope.some((id) => this.canSee(each, Number(id) as unknown as ConversationId))) ||
-                    each.sessions?.some((id) => scope.includes(id)),
+                    scope === undefined
+                        ? viewer.role === "owner" || each.sessions === undefined || each.sessions.some((id) => this.canSee(viewer, Number(id) as unknown as ConversationId))
+                        : scope.some((id) => this.canSee(each, Number(id) as unknown as ConversationId)),
             )
             .map((each) => ({
                 id: each.id,
