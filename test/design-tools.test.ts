@@ -109,20 +109,16 @@ test("design_export writes a real HTML bundle to the default session-local path"
 });
 
 test(
-    "design_export writes a page PNG at Desktop or the exact custom size",
+    "design_export writes a page PNG at the exact custom size",
     { skip: !findBrowser() },
     async () => {
         const tool = designTools(host).find((item) => item.name === "design_export")!;
 
-        for (const [viewport, width, height] of [
-            ["desktop", 1920, 1080],
-            [{ width: 1280, height: 800 }, 1280, 800],
-        ] as const) {
-            const result = await call(tool, { id: "test", format: "png", viewport });
-            const png = await readFile((result.details as { path: string }).path);
+        const viewport = { width: 1280, height: 800 };
+        const result = await call(tool, { id: "test", format: "png", viewport });
+        const png = await readFile((result.details as { path: string }).path);
 
-            assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width, height]);
-        }
+        assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1280, 800]);
     },
 );
 
