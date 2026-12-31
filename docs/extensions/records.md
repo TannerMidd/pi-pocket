@@ -62,7 +62,73 @@ const airports = web.records("airports", {
 web.route("GET", "airports", airports.read);
 ```
 
-Use ordinary `web.route` for an app list with no source. Use `web.conversationRoute` when a source matters: a non-GET still needs the turn. Read and save from the same source. Each collection has its own schema, rows and revision. A save never edits a second list. The default `scope` is `"conversation"`.
+Use ordinary `web.route` for an app list with no source. Use `web.conversationRoute` when a source matters: a non-GET still needs the turn. Read and save from the same source. Each collection has its own schema, rows and revision. `list.save` edits only that list. The default `scope` is `"conversation"`.
+
+## Link collections and save together
+
+A project and its first task should appear together. Declare both lists in the same drop-in. This example uses the default owner-only routes. Send back **both displayed revisions**, including for empty lists.
+
+```ts
+const projects = web.records("projects", [{ version: 1, fields: { name: "string" } }]);
+const tasks = web.records("tasks", [
+    {
+        version: 1,
+        fields: {
+            title: "string",
+            state: { enum: ["open", "done"] },
+            due: { type: "string", optional: true },
+            project: { ref: "projects" },
+        },
+    },
+]);
+const bound = { conversation: "id" };
+
+web.conversationRoute(
+    "GET",
+    "plan/:id",
+    async (request) => ({
+        projects: await projects.read(request),
+        tasks: await tasks.read(request),
+    }),
+    bound,
+);
+web.conversationRoute(
+    "POST",
+    "plan/:id",
+    (request) => {
+        const { projectRevision, taskRevision, name, title } = request.body;
+
+        if (
+            typeof projectRevision !== "string" ||
+            typeof taskRevision !== "string" ||
+            typeof name !== "string" ||
+            typeof title !== "string" ||
+            !name.trim() ||
+            !title.trim()
+        ) {
+            throw web.error(400, "Give both revisions, a project name and a task title.");
+        }
+
+        return web.saveRecords(request, {
+            projects: { revision: projectRevision, changes: [{ add: { name }, as: "new" }] },
+            tasks: {
+                revision: taskRevision,
+                changes: [{ add: { title, state: "open", project: "@new" } }],
+            },
+        });
+    },
+    bound,
+);
+```
+
+The answer has the same `projects` and `tasks` keys as the GET. The task's `project` is now the permanent project id, not `"@new"`. For an existing project use its id directly, even in `tasks.save`. Only a reference in this batch interprets `@new`; a string title keeps those characters. An alias must name one addition to the right collection. Order does not matter.
+
+- A reference names a collection in this module and scope. For a conversation list, it resolves only inside that conversation. It gives no access. Delegated services and tools must have read permission on every target in the chain, even for an optional link.
+- Optional means the key can be absent, not `null`. Leaving it out on replacement clears it. You can add `optional: true` to an enum or reference too. Add a reference after version 1 as optional with no default for that key.
+- A change must leave every link valid. Delete a project and its tasks together, or reassign the tasks first. A stale revision, hidden target, missing id or failed change cancels the whole save. Nothing is published before commit.
+- To link to a protected target, protect the source too. Every reader of a linking row must be able to read its target. Grant the target first, revoke it last, or change both in one batch. Only a writer who can see **all** rows can delete a target of protected records. Otherwise a refusal could reveal a hidden link.
+
+See [RecordField](reference/web.md#recordfield), [RecordBatch](reference/web.md#recordbatch) and [limits](reference/limits.md#versioned-records).
 
 ## Share individual rows
 

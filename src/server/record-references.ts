@@ -43,6 +43,19 @@ export function bindReferences(bindings: RecordBinding[]) {
     }
 }
 
+/** A delegated caller cannot read a link to a collection it cannot itself read. Follow cycles only once. */
+export function linkedCollections(binding: RecordBinding) {
+    const sets = new Set([binding]);
+
+    for (const set of sets) {
+        for (const target of set.targets ?? []) {
+            sets.add(target);
+        }
+    }
+
+    return [...sets];
+}
+
 /** Inspect both ends of each changed link, including incoming links on target removal or revocation. */
 export function checkReferences(
     catalog: readonly History[],

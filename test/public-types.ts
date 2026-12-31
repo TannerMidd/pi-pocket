@@ -213,6 +213,32 @@ export function recordsPolicy(web: Web, req: WebRequest, api: ToolCallRef) {
     });
     const list: Promise<RecordRecipient[]> = open.recipients(req);
 
+    web.records("tasks", {
+        grants: true,
+        versions: [
+            {
+                version: 1,
+                fields: {
+                    name: "string",
+                    done: { type: "boolean", optional: true },
+                    status: { enum: ["ready", "waiting"] },
+                    link: { ref: "open" },
+                },
+            },
+        ],
+    });
+    void web.saveRecords(req, {
+        open: { revision: "r", changes: [{ add: { name: "Request" }, as: "new" }] },
+        tasks: {
+            revision: "s",
+            changes: [{ add: { name: "Task", status: "ready", link: "@new" } }],
+        },
+    });
+    // @ts-expect-error Only a batch can name a new row.
+    void open.save(req, "r", [{ add: { name: "Task" }, as: "new" }]);
+    // @ts-expect-error Every batch member must include its own revision.
+    void web.saveRecords(api, { open: { changes: [{ remove: "id" }] } });
+
     // @ts-expect-error Open service access is read-only.
     web.records("bad-service", { versions: [], services: "edit" });
     // @ts-expect-error Tools must be named explicitly.
