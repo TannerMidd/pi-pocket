@@ -113,7 +113,7 @@ import {
 } from "./store.js";
 import { askPipFrom, withTyped } from "./pip.js";
 import "./pip-service.js";
-import { recordsReady, watchRecords } from "./record-live.js";
+import { recordsReady, useRecordQuery, watchRecords } from "./record-live.js";
 import { HtmlPreview } from "./rich.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
@@ -2472,7 +2472,7 @@ function pocketFor(record) {
     /** Its own folder's address, `/x/<module>/<version>/`, where its stylesheets are. */
     const folder = () => new URL(".", new URL(record.url, location.href));
 
-    return Object.freeze({
+    const pocket = Object.freeze({
         version: POCKET_API,
         host: Object.freeze({ runtime: "web" }),
         ui,
@@ -2846,6 +2846,7 @@ function pocketFor(record) {
 
             return true;
         },
+        useRecordQuery: (path, targets) => useRecordQuery(pocket, path, targets),
         onRecords(target, listener) {
             tick(record);
             const { collection, conversationId } = recordTarget("onRecords", target);
@@ -3389,6 +3390,8 @@ function pocketFor(record) {
             record.disposers.push(dispose);
         },
     });
+
+    return pocket;
 }
 
 // ─── Tool calls: how a module's own tools show ───────────────────────────────

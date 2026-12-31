@@ -58,6 +58,7 @@ function indexDefinitions(value: unknown, fields: RecordVersion["fields"]) {
 
     return indexes;
 }
+
 export type RecordPolicy = Pick<RecordOptions, "services" | "tools">;
 
 export { exact, plain, SIZE } from "./record-fields.ts";

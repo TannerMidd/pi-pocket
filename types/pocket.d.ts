@@ -3574,6 +3574,72 @@ export interface RecordSnapshot<F = RecordValues> {
     }[];
 }
 
+type RecordWhere<F> = {
+    readonly [K in keyof F]?:
+        | F[K]
+        | { readonly in: readonly F[K][] }
+        | { readonly ne: F[K] }
+        | { readonly exists: boolean }
+        | { readonly gt?: F[K]; readonly gte?: F[K]; readonly lt?: F[K]; readonly lte?: F[K] };
+};
+type RecordColumn<F> = keyof F & string;
+type RecordNumberColumn<F> = {
+    [K in RecordColumn<F>]: number extends F[K] ? K : never;
+}[RecordColumn<F>];
+type RecordMeasures = Record<string, number | null>;
+
+/**
+ * A page of a managed collection, optionally matched to one visible row through a declared reference.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordQuery<F = RecordValues> {
+    readonly id?: string;
+    readonly where?: RecordWhere<F>;
+    readonly orderBy?: readonly RecordColumn<F>[];
+    readonly direction?: "asc" | "desc";
+    readonly join?: {
+        readonly via: RecordColumn<F>;
+        readonly where?: RecordWhere<RecordValues>;
+        readonly orderBy?: readonly string[];
+    };
+    readonly count?: boolean;
+    readonly groupBy?: RecordColumn<F>;
+    readonly aggregate?: Readonly<
+        Record<
+            string,
+            {
+                readonly op: "sum" | "avg" | "min" | "max";
+                readonly field: RecordNumberColumn<F>;
+            }
+        >
+    >;
+    readonly limit?: number;
+    readonly after?: string;
+}
+
+/**
+ * Revisions cover each visible collection, not just the returned window. Use them for edits.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordQueryResult<F = RecordValues> {
+    revision: string;
+    linkedRevision?: string;
+    rows: (RecordSnapshot<F>["rows"][number] & { linked?: RecordSnapshot["rows"][number] })[];
+    next?: string;
+    count?: number;
+    aggregate?: RecordMeasures;
+    groups?: {
+        key: string | number | boolean | null;
+        count: number;
+        aggregate: RecordMeasures;
+        linked?: RecordSnapshot["rows"][number];
+    }[];
+    /** Work on authorized rows only; never includes cache or audience details. */
+    plan: { index: string; probes: number; examined: number; sorted: number };
+}
+
 /**
  * Pass the original route request or a permitted tool's live execute API. A save is one transaction; await it.
  * @since 1.0.0
@@ -3581,6 +3647,7 @@ export interface RecordSnapshot<F = RecordValues> {
  */
 export interface ConversationRecords<F = RecordValues> {
     read(request: WebRequest | ToolCallRef): Promise<RecordSnapshot<F>>;
+    query(request: WebRequest | ToolCallRef, query?: RecordQuery<F>): Promise<RecordQueryResult<F>>;
     /** The declaring owner's view of the physical rows before a required rewrite. */
     prior(request: WebRequest): Promise<RecordSnapshot & { version: number }>;
     save(
@@ -9734,6 +9801,20 @@ export interface Pocket {
         label?: string;
         conversationId?: number;
     }): boolean;
+    /**
+     * Live GET of this module's own route. Watch every collection it uses, including linked targets.
+     * @since 1.0.0
+     * @experimental
+     */
+    useRecordQuery<T = unknown>(
+        path: string,
+        targets: readonly Parameters<Pocket["onRecords"]>[0][],
+    ): {
+        loading: boolean;
+        data?: T;
+        error?: Error;
+        refresh(): void;
+    };
     /**
      * Calls `listener` when visible changes occur in a managed record collection, or when a watched
      * provider changes. Omit module for this module, or name a provider or cap:<name>. Omit conversationId

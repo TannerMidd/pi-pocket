@@ -106,6 +106,27 @@ Since 1.0.0 · Experimental
 
 `RecordFields<typeof options>` infers the fields of the last literal version when `typed: true`. This includes optional keys and enum choices. Dynamic histories and untyped lists keep `Record<string, string | boolean | number>`. References are string ids checked against the target collection on save.
 
+### `RecordQuery`
+
+Since 1.0.0 · Experimental
+
+- `id`: one row by permanent id. An invisible or missing id gives no matches.
+- `where`: all named fields must match. Give a scalar for equality, `{ in: [...] }` (up to 32), `{ ne: value }`, `{ exists: boolean }`, or bounds (`gt` or `gte`, `lt` or `lte`). Only `exists: false` matches an omitted field.
+- `orderBy`: array of distinct field names. `direction`: `"asc"` (default) or `"desc"`. Ties use the id. Without explicit order, the best matching index sets the order, otherwise id. Strings compare by UTF-16, absent before present in ascending order.
+- `join: { via, where?, orderBy? }`: inner join through the reference field `via`. The other options apply to the linked collection. Partner order comes first.
+- `count: true`: total matches. `aggregate`: map of up to 16 aliases to `{ op: "sum" | "avg" | "min" | "max", field }` for numeric fields. Missing values do not contribute. An empty sum is zero; the other empty results are `null`.
+- `groupBy`: one field. Return groups in first-match order instead of individual rows. Counts and aggregates cover **all** matches, before paging.
+- `limit`: 1–1,000 rows or groups (default 100). `after`: pass `next` for the same query, including the same limit. Re-read from the start on 409.
+
+### `RecordQueryResult`
+
+Since 1.0.0 · Experimental
+
+- `rows`: copies of visible rows; after a join each has `linked`, a copy of its partner.
+- `revision` and, for joins, `linkedRevision`: visible collection revisions for the same caller and source. `next` is present only for a further page.
+- `count` when requested, grouped or aggregated. `aggregate` gives the named results. `groups` when grouped: `{ key, count, aggregate, linked? }` per group. An absent key is `null`. Grouping by the join reference includes its partner.
+- `plan`: index name (or `$id`), `probes` (binary search steps and key lookups), `examined` (authorized candidates visited), `sorted` (matches sorted outside the index). Excludes cold document reads, projection and index construction. [Query example](../records.md#query-a-table).
+
 ### `RecordOptions`
 
 Since 1.0.0 · Experimental
@@ -182,6 +203,7 @@ Since 1.0.0 · Experimental
 Since 1.0.0 · Experimental
 
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
+- `query(request, options?)` returns `Promise<RecordQueryResult>` for a [RecordQuery](#recordquery) with the same read checks as `read`, on both sides of a join.
 - `prior(request)` gives the declaring owner's route the stored snapshot with its `version` when a rewrite is pending. Do not use as a fallback for a failed read.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all required fields each time. The host makes ids.
 - `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.

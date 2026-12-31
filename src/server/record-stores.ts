@@ -15,6 +15,8 @@ import type {
 import { HttpError } from "./errors.ts";
 import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
+import { RecordIndexes } from "./record-index.ts";
+import { prepareQuery } from "./record-query.ts";
 import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
 import { bindReferences, checkReferences } from "./record-references.ts";
 import {
@@ -338,10 +340,17 @@ async function readPage(
 
 export class RecordStores {
     readonly #tails = new Map<string, Promise<void>>();
+    readonly #indexes = new RecordIndexes();
     readonly #onChange?: (change: RecordChange) => void;
 
     constructor(onChange?: (change: RecordChange) => void) {
         this.#onChange = onChange;
+    }
+
+    /** Called after commit, still under the module fence. Drop all projections before notifying any listener. */
+    publish(change: RecordChange) {
+        this.#indexes.invalidate(change.module);
+        this.#onChange?.(change);
     }
 
     /** Hold through commit settlement or the synchronous activation. A cancelled waiter cannot skip its predecessor. */
@@ -670,7 +679,7 @@ export class RecordStores {
             }
 
             for (const { name, affected } of saved) {
-                this.#onChange?.({ module, collection: name, source: scope, users: affected });
+                this.publish({ module, collection: name, source: scope, users: affected });
             }
 
             return Object.fromEntries(
@@ -710,6 +719,31 @@ export class RecordStores {
                     async () =>
                         (await readPage(module, binding, () => access(request, false))).page,
                 ),
+            query: (request, input) =>
+                this.#run(module, async () => {
+                    access(request, false);
+                    const { target, execute } = prepareQuery(binding, input);
+
+                    const open = (set: RecordBinding) => {
+                        const check = () => authorizeRequest(request, set, false);
+
+                        return this.#indexes.open(
+                            module,
+                            set,
+                            check,
+                            async () => (await readPage(module, set, check)).page,
+                        );
+                    };
+
+                    const root = await open(binding);
+                    const linked = target && (target === binding ? root : await open(target));
+
+                    // Request rights or the live tool audience can change during the second read.
+                    root.recheck();
+                    linked?.recheck();
+
+                    return execute(root.index, linked?.index);
+                }),
             prior: (request) =>
                 this.#run(module, async () => {
                     const { page, version } = await readPage(

@@ -103,6 +103,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     on: true,
     shareRecord: true,
     onRecords: true,
+    useRecordQuery: true,
     notify: true,
     rail: true,
     menu: true,
