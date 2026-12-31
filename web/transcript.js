@@ -785,7 +785,7 @@ function composerMovement(element) {
         const old = last;
         const pane = element.parentElement;
         const footer = pane.querySelector(":scope > .composer-wrap");
-        const box = footer?.querySelector(".composer textarea");
+        const box = footer?.querySelector(".composer :is(textarea, [data-composer-input])");
 
         last = box &&
             !footer.querySelector(".commands") &&

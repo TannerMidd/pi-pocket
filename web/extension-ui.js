@@ -5608,6 +5608,13 @@ export function screenChoices() {
         }
     }
 
+    // Sensitive cards need an explicit local choice, even before any card was selected.
+    for (const client of store.state.server?.ui ?? []) {
+        if (client.transcript && readyRecord(client.module)?.url === client.url) {
+            Object.assign(slots, toolViewSlots(client.module));
+        }
+    }
+
     // An unavailable rule or drawing still has its own Reset. An old choice can be waiting for its registration.
     for (const screen of separateProviders) {
         for (const slot of [screen.target, ...screenSlots(screen)]) {

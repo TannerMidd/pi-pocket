@@ -127,6 +127,14 @@ export function wider(allowed: ModuleReach, next: ModuleReach): string[] {
         more.push(`its browser part loads for ${who(next.client)}`);
     }
 
+    if (next.transcript && !allowed.transcript) {
+        more.push("a chosen view can read transcript history and live tool data");
+    }
+
+    if (next.editor && !allowed.editor) {
+        more.push("a chosen editor can read unsent drafts");
+    }
+
     if (next.page && !allowed.page) {
         more.push("it has pages for anyone with a link");
     }
