@@ -504,6 +504,74 @@ test("a screen controller upgrade requires its own disclosed client scope before
     assert.equal(app.webs.describe(file)?.transcript, undefined);
 });
 
+test("npm checks bundled record registrations on first install and update before publication", async () => {
+    const name = "stockroom";
+    const ran = join(root, "stockroom-ran");
+    const v1 = { version: 1, fields: { title: "string", legacy: "number" } };
+    const v2 = {
+        version: 2,
+        fields: { title: "string" },
+        ops: [{ drop: "legacy" }],
+        earlier: "refuse",
+    };
+    const register = (versions: object[]) => `web.records("stock", ${JSON.stringify(versions)});`;
+    const release = (version: string, entry: string, helper = "") =>
+        publish(
+            name,
+            version,
+            tar({
+                "package.json": JSON.stringify({
+                    name,
+                    version,
+                    piPocket: { module: name, api: 2, server: "bundle" },
+                }),
+                "stockroom.ts": `import {setup} from './stockroom.mjs';
+                    export default (_,web)=>{
+                        ${entry}
+                        setup(web);
+                        web.route('GET', 'status', () => ({ version: '${version}' }));
+                    }`,
+                "stockroom.mjs": `import {writeFileSync} from 'fs';
+                    export function setup(web) {
+                        writeFileSync(${JSON.stringify(ran)}, 'ran');
+                        ${helper}
+                    }`,
+            }),
+        );
+
+    release("1.0.0", "", register([v1, v2]));
+    const hidden = await good(npm("install", name));
+
+    assert.ok(!existsSync(ran), "preview must not run the helper");
+    assert.match(
+        (await npm("install", name, hidden.digest)).body.error!,
+        /record change outside its preview/,
+    );
+    assert.ok(existsSync(ran), "check the real registration after approval");
+    assert.ok(!existsSync(file("stockroom.npm.json")));
+    assert.equal((await request("x/stockroom/status")).status, 404);
+
+    release("1.0.0", register([v1, v2]));
+    const declared = await good(npm("install", name));
+
+    assert.match(declared.summary, /stock v2 .*first save.*block Undo/);
+    assert.equal((await npm("install", name, hidden.digest)).status, 409);
+    await good(npm("install", name, declared.digest));
+    const receipt = readFileSync(file("stockroom.npm.json"));
+
+    // No new migration risk, but even a compatible history must come from the typed entry.
+    release("1.0.1", "", register([v1, v2]));
+    const update = await good(npm("update", name));
+
+    assert.match(
+        (await npm("update", name, update.digest)).body.error!,
+        /record change outside its preview/,
+    );
+    assert.deepEqual(readFileSync(file("stockroom.npm.json")), receipt);
+    assert.deepEqual(await good(request("x/stockroom/status")), { version: "1.0.0" });
+    await good(npm("remove", name, (await good(npm("remove", name))).digest));
+});
+
 test("npm warns before the first incompatible save, binds the exact release and checks hidden registrations", async () => {
     const name = "crates";
     const marker = join(root, "crates-ran");

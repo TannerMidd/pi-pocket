@@ -1,4 +1,4 @@
-/** Compare the update's literal declarations with the running readers. Never load either release for a preview. */
+/** Compare a release's literal declarations with any running readers. Never load either release for a preview. */
 import type { AnyNode } from "acorn";
 import type { RecordOptions } from "../../types/pocket.d.ts";
 import { literal } from "./dropin-code.ts";
@@ -156,19 +156,19 @@ export function recordReview(calls: RecordCall[], live: WebPart | undefined, fir
         .filter(Boolean)
         .join(" ");
 
-    // Sealed registrations, before the browser trial or publication. An alias or a misleading
-    // literal cannot authorize another migration. Dynamic histories cover only the named list.
+    // Check every sealed registration before trial or publication, not only those that
+    // can block Undo. A dynamic history covers only the named list and storage mode.
     function covers(part: WebPart) {
-        return (part.records ?? []).every(
-            ({ reader }) =>
-                !blocks(reader) ||
-                risks.some(
-                    (risk) =>
-                        risk.name === reader.name &&
-                        risk.method === (reader.mode ? "adoptRecords" : "records") &&
-                        (!risk.reader || JSON.stringify(risk.reader) === JSON.stringify(reader)),
-                ),
-        );
+        return (part.records ?? []).every(({ reader }) => {
+            const history = JSON.stringify(reader);
+
+            return calls.some(
+                (call) =>
+                    call.name === reader.name &&
+                    call.method === (reader.mode ? "adoptRecords" : "records") &&
+                    (!call.reader || JSON.stringify(call.reader) === history),
+            );
+        });
     }
 
     return { lines: risks.length ? [summary] : [], covers };

@@ -205,6 +205,28 @@ async function bundle(builder, root, entryPoints, outdir, inputs, bundled = {}) 
     return files;
 }
 
+/** Make a literal require of a built-in return the same object as the native default import.
+ * No createRequire shim: a dependency cannot use it to find other packages on the host. */
+const nodeBuiltins = {
+    name: "pocket-node",
+    setup(build) {
+        build.onResolve({ filter: /^[a-z_]/ }, ({ path, kind }) => {
+            if (!isBuiltin(path)) {
+                return;
+            }
+
+            const spec = path.startsWith("node:") ? path : "node:" + path;
+
+            return kind === "require-call"
+                ? { path: spec, namespace: "pocket-node" }
+                : { path: spec, external: true };
+        });
+        build.onLoad({ filter: /.*/, namespace: "pocket-node" }, ({ path }) => ({
+            contents: `import builtin from ${JSON.stringify(path)}; module.exports = builtin;`,
+        }));
+    },
+};
+
 /** Bundle a library, not the typed entry that registers the client, routes and data. */
 async function serverLibrary(builder, root, source, name, inputs) {
     const file = `${name}.mjs`;
@@ -237,7 +259,7 @@ async function serverLibrary(builder, root, source, name, inputs) {
         platform: "node",
         target: "node22",
         outfile,
-        plugins: [inputs.plugin],
+        plugins: [inputs.plugin, nodeBuiltins],
     });
 
     if (

@@ -202,9 +202,10 @@ export function checkNpmCode(
                 const spec = literal(source);
 
                 if (name === helper) {
-                    if (typeof spec !== "string" || !spec.startsWith("node:") || !isBuiltin(spec)) {
+                    // Prebuilt ESM can use either native spelling, but never a host package.
+                    if (typeof spec !== "string" || !isBuiltin(spec)) {
                         throw bad(
-                            `${name}: bundle all dependencies. Only node: built-ins may remain external.`,
+                            `${name}: bundle all dependencies. Only Node.js built-ins may remain external.`,
                         );
                     }
 
@@ -347,18 +348,16 @@ export function checkNpmCode(
 
     const imports = new Map(sources.map((source) => [source.name, source.imports]));
 
-    // A prebuilt application's worker graph also runs without the host page's import map.
-    if (application) {
-        for (const file of workerFiles) {
-            for (const spec of imports.get(file)?.keys() ?? []) {
-                if (!/^\.\.?\//.test(spec)) {
-                    throw bad(
-                        `${file}: workers cannot use the page import map. Bundle ${spec} locally.`,
-                    );
-                }
-
-                workerFiles.add(posix.join(posix.dirname(file), spec));
+    // Workers have no page import map, regardless of package tier. Follow lazy chunks too.
+    for (const file of workerFiles) {
+        for (const spec of imports.get(file)?.keys() ?? []) {
+            if (!/^\.\.?\//.test(spec)) {
+                throw bad(
+                    `${file}: workers cannot use the page import map. Bundle ${spec} locally.`,
+                );
             }
+
+            workerFiles.add(posix.join(posix.dirname(file), spec));
         }
     }
 

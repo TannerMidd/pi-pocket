@@ -56,10 +56,24 @@ test("application budget follows declared browser assets, not server imports or 
         ),
         /web.client/,
     );
-    await assert.rejects(
-        checkNpmArchive(pack({ "studio/chunks/math.js": `export { h } from 'preact';` })),
-        /workers cannot use the page import map/,
-    );
+});
+
+test("workers cannot use the page import map in any tier, even through lazy imports", async () => {
+    for (const browser of [undefined, "large", "application"]) {
+        const page = `import { h } from 'preact'; export default () => new Worker(new URL('./workers/go.js', import.meta.url), {type:'module'});`;
+        const files = { "studio/index.js": page, "studio.mjs": `export {format} from 'util';` };
+
+        await checkNpmArchive(pack(files, { browser }));
+        await assert.rejects(
+            checkNpmArchive(
+                pack(
+                    { ...files, "studio/chunks/math.js": `export { h } from 'preact';` },
+                    { browser },
+                ),
+            ),
+            /workers cannot use the page import map/,
+        );
+    }
 });
 
 test("declaring bundled libraries cannot make a host-local package, ambiguous sibling or browser entry eligible", async () => {
@@ -73,7 +87,15 @@ test("declaring bundled libraries cannot make a host-local package, ambiguous si
     );
     await assert.rejects(
         checkNpmArchive(pack({ "studio.mjs": `export { format } from 'formatter';` })),
-        /node: built-ins/,
+        /Node.js built-ins/,
+    );
+    await assert.rejects(
+        checkNpmArchive(pack({ "studio.mjs": `import 'node:not-a-builtin';` })),
+        /Node.js built-ins/,
+    );
+    await assert.rejects(
+        checkNpmArchive(pack({ "studio.mjs": `export const format = require('util').format;` })),
+        /without require/,
     );
     await assert.rejects(
         checkNpmArchive(pack({ "studio.mjs": `export const format = require('formatter');` })),
