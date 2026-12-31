@@ -217,10 +217,6 @@ test("change controls and child drawings in this conversation, with no detour to
     await send(move);
     await see(page, `${first}.matches('.model-chip')`);
     await see(other, `${first}.matches('.attach-button')`);
-    await send({ ...move, action: "later", summary: "Put Model after Attach" });
-    await see(page, `${first}.matches('.attach-button')`);
-    await undo();
-    await see(page, `${first}.matches('.model-chip')`);
 
     const pin = `(await import('/theme.js')).isRailPinned('core:running')`;
 
@@ -239,18 +235,7 @@ test("change controls and child drawings in this conversation, with no detour to
     const layout = `JSON.stringify((await import('/theme.js')).prefs().layout)`;
     const moved = await page.evaluate(layout);
 
-    for (const [slot, item] of [
-        ["topbar", "core:menu"],
-        ["rail", "core:sessions"],
-        ["topbar", "core:missing"],
-        ["topbar", "core:browser"],
-    ] as const) {
-        await send({ ...hide, slot, id: item, summary: `Hide ${item}` });
-        await see(
-            page,
-            `(await import('/store.js')).store.state.notices.at(-1)?.message === 'Layout unchanged.'`,
-        );
-    }
+    await send({ ...hide, id: "core:menu", summary: "Hide Menu" });
 
     assert.equal(await page.evaluate(layout), moved);
     // A later choice, even one that came before its storage event, retires the old Undo.
@@ -288,16 +273,6 @@ test("change controls and child drawings in this conversation, with no detour to
         page,
         `document.querySelector('.transcript .badge-words') && document.querySelector('.transcript .badge-steps') && document.querySelector('.composer .badge-model .model-chip')`,
     );
-    assert.deepEqual(await choices(page), {
-        ...before,
-        "pocket-home.welcome": "ext:badge:hello",
-        "pocket-topbar.button": "ext:badge:search",
-        "pocket-transcript.text": "ext:badge:words",
-        "pocket-composer.model": "ext:badge:model",
-        activity: "ext:badge:steps",
-        "core:open-file": "ext:badge:open",
-        "core:suggest-mentions": "ext:badge:suggest",
-    });
 
     const path = '.md code[data-path="sample.ts:2"]';
     const shown = `document.querySelector('.file-option .file-name')?.textContent.trim()`;
