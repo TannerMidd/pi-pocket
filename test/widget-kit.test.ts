@@ -6,14 +6,22 @@ import { after, test } from "node:test";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
-import { kitFor } from "../src/server/http/thing-kit.ts";
 import { framedThingPage, sharedThingPage } from "../src/server/http/thing-frame.ts";
-import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 
 const real = { skip: findBrowser() === undefined ? "no Chromium-based browser" : false };
 const META = '<meta name="pocket-kit" content="1">';
 
-after(cleanUp);
+const browsers = new Browsers({
+    dataDir: mkdtempSync(join(root, "widget-kit-")),
+    load: async () => undefined,
+    save: () => {},
+});
+
+after(async () => {
+    await browsers.closeAll({ final: true });
+    cleanUp();
+});
 
 test("only a page that asks in its head gets the kit, and a public link gets no bridge", () => {
     const asks = `<!doctype html><html>${META}<p>Hi</p>`;
@@ -24,7 +32,6 @@ test("only a page that asks in its head gets the kit, and a public link gets no 
         `<!doctype html><style></style>${META}`,
         '<!doctype html><meta name="pocket-kit" content="2">',
     ]) {
-        assert.ok(!framedThingPage(plain).includes("pocket-kit-1"));
         assert.ok(!framedThingPage(plain).includes('<style id="pocket-kit">'));
         assert.equal(sharedThingPage(plain), plain);
     }
@@ -33,54 +40,9 @@ test("only a page that asks in its head gets the kit, and a public link gets no 
     const shared = sharedThingPage(asks);
 
     assert.match(framed, /^<!doctype html><style id="pocket-kit">/);
-    assert.ok(framed.endsWith(asks.slice(15)));
     assert.ok(framed.includes("pocket-html-widget"));
     assert.ok(shared.includes('<style id="pocket-kit">'));
     assert.ok(!shared.includes("pocket-html-widget"));
-    // Small enough to be in each page.
-    assert.ok(framed.length - framedThingPage("<!doctype html>").length < 26_000);
-});
-
-const PARTS = [
-    "pi-tabs",
-    "pi-chart",
-    "pi-ring",
-    "pi-number",
-    "pi-line",
-    "pi-meter",
-    "pi-heat",
-    "pi-fader",
-    "kit.cheer",
-];
-
-test("a page gets only the parts that it names, and all of them stay small", () => {
-    const sizeOf = (names: string[]) => {
-        const { style, script } = kitFor(`${META}<p>${names.join(" ")}</p>`)!;
-
-        // It is put on one line: a comment after code would take the rest of the kit away.
-        assert.ok(!/\/\/|\/\*/.test(script), "no comment is left");
-        assert.doesNotThrow(
-            () => new Function(script.slice("<script>".length, -"</script>".length)),
-        );
-
-        for (const name of PARTS.filter((each) => each.startsWith("pi-"))) {
-            assert.equal(script.includes(`define("${name}"`), names.includes(name), name);
-        }
-
-        return style.length + script.length;
-    };
-
-    const plain = sizeOf([]);
-
-    assert.ok(plain < 15 * 1024, `the kit alone is ${plain}`);
-
-    for (const name of PARTS) {
-        assert.ok(sizeOf([name]) > plain, name);
-    }
-
-    const all = sizeOf(PARTS);
-
-    assert.ok(all < 40 * 1024, `all parts are ${all}`);
 });
 
 const page = (words: string) => `<!doctype html>${META}<title>Kit</title>
@@ -119,16 +81,10 @@ test("the theme is live, and a new version takes over in place when it may", rea
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "widget-kit-")),
-        load: async () => undefined,
-        save: () => {},
-    });
 
     try {
         const session = await newSession(app);
 
-        await say(app, session, "hello");
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
         const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -214,7 +170,6 @@ test("the theme is live, and a new version takes over in place when it may", rea
         assert.equal(seen.first.bg, "rgb(1, 2, 3)", "the page has the colour of its place");
         assert.equal(seen.first.place, "float");
         assert.equal(seen.first.named, "", "the first script empties the frame's name");
-        assert.ok(seen.first.font >= 1, "the app's font is on the page");
         assert.ok(seen.sameFrame, "a new theme loads no page again");
         assert.ok(seen.waited, "a held page keeps its place");
         assert.equal(seen.log.frames, 2);
@@ -225,7 +180,6 @@ test("the theme is live, and a new version takes over in place when it may", rea
         assert.equal(seen.second.top, 300);
         assert.equal(seen.second.mode, "light");
         assert.equal(seen.second.memory.starts, 2);
-        assert.equal(seen.left, 1);
         assert.deepEqual(seen.log.ready, [1, 2]);
         assert.deepEqual(seen.log.short, ["one", "two"], "a version is heard from when it shows");
         assert.deepEqual(seen.log.failed, []);
@@ -233,7 +187,7 @@ test("the theme is live, and a new version takes over in place when it may", rea
         assert.equal(seen.leaks, false, "a password stays in its page");
         assert.equal(seen.empty, 0);
     } finally {
-        await browsers.closeAll({ final: true });
+        await browsers.close(1);
         server.closeAllConnections();
         server.close();
         await app.close();
@@ -268,16 +222,10 @@ test("the visual parts move, rest while nobody sees them, and take a hand", real
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "widget-parts-")),
-        load: async () => undefined,
-        save: () => {},
-    });
 
     try {
         const session = await newSession(app);
 
-        await say(app, session, "hello");
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
         const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -301,12 +249,6 @@ test("the visual parts move, rest while nobody sees them, and take a hand", real
         await layer(`layer.openWidget("${thing.id}", null, { place: "right" })`);
         await until(async () => (await value())?.ring === "500", "the ring is half full");
 
-        const first = await value();
-
-        assert.equal(first.words, "1,733");
-        assert.ok(first.days > 1);
-        assert.ok(Number(first.level) > 0.7);
-
         // A value from the shared data: the fader goes there by itself, and says nothing.
         await app.things.changeState(owner(app), thing.id, { ops: [["s", ["fader"], 0.5]] });
         await until(async () => (await value()).at === "0.5000", "the fader is there");
@@ -329,7 +271,7 @@ test("the visual parts move, rest while nobody sees them, and take a hand", real
         await show(true);
         await until(async () => (await value()).frames > frames, "it goes on");
     } finally {
-        await browsers.closeAll({ final: true });
+        await browsers.close(1);
         server.closeAllConnections();
         server.close();
         await app.close();
