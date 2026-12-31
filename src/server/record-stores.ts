@@ -23,7 +23,7 @@ import {
     writeSharing,
     type SharingContext,
 } from "./record-sharing.ts";
-import { rowId } from "./record-fields.ts";
+import { recordLimits, rowId } from "./record-fields.ts";
 import { nativeTree } from "./sharing-docs.ts";
 import { RecordIndexes } from "./record-index.ts";
 import { prepareQuery } from "./record-query.ts";
@@ -53,7 +53,6 @@ import {
     exact,
     history,
     type History,
-    HISTORY_BYTES,
     type RecordPolicy,
     SETS,
 } from "./record-schema.ts";
@@ -118,7 +117,7 @@ export function decode(doc: unknown, module: string): History[] {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
-        Buffer.byteLength(doc.schema) > (HISTORY_BYTES + 1) * SETS + 1
+        Buffer.byteLength(doc.schema) > (recordLimits().historyBytes + 1) * SETS + 1
     ) {
         unavailable();
     }
