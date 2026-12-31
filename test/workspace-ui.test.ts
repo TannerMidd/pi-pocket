@@ -1,5 +1,5 @@
-// One real drop-in: keep the unsent draft and the owner's review across changes to
-// the whole workspace. The fixture uses only public extension APIs, not the app's store or styles.
+// Real drop-ins share a browser process, not apps or credentials. Keep drafts and owner's
+// reviews private through workspace changes, split readers, and remounts.
 import {
     cleanUp,
     context,
@@ -8,7 +8,6 @@ import {
     loopback,
     newSession,
     openApp,
-    say,
     owner,
     root,
     say,

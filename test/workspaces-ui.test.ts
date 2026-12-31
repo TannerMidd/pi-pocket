@@ -331,7 +331,9 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
 
     await run(`(await import("/theme.js")).setPrefs({ sessionsBy: "workspace" })`);
 
-    // Opening a worker shows the lead's workspace, with the worker under its lead.
+    // From another selected workspace (not All), the worker takes us to the lead's workspace.
+    await show(`dir:${api}`);
+    await title("api");
     await run(`(await import("/store.js")).navigate(2006)`);
     await title("shop");
     await shows(
@@ -340,7 +342,6 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     );
     await run(`(await import("/store.js")).navigate(null)`);
 
-    // Folders: a worktree made from a worktree is in the folder that the first one came from.
     await names.save(me, { create: true, id: "ws:shop-shop", name: "Shop", add: [shop, api] });
     await show("ws:shop-shop");
     await title("Shop");
