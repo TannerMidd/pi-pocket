@@ -1485,5 +1485,94 @@ export const RecallIndexDoc = defineDoc<RecallIndexState>({
     }),
 });
 
+// ─── Knots (depth, `universalKnots` only): additive documents that beta 3 never reads ───
+
+/** A role that a knot role overlay adds. Only `participate`: `SharingDoc` keeps `read`, `edit`, and `manage`. */
+export type KnotOverlayRole = "participate";
+
+/**
+ * One `participate` overlay (`knot-roles.ts`). It never grants access alone: it upgrades a live `read` edge in the
+ * native tree of `SharingDoc` at the same place, for the same subject, with the same edge stamp.
+ */
+export type KnotRoleOverlay = {
+    placeId: string;
+    subjectKind: "user" | "group";
+    subjectId: string;
+    role: KnotOverlayRole;
+    edgeStamp: string;
+};
+
+/**
+ * The `participate` overlays, keyed `<placeId>:<subjectKind>:<subjectId>`. A companion of `SharingDoc`, so that
+ * `SharingDoc` stays valid for beta 3. Server-wide.
+ */
+export const KnotRolesDoc = defineDoc<{ overlays: Record<string, KnotRoleOverlay> }>({
+    kind: "pocket.knot-roles",
+    version: 1,
+    scope: "session",
+    initial: () => ({ overlays: {} }),
+    checkpointWhen: () => true,
+});
+
+/** A role that a knot grants directly, to a person or to a group of the native tree. */
+export type KnotGrantRole = Exclude<ThingRole, "none">;
+
+/** Where a knot keeps its payload. Only the envelope is the host's. */
+export type KnotStorageRef =
+    | { mode: "envelope" }
+    | { mode: "records"; module: string; collection: string; rowId: string }
+    | { mode: "store"; module: string; key: string }
+    | { mode: "durable-state"; docKey: string };
+
+/** One knot's envelope, as stored (`knot-catalog.ts`). Legacy widgets stay in `ThingsDoc`. */
+export type KnotRow = {
+    id: string;
+    type: string;
+    schemaVersion: number;
+    name: string;
+    description?: string;
+    ownerId: string;
+    placeId?: string;
+    conversationId?: number;
+    archivedAt?: number;
+    createdAt: number;
+    updatedAt: number;
+    revision: number;
+    summary: Record<string, string | number | boolean>;
+    storageRef: KnotStorageRef;
+    grants: Record<string, KnotGrantRole>;
+    groupGrants: Record<string, KnotGrantRole>;
+};
+
+/**
+ * Every knot envelope, by id (`knot-catalog.ts`). Server-wide. The interim store of the catalog until Tier A records v2
+ * (`api/records-v2.ts`) serve `@pocket:knots`.
+ */
+export const KnotCatalogDoc = defineDoc<{ items: Record<string, KnotRow> }>({
+    kind: "pocket.knot-catalog",
+    version: 1,
+    ...rebasedOnDelete,
+    scope: "session",
+    initial: () => ({ items: {} }),
+});
+
+/** A deleted knot whose type still has to clean its payload up (`lifecycle.onDelete`). */
+export type KnotRetireJob = {
+    knotId: string;
+    type: string;
+    at: number;
+    attempts: number;
+    error?: string;
+};
+
+/** Cleanup jobs of deleted knots, by knot id: retried while their type loads (`knot-catalog.ts`). */
+export const KnotRetireDoc = defineDoc<{ jobs: Record<string, KnotRetireJob> }>({
+    kind: "pocket.knot-retire",
+    version: 1,
+    ...rebasedOnDelete,
+    scope: "session",
+    initial: () => ({ jobs: {} }),
+});
+
 // The documents of owned stores (Track 2, depth): one barrel line, so that Track 2 never edits this file.
 export * from "./owned-store-docs.ts";

@@ -9,6 +9,48 @@ import type { ShellExecOptions, ShellOutputSkip } from "@earendil-works/pi-durab
 /** The tools that run whole in the process, with their diffs. */
 export type FileTool = "edit" | "write";
 
+/** What a session is to its agent facets (`api/agent-facet.ts`), as the server says it. */
+export type FacetSession = {
+    conversationId: number;
+    cwd: string;
+    isSubagent: boolean;
+    requesterRole: "owner" | "guest" | "viewer";
+    model: { provider: string; id: string };
+};
+
+/** One step of an agent facet (`agent-facet-worker.ts`). Each but `load` runs on the module's active generation. */
+export type FacetAsk =
+    | {
+          op: "load";
+          module: string;
+          generation: number;
+          revision: string;
+          /** The facet's entry file, in its folder's copy of this revision (`agent-facet-loader.ts`). */
+          entry: string;
+          session: FacetSession;
+          settings: Record<string, unknown>;
+      }
+    | {
+          op: "call";
+          module: string;
+          tool: string;
+          args: unknown;
+          callId: string;
+          settings: Record<string, unknown>;
+      }
+    | { op: "render"; module: string; key: string; input: unknown }
+    | { op: "filter"; module: string; input: unknown }
+    | { op: "context"; module: string; input: unknown }
+    | { op: "beforeTool"; module: string; call: { name: string; args: unknown } }
+    | { op: "dispose"; module: string; reason: "reload" | "off" | "idle" | "stop" };
+
+/** What a facet asks of the server (`agent-facet-rpc.ts`). */
+export type FacetTarget =
+    | { kind: "server"; method: string }
+    | { kind: "service"; service: string; method: string }
+    | { kind: "records"; collection: string; op: "query" | "save"; revision?: string }
+    | { kind: "knots"; op: "query" | "get" | "invoke" };
+
 export type Ask =
     /** First of all: what its commands get besides the process's own environment. */
     | { kind: "begin"; shellEnv: NodeJS.ProcessEnv }
@@ -29,7 +71,11 @@ export type Ask =
     | { kind: "locked"; id: number; refused?: string }
     /** Nobody took what a call opened. */
     | { kind: "drop"; handle: number }
-    | { kind: "ping" };
+    | { kind: "ping" }
+    /** A step of an agent facet: answered with `done`. */
+    | { kind: "facet"; id: number; ask: FacetAsk }
+    /** The answer to a facet's call of the server. */
+    | { kind: "rpc-done"; id: number; result: Sent };
 
 /** An error as its class and fields, since a class does not cross. */
 export type SentError = {
@@ -59,7 +105,22 @@ export type Say =
     | { kind: "command"; pid: number; on: boolean }
     | { kind: "lock"; id: number; key: string }
     /** The call is over: nothing of it runs anymore. `handle` stands for what it opened. */
-    | { kind: "done"; id: number; result: Sent; handle?: number };
+    | { kind: "done"; id: number; result: Sent; handle?: number }
+    /** A facet calls the server, while its step `ask` runs. */
+    | {
+          kind: "rpc";
+          id: number;
+          ask: number;
+          module: string;
+          target: FacetTarget;
+          payload: unknown;
+      }
+    /** Nobody waits for that call anymore. */
+    | { kind: "rpc-stop"; id: number }
+    /** A line of a facet for the server's log. */
+    | { kind: "facet-log"; module: string; message: string }
+    /** Code of a facet threw where no step waits for it: the process ends next. */
+    | { kind: "facet-fault"; module: string | undefined; message: string };
 
 export function frame(value: Ask | Say): Buffer {
     const body = serialize(value);

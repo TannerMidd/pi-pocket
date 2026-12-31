@@ -1,0 +1,285 @@
+/**
+ * What an agent facet asks of the server (`ctx.serverCall`, `ctx.serviceCall`): checked here before any handler runs.
+ * A call counts only while one of the facet's own steps runs in that session's process (a tool call, a section, a hook),
+ * for that module, and not stopped. The agent acts with the lowest role among the person who asked for the turn and
+ * everyone else who can see the session, and that person must still be allowed to steer it. What comes back is JSON,
+ * with the session's hidden values replaced.
+ */
+import { serialize } from "node:v8";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ToolCallRef } from "../../types/pocket.d.ts";
+import type { AgentProcess, FacetSay } from "./agent-process.ts";
+import type { AgentRpcHandler } from "./api/agent-facet.ts";
+import type { Role } from "./config.ts";
+import { notImplemented } from "./depth-flags.ts";
+import { describe, HttpError } from "./errors.ts";
+
+export const RPC_LIMITS = {
+    /** Bytes of a payload, and of an answer. */
+    bytes: 4 * 1024 * 1024,
+    /** Calls that run at once, in one process. */
+    running: 32,
+};
+
+const RANK: Readonly<Record<Role, number>> = { viewer: 0, guest: 1, owner: 2 };
+
+/** Who is in a session, as the host sees it now. */
+export interface FacetPeople {
+    /** The person who asked for the session's current turn, while they may still steer it. */
+    requester(id: ConversationId): { readonly id: string; readonly role: Role } | undefined;
+    /** Everyone who can see the session now, the requester too. */
+    audience(id: ConversationId): readonly { readonly id: string; readonly role: Role }[];
+}
+
+/**
+ * The role the agent acts with in session `id`: the lowest of the requester's and every person's who can see it. Undefined
+ * when nobody may steer it now.
+ */
+export function agentRole(
+    people: FacetPeople,
+    id: ConversationId,
+): { requesterId: string; role: Role } | undefined {
+    const requester = people.requester(id);
+
+    if (requester === undefined) {
+        return undefined;
+    }
+
+    let role = requester.role;
+
+    for (const person of people.audience(id)) {
+        if (RANK[person.role] < RANK[role]) {
+            role = person.role;
+        }
+    }
+
+    return { requesterId: requester.id, role };
+}
+
+/** One step of a facet that the host waits for now: what its calls of the server act for. */
+export interface FacetStep {
+    readonly process: AgentProcess;
+    readonly module: string;
+    readonly conversationId: ConversationId;
+    /** The tool call, or the turn's task with no call id for a section or hook. */
+    readonly request: ToolCallRef;
+    readonly signal: AbortSignal;
+    readonly timeoutMs: number;
+}
+
+export interface FacetRpcDeps {
+    readonly people: FacetPeople;
+    /** The `web.agentRpc` handlers of the version of `module` that runs now. */
+    handlers(module: string): Readonly<Record<string, AgentRpcHandler>> | undefined;
+    /** The services that the facet of `module` may call (`AgentFacetOptions.services`). */
+    services(module: string): readonly string[];
+    /** What a module or `cap:` name offers now (`web.provide`). */
+    service(name: string): unknown;
+    /** `text` without the session's hidden values (`host.redactHidden`), as JSON. */
+    redact(text: string, id: ConversationId): string;
+}
+
+type Rpc = Extract<FacetSay, { kind: "rpc" }>;
+
+const refuse = (status: number, message: string) => new HttpError(status, message);
+
+/** The size of a value as it crosses, or more than the limit when it cannot. */
+function bytes(value: unknown): number {
+    try {
+        return serialize(value).length;
+    } catch {
+        return Infinity;
+    }
+}
+
+export class FacetRpc {
+    readonly #deps: FacetRpcDeps;
+    readonly #steps = new Map<number, FacetStep>();
+    /** The calls that run, by process: each one's way to stop. */
+    readonly #running = new WeakMap<AgentProcess, Map<number, AbortController>>();
+
+    constructor(deps: FacetRpcDeps) {
+        this.#deps = deps;
+    }
+
+    /** The step `ask` runs now: calls that name it count until the returned function ends it. */
+    begin(ask: number, step: FacetStep): () => void {
+        this.#steps.set(ask, step);
+
+        return () => {
+            this.#steps.delete(ask);
+        };
+    }
+
+    /** What a process says of its facets' calls. */
+    said(process: AgentProcess, said: Extract<FacetSay, { kind: "rpc" | "rpc-stop" }>): void {
+        if (said.kind === "rpc-stop") {
+            this.#running.get(process)?.get(said.id)?.abort(new Error("Operation aborted"));
+
+            return;
+        }
+
+        void this.#answer(process, said);
+    }
+
+    async #answer(process: AgentProcess, said: Rpc): Promise<void> {
+        let running = this.#running.get(process);
+
+        if (running === undefined) {
+            running = new Map();
+            this.#running.set(process, running);
+        }
+
+        const stop = new AbortController();
+        const full = running.size >= RPC_LIMITS.running;
+
+        running.set(said.id, stop);
+
+        try {
+            if (full) {
+                throw refuse(
+                    429,
+                    `A facet runs at most ${RPC_LIMITS.running} server calls at once.`,
+                );
+            }
+
+            const value = await this.#run(process, said, stop.signal);
+
+            process.answerRpc(said.id, { ok: true, value });
+        } catch (error) {
+            process.answerRpc(said.id, {
+                ok: false,
+                error: {
+                    type: "other",
+                    message: error instanceof Error ? error.message : describe(error),
+                },
+            });
+        } finally {
+            running.delete(said.id);
+        }
+    }
+
+    async #run(process: AgentProcess, said: Rpc, stopped: AbortSignal): Promise<unknown> {
+        const step = this.#steps.get(said.ask);
+
+        if (
+            step === undefined ||
+            step.process !== process ||
+            step.module !== said.module ||
+            step.signal.aborted
+        ) {
+            throw refuse(
+                403,
+                "A facet calls the server only while one of its own steps runs: a tool call, a section, or a hook.",
+            );
+        }
+
+        if (bytes(said.payload) > RPC_LIMITS.bytes) {
+            throw refuse(413, `A payload has at most ${RPC_LIMITS.bytes / 1024 / 1024} MB.`);
+        }
+
+        const agent = agentRole(this.#deps.people, step.conversationId);
+
+        if (agent === undefined) {
+            throw refuse(403, "Nobody who may steer this session asked for this turn.");
+        }
+
+        const signal = AbortSignal.any([step.signal, stopped, AbortSignal.timeout(step.timeoutMs)]);
+        const { target, payload } = said;
+        let work: () => unknown;
+
+        switch (target.kind) {
+            case "server": {
+                const handlers = this.#deps.handlers(step.module);
+                const handler =
+                    handlers !== undefined && Object.hasOwn(handlers, target.method)
+                        ? handlers[target.method]
+                        : undefined;
+
+                if (typeof handler !== "function") {
+                    throw refuse(404, `${step.module} has no agentRpc handler ${target.method}.`);
+                }
+
+                const ctx = Object.freeze({
+                    conversationId: step.conversationId,
+                    requesterId: agent.requesterId,
+                    requesterRole: agent.role,
+                    request: step.request,
+                    signal,
+                });
+
+                work = () => handler(payload, ctx);
+                break;
+            }
+
+            case "service": {
+                if (!this.#deps.services(step.module).includes(target.service)) {
+                    throw refuse(
+                        403,
+                        `The facet of ${step.module} may not call ${target.service}: add it to the services of web.agentFacet.`,
+                    );
+                }
+
+                const service = this.#deps.service(target.service) as
+                    Record<string, unknown> | undefined;
+                const method =
+                    typeof service === "object" &&
+                    service !== null &&
+                    Object.hasOwn(service, target.method)
+                        ? service[target.method]
+                        : undefined;
+
+                if (typeof method !== "function") {
+                    throw refuse(404, `${target.service} offers no ${target.method} now.`);
+                }
+
+                work = () => (method as (payload: unknown) => unknown).call(service, payload);
+                break;
+            }
+
+            default:
+                throw notImplemented(`ctx.${target.kind} in an agent facet`);
+        }
+
+        const value = await new Promise<unknown>((resolve, reject) => {
+            const abort = () =>
+                reject(
+                    signal.reason instanceof Error ? signal.reason : new Error("Operation aborted"),
+                );
+
+            if (signal.aborted) {
+                abort();
+
+                return;
+            }
+
+            signal.addEventListener("abort", abort, { once: true });
+            Promise.resolve()
+                .then(work)
+                .then(resolve, reject)
+                .finally(() => signal.removeEventListener("abort", abort));
+        });
+
+        if (value === undefined) {
+            return undefined;
+        }
+
+        let text: string | undefined;
+
+        try {
+            text = JSON.stringify(value);
+        } catch {
+            text = undefined;
+        }
+
+        if (text === undefined) {
+            throw refuse(500, `The answer of ${step.module} is not JSON.`);
+        }
+
+        if (text.length > RPC_LIMITS.bytes) {
+            throw refuse(413, `An answer has at most ${RPC_LIMITS.bytes / 1024 / 1024} MB.`);
+        }
+
+        return JSON.parse(this.#deps.redact(text, step.conversationId)) as unknown;
+    }
+}
