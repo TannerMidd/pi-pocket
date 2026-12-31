@@ -115,6 +115,7 @@ import {
 import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
 import type { GroupStore } from "./group-activation.ts";
 import { createGroupRegistry } from "./group-registry.ts";
+import { useRecordsV2 } from "./record-fields.ts";
 import * as stagedGroups from "./staged-groups.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
@@ -1286,6 +1287,7 @@ export class PocketApp {
         );
         this.depth = openDepth(this, readDepthFlags(this.dataDir), registry);
         this.webs.depth = this.depth;
+        useRecordsV2(this.depth.flags.recordsV2);
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,
