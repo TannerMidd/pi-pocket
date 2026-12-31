@@ -7,7 +7,8 @@
  *   limit, after); `POST /api/knots` makes one.
  * - `GET /api/knots/types` lists the knot types the server knows.
  * - `GET|POST /api/knots/sharing` reads or changes the sharing of the native tree, where a grant can be `participate`.
- * - `GET /api/knots/:id` (query: through), `DELETE /api/knots/:id`.
+ * - `POST /api/knots/places/:placeId/grants` (`{ user | group, access: participate | read | edit | manage | null }`).
+ * - `GET /api/knots/:id` (query: throughPlaceId, or through), `DELETE /api/knots/:id`.
  * - `POST /api/knots/:id/actions/:action`, `PUT /api/knots/:id/place`, `PUT /api/knots/:id/archived`,
  *   `PUT /api/knots/:id/grants`.
  * - `GET|POST /api/knots/:id/links` (query: direction, rel), `DELETE /api/knots/:id/links/:linkId`.
@@ -187,6 +188,21 @@ export async function knotRoutes(
         }
     }
 
+    if (parts.length === 3 && first === "places" && third === "grants" && method === "POST") {
+        const body = await readJson<Record<string, unknown>>(request);
+
+        return json(
+            response,
+            200,
+            await knots.sharing.grant(
+                user,
+                second,
+                body,
+                body.access === undefined ? undefined : body.access,
+            ),
+        );
+    }
+
     if (first === undefined) {
         throw new HttpError(404, "Not found");
     }
@@ -196,7 +212,11 @@ export async function knotRoutes(
             return json(
                 response,
                 200,
-                await service.get(person, first, url.searchParams.get("through")),
+                await service.get(
+                    person,
+                    first,
+                    url.searchParams.get("throughPlaceId") ?? url.searchParams.get("through"),
+                ),
             );
         }
 

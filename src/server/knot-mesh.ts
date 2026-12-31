@@ -138,6 +138,8 @@ export interface Knots {
      * Safe to call at any time; with nothing stale, it writes nothing.
      */
     sharingChanged(): Promise<void>;
+    /** The `participate` overlays as stored, by key (`<placeId>:<user|group>:<id>`), stale ones too. For tests. */
+    overlays(): Promise<Record<string, KnotRoleOverlay>>;
     /** The knot ops of a module store's intent journal (`withDurable`, Track 2), inside its Durable commit. */
     readonly intents: { apply(tx: Tx, module: string, op: KnotIntentOp): Promise<void> };
     /** The server stops. */
@@ -1469,6 +1471,7 @@ export function createKnots(app: PocketApp): Knots {
             }) as KnotTypeHandle,
         live,
         sharingChanged,
+        overlays: async () => (await service.graph()).overlays,
         intents: { apply: (tx, module, op) => service.applyIntent(tx, module, op) },
         person,
         agent,

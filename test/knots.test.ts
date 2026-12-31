@@ -20,7 +20,6 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { KnotRolesDoc } from "../src/server/docs.ts";
 import { RecordSharing } from "../src/server/record-roles.ts";
 import { nativeTree, SessionSharing, SharingDoc, treeKey } from "../src/server/sharing-docs.ts";
 import type { KnotTypeHandle, KnotTypeSpec } from "../src/server/api/knots.ts";
@@ -170,7 +169,13 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
     const reviewers = groupId(view, "Reviewers");
 
     await share(me, { member: reviewers, user: bob.user.id, include: true });
-    await share(me, { grant: engineering, user: alice.user.id, access: "participate" });
+    // A place grant in one step: the route reads the revision itself.
+    const granted = await call(me, "POST", `/api/knots/places/${engineering}/grants`, {
+        user: alice.user.id,
+        access: "participate",
+    });
+
+    assert.equal(granted.status, 200, granted.text);
     await share(me, { grant: mobile, user: alice.user.id, access: "edit" });
     view = await share(me, { grant: design, group: reviewers, access: "participate" });
     assert.deepEqual(
@@ -198,7 +203,7 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
         const got = await call(
             token,
             "GET",
-            `/api/knots/${id}${through ? `?through=${through}` : ""}`,
+            `/api/knots/${id}${through ? `?throughPlaceId=${through}` : ""}`,
         );
 
         return got.status === 200 ? got.json.access.role : got.status;
@@ -286,8 +291,7 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
     assert.doesNotThrow(() => new RecordSharing(sharing.trees[treeKey(nativeTree)]));
     assert.equal(JSON.stringify(sharing).includes("participate"), false);
 
-    const overlays = async () =>
-        Object.keys((await app.harness.snapshot(KnotRolesDoc, BACKGROUND_CONTEXT))!.overlays);
+    const overlays = async () => Object.keys(await app.depth.knots!.overlays());
 
     // Revoked on the app's own sheet, which leaves the overlay on disk: inert at once.
     await share(me, { grant: engineering, user: alice.user.id, access: null }, true);
