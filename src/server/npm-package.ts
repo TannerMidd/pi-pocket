@@ -12,6 +12,7 @@ import { CAPABILITY, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import { fileProblem, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
+import type { RecordCall } from "./npm-records.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { digestsOf, type Digests } from "./staged-dropins.ts";
@@ -428,7 +429,7 @@ export async function npmPackage(
 
     const packed = await get(url, NPM_LIMITS.archive);
 
-    const { entry, files, provided, browser } = await checkNpmArchive(packed, {
+    const { entry, files, provided, browser, records } = await checkNpmArchive(packed, {
         name,
         version,
         integrity,
@@ -436,7 +437,7 @@ export async function npmPackage(
 
     files.set(`${entry.module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
 
-    return { entry, files, provided, browser };
+    return { entry, files, provided, browser, records };
 }
 
 /** Both a local author pack and the verified registry bytes take this path. Only the installer adds a receipt. */
@@ -575,11 +576,13 @@ export async function checkNpmArchive(
     }
 
     const { checkNpmCode } = await import("./npm-code.ts");
+    const records: RecordCall[] = [];
     const browser = checkNpmCode(
         module,
         api,
         files,
         new Set(Object.keys(pocketPackage.dependencies ?? {})),
+        records,
     );
 
     if (large && (!browser.bundle || total - browser.bundle > NPM_LIMITS.total)) {
@@ -598,5 +601,5 @@ export async function checkNpmArchive(
         files: digestsOf(files),
     };
 
-    return { entry, files, provided, manifest, types, browser: { ...browser, large } };
+    return { entry, files, provided, manifest, types, browser: { ...browser, large }, records };
 }

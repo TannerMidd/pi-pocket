@@ -125,7 +125,13 @@ function reference(node: AnyNode, dead: boolean) {
 
             const web = callee.object.type === "Identifier" && callee.object.name === "web";
 
-            if (name === "route" || name === "conversationRoute" || name === "publicPage") {
+            if (
+                name === "route" ||
+                name === "conversationRoute" ||
+                name === "publicPage" ||
+                name === "records" ||
+                name === "adoptRecords"
+            ) {
                 return { kind: name, node, source, web } as const;
             }
 
