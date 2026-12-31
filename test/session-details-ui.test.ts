@@ -156,7 +156,7 @@ test("a touch screen keeps its tap height", real, async () => {
 
     try {
         await setPrefs({ density: "tight" });
-        await see(row(plain));
+        await see(`${row(plain)}?.closest('.home-list')?.checkVisibility()`);
         assert.ok((await rowOf(plain)).height >= 40, "the densest list keeps a touch target");
     } finally {
         await page.setViewport(DESKTOP);
@@ -164,10 +164,16 @@ test("a touch screen keeps its tap height", real, async () => {
 });
 
 test("search finds a tag that is hidden, and says where it matched", real, async () => {
-    await page.type({ selector: ".sessions .search input" }, "urgent");
+    // Desktop CSS hides the phone's list before the sidebar mounts and slides into place.
+    const search = ".sidebar .sessions .search input";
+
+    await see(`document.querySelector('${search}')?.checkVisibility() &&
+        [".sidebar", ".sidebar .sessions"].every(selector =>
+            document.querySelector(selector).getAnimations().length === 0)`);
+    await page.type({ selector: search }, "urgent");
     await see('document.querySelector(".sessions .session-hit")?.textContent.includes("urgent")');
     assert.equal(await read(`return JSON.stringify(!${row(plain)}.checkVisibility())`), true);
-    await page.type({ selector: ".sessions .search input" }, "");
+    await page.type({ selector: search }, "");
     await see(row(plain));
 });
 
