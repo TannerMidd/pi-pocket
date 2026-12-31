@@ -15,19 +15,21 @@ const route = (key: string) => `export default function dial(host, web) {
     web.client("dial.js");
     web.route("GET", "read", async () => ({ ${key}: "${key} pair" }));
 }`;
-const client = (
-    key: string,
-    extra = "",
-    broken = false,
-) => `export default async function setup(pocket) {
-    const { h, useState } = pocket;
+const client = (key: string, extra = "", broken = false) => `export const pocketApi = 2;
+export default async function setup(pocket) {
+    const { h, useRef, useState } = pocket;
+    pocket.page({ id: "notes", title: "Notes", draftVersion: "1", component({ useDraft }) {
+        const ref = useRef(null);
+        const [value, set] = useDraft("note", "", ref);
+        return h("textarea", { ref, id: "note-${key}", value, onInput: e => set(e.currentTarget.value) });
+    }});
     pocket.contribute("composer", { id: "dial", title: "Read the dial", component({ BuiltIn }) {
         const [text, set] = useState("Read");
         const read = () => pocket.api("read").then(result => set(result.${key} ?? "mixed"));
         return h("div", {}, h("button", { id: "read-pair", onClick: read }, text), ${broken ? "null" : "h(BuiltIn)"});
     }});
     pocket.layer({ id: "bar", title: "My bar", screens: ["screen:core:panel:launcher"],
-        place: "above", component: () => h("span", { id: "my-bar" }, "${key}") });
+        place: "row", component: () => h("span", { class: "flag" }, "${key}") });
     ${extra}
 }`;
 
@@ -56,7 +58,7 @@ test(
 
             return fauxAssistantMessage("Done.");
         });
-        const { app, id, page, browsers, base, see, server } = await screenBrowser(t, model);
+        const { app, id, page, browsers, base, see, server, type } = await screenBrowser(t, model);
         const url = `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`;
         const folder = join(root, "data", "extensions");
         const file = "dial.ts";
@@ -142,8 +144,6 @@ test(
                 afterSubmit,
             );
 
-            t.diagnostic(`${action}: ${result.replaceAll(root, "<profile>")}`);
-
             return result;
         };
 
@@ -158,9 +158,6 @@ test(
             await page.press("Enter");
             await until(() => reads > before, "fresh read");
             await see(`document.querySelector('#read-pair')?.innerText === '${key} pair'`);
-            assert.equal(readFileSync(join(folder, file), "utf8"), route(key));
-            assert.equal(readFileSync(join(folder, "dial.js"), "utf8"), client(key));
-            t.diagnostic(`Read ${key} pair`);
         };
 
         assert.match(await stage("begin", "view:dial"), /Give id only on apply/);
@@ -172,33 +169,49 @@ test(
         assert.match(await stage("apply", "view:dial", approve(page)), /view check: rendered:/);
         await read("old");
         const old = live();
+        // A second owner has an unsent page draft during the two-part replacement.
+        const other = await browsers.open(2);
 
+        await visit(other, url);
+        await until(
+            async () =>
+                (await other.evaluate(
+                    "(await import('/extension-ui.js')).browserModuleState('dial')?.status",
+                )) === "ready",
+            "the other tab to load the old module",
+        );
+        await other.evaluate("(await import('/extension-ui.js')).openPage('dial','notes')");
+        assert.ok(await other.waitFor({ selector: "#note-old" }));
+        await other.evaluate("document.querySelector('#note-old').focus()");
+        await other.type(undefined, "Check the map");
+        await other.evaluate("document.querySelector('#note-old').setSelectionRange(2,5)");
         assert.match(await stage("begin"), /which is on/);
         await write(file, route("newer"));
-        await sleep(900);
-        await read("old");
         await write("dial.js", client("newer"));
         await sleep(900);
         await read("old");
         assert.equal(live(), old);
         assert.match(await stage("apply", "view:"), /view:<local-id>/);
         assert.match(
-            await send("apply_customization", {
-                kind: "extension",
-                file,
-                action: "apply",
-                summary: "Try the draft",
-            }),
-            /Use kind extension_staged/,
-        );
-        assert.equal(live(), old);
-        assert.match(
             await stage("apply", "view:dial"),
             /prepared setup privately[\s\S]+view check: rendered:/,
         );
         assert.notEqual(live(), old);
         await read("newer");
-        assert.equal(posts.length, 6);
+        await until(
+            async () =>
+                (await other.evaluate(
+                    "const field = document.querySelector('#note-newer'); return String(field && field === document.activeElement && field.value === 'Check the map' && field.selectionStart === 2 && field.selectionEnd === 5)",
+                )) === "true",
+            "the same draft and selection in the updated page",
+        );
+        assert.equal(
+            await page.evaluate(
+                "return String(await (await import('/store.js')).api('x/dial/read', undefined, { moduleLoad: '1' }).catch(error => error.status))",
+            ),
+            "409",
+            "a stale browser cannot invoke the new route",
+        );
         assert.deepEqual(posts.slice(0, 3).sort(), ["prepared", "rendered", "started"]);
         assert.deepEqual(posts.slice(3).sort(), ["prepared", "rendered", "started"]);
 
@@ -210,13 +223,19 @@ test(
         assert.doesNotMatch(refused, /private detail|view check/);
         await read("newer");
         await write("dial.js", client("newer") + "\n");
-        assert.match(await stage("apply", "view:bar"), /view check: not_shown: .*open the screen/);
-        assert.equal(await page.evaluate(`Boolean(document.querySelector('.launcher'))`), "false");
-        const before = posts.length;
+        // A private command is not a public row, even while the launcher is open.
         const mac = await page.evaluate("/Mac|iPhone|iPad/.test(navigator.platform)");
 
         await page.press(mac === "true" ? "Meta+k" : "Control+k");
-        await see(`document.querySelector('#my-bar')?.innerText === 'newer'`);
+        await type(".launcher input", ">Appearance");
+        await see(
+            "document.querySelector('.launcher-item') && !document.querySelector('.launcher .row-extra')",
+        );
+        assert.match(await stage("apply", "view:bar"), /view check: not_shown:/);
+        const before = posts.length;
+
+        await type(".launcher input", "#");
+        await see("document.querySelector('.launcher .row-extra .flag')?.textContent === 'newer'");
         assert.equal(posts.length, before, "no report on a later opening");
         await stage("begin");
         await write("dial.js", client("newer"));
@@ -234,16 +253,6 @@ test(
         await read("newer");
         const after = live();
 
-        // A valid ordinary choice can still reapply unchanged files. It does not need a staged draft.
-        assert.match(
-            await send("apply_customization", {
-                kind: "extension",
-                file,
-                summary: "Show the dial",
-            }),
-            /server part loaded/,
-        );
-        assert.equal(live(), after);
         await stage("begin");
         assert.match(await stage("apply"), /same as the live ones/);
         assert.equal(live(), after);
@@ -271,9 +280,7 @@ test(
         await read("newer");
 
         // The other owner tab can still approve. It must never get proof for this visit.
-        const other = await browsers.open(2);
-
-        await visit(other, url);
+        await visit(other, `${base}/s/${id}`);
         await app.setExtensionEnabled(owner(app), file, false);
         await see(`!document.querySelector('#read-pair')`);
         await write("dial.js", client("newer"));

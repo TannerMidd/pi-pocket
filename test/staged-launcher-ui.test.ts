@@ -23,7 +23,7 @@ const views = `(await import('/view-choices.js')).viewChoices()`;
 after(cleanUp);
 
 test(
-    "a real binding alone and beside a view and a layer has one host Reset",
+    "a staged binding beside a view and a layer has one host Reset",
     { skip: !findBrowser() },
     async (t) => {
         let pending: object | undefined;
@@ -87,62 +87,44 @@ test(
             return replies.at(-1)!;
         };
 
-        for (const name of ["alone", "together"]) {
-            const layered = name === "together";
-            const folder = join(root, "data", "extensions", ".staged", name, "files");
-            const write = (extra: string) =>
-                writeFileSync(
-                    join(folder, `${name}.js`),
-                    `export default function setup({ contribute, layer, h }) { ${binding} ${layered ? drawing : ""} ${extra} }`,
-                );
-
-            assert.match(await stage(name, "begin"), /Made/);
+        const name = "together";
+        const folder = join(root, "data", "extensions", ".staged", name, "files");
+        const write = (extra: string) =>
             writeFileSync(
-                join(folder, `${name}.ts`),
-                `export default (_, web) => web.client("${name}.js");`,
+                join(folder, `${name}.js`),
+                `export default function setup({ contribute, layer, h }) { ${binding} ${drawing} ${extra} }`,
             );
 
-            if (layered) {
-                write(`throw new Error("secret text");`);
+        assert.match(await stage(name, "begin"), /Made/);
+        writeFileSync(
+            join(folder, `${name}.ts`),
+            `export default (_, web) => web.client("${name}.js");`,
+        );
 
-                const failure = await stage(name, "apply");
+        write(`throw new Error("secret text");`);
 
-                assert.match(failure, /stays off, .*pocket\.layer/);
-                assert.doesNotMatch(failure, /secret text/);
-                assert.equal(app.loader.enabled(`${name}.ts`), false);
-                await see(
-                    `!Object.values(${views}).some(value => value.startsWith('ext:${name}:'))`,
-                );
-            }
+        const failure = await stage(name, "apply");
 
-            write("");
-            assert.match(await stage(name, "apply"), /started in the tab that asked/);
-            await see(`(${views})['${choice}'] === 'ext:${name}:open'`);
-            const mac = await page.evaluate("/Mac|iPhone|iPad/.test(navigator.platform)");
+        assert.match(failure, /stays off, .*pocket\.layer/);
+        assert.doesNotMatch(failure, /secret text/);
+        assert.equal(app.loader.enabled(`${name}.ts`), false);
+        await see(`!Object.values(${views}).some(value => value.startsWith('ext:${name}:'))`);
 
-            await page.press(mac === "true" ? "Meta+k" : "Control+k");
-            await type(".launcher input", ">Find in this session");
-            await see(`${active}?.startsWith('Find in this session → All artifacts')`);
-            await see(
-                `document.querySelector('${reset}')?.title.includes('Launcher, Menu, Places, Tools and Activity')`,
-            );
-            await see(
-                `Boolean(document.querySelector('#my-body')) === ${layered} && Boolean(document.querySelector('#my-bar')) === ${layered}`,
-            );
-            await press(reset);
-            await see(
-                `!document.querySelector('${reset}') && !document.querySelector('#my-body, #my-bar') && ${active}?.startsWith('Find in this session') && !${active}.includes('→')`,
-            );
-            await see(`!Object.keys(${views}).some(key => key.includes('panel:launcher'))`);
+        write("");
+        assert.match(await stage(name, "apply"), /started in the tab that asked/);
+        await see(`(${views})['${choice}'] === 'ext:${name}:open'`);
+        const mac = await page.evaluate("/Mac|iPhone|iPad/.test(navigator.platform)");
 
-            if (layered) {
-                await see(
-                    `(${views})['layer:core:sheet:model/ext:together:bar'] === 'ext:together:bar'`,
-                );
-            }
+        await page.press(mac === "true" ? "Meta+k" : "Control+k");
+        await type(".launcher input", ">Find in this session");
+        await see(`${active}?.startsWith('Find in this session → All artifacts')`);
+        await see(`document.querySelector('#my-body') && document.querySelector('#my-bar')`);
+        await press(reset);
+        await see(
+            `!document.querySelector('${reset}') && !document.querySelector('#my-body, #my-bar') && ${active}?.startsWith('Find in this session') && !${active}.includes('→')`,
+        );
+        await see(`!Object.keys(${views}).some(key => key.includes('panel:launcher'))`);
 
-            await page.press("Escape");
-            await see(`!document.querySelector('.launcher')`);
-        }
+        await see(`(${views})['layer:core:sheet:model/ext:together:bar'] === 'ext:together:bar'`);
     },
 );

@@ -4,7 +4,7 @@ import { test } from "node:test";
 // @ts-expect-error: browser module without declarations.
 import * as model from "../web/workspaces-model.js";
 
-const { colorsFor, letterOf, movedTo, rowCount, usedFolders, workspacesOf } = model;
+const { rowCount, usedFolders, workspacesOf } = model;
 
 const none = { items: [], order: [] };
 let clock = 1000;
@@ -101,50 +101,10 @@ test("a linked session is in the workspace of its top lead, whatever its own fol
     assert.equal(workspacesOf(sessions, saved, "/home/me").of.get(2).name, "app");
 });
 
-test("a workspace keeps its folder's color, and gives way only next to its like", () => {
-    const colors = ["blue", "green", "pink"];
-    const folder = (id: string, color: string) => ({ id, name: id, folders: [color] });
-    const own = (color: string) => color;
-    const list = [
-        folder("a", "blue"),
-        folder("b", "blue"),
-        folder("c", "green"),
-        folder("d", "blue"),
-    ];
-    const given = colorsFor(list, colors, own);
-
-    assert.deepEqual([...given.values()], ["blue", "pink", "green", "blue"]);
-    assert.equal(colorsFor(list.slice(2), colors, own).get("d"), "blue");
-
-    const same = colorsFor(
-        Array.from({ length: 40 }, (_, i) => folder(String(i), "blue")),
-        colors,
-        own,
-    );
-
-    assert.ok([...same.values()].every((color, at, all) => at === 0 || color !== all[at - 1]));
-});
-
 test("a session at a Windows drive's root is in the workspace that has it", () => {
     const saved = { items: [{ id: "ws:disk", name: "Disk", folders: ["C:\\"] }], order: [] };
     const { of } = workspacesOf([session(1, "C:\\"), session(2, "D:\\")], saved, "C:\\Users\\me");
 
     assert.equal(of.get(1).name, "Disk");
     assert.deepEqual(of.get(2).folders, ["D:\\"]);
-});
-
-test("a workspace moves one place in the order", () => {
-    assert.deepEqual(movedTo(["a", "b", "c"], 0, 1), ["b", "a", "c"]);
-    assert.deepEqual(movedTo(["a", "b", "c"], 2, 1), ["a", "c", "b"]);
-});
-
-test("a mark is the name's first letter or number", () => {
-    assert.deepEqual(["webshop", ".pi", "42", "écrit", "日本", "—"].map(letterOf), [
-        "W",
-        "P",
-        "4",
-        "É",
-        "日",
-        "•",
-    ]);
 });

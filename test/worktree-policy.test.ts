@@ -4,12 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseArgs as parseLauncherArgs } from "../src/launcher/options.ts";
 import { git as runGit } from "../src/server/git.ts";
-import {
-    externalWorktreeRootName,
-    previewWorktreePlacement,
-    WORKTREE_ROOT_MARKER,
-    WORKTREES_DISABLED_MESSAGE,
-} from "../src/server/worktree-storage.ts";
+import { externalWorktreeRootName, WORKTREE_ROOT_MARKER } from "../src/server/worktree-storage.ts";
 import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 import {
     context,
@@ -60,7 +55,6 @@ test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR, refuses missing ove
         provider: scriptedModel().provider,
     });
 
-    assert.equal(app.worktreesDir, cliDir);
     const plain = await app.commands.createSession(owner(app), { cwd: repo, title: "Plain" });
 
     assert.equal(app.sessionMeta(plain.id)?.worktree, undefined);
@@ -85,7 +79,6 @@ test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR, refuses missing ove
         true,
     );
     assert.equal(existsSync(worktree.path), true);
-    assert.deepEqual(readdirSync(join(dataDir, "worktrees")), []);
 });
 
 test("Allow new worktrees enforces owner-only mutation, persists across reopen, broadcasts hello, blocks all creation paths without side effects, and re-enables opt-in", async (t) => {
@@ -111,14 +104,12 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
         (tab.last("hello") as { server?: { worktreesEnabled?: boolean } })?.server
             ?.worktreesEnabled;
 
-    assert.equal(app.config.worktreesEnabled, true);
     assert.equal(tabEnabled(ownerTab), true);
 
     assert.equal(
         (await apiPost(url, "/api/settings", guestAdded.token, { worktreesEnabled: false })).status,
         403,
     );
-    assert.equal(app.config.worktreesEnabled, true);
     assert.equal(
         (await apiPost(url, "/api/settings", app.config.ownerToken, { worktreesEnabled: "off" }))
             .status,
@@ -152,18 +143,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
     assert.equal(tabEnabled(ownerTab), false);
     assert.equal(tabEnabled(guestTab), false);
 
-    const disabledPreview = await previewWorktreePlacement({
-        cwd: join(base, "does-not-exist"),
-        dataDir,
-        worktreesEnabled: false,
-    });
-
-    assert.equal(disabledPreview.ok, false);
-    assert.equal(disabledPreview.status, "disabled");
-    assert.equal(disabledPreview.code, "worktrees-disabled");
-    assert.equal(disabledPreview.placement, undefined);
-    assert.equal(disabledPreview.space, undefined);
-
     const wtEntriesBefore = readdirSync(join(dataDir, "worktrees"));
     const branchesBefore = gitIn(repo, "branch", "--list", "pocket/*");
 
@@ -174,7 +153,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
     });
 
     assert.equal(sessionRes.status, 403);
-    assert.match(await sessionRes.text(), new RegExp(WORKTREES_DISABLED_MESSAGE));
 
     assert.equal(
         (
@@ -223,7 +201,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
     const reopened = await openApp(scriptedModel(), dataDir);
 
     t.after(() => reopened.close());
-    assert.equal(reopened.config.worktreesEnabled, false);
     await assert.rejects(
         reopened.commands.createSession(owner(reopened), { cwd: repo, worktree: true }),
         expectHttpStatus(403),

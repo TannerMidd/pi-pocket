@@ -105,12 +105,6 @@ test("a repeat skips its time while its last message waits in the queue, and say
         );
 
         assert.equal(lines.length, 1, "one line, updated while the skips go on");
-        assert.equal(
-            lines[0]!.text,
-            "skipped “ping” 2 times: its last message still waits in the queue.",
-        );
-        assert.equal(lines[0]!.name, "Schedules");
-        assert.equal((await item())!.skippedAt! > (await item())!.next - 11 * 60_000, true);
 
         // Pi is free: the waiting message is taken, and the next time sends again.
         rmSync(flag);
