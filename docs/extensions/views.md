@@ -84,11 +84,88 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 
 `model.part` is null for a complete workspace. When a layout asks for a whole window, only that window's pieces go to the standard provider, with its name in `model.part`. Without that provider, including in safe mode, the app mounts the required pieces in a simple layout.
 
-**Several sessions.** A workspace contribution with `data: { panes: true }` gets `model.panes`, a frozen list of [`ViewSession`](reference/pocket.md#viewsession) summaries, including the active session. It is empty off a wide session route, for a restricted invitation or without a listed active session. Older versions omit it. The standard workspace requests no panes and changes no tiling preference.
+#### Several sessions
+
+A workspace contribution with `data: { panes: true }` gets `model.panes`, a frozen list of [`ViewSession`](reference/pocket.md#viewsession) summaries, including the active session. It is empty off a wide session route, for a restricted invitation or without a listed active session. Older versions omit it. The standard workspace requests no panes and changes no tiling preference.
 
 Keep one `parts.Main` for `model.conversationId`. In each other visible split, mount `parts["pane:" + session.id]` once, keyed by id, in a sized flex container. The active id has no second mount. Give tabs `actions.open(id)`; on narrow screens use `BuiltIn` or keep just the active tab. Put the active `parts.Panel` beside the splits, or mount its pieces instead. Use your own split sizes and tab groups. Do not mount inactive tabs behind the visible one.
 
 Only visible mounts read live prose, up to the same limit as peek tiles. They have independent scroll positions. They do not join presence, mark a conversation read, or run another editor. Open makes a session the real route, with its own draft, attachments, history, Stop and reviews. Closing a reader, switching the route, losing access, or leaving the layout ends its subscription. To change just how these readers look, contribute to `pocket-workspace.pane` with [`WorkspacePane`](reference/pocket.md#workspacepane).
+
+#### Interactive splits
+
+Choose **Split sessions** as the workspace in Appearance → Layout on wide Web. Use **Choose session** in an empty pane. The **+** menu adds tabs, splits right or below, opens a grid of four, moves or closes a tab, or switches a secondary pane to a reader. Drag a tab between groups, or drag a separator to resize (arrow keys also work; double-click resets the ratio). The first group owns the address bar. Open tabs belong to this workspace instance, not the saved arrangement.
+
+With `data: { panes: "interactive" }` your workspace can place both readers and `parts["session:" + id]`. Mount **only** the visible sessions the person chose. Each interactive mount joins presence and can mark messages read. Up to three can run alongside the main session. Use a sized flex container, one mount per id and stable keys. No such part for the main session, on phones, under a restricted invitation, inside another pane or on clients without the feature. Fall back to one session there.
+
+Inside each mount, the same workspace receives `model.inPane`, its own `model.session` (a frozen summary or null), `model.route` and `model.ready`. Its `actions.open(id)`, `home()`, `find?.()` and `back?.()` work locally. Draw the pieces yourself, and contribute to `conversation` and `composer` to control their contents. Their models, actions and parts are local to **that** visit. The host owns authentication, subscriptions, drafts, uploads, delivery, Stop, and review decisions. Mount those controls; never pass their callbacks, inspect another document or copy its state. Closing a tab, revoking access or removing the workspace releases the mount. A submitted run continues unless stopped.
+
+This workspace puts a chosen session on the left. It builds a local session from parts without asking the default workspace to draw it:
+
+```js
+export const pocketApi = 2;
+
+export default function setup(pocket) {
+    const { h, useState } = pocket;
+
+    pocket.contribute("workspace", {
+        id: "pair",
+        title: "Compare",
+        data: { panes: "interactive" },
+        component({ model, actions, parts, BuiltIn }) {
+            const [id, choose] = useState(null);
+
+            if (model.inPane && model.session) {
+                return h(
+                    "div",
+                    { class: "pane window" },
+                    h(parts.Topbar),
+                    h(parts.Notices),
+                    h(parts.Worktrees),
+                    h("button", { onClick: actions.find }, "Find in " + model.session.title),
+                    h(parts.Transcript),
+                    model.ready && h(parts.Composer),
+                );
+            }
+
+            if (!model.panes?.length || !actions.focusPane) {
+                return h(BuiltIn);
+            }
+
+            const Other = parts["session:" + id];
+            const select = h(
+                "select",
+                {
+                    "aria-label": "Compare with",
+                    onChange: (event) => choose(Number(event.target.value)),
+                },
+                h("option", { value: 0, selected: !Other }, "Choose session"),
+                ...model.panes
+                    .filter((s) => parts["session:" + s.id])
+                    .map((s) =>
+                        h("option", { key: s.id, value: s.id, selected: s.id === id }, s.title),
+                    ),
+            );
+            const style = {
+                display: "flex",
+                flexDirection: "column",
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+            };
+
+            return [
+                h(parts.Navigation),
+                h("div", { style }, select, Other && h(Other, { key: id })),
+                h(parts.Main),
+                h(parts.Panel),
+            ];
+        },
+    });
+}
+```
+
+On the outside, `model.paneRoutes[id]` reports the mount's listed destination, null for no listed session or absent before it connects. `actions.focusPane(id)` uses the mount's initial id. `model.split` and `actions.arrange(layoutOrNull)` read and save [portable geometry](reference/pocket.md#panelayout). See [the shipped split workspace](../../src/server/extensions/pocket-workspace/index.js) for a complete implementation with readers and tab groups.
 
 ### `navigation`: the rail, and a phone's bottom bar
 
