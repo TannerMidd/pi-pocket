@@ -243,8 +243,12 @@ test("Find switches preserve the search across mouse, touch, keyboard and a brok
         see(`document.querySelector('.find-count')?.innerText.trim() === '${said}'`);
 
     await page.evaluate("(await import('/theme.js')).setPrefs({ motion: 'reduced' })");
+    await atOnce(() => page.click({ selector: first }));
+    await switches("Match case off", "Whole words off");
+    await finds(...all.map((each) => each.slice(0, -1)));
     await atOnce(async () => {
         await tap(second);
+        await page.click({ selector: first });
     });
     await switches("Match case on", "Whole words on");
     await atOnce(() => page.click({ selector: second }));
