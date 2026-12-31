@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
 import { MAX_SEEN_ITEMS } from "../seen.ts";
+import { layoutProfiles } from "../layout-profiles.ts";
 import {
     type Auth,
     COOKIE,
@@ -1476,6 +1477,12 @@ export function createApi(options: HttpOptions, auth: Auth) {
             await app.setupGuardModel(user);
 
             return json(response, 200, await app.extensions(user));
+        }
+
+        if (first === "layouts" && !second && (method === "GET" || method === "PUT")) {
+            const change = method === "PUT" ? await readJson(request, 132 * 1024) : undefined;
+
+            return json(response, 200, layoutProfiles(app, user, change));
         }
 
         // A person can change only their own declared preferences, never the module's owner settings.

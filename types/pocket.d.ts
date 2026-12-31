@@ -7751,6 +7751,39 @@ type SheetPoints = {
         K extends "find" ? FindRule : unknown
     >;
 };
+type PresetItem = `core:${string}` | `ext:${string}:${string}`;
+type PresetPart =
+    | "workspace"
+    | "sessions"
+    | "navigation"
+    | "topbar"
+    | "home"
+    | "work"
+    | "links"
+    | "running"
+    | "subagents"
+    | "peeks";
+type LayoutPreset = {
+    look?: string;
+    theme?: string;
+    text?: number;
+    density?: "comfortable" | "compact" | "tight";
+    width?: "comfortable" | "wide" | "full";
+    sidebar?: "open" | "rail";
+    sessionTabs?: boolean;
+    sessionDetails?: boolean;
+    tiling?: boolean;
+    peeks?: boolean;
+    group?: "priority" | "recent" | "folder";
+    sessionsBy?: "folder" | "workspace";
+    split?: PaneLayout | null;
+    layout?: Partial<
+        Record<SlotName, { order?: PresetItem[]; hidden?: Partial<Record<PresetItem, boolean>> }>
+    >;
+    railPins?: PresetItem[];
+    views?: Partial<Record<PresetPart, `ext:${string}:${string}` | null>>;
+};
+
 type SessionPart = ContributionSpec<Pick<ViewMap["sessions"], "model" | "actions">>;
 type FileAction = {
     readonly file: FileViewerProps["file"] & {
@@ -7803,6 +7836,10 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
     "core:assistant-home": ContributionSpec<object, { hold?: boolean }, void>;
     "core:assistant-setup": ContributionSpec<AssistantSetup>;
     "core:passage": ContributionSpec<PassageAction>;
+    /** Propose a preset for explicit review in Appearance. No read access or grant. */
+    "core:layout": Pick<ContributionSpec, "id" | "title" | "before" | "after"> & {
+        data: { preset: { phone?: LayoutPreset; wide?: LayoutPreset } };
+    };
     "core:settings": ContributionSpec<SettingsRow>;
     "core:message": ContributionSpec<MessageRow>;
     "core:plan-bar": ContributionSpec<PlanBar>;

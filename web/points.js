@@ -3,6 +3,7 @@
 // (`pocket.contribute`): a `slot` draws 1 contribution, a `list` all of them in order, a `keyed` point 1 for each key.
 // A service is an object that a module offers (`pocket.provide`). `extension-ui.js` keeps what each module added, for
 // as long as that version runs, and `views.js` draws. This says what is there now, and what fits.
+import { readPreset } from "./layout-format.js";
 import { checkVersion, contractProblem } from "./screen-contract.js";
 import { CORE_SCREENS, LAYER_PLACES, screenAddress, screenInfo } from "./screens.js";
 
@@ -65,6 +66,13 @@ const fixed = {
     }),
     "core:assistant-setup": slot("Assistant setup"),
     "core:passage": list("Passage actions"),
+    "core:layout": {
+        ...list(
+            "Layout presets",
+            ({ draws, runs }) => (!draws && !runs) || "give only data.preset",
+        ),
+        readData: { preset: readPreset },
+    },
     "core:settings": list(
         "Settings rows",
         ({ keys, draws }) =>
@@ -321,7 +329,7 @@ export function checkContribution(spec) {
 
         // A screen checks a rule lazily. Keep this snapshot so even a getter on the original runs only at registration,
         // never when the person opens the screen or searches.
-        if (CORE_SCREENS[spec.point]?.readData) {
+        if (CORE_SCREENS[spec.point]?.readData || CORE_POINTS[spec.point]?.readData) {
             copies.set(spec, copy);
         }
     } catch {

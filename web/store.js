@@ -548,6 +548,7 @@ const handlers = {
         setChanged({ workspaces: kept(store.state.workspaces, workspaces) }),
     // Looks at sessions on this person's devices (`seen.js`). Not a session event: it holds while the tab switches.
     seen: (looks) => store.set({ seenRemote: { ...store.state.seenRemote, ...looks } }),
+    layouts: (layoutRevision) => store.set({ layoutRevision }),
     models: (models) => setChanged({ models: kept(store.state.models, models) }),
     // A theme folder came, went, or changed (`theme.js` loads its new version).
     themes: (themeList) => setChanged({ themeList: kept(store.state.themeList, themeList) }),

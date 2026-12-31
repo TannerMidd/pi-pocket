@@ -4,6 +4,7 @@
 // `pocket.themeCache`, the theme's stylesheets included, so a reload never flashes another look.
 import { applyIcons, reportIconsAs } from "./app-icon.js";
 import { THEMES } from "./themes.js";
+import { activeLayout, editLayout, layoutScope, startLayouts } from "./layout-profiles.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, store } from "./store.js";
 import { knownFromPage } from "./view-cache.js";
@@ -119,6 +120,8 @@ const DEFAULTS = {
     waitForUpdates: false,
     /** This person's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
+    /** The shape of a workspace, never the sessions it shows. */
+    split: null,
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: ["core:widgets"],
     /** This person's own keys of actions (`keys.js`): `{ [action id]: "Alt+Shift+E" }`, or null for no key. */
@@ -237,7 +240,7 @@ let own = { ...DEFAULTS, ...savedPrefs() };
  * What each person who signs in here arranges for themselves, saved by their id (`own.personal`). What the browser saved
  * before that counts for a person who arranged nothing since.
  */
-const PERSONAL = ["layout", "railPins", "keys"];
+const PERSONAL = ["layout", "railPins", "keys", "split"];
 
 /** Who is signed in: as the server says, or before it did, as the page it sent does. */
 const personOf = ({ me }) => (me === undefined ? knownFromPage()?.user.id : me?.id);
@@ -296,6 +299,9 @@ function tiled(state = store.state) {
  */
 function inForce() {
     const fallback = ownerDefault();
+    const profile = { ...activeLayout() };
+
+    delete profile.views;
 
     return {
         ...own,
@@ -306,6 +312,7 @@ function inForce() {
         // (the desktop's colors, once the default) does not stand.
         ...(chosen.theme ? {} : { theme: fallback ? fallback.colors : DEFAULTS.theme }),
         ...arrangedBy(own.personal, personOf(store.state)),
+        ...profile,
     };
 }
 
@@ -388,6 +395,10 @@ function morph(change) {
 
 /** The rail pins as another tab can have saved them since this one started. */
 function latestPins() {
+    if (activeLayout()) {
+        return railPins();
+    }
+
     const saved = readJson(KEY, {});
     const { railPins: pins = saved.railPins } = arrangedBy(saved.personal, personOf(store.state));
 
@@ -397,11 +408,21 @@ function latestPins() {
 export function setPrefs(patch, { personalTheme = false } = {}) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
-    if (moved && morph(() => setPrefs(patch, { personalTheme }))) {
+    const scope = layoutScope();
+
+    if (moved && morph(() => scope === layoutScope() && setPrefs(patch, { personalTheme }))) {
         return;
     }
 
-    const { tiling, ...rest } = patch;
+    const { tiling, ...rest } = editLayout(patch);
+
+    if (activeLayout() && tiling === undefined && !Object.keys(rest).length) {
+        store.set({ appearance: inForce() });
+        apply();
+
+        return;
+    }
+
     const id = personOf(store.state);
     const arrangement = {};
     const saved = readJson(KEY, {});
@@ -750,7 +771,8 @@ const lookChoice = (id, folder) => ({ look: id, ...(folder?.colors ? { theme: id
 export function choosePersonalTheme(folder) {
     const { id } = folder;
     const person = personOf(store.state);
-    const saved = () => arrangedBy(readJson(KEY, {}).personal, person);
+    const scope = layoutScope();
+    const saved = () => activeLayout() ?? arrangedBy(readJson(KEY, {}).personal, person);
     const before = saved();
     const patch = colorsOnly(folder) ? { theme: id } : lookChoice(id, folder);
     const keys = Object.keys(patch).filter((key) => prefs()[key] !== patch[key]);
@@ -769,7 +791,7 @@ export function choosePersonalTheme(folder) {
     return {
         loaded: sheetsLoaded,
         undo() {
-            if (person !== personOf(store.state)) {
+            if (person !== personOf(store.state) || scope !== layoutScope()) {
                 return;
             }
 
@@ -1137,7 +1159,7 @@ export function apply() {
     localStorage.setItem(
         CACHE,
         JSON.stringify({
-            ...("look" in mine || "theme" in mine ? { person } : {}),
+            ...(activeLayout() || "look" in mine || "theme" in mine ? { person } : {}),
             palette: vars,
             vars: inline,
             attrs,
@@ -1180,7 +1202,12 @@ function transition(change, at) {
     root.classList.add("theme-vt");
     // A second change while one runs skips the first; only the newest one takes the class off when it ends.
     const mine = ++transitions;
+    const scope = layoutScope();
     const run = document.startViewTransition(async () => {
+        if (scope !== layoutScope()) {
+            return;
+        }
+
         await change();
         // The store renders in a microtask; let it finish before the new look is captured.
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1280,6 +1307,10 @@ export function startTheme() {
     }
 
     started = true;
+    startLayouts(() => {
+        store.set((state) => ({ appearance: inForce(), extensionsRev: state.extensionsRev + 1 }));
+        apply();
+    });
     reduceQuery.addEventListener?.("change", apply);
     lightQuery.addEventListener?.("change", apply);
     LIST_OVER.addEventListener("change", apply);
