@@ -39,7 +39,7 @@ function focusApp() {
     const pane = document.querySelector(".pane");
     const start = matchMedia("(pointer: coarse)").matches
         ? null
-        : pane?.querySelector(".composer textarea, .splash-launcher");
+        : pane?.querySelector(".composer :is(textarea, [data-composer-input]), .splash-launcher");
 
     if (focusLost()) {
         (start ?? pane?.querySelector("button"))?.focus({ preventScroll: true });

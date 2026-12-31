@@ -1644,6 +1644,12 @@ Since 0.19.0 · Experimental
 
 A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a rail button. A button that opens a page or a panel shows when it is open, and a second tap closes it.
 
+### `ComposerEditor`
+
+Since 1.0.0 · Experimental
+
+The active session's [editor](../views.md#replace-the-editor) at `core:composer-editor` (web only). A module needs the `editor` grant in `web.client` and the person's own choice in Layout. Its field can edit the draft, move the selection, focus, use the file picker, and submit from a real press. It cannot choose a destination, run a separate delivery, or read upload paths. See [the exact type](../../../types/pocket.d.ts).
+
 ### `ComposerFrame`
 
 Since 1.0.0 · Experimental

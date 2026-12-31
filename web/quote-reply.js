@@ -10,7 +10,7 @@ import { listViews, renderContribution } from "./views.js";
 // Whoever cannot write to Pi has no message box to put the quote in.
 const canReply = () =>
     prefs().quoteReply !== false &&
-    Boolean(document.querySelector('[data-part="composer"] textarea'));
+    Boolean(document.querySelector('[data-part="composer"] :is(textarea, [data-composer-input])'));
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const HEIGHT = 32;
@@ -175,7 +175,9 @@ export function QuoteReplyButton() {
 
         if (!coarse) {
             requestAnimationFrame(() =>
-                document.querySelector('[data-part="composer"] textarea')?.focus(),
+                document
+                    .querySelector('[data-part="composer"] :is(textarea, [data-composer-input])')
+                    ?.focus(),
             );
         }
     };
