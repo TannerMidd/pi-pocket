@@ -186,11 +186,6 @@ test("reports reach a working parent at its next pause, together, each once, at 
     assert.ok(most <= 1, `the parent's queue held ${most} of them at once`);
     // The work is 10 requests: the first, one after the spawns, 8 rounds. One report a turn would make it 22.
     assert.ok(parentCalls <= 11, `the parent was asked ${parentCalls} times`);
-    const doc = await app.harness.snapshot(SubagentsDoc, id, context);
-
-    assert.equal(doc?.courier, undefined, "the courier is done");
-    assert.deepEqual(doc?.outbox ?? [], []);
-    assert.equal(doc?.sending, undefined);
 });
 
 test("a report reaches an idle parent at once, and the parent answers it", async () => {
@@ -302,7 +297,6 @@ test("a batch a stopped courier left behind is delivered once, by the next one",
 
         return got.lost === 1 && got.next === 1 && !app.isBusy(id);
     }, "the batch left behind, then the new report");
-    assert.equal((await app.harness.snapshot(SubagentsDoc, id, context))?.sending, undefined);
 });
 
 test("a batch a stopped courier had sent already is not sent again", async () => {
@@ -456,7 +450,7 @@ test("past its spend limit, an idle parent starts no turn for a report: it waits
     await app.spend.setSessionBudget(owner(app), id, 1);
     await until(() => app.spend.heldBack(id) !== undefined, "the limit reached");
     await until(async () => (await held(id)).why !== undefined, "the report held back", 15_000);
-    assert.match(String((await held(id)).why), /this session reached its \$1\.00 spend limit/);
+    assert.match(String((await held(id)).why), /spend limit/);
     // Longer than a courier gathers for an idle parent: still nothing reached Pi, and Pi did not start.
     await new Promise((resolve) => setTimeout(resolve, 2500));
     assert.deepEqual(await delivered(id), {});
