@@ -442,10 +442,17 @@ test("2 consumers and their helper change in 1 step, after 1 card that names the
     // The files that were put in place are the ones that run: a watch finds nothing to load.
     world.ran.length = 0;
     app.loader.watch();
-    write(dropIns, { "solo.ts": `${solo["solo.ts"]}// saved\n` });
-    await until(() => world.ran.includes("solo"), "the other one to load again");
-    await new Promise((done) => setTimeout(done, 500));
-    app.loader.stopWatching();
+
+    try {
+        // On macOS a watch starts a moment after the call: a write before that is not seen.
+        await new Promise((done) => setTimeout(done, process.platform === "darwin" ? 1000 : 0));
+        write(dropIns, { "solo.ts": `${solo["solo.ts"]}// saved\n` });
+        await until(() => world.ran.includes("solo"), "the other one to load again");
+        await new Promise((done) => setTimeout(done, 500));
+    } finally {
+        app.loader.stopWatching();
+    }
+
     assert.deepEqual(world.ran, ["solo"]);
 
     // Taking it back is a change like it: a card and a tap of its own, and its first part runs only then.
@@ -1081,6 +1088,8 @@ test("files that could not go back load nothing, and other drop-ins go on", asyn
 
     app.loader.watch();
     world.seen.length = 0;
+    // On macOS a watch starts a moment after the call: a write before that is not seen.
+    await new Promise((done) => setTimeout(done, process.platform === "darwin" ? 1000 : 0));
 
     try {
         const { request, end } = await card();
