@@ -191,6 +191,7 @@ test(
         await click(`.home-list .session-row[data-id="${id}"] .session`);
         await protectedInput();
         await toggle("pocket-sessions.ts", true);
+        await page.setViewport(VIEWPORTS.desktop);
 
         // The same selected children survive a reload. Each parent can leave and return independently.
         await page.navigate(`${base}/s/${id}`);
