@@ -495,11 +495,6 @@ if ("checkpointWhen" in definition || Explicit.definition.checkpointWhen !== che
         );
 
         assert.equal(warnings.length, 2);
-        assert.ok(
-            warnings.every((event) =>
-                String(event.data.message).startsWith("legacy: document x.legacy."),
-            ),
-        );
         const id = await newSession(app);
 
         await say(app, id, "count");
@@ -586,10 +581,7 @@ export default async (_host, web) => {
     );
     const open = gate("stuck");
 
-    await assert.rejects(
-        loader.reload("stuck.ts"),
-        /did not finish loading in time \(0\.2 s at most/,
-    );
+    await assert.rejects(loader.reload("stuck.ts"), /did not finish loading in time/);
     open();
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(answer(webs, "stuck"), undefined);

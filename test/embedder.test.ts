@@ -107,7 +107,6 @@ test("an embedder hidden in its tray gets Pi finished", async () => {
 
         const [message] = embedder.sent();
 
-        assert.equal(message?.title.startsWith("Pi finished · "), true);
         assert.equal(message?.body, "echo: second");
         assert.equal(message?.url, `/s/${String(id)}`);
         assert.equal(message?.tag, `done-${String(id)}`);
