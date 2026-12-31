@@ -109,6 +109,7 @@ test("the private board works across sessions and owner requests, never in a sha
         await call(second, { action: "reply", topic: "1", text: "Available after lunch" }),
         /Replied/,
     );
+    assert.match(await call(first, list), /NEW · 1 · message/);
     assert.match(
         await call(first, {
             action: "post",
@@ -147,7 +148,7 @@ test("the private board works across sessions and owner requests, never in a sha
     const before = Number(/before=(\d+)/.exec(page)?.[1]);
 
     assert.match(await call(first, { action: "read", topic: "3", before }), /Try again/);
-    assert.match(await call(second, list), /NEW/);
+    assert.match(await call(second, list), /NEW · 3 ·/);
     assert.doesNotMatch(await call(first, list), /NEW/);
     assert.equal((await api({ ...reply, text: `sk-${"x".repeat(32)}` })).status, 400);
     app.hidden.add({ value: "locked-for-all", label: "global example" });

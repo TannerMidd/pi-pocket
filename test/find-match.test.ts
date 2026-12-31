@@ -227,7 +227,7 @@ test("a rule that does not fit is refused, and one that does is a copy", () => {
     const read = readMatch(given);
 
     given.every.text = "word";
-    assert.deepEqual(read, { every: { text: "part" } });
+    assert.equal(JSON.stringify(read), '{"every":{"text":"part"}}');
 
     const options = switched([{ id: "a", label: "Écrit à la main" }], "a");
     const shown = readMatch(options);

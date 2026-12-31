@@ -16,6 +16,8 @@ after(cleanUp);
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const dropIn = join(root, "extensions");
+const publicTypes = join(app, "types", "pocket.d.ts");
+const copiedTypes = join(dropIn, "_pocket.d.ts");
 const manifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8")) as {
     dependencies: Record<string, string>;
 };
@@ -38,31 +40,37 @@ test("a link the system refuses leaves the drop-in folder without it, and says w
             prepareDropInFolder(dropIn, join(app, "node_modules"), packageModules),
             refused,
         );
-        linkTypes(dropIn, join(app, "types", "pocket.d.ts"));
+        linkTypes(dropIn, publicTypes);
     } finally {
         mock.restoreAll();
         syncBuiltinESMExports();
     }
 
     assert.ok(!existsSync(join(dropIn, "node_modules")));
-    assert.match(readFileSync(join(dropIn, "_pocket.d.ts"), "utf8"), /^\/\/ A copy of Pi Pocket/);
+    const copy = readFileSync(copiedTypes, "utf8");
+
+    assert.match(copy, /^\/\/ A copy of Pi Pocket/);
+    assert.equal(copy.slice(copy.indexOf("\n") + 1), readFileSync(publicTypes, "utf8"));
 });
 
 test("with no link, TypeScript finds Pi Pocket's packages and types from the drop-in folder", () => {
     writeDropInConfig(dropIn, packageModules);
 
-    const probe = join(dropIn, "probe.ts");
+    // Check each import as a drop-in uses it. Across copies TypeScript cannot equate the
+    // conditional RecordFields<T> types in Web.records, even for identical declarations.
+    const probes = ["./_pocket.d.ts", "pi-pocket"].map((source, index) => {
+        const probe = join(dropIn, `probe${index}.ts`);
 
-    fs.writeFileSync(
-        probe,
-        `import type { Host } from "./_pocket.d.ts";
-import type { Host as PublicHost, Web } from "pi-pocket";
+        fs.writeFileSync(
+            probe,
+            `import type { Host, Web } from "${source}";
 import { quoted } from "pi-pocket/api/fence";
-export function probe(host: PublicHost, web: Web): Host {
+export function probe(host: Host, web: Web) {
     web.provide({ label: quoted(host.pocketVersion) });
-    // @ts-expect-error The public types must not silently become untyped.
+    // @ts-expect-error Host must not silently become untyped.
     host.noSuchMember();
-    return host;
+    // @ts-expect-error Web must not silently become untyped.
+    web.noSuchMember();
 }
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { McpClient } from "@earendil-works/pi-mcp";
@@ -75,7 +83,10 @@ const here: string = await Promise.resolve(import.meta.url);
 
 export type Probe = [Host, ExecutionEnv, typeof McpClient, typeof readFileSync, typeof count, typeof here];
 `,
-    );
+        );
+
+        return probe;
+    });
 
     const config = ts.getParsedCommandLineOfConfigFile(
         join(dropIn, "tsconfig.json"),
@@ -86,16 +97,22 @@ export type Probe = [Host, ExecutionEnv, typeof McpClient, typeof readFileSync, 
 
     assert.ok(config !== undefined);
     assert.deepEqual(config.errors, []);
+    assert.equal(config.options.strict, true);
 
-    const program = ts.createProgram([probe, join(dropIn, "_pocket.d.ts")], config.options);
-    const problems = [probe, join(dropIn, "_pocket.d.ts")].flatMap((file) =>
-        ts
-            .getPreEmitDiagnostics(program, program.getSourceFile(file))
-            .filter((each) => each.file?.fileName === program.getSourceFile(file)?.fileName)
-            .map((each) => ts.flattenDiagnosticMessageText(each.messageText, "\n")),
-    );
+    const program = ts.createProgram(probes, config.options);
 
-    assert.deepEqual(problems, []);
+    for (const file of [...probes, copiedTypes, publicTypes]) {
+        const source = program.getSourceFile(file);
+
+        assert.ok(source, file);
+
+        const problems = ts
+            .getPreEmitDiagnostics(program, source)
+            .filter((each) => each.file?.fileName === source.fileName)
+            .map((each) => ts.flattenDiagnosticMessageText(each.messageText, "\n"));
+
+        assert.deepEqual(problems, [], file);
+    }
 
     // The owner's own file stays as it is.
     fs.writeFileSync(join(dropIn, "tsconfig.json"), "{}\n");

@@ -15,6 +15,7 @@ const STUBS: Record<string, string> = {
             }
         };
     `,
+    "./control-view.js": `export const control = () => null; export const decisionProps = () => undefined;`,
     "./store.js": `export const notify = (level, words) => globalThis.voiceNotices.push([level, words]);`,
     "./ui.js": `export const html = () => null; export const Icon = () => null;`,
 };

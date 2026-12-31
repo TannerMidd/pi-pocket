@@ -16,7 +16,11 @@ type Screen = {
 };
 
 test("a screen takes layers by its descriptor alone, and a protected one has none", () => {
-    for (const screen of Object.values<Screen>(CORE_SCREENS)) {
+    const { "screen:core:panel:review": review, ...others } = CORE_SCREENS;
+
+    assert.deepEqual(review.layers, []);
+
+    for (const screen of Object.values<Screen>(others)) {
         assert.deepEqual(screen.layers, ["above", "below", ...(screen.rows ? ["row"] : [])]);
 
         // `rows` names a list of the model whose rows have the public id that a layer beside one gets.
