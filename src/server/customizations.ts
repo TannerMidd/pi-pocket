@@ -40,7 +40,14 @@ import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activa
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
 import type { ModuleEdit } from "./module-edits.ts";
-import { applyNpm, type NpmAction, npmSource, prepareNpm, turnOn } from "./npm-extensions.ts";
+import {
+    applyNpm,
+    type NpmAction,
+    npmDetails,
+    npmSource,
+    prepareNpm,
+    turnOn,
+} from "./npm-extensions.ts";
 import type { StagedClient } from "./reload.ts";
 import {
     beginStage,
@@ -416,6 +423,18 @@ export class Customizations {
     /** By approval id. */
     readonly #asked = new Map<string, Asked>();
     readonly #turnedOn = new Map<string, TurnedOn>();
+    /** One tap can restore this npm update, from the exact visit that tried it. */
+    readonly #updates = new Map<
+        string,
+        {
+            from: Turn;
+            token: string;
+            revision: string;
+            digest: string;
+            first: boolean;
+            dependents?: string[];
+        }
+    >();
     readonly #turns = new Map<string, Turn>();
     /** Only while a tool waits. No view reports enter the loader or its status file. */
     readonly #receipts = new Map<
@@ -2348,12 +2367,18 @@ export class Customizations {
         const user = app.steeringUser(id, by)!;
         const trial = this.#trial(file, id, by, from, still, signal);
         let result: string;
+        let revision: string | undefined;
 
         try {
             const plan = await prepareNpm(app, action, spec, signal);
 
             this.#needsTab(plan.change, from, signal);
-            result = await applyNpm(app, user, plan, digest, trial);
+            result = await applyNpm(app, user, plan, digest, {
+                ...trial,
+                published: () => {
+                    revision = app.loader.runningVersion(file);
+                },
+            });
         } catch (error) {
             trial.putAway();
 
@@ -2371,7 +2396,10 @@ export class Customizations {
             const current = () => {
                 still();
 
-                if (this.#url(file) !== client.url) {
+                if (
+                    this.#url(file) !== client.url ||
+                    revision !== app.loader.runningVersion(file)
+                ) {
                     throw new Error("Another version is live.");
                 }
             };
@@ -2391,12 +2419,36 @@ export class Customizations {
         const tab = from && this.#asker(from, signal);
 
         if (
-            change.first &&
+            from &&
             tab &&
+            revision &&
+            revision === app.loader.runningVersion(file) &&
             this.#dropIn(file)?.enabled &&
             (!client || this.#url(file) === client.url)
         ) {
-            this.#send(tab, this.#hint(file, id, by, { undo: this.#keptFirst(file, by) }));
+            if (action === "update") {
+                const token = randomUUID();
+                const dependents = change.first ? npmDetails(app).get(file)?.dependents : undefined;
+
+                this.#updates.set(file, {
+                    from,
+                    token,
+                    revision,
+                    digest: versionOf(change),
+                    first: change.first,
+                    dependents,
+                });
+                // An older tab must not mistake an enabled update for a request to choose views.
+                tab.send("customization", {
+                    ...this.#hint(file, id, by, {}),
+                    kind: "extension_update",
+                    npmUndo: token,
+                    turnedOn: change.first,
+                    dependents,
+                });
+            } else {
+                this.#send(tab, this.#hint(file, id, by, { undo: this.#keptFirst(file, by) }));
+            }
         }
 
         return (
@@ -3129,6 +3181,99 @@ export class Customizations {
 
         this.#turnedOn.delete(file);
         this.#turnedOnFor.delete(file);
+        this.#updates.delete(file);
+    }
+
+    /** Undo the exact npm update the owner saw, not whatever the last staged change happens to be now. */
+    async undoNpm(user: User, file: string, token: unknown): Promise<void> {
+        const app = this.#app;
+        const kept = this.#updates.get(file);
+        const stale = () =>
+            new HttpError(
+                409,
+                `The update of ${file} changed or the original tab left. Keep newer work.`,
+            );
+
+        if (
+            !kept ||
+            kept.token !== token ||
+            user.id !== kept.from.by ||
+            user.role !== "owner" ||
+            user.sessions
+        ) {
+            throw stale();
+        }
+
+        const { from, first, revision } = kept;
+        const { conversationId: id, by } = from;
+
+        const current = () => {
+            if (
+                this.#updates.get(file) !== kept ||
+                !this.#asker(from) ||
+                app.loader.runningVersion(file) !== revision ||
+                !app.loader.enabled(file) ||
+                (first &&
+                    !isDeepStrictEqual(kept.dependents, npmDetails(app).get(file)?.dependents))
+            ) {
+                throw stale();
+            }
+        };
+
+        await app.gallery.exclusive(async () => {
+            current();
+            const directory = realpathSync.native(this.#folder);
+            const release = readUndo(directory, file);
+
+            if (
+                release.first !== first ||
+                versionOf({
+                    digests: release.base,
+                    base: release.digests,
+                    sharedDigests: release.sharedDigests,
+                }) !== kept.digest
+            ) {
+                throw stale();
+            }
+
+            if (first) {
+                // Check all shared inputs before turning it off. A failed-start withdrawal is less strict.
+                await this.#withdraw(file, user, undefined, () => {
+                    current();
+                    checkStage(directory, release);
+                });
+
+                return;
+            }
+
+            const trial = this.#trial(file, id, by, from, current);
+
+            try {
+                await app.loader.applyStaged(file, {
+                    undo: true,
+                    release,
+                    attempt: trial.attempt,
+                    still: trial.still,
+                });
+            } catch (error) {
+                trial.putAway();
+
+                throw new HttpError(409, `Not restored: ${describe(error)}. Keep newer work.`);
+            }
+
+            this.#updates.delete(file);
+            await app.moduleChanged();
+
+            if (
+                trial.client &&
+                (await this.#started(file, id, by, trial.client, from)) === "failed"
+            ) {
+                app.ownerNotice(
+                    "warning",
+                    `Restored ${file}, but its browser part did not start in your tab.`,
+                );
+            }
+        });
     }
 
     /** Undo of a tap that turned a drop-in on: off again, unless it was switched or edited since. */

@@ -509,6 +509,14 @@ export function switchQuestion(module) {
     const dropIn = module.source === "drop-in";
 
     if (module.enabled) {
+        if (dropIn && module.dependents?.length) {
+            return {
+                text: `These extensions need ${module.title} and may stop working: ${module.dependents.join(", ")}.`,
+                keep: "Keep it on",
+                go: "Turn off",
+            };
+        }
+
         return !dropIn && module.file === "guard.ts"
             ? {
                   text: "bash, background, write, and edit calls will run without checks in every session here. Pi's own setting stays as it is.",
@@ -784,7 +792,11 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 cancel=${cancel}
                 busy=${busy}
                 onKeep=${() => setConfirm(false)}
-                onGo=${() => mutate(path, { enabled: !module.enabled })}
+                onGo=${() =>
+                    mutate(path, {
+                        enabled: !module.enabled,
+                        dependents: module.dependents,
+                    })}
             />`}
         <//>
         ${

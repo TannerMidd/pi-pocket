@@ -62,6 +62,7 @@ import {
     reverses,
 } from "./group-activation.ts";
 import type { GroupSpec, StagedGroup } from "./staged-groups.ts";
+import { hash, load } from "./staged-group-paths.ts";
 import { canPrepare, type NextRegistry } from "./group-registry.ts";
 import { preflight } from "./record-stores.ts";
 import type { History } from "./record-schema.ts";
@@ -1218,9 +1219,27 @@ export class ExtensionLoader {
         return running;
     }
 
-    /** A required npm peer must run the version on its receipt, not just have a switch that is on. */
-    checkPeer(file: string, digests: Readonly<Record<string, string>>): void {
-        this.#runsFrom(this.#dropIn!, file, this.#ran(file), digests, {});
+    /** The installed revision stays the same during a private trial, but not across a reload or off/on. */
+    runningVersion(file: string): string | undefined {
+        return this.#running.get(file)?.graph?.version;
+    }
+
+    /** Do not import a peer to inspect it. Pin the running version as well as its files. */
+    checkPeer(file: string, digests: Readonly<Record<string, string>>, local = false): string {
+        const running = this.#ran(file);
+
+        this.#runsFrom(this.#dropIn!, file, running, digests, {});
+
+        if (
+            !running.graph ||
+            (local &&
+                (!running.contract ||
+                    running.contract !== digests[file.replace(/\.ts$/, ".contract.json")]))
+        ) {
+            throw new HttpError(409, `Reload ${file} with the current contract.`);
+        }
+
+        return running.graph.version;
     }
 
     /** Throw when a drop-in does not run exactly these files, own and shared, by path in the folder. */
@@ -2238,6 +2257,7 @@ export class ExtensionLoader {
         // also when a second loader opens the same folder in this process.
         const version = `${Date.now()}-${++imports}`;
         const change = swap?.staged?.change;
+        const contract = !change && module.source === "drop-in" ? localContract(module) : undefined;
         const staged =
             change && stagedEntry(module.directory, file, version, change.files, change.shared);
         let url: string;
@@ -2504,6 +2524,7 @@ export class ExtensionLoader {
             }
 
             let sources: RunningSources = {
+                contract,
                 directory: module.directory,
                 path: join(module.directory, file),
                 stamp: this.#stamps.get(file),
@@ -3350,12 +3371,29 @@ interface Sources {
 /** What the version that runs was loaded from. */
 interface RunningSources extends Sources {
     readonly directory: string;
+    /** An optional local service declaration, as it was when this revision loaded. */
+    readonly contract?: string;
     /** Only this installed generation can undo its own helper creation. Not reconstructed at restart. */
     readonly group?: string;
     /** Its helpers, as `#helpers` had them. One that it imports later is in here too, but not in `digests`. */
     readonly graph: HelperGraph | undefined;
     /** The digests of the bytes that it was loaded from, by path. */
     readonly digests: ReadonlyMap<string, string | undefined>;
+}
+
+/** Metadata is optional. Never follow a link or fail a drop-in's own setup for an invalid declaration. */
+function localContract({ directory, file }: Module): string | undefined {
+    const path = join(directory, file.replace(/\.ts$/, ".contract.json"));
+
+    try {
+        if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+            return hash(load(path));
+        }
+    } catch {
+        // Not eligible as a local peer.
+    }
+
+    return undefined;
 }
 
 /** The same for a staged version whose files are in place now: it was loaded from the bytes that they have. */
@@ -3382,6 +3420,7 @@ function stagedRunning(
     return {
         directory,
         path,
+        contract: digests[file.replace(/\.ts$/, ".contract.json")],
         stamp: stampOf(path),
         helpers: graph.stamps,
         graph,

@@ -7,6 +7,7 @@ import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import QRCode from "qrcode";
 import { MAX_PEEKS } from "../app.ts";
 import { MAX_SEEN_ITEMS } from "../seen.ts";
@@ -24,7 +25,7 @@ import {
 } from "../auth.ts";
 import type { User } from "../config.ts";
 import { customizeDraft } from "../customize.ts";
-import { applyNpm, prepareNpm } from "../npm-extensions.ts";
+import { applyNpm, npmDetails, prepareNpm } from "../npm-extensions.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
 import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
@@ -1566,9 +1567,17 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const body = await readJson<{
                 enabled?: unknown;
                 undo?: unknown;
+                npmUndo?: unknown;
+                dependents?: unknown;
                 edit?: unknown;
                 revision?: unknown;
             }>(request);
+
+            if (body.npmUndo !== undefined) {
+                await app.customizations.undoNpm(user, second, body.npmUndo);
+
+                return json(response, 200, await app.extensions(user));
+            }
 
             // Back from an edit of a built-in module: only from the very version that the owner saw.
             if (body.edit !== undefined) {
@@ -1583,6 +1592,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (typeof body.enabled !== "boolean") {
                 throw new HttpError(400, "enabled must be true or false");
+            }
+
+            if (
+                !body.enabled &&
+                !isDeepStrictEqual(
+                    body.dependents ?? [],
+                    npmDetails(app).get(second)?.dependents ?? [],
+                )
+            ) {
+                throw new HttpError(
+                    409,
+                    "The extensions that need this one changed. Check Installed before turning it off.",
+                );
             }
 
             if (body.undo === undefined) {

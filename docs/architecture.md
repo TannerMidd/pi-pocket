@@ -69,6 +69,8 @@ You can change how Next up sorts sessions without editing Workbench. If Workbenc
 
 Each person [chooses views](extensions/views.md) in their browser. The host keeps control of sign-in, approvals, Stop and recovery. If a chosen view fails, the built-in view takes its place.
 
+[npm requirements](extensions/npm.md) are checks at install and update, not a load order or an access grant. A requirement can opt in to another provider of a named service contract. The host checks the already running module and its files again at publication. A local declaration is not an npm receipt. The service must still check each request, and the caller must handle a missing service.
+
 ## Uploaded attachments
 
 The upload route writes to a private staging file outside the visible upload folder. It checks the current requester, session and pinned folder when it records the descriptor and SHA-256 in `pocket.issued-uploads`. It checks them again before linking the completed file into the upload folder without overwriting a name. Publication uses a hard link. Where the store refuses hard links (Android app data, another filesystem), it copies without overwriting and checks the copy against the receipt. A failure retracts the matching receipt. A hard stop can leave a private staging file or a receipt without a file. Submission checks the descriptor and the bytes against that receipt. A queued or held edit checks every reference and embedded image before withdrawing the original. If a receipt is missing, the file changed, or the composer cannot restore an image, the original message stays in place.

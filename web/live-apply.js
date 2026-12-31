@@ -55,7 +55,7 @@ function ready(hint, seen) {
 
     if (entry.url !== hint.url || (hint.edit && entry.edit?.revision !== hint.edit.revision)) {
         // An edit replaces an existing URL. The approval reply can beat the matching hello.
-        return hint.edit && !seen ? undefined : null;
+        return (hint.edit || hint.npmUndo) && !seen ? undefined : null;
     }
 
     const loaded = browserModuleState(hint.module, hint.url);
@@ -93,7 +93,12 @@ function waitForChoice(hint) {
 
         const stop = store.subscribe(check);
         const timer = setTimeout(
-            () => finish(hint.edit && !seen ? null : { error: "It did not load in this browser." }),
+            () =>
+                finish(
+                    (hint.edit || hint.npmUndo) && !seen
+                        ? null
+                        : { error: "It did not load in this browser." },
+                ),
             15000,
         );
 
@@ -394,6 +399,10 @@ export async function applyCustomization(hint) {
         return;
     }
 
+    if (hint?.kind === "extension_update") {
+        hint = { ...hint, kind: "extension" };
+    }
+
     if (!hint || !Object.hasOwn(latest, hint.kind) || ready(hint, false) === null) {
         receipt(hint, "not_applied");
 
@@ -402,9 +411,10 @@ export async function applyCustomization(hint) {
 
     // An already running module can still be listed at the old URL. Wait for a matching
     // revision before retiring a current notice: a late reply cannot steal a newer Undo.
-    const edit = hint.edit && (await waitForChoice(hint));
+    const replacing = hint.edit || hint.npmUndo;
+    const edit = replacing && (await waitForChoice(hint));
 
-    if (hint.edit && (!edit || ready(hint, true) === null)) {
+    if (replacing && (!edit || ready(hint, true) === null)) {
         receipt(hint, "not_applied");
 
         return;
@@ -469,6 +479,25 @@ export async function applyCustomization(hint) {
         } else {
             undo = choice.undo;
         }
+    } else if (hint.kind === "extension" && hint.npmUndo) {
+        // Leave existing choices alone on an enabled update. Restore first-use choices only after success.
+        const restore =
+            hint.turnedOn && !error && hint.url !== null ? chooseModuleViews(hint.module) : null;
+
+        message = `${hint.title} updated. Undo restores files, not data.`;
+
+        if (hint.turnedOn) {
+            message += " Undo also turns it off.";
+
+            if (hint.dependents?.length) {
+                message += ` These extensions may stop working: ${hint.dependents.join(", ")}.`;
+            }
+        }
+
+        undo = async () => {
+            await api(`extensions/${encodeURIComponent(hint.file)}`, { npmUndo: hint.npmUndo });
+            restore?.();
+        };
     } else if (hint.kind === "extension" && hint.edit) {
         // The installed module changed in place. Do not enable or select its other views.
         message = `${hint.title} changed.`;
