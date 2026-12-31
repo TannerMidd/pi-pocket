@@ -56,7 +56,7 @@ const model = scriptedModel((request) => {
 let app: App;
 let server: Server;
 let base = "";
-/** The tokens of an owner, a guest and a viewer of all sessions, and a guest of one. */
+/** The tokens of an owner, a full-account guest and viewer, and a session-only guest. */
 let people: Record<"owner" | "guest" | "viewer" | "invited", string>;
 let session: ConversationId;
 
@@ -349,7 +349,7 @@ test("a version that reaches more people or adds a tool does not load, whatever 
                 at,
                 `        { access: "view" },\n    );\n${route}\n    // Add and remove`,
             ),
-            /everyone who can see all sessions can call GET all/,
+            /full-account guests and viewers can call GET all/,
         ],
         [says("wide").replace('{ access: "steer" }', '{ access: "view" }'), /can call POST tags/],
         [`${says("wide")}\nexport const pip = true;\n`, /PiP gets its tools/],

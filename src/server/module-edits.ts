@@ -113,9 +113,7 @@ export function wider(allowed: ModuleReach, next: ModuleReach): string[] {
         ORDER.indexOf(access) > ORDER.indexOf(limit ?? "owner");
 
     const who = (access: WebAccess) =>
-        access === "view"
-            ? "everyone who can see all sessions"
-            : "guests who can steer every session";
+        access === "view" ? "full-account guests and viewers" : "full-account guests";
 
     for (const [route, access] of Object.entries(next.routes)) {
         if (past(access, allowed.routes[route])) {

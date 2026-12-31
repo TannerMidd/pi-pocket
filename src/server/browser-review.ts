@@ -73,9 +73,9 @@ const who = (access: Audience) =>
     access === "unknown"
         ? "not fixed; may include guests and viewers"
         : access === "view"
-          ? "owner, guests and viewers with access to all sessions"
+          ? "owner, guests and viewers with full accounts"
           : access === "steer"
-            ? "owner and guests with access to all sessions"
+            ? "owner and guests with full accounts"
             : access === "owner"
               ? "owner only"
               : "none";
