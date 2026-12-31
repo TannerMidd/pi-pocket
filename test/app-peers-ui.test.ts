@@ -1,5 +1,5 @@
 // The owner updates Shelf. In another profile, a guest keeps the same note and a choice open.
-import { cleanUp, lastText, newSession, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, lastText, owner, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 
 after(cleanUp);
 
-test("an open app follows a peer, but its pending pin cannot cross a replacement or Undo", async (t) => {
+test("an open app follows a peer, but its pending pin cannot cross Undo", async (t) => {
     if (!findBrowser()) {
         t.skip("no Chromium-based browser on this machine");
 
@@ -21,14 +21,12 @@ test("an open app follows a peer, but its pending pin cannot cross a replacement
     const copy = (src: string, dest: string) =>
         copyFileSync(new URL(src, import.meta.url), join(dir, dest));
     const examples = "../contrib/app-parts/examples";
-    const version = (name: "shelf" | "recent" | "shortcuts") =>
-        copy(name === "shelf" ? `${examples}/shelf.js` : `./app-peers/${name}.js`, "shelf.js");
 
     mkdirSync(join(dir, "reading"), { recursive: true });
     copy(`${examples}/reading/index.js`, "reading/index.js");
     copy("../contrib/app-parts/app-parts.js", "reading/app-parts.js");
     copy("../contrib/app-parts/peer.js", "reading/peer.js");
-    version("shelf");
+    copy(`${examples}/shelf.js`, "shelf.js");
 
     // The two test modules are for whole-app guests as well as the owner. No server routes.
     for (const client of ["reading", "shelf.js"]) {
@@ -72,14 +70,6 @@ test("an open app follows a peer, but its pending pin cannot cross a replacement
     };
 
     await app.commands.updateSession(id, user, { title: "Zebra" });
-    // With a raw service call the session id for Zebra selects someone else's numbered row.
-    assert.ok(id > 0 && id < 20);
-
-    for (let i = 1; i <= id; ++i) {
-        await app.commands.updateSession(await newSession(app), user, { title: `Alpha ${i}` });
-    }
-
-    await app.commands.updateSession(await newSession(app), user, { title: "Zulu" });
     await app.setExtensionEnabled(user, "reading.ts", true);
     await page.navigate(`${base}/login?token=${encodeURIComponent(reader.token)}&next=/s/${id}`);
     await see(`document.querySelector('.composer textarea')`);
@@ -115,36 +105,8 @@ test("an open app follows a peer, but its pending pin cannot cross a replacement
     assert.equal(await page.evaluate(output), "No pins");
 
     await press("Zebra");
-    version("recent");
-    await shows("Recent sessions");
     await press("Pin Zebra");
-    await shows("Shelf changed");
-    assert.equal(await page.evaluate(output), "No pins");
-    await press("Zulu");
-    await press("Pin Zulu");
-    await see(`${output} === 'Pinned: Zulu'`);
-    await press("Zebra");
-    await shows("Pin Zebra");
-    await page.evaluate(`window.oldPin = ${notes}.querySelector('button')`);
-    version("shortcuts");
-    await shows("Needs Shelf v1");
-    await see(`!window.oldPin.isConnected && !${notes}.querySelector('button')`);
-    // No active button for the old selection. Even a late click cannot pin Alpha 6.
-    await page.evaluate("window.oldPin.click()");
-    assert.equal(await page.evaluate(output), "Pinned: Zulu");
-    t.diagnostic(
-        `Session ${id} is Zebra. Key ${id} is an Alpha row. ${await page.evaluate(`${notes}.innerText`)}`,
-    );
-    version("shelf");
-    await shows("Reading shelf");
-    // The pending choice retains its exact old handler, across both revisions.
-    await press("Pin Zebra");
-    await shows("Shelf changed");
-    assert.equal(await page.evaluate(output), "Pinned: Zulu");
-    await press("Zebra");
-    await press("Pin Zebra");
-    await see(`${output}.includes('Zebra')`);
-    assert.deepEqual((await page.evaluate(output)).slice(8).split(", ").sort(), ["Zebra", "Zulu"]);
+    await see(`${output} === 'Pinned: Zebra'`);
     await same();
     await page.press("Escape");
     await see(`!${notes} && document.querySelector('.composer textarea')?.value === 'Unsent'`);

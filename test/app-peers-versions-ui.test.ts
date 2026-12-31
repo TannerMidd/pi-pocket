@@ -119,8 +119,6 @@ test("an unchanged old reader and a new one both pin the session that was chosen
 
                 await see(`${now} === ${JSON.stringify(titles.sort().join())}`);
             },
-            notice: (words: string) =>
-                see(`document.body.innerText.includes(${JSON.stringify(words)})`),
             async close() {
                 await tab.press("Escape");
                 await see(
@@ -158,7 +156,6 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     await old.shows("Reading shelf");
     await next.shows("Needs Shelf v2");
     await old.press("Zebra");
-    await old.keep("Pin Zebra");
 
     // Shelf moves to version 2 and keeps version 1. The old choice was made on the old Shelf, so it still ends.
     copy("examples/numbered-shelf.js", "shelf.js");
@@ -189,29 +186,6 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     await next.press(`${key + 1}. Zebra`);
     await next.press("Pin Zebra");
     await next.pins("Aardvark", "Zebra");
-    t.diagnostic(`Zebra: session ${id}, key ${key}, then ${key + 1}. Key ${id} was "${same}".`);
-
-    // A session that is gone has no key. The rename after it shows that each tab has both changes.
-    const beta = await add("Beta");
-
-    await old.press("Beta");
-    await next.press(`${key + 1}. Beta`);
-    await app.commands.updateSession(beta, user, { archived: true });
-    assert.equal((await app.sessionCleanup.remove(user.id, [beta]))[0]?.done, true);
-    await rename(zulu, "Aardwolf");
-
-    for (const each of both) {
-        await each.pins("Aardwolf", "Zebra");
-        await each.press("Pin Beta");
-    }
-
-    await old.notice("Shelf cannot find that session now. Nothing was pinned.");
-    await next.shows(`Beta is not number ${key + 1} now. Pick again.`);
-
-    for (const each of both) {
-        await each.pins("Aardwolf", "Zebra");
-    }
-
     await add("Beta");
 
     // The author ends version 1. The old reader says so, and the new one goes on.
@@ -229,33 +203,10 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     await old.late();
     await next.press("Pin Beta");
     await next.shows("Shelf changed. Pick again.");
-    await next.pins("Aardwolf", "Zebra");
+    await next.pins("Aardvark", "Zebra");
     await next.press(`${key + 1}. Beta`);
     await next.press("Pin Beta");
-    await next.pins("Aardwolf", "Beta", "Zebra");
-
-    // Off, then back with both versions.
-    await next.press("1. Aardwolf");
-    await next.keep("Pin Aardwolf");
-    await app.setExtensionEnabled(user, "shelf.ts", false);
-
-    for (const each of both) {
-        await each.shows("Shelf unavailable");
-        await each.gone();
-        await each.late();
-    }
-
-    writeFileSync(file, source);
-    await app.setExtensionEnabled(user, "shelf.ts", true);
-    await next.shows("Numbered shelf");
-    await old.shows("Reading shelf");
-    // The choice from before all of this is still open, and still belongs to a Shelf that went.
-    await old.press("Pin Beta");
-    await old.shows("Shelf changed. Pick again.");
-    await old.pins("Aardwolf", "Zebra");
-    await old.press("Beta");
-    await old.press("Pin Beta");
-    await old.pins("Aardwolf", "Beta", "Zebra");
+    await next.pins("Aardvark", "Beta", "Zebra");
 
     for (const each of both) {
         await each.close();

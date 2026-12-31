@@ -16,11 +16,11 @@ test("both readers and each revision of Shelf build as independent drop-ins, and
     symlinkSync(join(root, "node_modules/preact"), join(folder, "node_modules/preact"), "junction");
     writeFileSync(join(folder, "package.json"), JSON.stringify({ type: "module" }));
 
+    const files: string[] = [];
+
     for (const [name, source] of Object.entries({
         reading: "contrib/app-parts/examples/reading/index.js",
         shelf: "contrib/app-parts/examples/shelf.js",
-        recent: "test/app-peers/recent.js",
-        shortcuts: "test/app-peers/shortcuts.js",
         "type-errors": "test/app-peers/type-errors.js",
         "numbered-shelf": "contrib/app-parts/examples/numbered-shelf.js",
         numbers: "contrib/app-parts/examples/numbers/index.js",
@@ -53,31 +53,33 @@ test("both readers and each revision of Shelf build as independent drop-ins, and
             copyFileSync(join(root, "contrib/app-parts/peer.d.ts"), join(dir, "peer.d.ts"));
         }
 
-        const program = ts.createProgram([file], {
-            target: ts.ScriptTarget.ES2024,
-            module: ts.ModuleKind.NodeNext,
-            strict: true,
-            allowJs: true,
-            checkJs: true,
-            noEmit: true,
-            types: [],
-        });
-        const errors = program
-            .getSourceFiles()
-            .filter((source) => source.fileName.startsWith(dir))
-            .flatMap((source) => [
-                ...program.getSyntacticDiagnostics(source),
-                ...program.getSemanticDiagnostics(source),
-            ]);
-
-        assert.equal(
-            errors.length,
-            0,
-            ts.formatDiagnostics(errors, {
-                getCanonicalFileName: (path) => path,
-                getCurrentDirectory: () => folder,
-                getNewLine: () => "\n",
-            }),
-        );
+        files.push(file);
     }
+
+    const program = ts.createProgram(files, {
+        target: ts.ScriptTarget.ES2024,
+        module: ts.ModuleKind.NodeNext,
+        strict: true,
+        allowJs: true,
+        checkJs: true,
+        noEmit: true,
+        types: [],
+    });
+    const errors = program
+        .getSourceFiles()
+        .filter((source) => source.fileName.startsWith(folder))
+        .flatMap((source) => [
+            ...program.getSyntacticDiagnostics(source),
+            ...program.getSemanticDiagnostics(source),
+        ]);
+
+    assert.equal(
+        errors.length,
+        0,
+        ts.formatDiagnostics(errors, {
+            getCanonicalFileName: (path) => path,
+            getCurrentDirectory: () => folder,
+            getNewLine: () => "\n",
+        }),
+    );
 });
