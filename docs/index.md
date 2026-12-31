@@ -44,6 +44,7 @@ A drop-in extension stays when Pi Pocket updates, and the owner can turn it off 
 ## The documents
 
 - [customizing.md](customizing.md): how to change how Pi works, without code.
+- [Sharing trees](extensions/records.md#sharing-trees): **People → Workspaces & groups**, sharing a project or session, delegating membership and checking effective access.
 - [extensions.md](extensions.md): how to write extensions: tools, prompt sections, hooks, and pages, buttons, and routes in the app. It is an index: read it, then the guides in [extensions/](extensions/) that your task needs.
 - [extensions/npm.md](extensions/npm.md): installing, updating, and removing npm extensions by name, with the owner's review.
     - The members of `host`, `web`, and `pocket` are in [extensions/reference/](extensions/reference/host.md).

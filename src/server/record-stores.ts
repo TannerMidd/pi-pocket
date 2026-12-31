@@ -617,7 +617,7 @@ export class RecordStores {
             change: (revision: string, change: RecordSharingChange) =>
                 this.#run(module, async () => {
                     const source = app ? undefined : access(true).source;
-                    const command = structuredClone(change);
+                    const command: unknown = structuredClone(change);
 
                     if (exact(command, ["remove"]) && rowId(command.remove)) {
                         await this.#checkRemoval(context, bindings, command.remove);

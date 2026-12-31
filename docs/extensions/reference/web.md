@@ -210,7 +210,7 @@ Since 1.0.0 · Experimental
 - `owner`: whether this request can use the owner controls.
 - `places`, `groups`: visible workspaces, projects and groups, with `controls` or `members` only where permitted. A place's `role` is the caller's role. The owner's `effective` rows show the strongest access and a source.
 - `recipients`: eligible people for this request. Only the owner sees the full directory.
-- `sessions`: only for an app tree and only for the owner. The session ids with explicit rules, their `place` (or `"private"`) and `direct` full-account grants. Session-only invites remain separate.
+- `sessions`: only for an app tree and only for the owner. The session ids with explicit rules, their `place` (or `"private"`), `direct` full-account grants and `effective` readers. `otherSessions` lists ids already bound to other trees. Session-only invites remain separate.
 - `record`: the owner's report for `list.sharing.read(request, rowId)`, with the record's `id`, optional `place`, direct `groups` and `effective` readers.
 
 ### `RecordRecipient`
