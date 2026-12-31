@@ -993,6 +993,15 @@ export class ExtensionWebs {
         return part.module;
     }
 
+    /** The files of a version that sets up before its files are live (`WebPart.staged`), else undefined. */
+    stagedFiles(web: ExtensionWeb): ReadonlyMap<string, Buffer> | undefined {
+        const part = this.#identities.get(web);
+
+        return part !== undefined && !part.disposed && this.#staged.has(part)
+            ? part.staged
+            : undefined;
+    }
+
     /** Under the module's activation fence only. Do not let a legacy commit enter after the drain starts. */
     drainRecordWrites(part: WebPart) {
         const previous = this.#parts.get(part.module);

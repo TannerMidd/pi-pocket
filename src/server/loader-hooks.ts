@@ -40,6 +40,8 @@ export interface LoaderHook {
     onAfterStagePublish?(stage: StageEvent): void | Promise<void>;
     /** A staged Undo went live (after `onAfterStagePublish`). Errors go to the log. */
     onStageUndo?(stage: StageEvent): void | Promise<void>;
+    /** A staged removal or the withdrawal of a first activation went live: the module's files are gone. */
+    onStageWithdraw?(stage: StageEvent): void | Promise<void>;
     /** A version of a module goes: replaced, turned off, or the server stopping. Errors go to the log. */
     onModuleDispose?(event: {
         readonly module: string;
@@ -126,6 +128,10 @@ export class LoaderHooks {
         if (stage.change.undo) {
             await this.#each("onStageUndo", (hook) => hook.onStageUndo?.(stage));
         }
+    }
+
+    withdrawn(stage: StageEvent): Promise<void> {
+        return this.#each("onStageWithdraw", (hook) => hook.onStageWithdraw?.(stage));
     }
 
     moduleDisposed(module: string, file: string, reason: ModuleDisposeReason): Promise<void> {

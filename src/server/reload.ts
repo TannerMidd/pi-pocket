@@ -2123,6 +2123,13 @@ export class ExtensionLoader {
                 this.#tellStatus();
                 await off;
             }
+
+            await this.#hooks?.withdrawn({
+                directory,
+                file,
+                module: file.replace(/\.ts$/, ""),
+                change,
+            });
         };
 
         // A manual first-activation Undo has no candidate to preflight: it can remove the only
