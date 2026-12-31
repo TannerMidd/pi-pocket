@@ -505,6 +505,12 @@ class OwnedStoresService implements OwnedStores {
 
         this.#staged.delete(stage.module);
 
+        const recorded = stage.change.recorded?.[HOOK]?.snapshotId;
+
+        if (binding === undefined && stage.change.undo && typeof recorded === "string") {
+            return this.#restoreWithout(stage.module, recorded);
+        }
+
         if (binding === undefined || binding.disposed) {
             return undefined;
         }
@@ -512,7 +518,6 @@ class OwnedStoresService implements OwnedStores {
         this.#activating.set(stage.module, binding);
 
         const before = this.liveBinding(stage.module)?.spec;
-        const recorded = stage.change.recorded?.[HOOK]?.snapshotId;
         const entry = this.registry.entry(stage.module);
 
         if (stage.change.undo && typeof recorded === "string" && !binding.started) {
@@ -565,6 +570,31 @@ class OwnedStoresService implements OwnedStores {
 
             await entry.gate.exclusive(() => entry.swapIn(file, before));
         };
+    }
+
+    /**
+     * An Undo that loads no version with a store (the withdrawal of a first activation): the store goes back to the
+     * snapshot from before the change, with no module served, and closes. The rollback puts back what it held.
+     */
+    async #restoreWithout(module: string, snapshotId: string): Promise<() => Promise<void>> {
+        const entry = this.registry.entry(module);
+        let previous: { file: string } | undefined;
+
+        await entry.gate.exclusive(async () => {
+            const { file } = await this.snapshots.verified(module, snapshotId);
+
+            await entry.openFiles();
+            previous = await this.snapshots.take(entry);
+            await entry.swapIn(file, undefined);
+            await entry.close();
+        });
+        this.snapshots.protect(module, undefined);
+
+        return () =>
+            entry.gate.exclusive(async () => {
+                await entry.swapIn(previous!.file, undefined);
+                await entry.close();
+            });
     }
 }
 
