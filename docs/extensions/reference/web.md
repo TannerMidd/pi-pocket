@@ -73,6 +73,32 @@ Since 1.0.0 · Experimental
 
 Declare a [versioned collection](../records.md) while a drop-in loads. Keep the module name, set name, scope, grants mode and each version. Supply every schema from 1, oldest first. The array form uses conversation scope and the module's own routes. Multiple collections and the options form need Pi Pocket 1.0.0-beta.3 or later.
 
+### `saveRecords`
+
+```ts
+saveRecords(request: WebRequest | ToolCallRef, batch: RecordBatch): Promise<Record<string, RecordSnapshot>>;
+```
+
+Since 1.0.0 · Experimental
+
+Save [linked collections together](../records.md#link-collections-and-save-together). Key the input and the returned snapshots by collection name. One original live request or tool call, one scope, one transaction. The same access, grant and revision checks apply as for `save`. Every reference must resolve in the final state. A failure commits nothing and sends no change events.
+
+### `RecordBatch`
+
+Since 1.0.0 · Experimental
+
+- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`.
+- Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
+
+### `RecordField`
+
+Since 1.0.0 · Experimental
+
+- `"string"`, `"number"`, `"boolean"`: required scalars. To allow omission, use e.g. `{ type: "string", optional: true }`.
+- `{ enum: ["open", "closed"] }`: one of the declared strings.
+- `{ ref: "projects" }`: a row id in the named managed collection in this module and scope. Not a lookup or permission grant.
+- An enum or reference can also have `optional: true`. Omit the key, not `null` or `undefined`. Replacement clears omitted optional fields in the writer's schema. Adoption bridges accept only required scalars.
+
 ### `RecordOptions`
 
 Since 1.0.0 · Experimental
@@ -112,8 +138,8 @@ Since 1.0.0 · Experimental
 Since 1.0.0 · Experimental
 
 - `version`: the next integer from 1.
-- `fields`: the complete set of required field names with types `"string"`, `"number"` or `"boolean"`.
-- `migrate` (after 1): a literal default for each new field, and no others.
+- `fields`: the complete map of field names to [RecordField](#recordfield) declarations.
+- `migrate` (after 1): a literal default for each new required field, and no others. Add a reference as optional; a fixed id cannot work in every scope.
 - `earlier` (after 1): `"project"` allows earlier code to edit its own fields; `"refuse"` requires this version or later once written.
 
 ### `RecordRecipient`
@@ -135,7 +161,7 @@ Since 1.0.0 · Experimental
 Since 1.0.0 · Experimental
 
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
-- `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all declared fields each time. The host makes ids.
+- `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all required fields each time. The host makes ids.
 - `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.
 - A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant or add protected rows. A reader cannot write. An editor can replace or remove that item.
 - Pass the original `ConversationWebRequest` (`WebRequest` also works for app scope) or a permitted tool's `api` (for `read`/`save`, not `recipients`). A route save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside a commit.

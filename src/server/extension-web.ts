@@ -242,7 +242,10 @@ export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess)
 
 /** Service calls and their browser invalidations use the same policy on the actual caller. */
 export function recordServiceAccess(binding: RecordBinding, consumer: string) {
-    return binding.services === "read" ? "read" : binding.services?.[consumer];
+    const permission = (set: RecordBinding) =>
+        set.services === "read" ? "read" : set.services?.[consumer];
+
+    return binding.targets?.some((target) => !permission(target)) ? undefined : permission(binding);
 }
 
 /** The narrower of two audiences: whoever is in both. */
@@ -600,8 +603,8 @@ export class ExtensionWebs {
 
                 sets.push(binding);
 
-                const handle = this.stores.handle(part.module, binding, (input, write) =>
-                    this.#managedAccess(input, part, binding, write),
+                const handle = this.stores.handle(part.module, sets, binding, (input, set, write) =>
+                    this.#managedAccess(input, part, set, write),
                 );
 
                 // Keep the original methods even if the module decorates its own handle.
@@ -609,6 +612,10 @@ export class ExtensionWebs {
 
                 return handle;
             },
+            saveRecords: (input, batch) =>
+                this.stores.save(part.module, part.records ?? [], batch, (set, write) =>
+                    this.#managedAccess(input, part, set, write),
+                ),
             adoptRecords: (name, token, versions) => {
                 open("adoptRecords");
 
@@ -965,22 +972,22 @@ export class ExtensionWebs {
         }
 
         const tool = this.#recordCalls.get(input as ToolCallRef);
+        const needsOwner =
+            !binding.reader.grants || binding.targets?.some((set) => !set.reader.grants);
 
         if (tool) {
             if (
                 tool.part !== part ||
                 (write && tool.readOnly) ||
-                !permits(binding.tools?.[tool.name])
+                !permits(binding.tools?.[tool.name]) ||
+                binding.targets?.some((target) => !target.tools?.[tool.name])
             ) {
                 throw denied();
             }
 
             const access = tool.call.access();
 
-            if (
-                !binding.reader.grants &&
-                (!access.audience.owner || access.audience.others?.length)
-            ) {
+            if (needsOwner && (!access.audience.owner || access.audience.others?.length)) {
                 throw denied();
             }
 
@@ -998,9 +1005,7 @@ export class ExtensionWebs {
             (write && documents.method === "GET") ||
             (binding.reader.scope !== "app" && source === undefined) ||
             (!own &&
-                (!part.service ||
-                    !permits(serviceAccess) ||
-                    (!binding.reader.grants && access !== "owner")))
+                (!part.service || !permits(serviceAccess) || (needsOwner && access !== "owner")))
         ) {
             throw denied();
         }

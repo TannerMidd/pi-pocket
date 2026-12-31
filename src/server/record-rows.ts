@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ConversationRecords, RecordSnapshot } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
-import { optional, rowId } from "./record-fields.ts";
+import { optional, reference, rowId } from "./record-fields.ts";
 import {
     advance,
     checkFields,
@@ -18,7 +18,9 @@ export const MOST = 1000;
 export const BYTES = 8 * 1024 * 1024;
 export { rowId } from "./record-fields.ts";
 
-type Changes = Parameters<ConversationRecords["save"]>[2];
+type Change = Parameters<ConversationRecords["save"]>[2][number];
+type Changes = readonly (Exclude<Change, { add: Fields }> | { add: Fields; id: string })[];
+export type Aliases = Map<string, { collection: string; id: string }>;
 export type Audience = {
     actor: string;
     owner: boolean;
@@ -40,14 +42,47 @@ export function digest(value: unknown): string {
     return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export function checkedChanges(changes: unknown, reader: History): Changes {
+export function checkedChanges(changes: unknown, reader: History, aliases?: Aliases): Changes {
     if (!Array.isArray(changes) || changes.length === 0 || changes.length > MOST) {
         throw new HttpError(400, `Give 1 to ${MOST} record changes.`);
     }
 
+    function fields(value: unknown) {
+        if (!aliases || !plain(value)) {
+            return checkFields(value, reader.versions, false);
+        }
+
+        const copy = { ...value };
+
+        for (const [key, field] of Object.entries(reader.versions.at(-1)!.fields)) {
+            const target = reference(field);
+            const item = copy[key];
+
+            if (target && typeof item === "string" && item.startsWith("@")) {
+                const alias = aliases.get(item.slice(1));
+
+                if (!alias || alias.collection !== target) {
+                    throw new HttpError(400, "Check the reference alias and its collection.");
+                }
+
+                copy[key] = alias.id;
+            }
+        }
+
+        return checkFields(copy, reader.versions, false);
+    }
+
     return Array.from(changes, (item) => {
         if (exact(item, ["add"])) {
-            return { add: checkFields(item.add, reader.versions, false) };
+            return { add: fields(item.add), id: randomUUID() };
+        }
+
+        if (aliases && exact(item, ["add", "as"]) && typeof item.as === "string") {
+            const alias = aliases.get(item.as);
+
+            if (alias?.collection === reader.name) {
+                return { add: fields(item.add), id: alias.id };
+            }
         }
 
         if (exact(item, ["remove"]) && rowId(item.remove)) {
@@ -57,7 +92,7 @@ export function checkedChanges(changes: unknown, reader: History): Changes {
         if (exact(item, ["replace", "fields"]) && rowId(item.replace)) {
             return {
                 replace: item.replace,
-                fields: checkFields(item.fields, reader.versions, false),
+                fields: fields(item.fields),
             };
         }
 
@@ -251,7 +286,7 @@ export function applyChanges(
 
     for (const change of changes) {
         if ("add" in change) {
-            const id = randomUUID();
+            const { id } = change;
 
             if (grants) {
                 if (!audience?.manage) {

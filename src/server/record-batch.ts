@@ -1,0 +1,97 @@
+/** Resolve one module's batch to live bindings, then substitute only its host-issued reference ids. */
+import { randomUUID } from "node:crypto";
+import type { RecordBatch } from "../../types/pocket.d.ts";
+import { HttpError } from "./errors.ts";
+import { exact, plain, validName } from "./record-fields.ts";
+import { type Aliases, checkedChanges, MOST } from "./record-rows.ts";
+import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
+
+export type Access = (binding: RecordBinding, write: boolean) => ManagedAccess;
+
+export function prepareBatch(
+    bindings: RecordBinding[],
+    batch: RecordBatch,
+    access: Access,
+    single: boolean,
+) {
+    if (!plain(batch) || !Object.keys(batch).length || Object.keys(batch).length > 4) {
+        throw new HttpError(400, "Give 1 to 4 named collections.");
+    }
+
+    const aliases: Aliases | undefined = single ? undefined : new Map();
+    const entries = Object.entries(batch).map(([name, request]) => {
+        const binding = bindings.find((item) => item.reader.name === name);
+
+        if (!binding || binding.token) {
+            throw new HttpError(400, "Use this module's managed collections.");
+        }
+
+        access(binding, true);
+
+        if (
+            !exact(request, ["revision", "changes"]) ||
+            !Array.isArray(request.changes) ||
+            request.changes.length > MOST
+        ) {
+            throw new HttpError(400, "Give a revision and changes for each collection.");
+        }
+
+        const changes = Array.from(request.changes);
+
+        if (aliases) {
+            for (const change of changes) {
+                if (exact(change, ["add", "as"])) {
+                    const label = change.as;
+
+                    if (!validName(label) || label.length > 64 || aliases.has(label)) {
+                        throw new HttpError(
+                            400,
+                            "Give each new record a distinct alias of up to 64 characters.",
+                        );
+                    }
+
+                    aliases.set(label, { collection: name, id: randomUUID() });
+                }
+            }
+        }
+
+        return { binding, name, expected: request.revision, changes };
+    });
+
+    if (entries.some(({ binding }) => binding.reader.scope !== entries[0]!.binding.reader.scope)) {
+        throw new HttpError(400, "Use collections in a single scope.");
+    }
+
+    return entries.map(({ binding, name, expected, changes }) => ({
+        binding,
+        name,
+        expected,
+        edits: checkedChanges(changes, binding.reader, aliases),
+    }));
+}
+
+/** A failed deletion must not tell a filtered caller whether a hidden row references the target. */
+export function authorizeBatch(
+    bindings: RecordBinding[],
+    entries: ReturnType<typeof prepareBatch>,
+    access: Access,
+) {
+    for (const { binding, edits } of entries) {
+        access(binding, true);
+
+        if (edits.some((edit) => "remove" in edit)) {
+            for (const other of bindings) {
+                if (other.targets?.includes(binding)) {
+                    const { audience } = access(other, false);
+
+                    if (other.reader.grants && (!audience.owner || audience.others?.length)) {
+                        throw new HttpError(
+                            403,
+                            "Only an unfiltered writer can remove a target of protected records.",
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

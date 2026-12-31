@@ -3537,6 +3537,24 @@ export interface ConversationRecords {
 }
 
 /**
+ * One to four managed collections in one scope. Only a reference field can resolve `@alias` in this batch.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordBatch = Readonly<
+    Record<
+        string,
+        {
+            readonly revision: string;
+            readonly changes: readonly (
+                | Parameters<ConversationRecords["save"]>[2][number]
+                | { add: Record<string, string | number | boolean>; as: string }
+            )[];
+        }
+    >
+>;
+
+/**
  * A bridge to this module's existing list. Pass the exact result of this request's snapshot, even if absent.
  * A drift result permits only a separate, explicit reconciliation. Never retry automatically.
  * @since 1.0.0
@@ -3606,6 +3624,15 @@ export interface Web {
      * @experimental
      */
     records(name: string, versions: readonly RecordVersion[] | RecordOptions): ConversationRecords;
+    /**
+     * Save a batch in one transaction. Key both changes and returned snapshots by collection name.
+     * @since 1.0.0
+     * @experimental
+     */
+    saveRecords(
+        request: WebRequest | ToolCallRef,
+        batch: RecordBatch,
+    ): Promise<Record<string, RecordSnapshot>>;
     /**
      * Opt into checked evolution of this drop-in's existing v1 list. Keep its original token and retire raw writers.
      * @since 1.0.0

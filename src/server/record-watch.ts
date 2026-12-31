@@ -71,7 +71,12 @@ export class RecordWatch {
         }
 
         // A plain collection may have additional rules inside its routes. Never infer guest access.
-        if (!entry.binding.reader.grants && user.role !== "owner") {
+        if (
+            user.role !== "owner" &&
+            (!entry.binding.reader.grants ||
+                (spec.consumer !== provider &&
+                    entry.binding.targets?.some((set) => !set.reader.grants)))
+        ) {
             return false;
         }
 
