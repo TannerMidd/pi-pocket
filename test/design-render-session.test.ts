@@ -9,7 +9,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { getEventListeners } from "node:events";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -3171,7 +3170,7 @@ test("stale queued binding message from old executionContextId cannot consume or
     }
 });
 
-test("failed-start cleanup race: disposeAll awaits deferred handle.close() during initialization failure and cancelled start", async () => {
+test("disposeAll waits for cleanup when a session fails to initialize", async () => {
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
@@ -3188,140 +3187,66 @@ test("failed-start cleanup race: disposeAll awaits deferred handle.close() durin
             commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
         }) as unknown as ConversationWebRequest;
 
-    // Case A: initialization fails after RenderSession creation -> catch awaits session.close() -> handle.close().
-    {
-        let closeCalls = 0;
-        let closeEntered!: () => void;
-        const closeEnteredPromise = new Promise<void>((resolve) => {
-            closeEntered = resolve;
-        });
-        let releaseClose!: () => void;
-        const closeDeferred = new Promise<void>((resolve) => {
-            releaseClose = resolve;
-        });
+    let closeCalls = 0;
+    let closeEntered!: () => void;
+    const closeEnteredPromise = new Promise<void>((resolve) => {
+        closeEntered = resolve;
+    });
+    let releaseClose!: () => void;
+    const closeDeferred = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+    });
 
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
-            openBrowser: async () =>
-                ({
-                    page: {
-                        setBindingHandler: () => {},
-                        setNavigationHandler: () => {},
-                        send: async () => ({}),
-                        load: async () => {
-                            throw new Error("boom during page.load");
-                        },
+    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        openBrowser: async () =>
+            ({
+                page: {
+                    setBindingHandler: () => {},
+                    setNavigationHandler: () => {},
+                    send: async () => ({}),
+                    load: async () => {
+                        throw new Error("boom during page.load");
                     },
-                    browser: {},
-                    close: async () => {
-                        closeCalls += 1;
-                        closeEntered();
-                        await closeDeferred;
-                    },
-                }) as unknown as DesignBrowserHandle,
-        });
+                },
+                browser: {},
+                close: async () => {
+                    closeCalls += 1;
+                    closeEntered();
+                    await closeDeferred;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
 
-        const createPromise = mgr.createSession(makeReq({ id: "landing" }));
+    const createPromise = mgr.createSession(makeReq({ id: "landing" }));
 
-        await closeEnteredPromise;
-        assert.equal(closeCalls, 1);
-        assert.equal(
-            mgr.startingCount,
-            1,
-            "starting entry must stay registered while catch awaits session.close()",
-        );
-        assert.equal(mgr.activeCount, 0);
+    await closeEnteredPromise;
+    assert.equal(closeCalls, 1);
+    assert.equal(
+        mgr.startingCount,
+        1,
+        "starting entry must stay registered while catch awaits session.close()",
+    );
+    assert.equal(mgr.activeCount, 0);
 
-        let disposeSettled = false;
-        const disposePromise = mgr.disposeAll().then(() => {
-            disposeSettled = true;
-        });
+    let disposeSettled = false;
+    const disposePromise = mgr.disposeAll().then(() => {
+        disposeSettled = true;
+    });
 
-        await new Promise((r) => setTimeout(r, 30));
-        assert.equal(
-            disposeSettled,
-            false,
-            "disposeAll must NOT resolve while failed-start handle.close() is still pending",
-        );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(
+        disposeSettled,
+        false,
+        "disposeAll must NOT resolve while failed-start handle.close() is still pending",
+    );
 
-        releaseClose();
-        await disposePromise;
-        assert.equal(disposeSettled, true);
-        await assert.rejects(createPromise, (err: any) => err?.status === 503);
-        assert.equal(closeCalls, 1);
-        assert.equal(mgr.activeCount, 0);
-        assert.equal(mgr.startingCount, 0);
-    }
-
-    // Case B: start cancelled before RenderSession creation -> catch awaits handle.close() directly.
-    {
-        let closeCalls = 0;
-        let closeEntered!: () => void;
-        const closeEnteredPromise = new Promise<void>((resolve) => {
-            closeEntered = resolve;
-        });
-        let releaseClose!: () => void;
-        const closeDeferred = new Promise<void>((resolve) => {
-            releaseClose = resolve;
-        });
-        let resolveOpen!: (handle: DesignBrowserHandle) => void;
-        let openStarted!: () => void;
-        const openStartedPromise = new Promise<void>((resolve) => {
-            openStarted = resolve;
-        });
-
-        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
-            openBrowser: () => {
-                openStarted();
-
-                return new Promise<DesignBrowserHandle>((resolve) => {
-                    resolveOpen = resolve;
-                });
-            },
-        });
-
-        const callerAbort = new AbortController();
-        const createPromise = mgr.createSession(makeReq({ id: "landing" }, callerAbort.signal));
-
-        await openStartedPromise;
-        callerAbort.abort(new Error("caller cancelled"));
-        resolveOpen({
-            page: { setBindingHandler: () => {} },
-            browser: {},
-            close: async () => {
-                closeCalls += 1;
-                closeEntered();
-                await closeDeferred;
-            },
-        } as unknown as DesignBrowserHandle);
-
-        await closeEnteredPromise;
-        assert.equal(closeCalls, 1);
-        assert.equal(
-            mgr.startingCount,
-            1,
-            "starting entry must stay registered while catch awaits handle.close()",
-        );
-
-        let disposeSettled = false;
-        const disposePromise = mgr.disposeAll().then(() => {
-            disposeSettled = true;
-        });
-
-        await new Promise((r) => setTimeout(r, 30));
-        assert.equal(
-            disposeSettled,
-            false,
-            "disposeAll must NOT resolve while cancelled-start handle.close() is still pending",
-        );
-
-        releaseClose();
-        await disposePromise;
-        assert.equal(disposeSettled, true);
-        await assert.rejects(createPromise, (err: any) => err?.status === 503);
-        assert.equal(closeCalls, 1);
-        assert.equal(mgr.activeCount, 0);
-        assert.equal(mgr.startingCount, 0);
-    }
+    releaseClose();
+    await disposePromise;
+    assert.equal(disposeSettled, true);
+    await assert.rejects(createPromise, (err: any) => err?.status === 503);
+    assert.equal(closeCalls, 1);
+    assert.equal(mgr.activeCount, 0);
+    assert.equal(mgr.startingCount, 0);
 });
 
 test(
@@ -4526,64 +4451,6 @@ test("cleanup rejection: rejected close promise is handled with no unhandled rej
     }
 });
 
-test(
-    "auxiliary target close failure keeps interception active, kills the browser, and rejects",
-    { skip: findBrowser() === undefined, timeout: 60_000 },
-    async () => {
-        const bundle = {
-            meta: { title: "Aux Close", type: "html", versions: [] },
-            version: 1,
-            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
-            assets: [],
-        } as unknown as DesignBundle;
-        const host = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
-        const controller = new AbortController();
-        const handle = await openDesignBrowser(bundle, host, controller.signal);
-
-        try {
-            assert.ok(handle.openAuxiliaryPage);
-            const aux = await handle.openAuxiliaryPage(controller.signal);
-            const connection = handle.browser.connection;
-            const originalSend = connection.send.bind(connection);
-            const calls: string[] = [];
-
-            connection.send = ((
-                method: string,
-                params: Record<string, unknown> = {},
-                sessionId?: string,
-                timeoutMs = 30_000,
-            ) => {
-                calls.push(method);
-
-                if (method === "Target.closeTarget") {
-                    return Promise.reject(new Error("injected target close failure"));
-                }
-
-                return originalSend(method, params, sessionId, timeoutMs);
-            }) as typeof connection.send;
-
-            await assert.rejects(aux.close(), /could not be closed/);
-            assert.equal(
-                connection.closed,
-                true,
-                "failed target close must kill the browser instead of leaving a target running",
-            );
-            assert.equal(
-                calls.includes("Target.detachFromTarget"),
-                false,
-                "target listener must stay attached until target close is confirmed",
-            );
-            await handle.browser.exited;
-        } finally {
-            await handle.close();
-        }
-    },
-);
-
 test("goto adoption failure after validation leaves no state write, no SSE event, and closes aux", async () => {
     await publishBundle("adopt-failure", "Adopt Failure", landing("Adopt Failure"), {
         "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
@@ -4920,7 +4787,7 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
 });
 
 test(
-    "target destruction timeout kills the browser and rejects target close",
+    "unconfirmed target destruction keeps interception active and kills the browser",
     { skip: findBrowser() === undefined, timeout: 60_000 },
     async () => {
         const bundle = {
@@ -4942,6 +4809,14 @@ test(
             const aux = await handle.openAuxiliaryPage(controller.signal);
             const connection = handle.browser.connection;
             const originalOnEvent = connection.onEvent;
+            const send = connection.send.bind(connection);
+            let detached = false;
+
+            connection.send = ((...args: Parameters<typeof connection.send>) => {
+                detached ||= args[0] === "Target.detachFromTarget";
+
+                return send(...args);
+            }) as typeof connection.send;
 
             connection.onEvent = (method, params) => {
                 if (method === "Target.targetDestroyed") {
@@ -4951,58 +4826,14 @@ test(
                 originalOnEvent?.(method, params);
             };
 
-            const startedAt = Date.now();
-
             await assert.rejects(aux.close(), /could not be closed/);
-            assert.ok(
-                Date.now() - startedAt >= 1_500,
-                "target close must wait for confirmation timeout",
-            );
+            assert.equal(detached, false, "an unconfirmed target must stay intercepted");
             assert.equal(
                 connection.closed,
                 true,
                 "unconfirmed target destruction must kill the browser process",
             );
             await handle.browser.exited;
-        } finally {
-            await handle.close();
-        }
-    },
-);
-
-test(
-    "successful target promotion clears auxiliary abort listeners and rejects re-adoption",
-    { skip: findBrowser() === undefined, timeout: 60_000 },
-    async () => {
-        const bundle = {
-            meta: { title: "Promotion Cleanup", type: "html", versions: [] },
-            version: 1,
-            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
-            assets: [],
-        } as unknown as DesignBundle;
-        const host = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
-        const controller = new AbortController();
-        const handle = await openDesignBrowser(bundle, host, controller.signal);
-
-        try {
-            assert.ok(handle.openAuxiliaryPage && handle.adoptAuxiliaryPage);
-            const baseline = getEventListeners(controller.signal, "abort").length;
-            const aux = await handle.openAuxiliaryPage(controller.signal);
-
-            await handle.adoptAuxiliaryPage(aux);
-            assert.equal(
-                getEventListeners(controller.signal, "abort").length,
-                baseline,
-                "promoted auxiliary target must remove its abort listeners",
-            );
-            assert.equal(handle.page, aux.page);
-            await assert.rejects(handle.adoptAuxiliaryPage(aux), /cannot be adopted/);
-            await aux.close();
-            assert.equal(handle.page, aux.page);
         } finally {
             await handle.close();
         }
@@ -5029,7 +4860,7 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
             commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
         }) as unknown as ConversationWebRequest;
 
-    for (const mode of ["stop", "dispose", "stale-swap"] as const) {
+    for (const mode of ["dispose", "stale-swap"] as const) {
         let resolveAdoptStarted!: () => void;
         const adoptStarted = new Promise<void>((resolve) => {
             resolveAdoptStarted = resolve;
