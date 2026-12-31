@@ -10,10 +10,12 @@ import { recoverRecords } from "../record-recovery.ts";
 import { rowId } from "../record-rows.ts";
 import { exact, plain, SIZE } from "../record-schema.ts";
 import { MAX_RECORD_WATCHES, type RecordWatchSpec } from "../record-watch.ts";
+import type { RecordQueryV2 } from "../api/records-v2.ts";
 import { type ApiRequest, json, readJson } from "./io.ts";
 
 const MODULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const CAPABILITY_NAME = /^cap:[a-z][a-z0-9-]{0,63}$/;
+const WATCH_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function conversation(value: unknown): ConversationId | undefined {
     if (value === undefined) {
@@ -88,6 +90,46 @@ export async function extensionRecordRoutes(
         app.recordWatch.set(user, connection, seq, watches.map(parseWatch));
 
         return json(response, 200, { ok: true });
+    }
+
+    // Live query deltas (`recordsV2`). With the flag off, these paths stay unknown, as in 1.0.0-beta.3.
+    if (parts[0] === "watch-query" && app.depth.flags.recordsV2) {
+        if (parts.length === 1 && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+            const { connection, watchId, query } = body;
+
+            if (
+                typeof connection !== "string" ||
+                !connection ||
+                typeof watchId !== "string" ||
+                !WATCH_ID.test(watchId) ||
+                !plain(query)
+            ) {
+                throw new HttpError(400, "Expected connection, watchId and query.");
+            }
+
+            const spec = parseWatch(body);
+
+            return json(
+                response,
+                200,
+                await app.recordWatch.watchQuery(user, connection, {
+                    ...spec,
+                    watchId,
+                    query: query as RecordQueryV2,
+                }),
+            );
+        }
+
+        const connection = url.searchParams.get("connection");
+
+        if (parts.length === 2 && method === "DELETE" && connection && WATCH_ID.test(parts[1]!)) {
+            app.recordWatch.stopQuery(user, connection, parts[1]!);
+
+            return json(response, 200, { ok: true });
+        }
+
+        throw new HttpError(404, "Unknown route");
     }
 
     if (parts.length === 1 && parts[0] === "spaces" && (method === "GET" || method === "POST")) {
