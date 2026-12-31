@@ -361,6 +361,8 @@ export interface ApprovalRequest {
         /** The exact npm action, package, release and requirements displayed to the owner. */
         npm?: { action: "install" | "update" | "remove"; digest: string };
         disable?: { digest: string };
+        /** A machine build (`dep-builder.ts`): its lockfile card, the card of its built files, or one combined card. */
+        build?: { phase: "lockfile" | "artifacts" | "combined"; digest: string };
         /** It changes a built-in module in place (`module-edits.ts`): the files that change. */
         edit?: { files: string[] };
         /** One approval for these drop-ins and exactly these helper operations. */
@@ -1047,6 +1049,13 @@ export interface PocketHost {
         call: ToolCallRef,
         context: Context,
         transformation?: string,
+    ): Promise<string>;
+    /** Depth, `depBuilder` on only: build one extension on this machine, with the owner's cards (`dep-builder.ts`). */
+    buildExtension?(
+        spec: string,
+        action: "install" | "update" | undefined,
+        call: ToolCallRef,
+        context: Context,
     ): Promise<string>;
     /**
      * List installed drop-ins or ask the owner to turn off an exact set. Only actual activations join a transformation.

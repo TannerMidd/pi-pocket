@@ -28,6 +28,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { SlotName } from "../../types/pocket.d.ts";
+import type { BuildPreview } from "./api/dep-builder.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import type { ModuleReach } from "./config.ts";
@@ -267,6 +268,8 @@ type Asked = {
     digest: string;
     ended?: string;
     npm?: NpmAction;
+    /** A machine build's card (`dep-builder.ts`). */
+    build?: "lockfile" | "artifacts" | "combined";
     transformation?: string;
     disable?: {
         from: Turn;
@@ -2425,6 +2428,72 @@ export class Customizations {
         return refusal ?? disable.result!;
     }
 
+    /**
+     * A machine build, with the owner's cards (`dep-builder.ts`): the lockfile card, then the card of the built files,
+     * or one combined card when the same lockfile builds the same bytes again. Only this owner's own request shows them.
+     */
+    async build(
+        spec: string,
+        action: "install" | "update" | undefined,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<string> {
+        const builder = this.#app.depth.depBuilder;
+
+        if (builder === undefined) {
+            throw new Error("Machine builds are off.");
+        }
+
+        const id = api.conversationId;
+        const signal = context.abortSignal;
+        const by = await this.#requester(id, context, {});
+        const still = () => this.#still(id, by, signal);
+
+        const card = (preview: BuildPreview, suffix: string) => {
+            still();
+
+            return this.#askToChange(
+                {
+                    file: `${preview.module}.ts`,
+                    digest: `${randomUUID()}:${preview.digest}`,
+                    build: preview.phase,
+                },
+                {
+                    title: preview.title,
+                    line: preview.summary,
+                    reason:
+                        preview.phase === "lockfile"
+                            ? "Nothing runs before the build. You approve the built files next."
+                            : "Not reviewed by the gallery. Runs with your rights, outside Lancet Guard. Browser code runs with each user's rights.",
+                },
+                api,
+                by,
+                context,
+                suffix,
+            );
+        };
+
+        let preview: BuildPreview = await builder.preview({ spec, action }, signal);
+        let refused = await card(preview, "");
+
+        if (refused) {
+            return refused;
+        }
+
+        if (preview.phase === "lockfile") {
+            preview = await builder.run(preview.digest, signal, preview.module);
+            refused = await card(preview, ":artifacts");
+
+            if (refused) {
+                return refused;
+            }
+        }
+
+        still();
+
+        return builder.activate(this.#app.steeringUser(id, by)!, preview.digest, preview.module);
+    }
+
     /** Only this owner's own request can show the package card. Even an enabled update needs a fresh tap. */
     async npm(
         spec: string,
@@ -2572,9 +2641,11 @@ export class Customizations {
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         by: string,
         context: Context,
+        /** For a second card of the same call (a machine build's): its own id. */
+        suffix = "",
     ): Promise<string | undefined> {
         const { file } = asked;
-        const approval = `${api.taskId}:${api.callId}`;
+        const approval = `${api.taskId}:${api.callId}${suffix}`;
 
         this.#asked.set(approval, asked);
 
@@ -2587,7 +2658,10 @@ export class Customizations {
                     callId: api.callId,
                     tool: CUSTOMIZATION_TOOL,
                     ownerOnly: true,
-                    subject: asked.npm || asked.disable ? title : `Turn on ${file}: ${line}`,
+                    subject:
+                        asked.npm || asked.disable || asked.build
+                            ? title
+                            : `Turn on ${file}: ${line}`,
                     reason,
                     createdAt: this.#app.now(),
                     customization: {
@@ -2596,6 +2670,9 @@ export class Customizations {
                         summary: line,
                         ...(asked.npm ? { npm: { action: asked.npm, digest: asked.digest } } : {}),
                         ...(asked.disable ? { disable: { digest: asked.digest } } : {}),
+                        ...(asked.build
+                            ? { build: { phase: asked.build, digest: asked.digest } }
+                            : {}),
                     },
                 },
                 context,
@@ -2612,6 +2689,10 @@ export class Customizations {
 
                 if (asked.npm) {
                     return "The owner declined the npm change. Nothing changed. Do not ask again unless they bring it up.";
+                }
+
+                if (asked.build) {
+                    return "The owner declined the build. Nothing changed. Do not ask again unless they bring it up.";
                 }
 
                 return `${file} stays off: the owner declined. Do not ask again unless they bring it up.`;
@@ -2788,9 +2869,11 @@ export class Customizations {
                     ? { schema: "disable", digest: asked.digest }
                     : asked.npm
                       ? { schema: "npm", digest: asked.digest }
-                      : asked.group === undefined
-                        ? undefined
-                        : { schema: "group-2", digest: asked.digest },
+                      : asked.build
+                        ? { schema: "build", digest: asked.digest }
+                        : asked.group === undefined
+                          ? undefined
+                          : { schema: "group-2", digest: asked.digest },
             )
         ) {
             throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
@@ -2826,7 +2909,8 @@ export class Customizations {
             app.approvals.preparing(request);
         }
 
-        if (asked.npm) {
+        // The asker does the change, after the tap: an npm release, or a machine build's next step.
+        if (asked.npm || asked.build) {
             await app.answerApproval(id, true, user, undefined, true);
 
             return undefined;

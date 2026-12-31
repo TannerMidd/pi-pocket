@@ -18,6 +18,8 @@ export default function createCustomization(host: Host) {
     // Only a server that keeps such a change whole has it. One without it must not take its helper for an extension.
     const groups = stages && typeof host.stageGroup === "function";
     const npm = typeof host.npmExtension === "function";
+    // Machine builds (depth flag `depBuilder`): absent while the flag is off, and then the tool is as before.
+    const build = typeof host.buildExtension === "function";
     const switches = typeof host.manageExtensions === "function";
     const changes = ["extension", "theme", "layout"] as const;
     const kinds = [
@@ -25,6 +27,7 @@ export default function createCustomization(host: Host) {
         ...changes,
         ...(switches ? (["extensions"] as const) : []),
         ...(npm ? (["npm"] as const) : []),
+        ...(build ? (["build"] as const) : []),
         ...(checks ? (["extension_check"] as const) : []),
         ...(groups ? (["extension_group"] as const) : []),
     ];
@@ -33,6 +36,8 @@ export default function createCustomization(host: Host) {
             "extensions: list installed drop-ins, or disable by file, members or exact transformation key (one owner tap)",
         npm &&
             "npm: install, update or remove a Pi Pocket extension by package name. The owner reviews each change",
+        build &&
+            "build: build an extension that declares piPocket.build on this machine, from package (npm name[@version] or git+https://host/repo.git#ref); action install or update, or none. The owner approves its lockfile, then its built files",
         stages &&
             "extension_staged: begin BEFORE writing, edit only the draft, then apply once. New/off needs Turn on. Web waits for the asking tab to return; no follow-up message. extension uses live files; direct saves when on go live separately",
         checks && "extension_check: saved files in asking tab; file alone",
@@ -68,8 +73,16 @@ export default function createCustomization(host: Host) {
                           helpers: opt(arr(str())),
                       }
                     : {}),
-                ...(npm
-                    ? { package: opt(str({ description: "npm name, optionally with @version" })) }
+                ...(npm || build
+                    ? {
+                          package: opt(
+                              str({
+                                  description: build
+                                      ? "npm name, optionally with @version; build also takes git+https://host/repo.git#ref"
+                                      : "npm name, optionally with @version",
+                              }),
+                          ),
+                      }
                     : {}),
                 file: opt(
                     str({
@@ -101,6 +114,7 @@ export default function createCustomization(host: Host) {
                             ...(switches ? (["list", "disable"] as const) : []),
                             ...(stages ? (["begin", "apply"] as const) : []),
                             ...(npm ? (["install", "update", "remove"] as const) : []),
+                            ...(build && !npm ? (["install", "update"] as const) : []),
                         ] as const,
                         {
                             description: `layout: show, hide, earlier, later. extension: undo or original for built-in edits${stages ? ". Stages/groups: begin, apply, undo" : ""}`,
@@ -184,6 +198,21 @@ export default function createCustomization(host: Host) {
 
             if (explicit && kind !== "extension_group") {
                 throw new Error("Use kind extension_group for a group, not a single change.");
+            }
+
+            if (kind === "build") {
+                if (
+                    !host.buildExtension ||
+                    typeof args.package !== "string" ||
+                    (action !== undefined && action !== "install" && action !== "update") ||
+                    Object.keys(args).some((key) => !["kind", "package", "action"].includes(key))
+                ) {
+                    throw new Error("build takes package, and action install or update or none.");
+                }
+
+                const text = await host.buildExtension(args.package, action, api, context);
+
+                return { output: [{ type: "text" as const, text }] };
             }
 
             if (kind === "npm") {
