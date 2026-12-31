@@ -2,13 +2,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { modulesWith } from "./config.ts";
 import { counts } from "./dropin-digest.ts";
 import { HttpError } from "./errors.ts";
-import { CAPABILITY, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
+import { CAPABILITY, OLDEST_POCKET_API, POCKET_API, WEB_FILE_TYPES } from "./extension-web.ts";
 import { fileProblem, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
@@ -26,16 +26,25 @@ const semver: {
 
 export { semver };
 
-/** The download limit never changes. Only a declared large browser package can expand past it. */
+/** A tier never changes the budget for server code, or any Gallery limit. */
 export const NPM_LIMITS = {
     archive: 4 * 1024 * 1024,
     file: 512 * 1024,
     files: 50,
     total: 2 * 1024 * 1024,
     large: { expanded: 16 * 1024 * 1024, total: 8 * 1024 * 1024, file: 4 * 1024 * 1024 },
+    application: {
+        archive: 16 * 1024 * 1024,
+        expanded: 32 * 1024 * 1024,
+        total: 24 * 1024 * 1024,
+        asset: 8 * 1024 * 1024,
+        files: 256,
+    },
 } as const;
 
 const LARGE_HINT = ' For a larger browser bundle, set piPocket.browser to "large".';
+const APP_HINT = ' For a browser application, set piPocket.browser to "application".';
+const app = NPM_LIMITS.application;
 
 const REGISTRY = "https://registry.npmjs.org";
 const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
@@ -63,14 +72,19 @@ export function packageSpec(input: unknown): { name: string; version?: string } 
 }
 
 /** Only npm's regular ustar files. Never interpret links, special records, path overrides or other tar extensions. */
-async function archive(bytes: Uint8Array) {
+async function archive(bytes: Uint8Array, applicationAllowed: boolean) {
     const invalid = () =>
         bad("Not a supported npm archive. Use regular files under package/ and no links.");
-    const tar = await promisify(gunzip)(bytes, {
-        maxOutputLength: NPM_LIMITS.large.expanded,
-    }).catch((error) => {
+    const maxOutputLength = applicationAllowed ? app.expanded : NPM_LIMITS.large.expanded;
+    const tar = await promisify(gunzip)(bytes, { maxOutputLength }).catch((error) => {
         if (error.code === "ERR_BUFFER_TOO_LARGE") {
-            throw bad(`The expanded npm archive exceeds ${NPM_LIMITS.large.expanded} bytes.`);
+            throw bad(`The expanded npm archive exceeds ${maxOutputLength} bytes.`);
+        }
+
+        if (bytes.length > NPM_LIMITS.archive) {
+            throw bad(
+                `The npm archive exceeds ${NPM_LIMITS.archive} bytes, the standard size limit, and is not a valid gzip file.`,
+            );
         }
 
         throw invalid();
@@ -100,13 +114,36 @@ async function archive(bytes: Uint8Array) {
         if (header.every((byte) => byte === 0)) {
             // A regular file can put package.json last. Only its checked field can raise the
             // standard limit, and all tar padding counts, including the end records.
-            if (tar.length > NPM_LIMITS.archive) {
-                const metadata = files.get("package.json");
+            const metadata = files.get("package.json");
+            const tier = metadata && object(json(metadata).piPocket).browser;
+            const application = tier === "application";
+            const expanded = application
+                ? app.expanded
+                : tier === "large"
+                  ? NPM_LIMITS.large.expanded
+                  : NPM_LIMITS.archive;
 
-                if (!metadata || object(json(metadata).piPocket).browser !== "large") {
-                    throw bad(
-                        `The expanded npm archive exceeds ${NPM_LIMITS.archive} bytes.${LARGE_HINT}`,
-                    );
+            if (tar.length > expanded) {
+                throw bad(
+                    `The expanded npm archive exceeds ${expanded} bytes.${tier ? APP_HINT : LARGE_HINT}`,
+                );
+            }
+
+            if (!application && bytes.length > NPM_LIMITS.archive) {
+                throw bad(`The npm archive exceeds ${NPM_LIMITS.archive} bytes.${APP_HINT}`);
+            }
+
+            if (!application && files.size > NPM_LIMITS.files + 10) {
+                throw bad(
+                    `Use at most ${NPM_LIMITS.files + 10} files in the npm archive.${APP_HINT}`,
+                );
+            }
+
+            for (const [path, data] of files) {
+                const limit = candidateLimit(path, application);
+
+                if (data.length > limit) {
+                    throw bad(`${path} exceeds the npm limit of ${limit} bytes per file.`);
                 }
             }
 
@@ -136,14 +173,14 @@ async function archive(bytes: Uint8Array) {
                         part.toLowerCase() === "node_modules",
                 ) ||
             folded.has(name.toLowerCase()) ||
-            files.size >= NPM_LIMITS.files + 10 ||
+            files.size >= app.files + 10 ||
             size > tar.length - at - 512
         ) {
             throw invalid();
         }
 
         // Enforce the hard ceiling before parsing code. Check for a real client below.
-        const limit = /\.(?:m?js|wasm)$/i.test(name) ? NPM_LIMITS.large.file : NPM_LIMITS.file;
+        const limit = candidateLimit(name, applicationAllowed);
 
         if (size > limit) {
             throw bad(`${name} exceeds the npm limit of ${limit} bytes per file.`);
@@ -156,6 +193,22 @@ async function archive(bytes: Uint8Array) {
     }
 
     throw invalid();
+}
+
+/** Only browser assets can exceed the script ceiling. Verify the client graph separately. */
+function candidateLimit(name: string, application: boolean) {
+    const type = extname(name).toLowerCase();
+
+    if (
+        application &&
+        name.includes("/") &&
+        WEB_FILE_TYPES[type] &&
+        !/^\.(?:m?js|css)$/.test(type)
+    ) {
+        return app.asset;
+    }
+
+    return /\.(?:m?js|wasm)$/i.test(name) ? NPM_LIMITS.large.file : NPM_LIMITS.file;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -194,6 +247,9 @@ export interface Receipt {
     contract?: Contract;
     requires: Record<string, Requirement>;
     files: Digests;
+    application?: true;
+    server?: "bundle";
+    bundled?: Record<string, string>;
 }
 
 /** Only a declared service contract can allow another publisher to satisfy a requirement. */
@@ -300,8 +356,39 @@ function services(fields: Record<string, unknown>, name: string, module: string)
     };
 }
 
-/** npm libraries are not extension dependencies. Only libraries already supplied by Pocket can be required. */
-function libraries(manifest: Record<string, unknown>, name: string) {
+/** Pinned direct inputs are a publisher disclosure, never permission to resolve or run a package. */
+function bundledInputs(value: unknown, own: string) {
+    const inputs = Object.entries(object(value === undefined ? {} : value));
+
+    if (
+        inputs.length > 32 ||
+        inputs.some(
+            ([name, version]) =>
+                !validName(name) || name === own || name === "pi-pocket" || !release(version),
+        )
+    ) {
+        throw bad("Give up to 32 library names and exact versions in piPocket.bundled.");
+    }
+
+    return inputs.length ? (Object.fromEntries(inputs) as Record<string, string>) : undefined;
+}
+
+export function bundledSummary(bundled?: Record<string, string>) {
+    return bundled
+        ? [
+              `Bundled libraries (author declaration, no install): ${Object.entries(bundled)
+                  .map(([name, version]) => `${name}@${version}`)
+                  .join(", ")}.`,
+          ]
+        : [];
+}
+
+/** Only bundled dependencies and libraries already supplied by Pocket can be required. */
+function libraries(
+    manifest: Record<string, unknown>,
+    name: string,
+    bundled?: Record<string, string>,
+) {
     const resolved: string[] = [];
 
     for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
@@ -309,14 +396,26 @@ function libraries(manifest: Record<string, unknown>, name: string) {
             object(manifest[field] === undefined ? {} : manifest[field]),
         );
 
+        const included = (library: string) =>
+            field === "dependencies" && Object.hasOwn(bundled ?? {}, library);
+
+        if (dependencies.filter(([library]) => !included(library)).length > 16) {
+            throw bad(`Use up to 16 runtime library dependencies in ${field}.`);
+        }
+
         for (const [library, constraint] of dependencies) {
-            if (
-                dependencies.length > 16 ||
-                !validName(library) ||
-                library === name ||
-                !range(constraint)
-            ) {
+            if (!validName(library) || library === name || !range(constraint)) {
                 throw bad(`Check npm package names and ranges in ${field}.`);
+            }
+
+            if (bundled && included(library)) {
+                if (!semver.satisfies(bundled[library]!, constraint)) {
+                    throw bad(
+                        `The bundled ${library} must satisfy dependencies.${library} ${constraint}.`,
+                    );
+                }
+
+                continue;
             }
 
             let version: string | undefined;
@@ -347,7 +446,7 @@ function libraries(manifest: Record<string, unknown>, name: string) {
         }
     }
 
-    return resolved;
+    return [...bundledSummary(bundled), ...resolved];
 }
 
 function moduleName(value: unknown): string {
@@ -396,6 +495,9 @@ export function receipt(bytes: Buffer): Receipt {
         api,
         module,
         ...services(entry, name, module),
+        ...(entry.application === true && { application: true }),
+        ...(entry.server === "bundle" && { server: "bundle" }),
+        ...(entry.bundled !== undefined && { bundled: bundledInputs(entry.bundled, name) }),
         files: files as Digests,
     };
 }
@@ -427,12 +529,16 @@ export async function npmPackage(
         throw bad("Use a public npm release with the registry tarball and SHA-512 integrity.");
     }
 
-    const packed = await get(url, NPM_LIMITS.archive);
+    // Registry metadata can raise the download ceiling only, never the installer's limits.
+    const application =
+        (meta.piPocket as { browser?: unknown } | undefined)?.browser === "application";
+    const packed = await get(url, application ? app.archive : NPM_LIMITS.archive);
 
     const { entry, files, provided, browser, records } = await checkNpmArchive(packed, {
         name,
         version,
         integrity,
+        application,
     });
 
     files.set(`${entry.module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
@@ -443,10 +549,13 @@ export async function npmPackage(
 /** Both a local author pack and the verified registry bytes take this path. Only the installer adds a receipt. */
 export async function checkNpmArchive(
     packed: Uint8Array,
-    expected?: Pick<Receipt, "name" | "version" | "integrity">,
+    expected?: Pick<Receipt, "name" | "version" | "integrity"> & { application?: boolean },
 ) {
-    if (packed.length > NPM_LIMITS.archive) {
-        throw bad(`The npm archive exceeds ${NPM_LIMITS.archive} bytes.`);
+    const applicationAllowed = expected?.application !== false;
+    const ceiling = applicationAllowed ? app.archive : NPM_LIMITS.archive;
+
+    if (packed.length > ceiling) {
+        throw bad(`The npm archive exceeds ${ceiling} bytes.`);
     }
 
     const integrity = `sha512-${createHash("sha512").update(packed).digest("base64")}`;
@@ -455,7 +564,7 @@ export async function checkNpmArchive(
         throw bad("The npm package failed its integrity check.");
     }
 
-    const entries = await archive(packed);
+    const entries = await archive(packed, applicationAllowed);
     const manifest = json(entries.get("package.json"));
     const { name, version } = manifest;
     const pocket = object(manifest.piPocket);
@@ -467,7 +576,10 @@ export async function checkNpmArchive(
         !release(version) ||
         (expected && (expected.name !== name || expected.version !== version)) ||
         Object.keys(pocket).some(
-            (key) => !["module", "api", "requires", "contract", "browser"].includes(key),
+            (key) =>
+                !["module", "api", "requires", "contract", "browser", "server", "bundled"].includes(
+                    key,
+                ),
         )
     ) {
         throw bad("Check the package name, version and piPocket fields in package.json.");
@@ -475,8 +587,10 @@ export async function checkNpmArchive(
 
     const large = pocket.browser === "large";
 
-    if (pocket.browser !== undefined && !large) {
-        throw bad('Omit piPocket.browser or set it to "large".');
+    const application = pocket.browser === "application";
+
+    if (pocket.browser !== undefined && !large && !application) {
+        throw bad('Omit piPocket.browser or set it to "large" or "application".');
     }
 
     if (
@@ -507,10 +621,17 @@ export async function checkNpmArchive(
     }
 
     const peers = services(pocket, name, module);
-    const provided = libraries(manifest, name);
+    const bundled = bundledInputs(pocket.bundled, name);
+    const provided = libraries(manifest, name, bundled);
+
+    if (pocket.server !== undefined && pocket.server !== "bundle") {
+        throw bad('Omit piPocket.server or set it to "bundle".');
+    }
+
     const files = new Map<string, Buffer>();
     let total = 0;
     let scripts = 0;
+    let serverSources = 0;
 
     for (const [path, bytes] of entries) {
         if (
@@ -520,13 +641,22 @@ export async function checkNpmArchive(
             continue;
         }
 
-        const text = textOf(bytes);
-
         if (
-            /\.(?:[cm]?[jt]s|json|css)$/i.test(path) &&
-            (text === undefined || /[\u202a-\u202e\u2066-\u2069]/.test(text))
+            pocket.server === "bundle" &&
+            path === `${module}.mjs` &&
+            bytes.length > NPM_LIMITS.file
         ) {
-            throw bad(`${path} must be plain UTF-8 without direction controls.`);
+            throw bad(
+                `${path}: a helper imported by the server cannot exceed ${NPM_LIMITS.file} bytes.`,
+            );
+        }
+
+        if (/\.(?:[cm]?[jt]s|json|css)$/i.test(path)) {
+            const text = textOf(bytes);
+
+            if (text === undefined || /[\u202a-\u202e\u2066-\u2069]/.test(text)) {
+                throw bad(`${path} must be plain UTF-8 without direction controls.`);
+            }
         }
 
         if (path === "contract.d.ts") {
@@ -546,14 +676,20 @@ export async function checkNpmArchive(
 
         if (/\.m?js$/i.test(path)) {
             scripts += bytes.length;
+        } else if (!WEB_FILE_TYPES[extname(path).toLowerCase()]) {
+            serverSources += bytes.length;
         }
     }
 
-    if (files.size > NPM_LIMITS.files) {
-        throw bad(`An npm extension can install at most ${NPM_LIMITS.files} files.`);
+    const count = application ? app.files : NPM_LIMITS.files;
+
+    if (files.size > count) {
+        throw bad(
+            `An npm extension can install at most ${count} files.${application ? "" : APP_HINT}`,
+        );
     }
 
-    const limit = large ? NPM_LIMITS.large.total : NPM_LIMITS.total;
+    const limit = application ? app.total : large ? NPM_LIMITS.large.total : NPM_LIMITS.total;
 
     if (total > limit) {
         const remaining = Math.max(0, limit - (total - scripts));
@@ -567,8 +703,14 @@ export async function checkNpmArchive(
                 total <= NPM_LIMITS.large.total &&
                 (scripts || [...files.keys()].some((path) => /\.wasm$/i.test(path)))
                     ? LARGE_HINT
-                    : ""),
+                    : !application && total <= app.total
+                      ? APP_HINT
+                      : ""),
         );
+    }
+
+    if (application && serverSources > NPM_LIMITS.total) {
+        throw bad(`Server sources must fit in ${NPM_LIMITS.total} bytes.`);
     }
 
     if (!files.has(`${module}.ts`)) {
@@ -583,7 +725,19 @@ export async function checkNpmArchive(
         files,
         new Set(Object.keys(pocketPackage.dependencies ?? {})),
         records,
+        { application, server: pocket.server === "bundle", bundled },
     );
+
+    if (
+        application &&
+        (!browser.entries.size ||
+            total - browser.applicationBytes > NPM_LIMITS.total ||
+            files.size - browser.applicationFiles > NPM_LIMITS.files)
+    ) {
+        throw bad(
+            `Only web.client files not imported by the server can use the application budget. All other files must fit in ${NPM_LIMITS.total} bytes and ${NPM_LIMITS.files} files.`,
+        );
+    }
 
     if (large && (!browser.bundle || total - browser.bundle > NPM_LIMITS.total)) {
         throw bad(
@@ -598,8 +752,19 @@ export async function checkNpmArchive(
         api,
         module,
         ...peers,
+        ...(application && { application: true }),
+        ...(pocket.server === "bundle" && { server: "bundle" }),
+        ...(bundled && { bundled }),
         files: digestsOf(files),
     };
 
-    return { entry, files, provided, manifest, types, browser: { ...browser, large }, records };
+    return {
+        entry,
+        files,
+        provided,
+        manifest,
+        types,
+        browser: { ...browser, large, application },
+        records,
+    };
 }

@@ -1,0 +1,19 @@
+.poster-form {
+    display: grid;
+    gap: 0.75em;
+}
+.poster-form label {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+}
+.poster-form input {
+    min-width: 0;
+    min-height: 44px;
+}
+.poster-preview {
+    display: block;
+    padding: 1em;
+    text-align: center;
+    overflow-wrap: anywhere;
+}

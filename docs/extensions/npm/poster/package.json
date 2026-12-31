@@ -1,0 +1,37 @@
+{
+    "name": "@example/poster",
+    "version": "1.0.0",
+    "type": "module",
+    "files": [
+        "poster.ts",
+        "poster.mjs",
+        "poster/",
+        "contract.d.ts"
+    ],
+    "exports": {
+        "./contract": {
+            "types": "./contract.d.ts"
+        }
+    },
+    "piPocket": {
+        "module": "poster",
+        "api": 2,
+        "browser": "application",
+        "server": "bundle",
+        "bundled": {
+            "@silvia-odwyer/photon": "0.3.3",
+            "get-east-asian-width": "1.6.0"
+        },
+        "contract": {
+            "capability": "poster-width",
+            "version": "1.0.0"
+        }
+    },
+    "dependencies": {
+        "@silvia-odwyer/photon": "0.3.3",
+        "get-east-asian-width": "1.6.0"
+    },
+    "devDependencies": {
+        "esbuild": "0.28.2"
+    }
+}
