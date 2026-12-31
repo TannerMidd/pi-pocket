@@ -169,9 +169,10 @@ test("a worker without a worktree: only its scratch folder goes, and only after 
     await accept("accept");
     await wait(1.9);
     assert.ok(existsSync(scratch), "it has 2 hours");
+    assert.notEqual(app.sessionMeta(session)?.archived, true);
     await wait(0.2);
     await until(() => !existsSync(scratch), "gone");
-    await until(() => app.sessionMeta(session)?.worktreeReleaseHandoff === undefined, "done");
+    await until(() => app.sessionMeta(session)?.archived === true, "archived without a worktree");
     assert.equal(readFileSync(join(repo, "new.ts"), "utf8"), "uncommitted\n");
 
     // It can go on, with a new folder.
