@@ -48,6 +48,29 @@ Try a failure: add `throw new Error("broken update");` inside `setup` in `my-tit
 - `provider(name)`: the name of the current server service provider, or `undefined`. An optional peer can be absent. For a required one, assert `assert.ok(provider("cap:formatter"), "Needs a formatter")`. [Discovery](reference/web.md#provide) never gives access.
 - `sessionId`: the scripted session. `peer(packageName)` returns `{ request }` for a supplied npm peer or `undefined`. These requests use the same trial users and [route access checks](routes.md#who-may-use-it) as `request`.
 
-With `--browser`, the optional named export `browser` runs after registration and the usual view checks. It receives `press("Alt+Shift+J")`, `click({ label: "…" })` and `waitFor({ text: "…" })` as async functions. Assert the boolean from `waitFor`; a registered action alone does not prove that it works.
+With `--browser`, the optional named export `browser` runs after the owner's registration and view checks. It gets the same helpers as the server test, plus `press("Alt+Shift+J")`, `click({ label: "…" })` and `waitFor({ text: "…" })` in the owner's tab. Assert the boolean from `waitFor`; a registered action alone does not prove that it works.
+
+### Test sharing in Chromium
+
+`await as("guest")` opens a tab for the same account as `request(path, { as: "guest" })`. Use `"owner"`, `"guest"`, `"guest2"` or `"viewer"`. Each has separate cookies and storage. Asking again returns the same tab. Its `available` is false if the server did not offer this person your browser module. No extra tab opens unless you ask.
+
+```js
+export async function browser({ as, press, click, waitFor }) {
+    await press("Alt+Shift+B"); // Open the owner's reading list.
+    assert.ok(await waitFor({ text: "Guest: Share book" }));
+    await click({ label: "Guest: Share book" });
+    assert.ok(await waitFor({ text: "Guest: Stop sharing" }));
+
+    const reader = await as("guest");
+    const other = await as("guest2");
+
+    await reader.press("Alt+Shift+B");
+    await other.press("Alt+Shift+B");
+    assert.ok(await reader.waitFor({ text: "The Secret Garden" }));
+    assert.ok(await other.waitFor({ text: "No books shared yet" }));
+}
+```
+
+Run `pi-pocket plugin test docs/examples/plugin-sharing --browser` from the Pi Pocket folder. The [complete test](../examples/plugin-sharing/plugin.test.mjs) opens the [reading list](../examples/plugin-sharing/book-club.js) in each tab, checks the [server's grant](../examples/plugin-sharing/book-club.ts), then revokes it. After a refresh it checks both the empty state and that the old title is gone (`timeoutMs: 0` checks once). Revocation cannot recall an earlier response.
 
 Nothing here installs or turns on a plugin for anyone. For distribution, [publish to npm](npm.md#publish-an-ordinary-drop-in) or [share in the Gallery](publishing.md#sharing-yours). The owner still decides what to install, enable and update.
