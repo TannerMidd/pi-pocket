@@ -1,6 +1,7 @@
 // The app's one state object (`store`), and what it starts with. Every module of the store imports it from here; none
 // keeps a copy. `store.js` re-exports all of it.
 import { routeState } from "./back.js";
+import { inPane } from "./pane-context.js";
 import { familyIndex, recentRows } from "./session-tree.js";
 import { routeFamily } from "./family-route.js";
 
@@ -247,7 +248,7 @@ export const store = {
         /** Each provider's usage left, from its last response: `{ at, providers }`, for the owner only (`usage.js`). */
         usage: null,
         /** The PiP panel shows; kept per tab, like the browser's, so the reload after a live edit keeps it. */
-        pipOpen: sessionStorage.getItem("pocket.pip") === "1",
+        pipOpen: !inPane && sessionStorage.getItem("pocket.pip") === "1",
         /** PiP's conversation, while the panel shows. */
         pipView: emptyView(),
     },

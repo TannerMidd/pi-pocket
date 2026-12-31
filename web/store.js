@@ -41,6 +41,7 @@ import {
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
 import { applyPane, paneVisit } from "./pane-views.js";
+import { inPane } from "./pane-context.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
 import {
     isLoaded,
@@ -404,7 +405,7 @@ function refreshForRelease(version) {
     clearTimeout(releaseTimer);
     pageVersion ??= version;
 
-    if (!version || version === pageVersion || !pageVisible()) {
+    if (inPane || !version || version === pageVersion || !pageVisible()) {
         return;
     }
 
@@ -514,8 +515,11 @@ const handlers = {
             // This connection's id, which peek lists name (`peeks.js`). `GET /api/me` answers without one.
             ...(data.connection === undefined ? {} : { streamId: data.connection }),
         });
+
         // The sessions used last, from the device into memory, once the page settles: after a reload they open at once.
-        setTimeout(() => void warmFromDevice(), 1500);
+        if (!inPane) {
+            setTimeout(() => void warmFromDevice(), 1500);
+        }
     },
     sessions: (list) => {
         const state = store.state;
@@ -604,6 +608,11 @@ const handlers = {
     },
     // A notice may link to a conversation, such as a mention elsewhere: tapping it goes there.
     notice: (data) => {
+        // Broadcast notices already reach the outer tab. Keep local errors and session reviews here.
+        if (inPane && (data.global || data.link?.sheet === "chat")) {
+            return;
+        }
+
         const id = notify(
             data.level,
             data.message,
@@ -620,7 +629,8 @@ const handlers = {
             chatNotices.set(id, data.link.conversationId);
         }
     },
-    auth: (data) => handleAuth(data),
+    // Provider sign-in is account-wide. Only the outer tab should ask for an answer.
+    auth: (data) => !inPane && handleAuth(data),
     // A notification for the embedder this page runs in, which shows it itself (`web/embedder.js`).
     "embedder-notify": (data) => embedderListeners.forEach((listener) => listener(data)),
     closing: () => store.set({ connection: "closed" }),
@@ -702,6 +712,11 @@ export function reconnectNow() {
 // Keep a separate address for a pending app change across a reload. A new window can inherit
 // sessionStorage: give a normal navigation its own address. TAB still names only this page.
 const appTab = (() => {
+    // Same-origin frames share sessionStorage. Never adopt or overwrite the outer tab's address.
+    if (inPane) {
+        return TAB;
+    }
+
     try {
         const navigation = performance.getEntriesByType("navigation")[0]?.type;
         const saved = sessionStorage.getItem("pocket.appTab");
@@ -858,6 +873,10 @@ addEventListener("pagehide", (event) => {
     clearTimeout(accountRetry);
     accountRequest?.abort();
     accountRequest = null;
+
+    if (inPane && !event.persisted) {
+        stopRequests();
+    }
 
     if (event.persisted) {
         coverAccount();
@@ -1479,7 +1498,7 @@ export async function start() {
         // Read the device while asking who this is. The signed-in page supplies the same identity and build for
         // `usable`, never a browser-stored guess. Apply a checked copy as soon as the read finishes.
         const id = store.state.conversationId;
-        const onDisk = id === null ? undefined : readDevice(id);
+        const onDisk = id === null || inPane ? undefined : readDevice(id);
         const answer = api("me");
 
         // The request may fail before IndexedDB answers; it is handled by the await below.

@@ -133,6 +133,7 @@ export const PAGES = {
         "PlaceSpec",
         "ViewSlot",
         "ViewSession",
+        "PaneLayout",
         "WorkspacePane",
         "TranscriptRow",
         "PipRow",

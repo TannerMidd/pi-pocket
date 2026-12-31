@@ -2,7 +2,8 @@
 // The selected provider gets display facts and scoped mounts, never a session record, path or jump ref.
 import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
-import { goBack } from "./back.js";
+import { canGoBack, goBack } from "./back.js";
+import { inPane } from "./pane-context.js";
 import { PeopleButton } from "./chat.js";
 import { subagentsAvailable } from "./delegation.js";
 import { openFind } from "./find-open.js";
@@ -215,6 +216,7 @@ export function Topbar({ jumpSlot, essential = false }) {
 
     const { view, server, me, sessions, conversationId, fromIndex } = store.state;
     const { listed, waiting, forYou } = useBackStatus(sessions, conversationId, me);
+    const prior = inPane && canGoBack();
     const back = waiting
         ? `Back to sessions, ${waiting} waiting${forYou ? " for you" : ""}`
         : "Back to sessions";
@@ -375,10 +377,10 @@ export function Topbar({ jumpSlot, essential = false }) {
 
     return html`<header class="topbar" data-part="topbar" ref=${edge} onFocusIn=${focus}>
         <button
-            class=${`icon-button badge-host topbar-back ${fromIndex ? "index-back" : ""}`}
-            aria-label=${fromIndex ? "Back to results" : back}
-            title=${fromIndex ? "Back to results" : "Sessions"}
-            onClick=${fromIndex ? goBack : toSessions}
+            class=${`icon-button badge-host topbar-back ${fromIndex || inPane ? "index-back" : ""}`}
+            aria-label=${fromIndex ? "Back to results" : prior ? "Back in pane" : back}
+            title=${fromIndex ? "Back to results" : prior ? "Back in pane" : "Sessions"}
+            onClick=${fromIndex || prior ? goBack : toSessions}
         >
             <${Icon} name="back" size=${22} />
             ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}

@@ -107,6 +107,10 @@ import { DEFAULTS, PARTS } from "./shipped-points.js";
 import { viewChoice } from "./view-choices.js";
 import { hasView, renderView, viewData, viewKey } from "./views.js";
 import { WorkspacePane } from "./workspace-pane.js";
+import { inPane } from "./pane-context.js";
+import { parsePaneLayout } from "./pane-layout.js";
+import { announcePane, focusPane, paneRoutes, SessionPane } from "./session-pane.js";
+import { sessionVisit } from "./store-state.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn, useWorkspaceFocus, workspaceView } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
@@ -772,7 +776,7 @@ function App() {
     }
 
     const { me, conversationId, board, page, family, missing } = state;
-    const sidebar = WIDE.matches;
+    const sidebar = !inPane && WIDE.matches;
     const rail = listFolded();
     const menu = isRailNavigation(state.sheet);
     const sidebarMenu = sidebar && !rail && menu;
@@ -790,7 +794,7 @@ function App() {
             ? "files"
             : "extension";
     const people = peopleDocked(state);
-    const peeks = peeksWanted(state);
+    const peeks = !inPane && peeksWanted(state);
     const tiles = session && peeks ? peekTiles(state) : [];
 
     // Keep the semantic route and occupied side for old layouts, the modal layer and recovery. A workspace gets the
@@ -819,7 +823,7 @@ function App() {
         index: Boolean(family),
         stray,
         ready: composing,
-        tabs: Boolean(prefs().sessionTabs),
+        tabs: !inPane && Boolean(prefs().sessionTabs),
         touch: TOUCH.matches,
         menu,
         dock,
@@ -829,7 +833,9 @@ function App() {
         peekWide: PEEK_WIDE.matches,
         panelsBeside: panelsBeside(),
     };
+    const visit = sessionVisit();
     const valid = () =>
+        !visit.aborted &&
         me &&
         store.state.me?.id === me.id &&
         store.state.me?.role === me.role &&
@@ -846,7 +852,8 @@ function App() {
     // the shared jump target or decides which session to read, when to focus, or whether the editor is available.
     const mounts = {
         Navigation: () =>
-            sidebar ? html`<${RailNav} folded=${rail} />` : html`<${RailNav} mobile=${true} />`,
+            !inPane &&
+            (sidebar ? html`<${RailNav} folded=${rail} />` : html`<${RailNav} mobile=${true} />`),
         List: () =>
             sidebar &&
             !sidebarMenu &&
@@ -856,7 +863,7 @@ function App() {
             `,
         Menu: () => sidebarMenu && html`<${Drawn} name="sessions" /><${SidebarNavigation} />`,
         Resize: () => sidebar && !rail && html`<${ResizeHandle} />`,
-        LeftWidgets: () => html`<${WidgetSlot} dock="left" />`,
+        LeftWidgets: () => !inPane && html`<${WidgetSlot} dock="left" />`,
         Running: () => layers.Running && html`<${RunningBoard} />`,
         Subagents: () => layers.Subagents && html`<${SubagentsBoard} />`,
         Page: () => layers.Page && html`<${ExtensionPage} key=${`${page.module}:${page.id}`} />`,
@@ -867,7 +874,7 @@ function App() {
         Topbar: () =>
             session && html`<${Topbar} jumpSlot=${jumpSlot} essential=${leftOut.navigation} />`,
         Notices: () => html`<${Notices} />`,
-        Worktrees: () => html`<${OldWorktreesBar} />`,
+        Worktrees: () => !inPane && html`<${OldWorktreesBar} />`,
         Links: () => session && html`<${LinkedSessions} />`,
         PeekStrip: () =>
             model.tiles && html`<${Drawn} name="peeks" /><${PeekStrip} tiles=${tiles} />`,
@@ -880,6 +887,7 @@ function App() {
                 : html`<${Composer}
                       key=${conversationId}
                       focusOnOpen=${
+                          (!inPane || document.hasFocus()) &&
                           !changingWorkspace &&
                           !openingAsk &&
                           (panel !== "files" || panelsBeside()) &&
@@ -887,7 +895,8 @@ function App() {
                           conversationId !== boardOver.current
                       }
                   />`),
-        RightWidgets: () => html`<${Drawn} name="widgets" /><${WidgetSlot} dock="right" />`,
+        RightWidgets: () =>
+            !inPane && html`<${Drawn} name="widgets" /><${WidgetSlot} dock="right" />`,
     };
     // Each side mount knows only its own availability. The workspace decides which share the screen, whether to
     // keep a closing panel, and where to put peeks. Track the requested surface separately for omitted-part recovery.
@@ -909,10 +918,18 @@ function App() {
     mounts.Dock = side("dock");
 
     // Opt-in: older layouts expect a flat model, and listing a pane never starts a subscription.
-    if (viewData("workspace")?.panes === true) {
+    const mode = viewData("workspace")?.panes;
+    const interactive = mode === "interactive";
+
+    if (inPane) {
+        model.inPane = true;
+    }
+
+    if (mode === true || interactive) {
         const available =
             me &&
             !scoped() &&
+            window === window.top &&
             sidebar &&
             session &&
             !missing &&
@@ -921,8 +938,48 @@ function App() {
 
         model.panes = available ? viewSessions() : Object.freeze([]);
 
+        if (interactive) {
+            model.inPane = Boolean(inPane);
+            model.session =
+                session && !missing
+                    ? (viewSessions().find((item) => item.id === conversationId) ?? null)
+                    : null;
+            model.paneRoutes = paneRoutes(model.panes);
+            model.split = parsePaneLayout(prefs().split);
+
+            if (model.session) {
+                actions.find = () => valid() && openFind();
+            }
+
+            if (inPane) {
+                actions.back = () => valid() && (canGoBack() ? goBack() : toSessions());
+            }
+
+            if (available) {
+                actions.focusPane = (id) =>
+                    valid() && model.panes.some((item) => item.id === id) && focusPane(id);
+
+                actions.arrange = (value) => {
+                    const split = parsePaneLayout(value);
+
+                    if (valid() && (split || value === null)) {
+                        setPrefs({ split });
+                    }
+                };
+            }
+        }
+
         for (const item of model.panes) {
             if (item.id !== conversationId) {
+                if (interactive) {
+                    mounts[`session:${item.id}`] = () => html`<${SessionPane}
+                        key=${`${me.id}:${me.role}:${item.id}`}
+                        session=${item}
+                        open=${actions.open}
+                        active=${conversationId}
+                    />`;
+                }
+
                 mounts[`pane:${item.id}`] = () => html`<${WorkspacePane}
                     key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
                     session=${item}
@@ -938,7 +995,7 @@ function App() {
         panel === "browser" && "browsing",
         panel === "files" && "filing",
         panel === "extension" && "paneling",
-        !sidebar && !leftOut.navigation && "has-mobile-rail",
+        !inPane && !sidebar && !leftOut.navigation && "has-mobile-rail",
     ]
         .filter(Boolean)
         .join(" ");
@@ -946,7 +1003,7 @@ function App() {
     return html`<div class=${layout} data-part="app">
         ${workspaceView(model, actions, mounts, pages, target && side(target))}
         ${target && leftOut[target] && windows[target]()}
-        ${leftOut.widgets && html`<${WidgetSlot} dock="right" />`}
+        ${!inPane && leftOut.widgets && html`<${WidgetSlot} dock="right" />`}
         ${leftOut.navigation && !session && html`<${EssentialNav} floating=${true} />`}
         <${Drawer} />
         <${PipHost} />
@@ -954,7 +1011,7 @@ function App() {
         <${QuoteReplyButton} />
         <${LauncherHost} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
     </div>
-    <${WidgetLayer} />
+    ${!inPane && html`<${WidgetLayer} />`}
     <${AssistantHost} />`;
 }
 
@@ -974,7 +1031,9 @@ function startKeyboardViewport(root) {
         frame = 0;
 
         const { height, pageTop, scale } = viewport;
-        const typing = document.activeElement?.matches(".pane > .composer-wrap .composer textarea");
+        const typing = document.activeElement?.matches(
+            ".pane > .composer-wrap .composer :is(textarea, [data-composer-input])",
+        );
 
         if (typing && scale === 1 && height > 0) {
             // #app stays at 100dvh. A normal resize leaves no gap; ignore small gaps from the browser bars.
@@ -1203,8 +1262,8 @@ addEventListener("keydown", (event) => {
     const digit = altShortcut && /^Digit([1-9])$/.exec(event.code);
     const inBox =
         event.target === document.activeElement &&
-        event.target instanceof HTMLTextAreaElement &&
-        event.target.matches(".composer textarea");
+        event.target instanceof HTMLElement &&
+        event.target.matches(".composer :is(textarea, [data-composer-input])");
 
     // In the Mac message box, take only an unshifted Option digit that names a session, and only where it types the
     // US or ABC layout's sign (`OPTION_DIGITS`): other layouts type `#`, `@`, `[`, or `{` with it.
@@ -1299,6 +1358,7 @@ addEventListener("keydown", (event) => {
 });
 /** When Esc was last pressed while Pi worked: a second press soon after stops it. */
 let escapedAt = 0;
+let escapedVisit;
 /** The notice the first press shows. */
 let escapeNotice = null;
 const ESCAPE_TWICE_MS = 1500;
@@ -1312,7 +1372,7 @@ function stopOnSecondEscape() {
         return;
     }
 
-    if (Date.now() - escapedAt < ESCAPE_TWICE_MS) {
+    if (escapedVisit === sessionVisit() && Date.now() - escapedAt < ESCAPE_TWICE_MS) {
         escapedAt = 0;
         // Pressed again: what it asked for is done.
         dismiss(escapeNotice);
@@ -1322,6 +1382,7 @@ function stopOnSecondEscape() {
     }
 
     escapedAt = Date.now();
+    escapedVisit = sessionVisit();
     const notice = (escapeNotice = notify("info", "Press Esc again to stop Pi."));
 
     // Up only while a second press stops Pi.
@@ -1344,7 +1405,7 @@ addEventListener("blur", () => {
 startTheme();
 // Where the session list is not beside the conversation, a conversation opened straight away gets it under it, so back
 // goes to the list rather than out of the app.
-startHistory({ home: !WIDE.matches || TOUCH_WIDE.matches });
+startHistory({ home: inPane || !WIDE.matches || TOUCH_WIDE.matches });
 startEdgeBack();
 // One hand on a phone: on the conversation, swipe right to go back and left for the Files tile; swipe up from the
 // message box for the places.
@@ -1530,7 +1591,9 @@ if (
     addEventListener("keydown", moved);
 }
 
-launchWidget();
+if (!inPane) {
+    launchWidget();
+}
 
 // PiP's notifications open its panel, over whatever was open: `/?pip=1`. Opened once the server says PiP is here.
 if (new URLSearchParams(location.search).has("pip")) {
@@ -1608,9 +1671,21 @@ if (new URLSearchParams(location.search).has("pip")) {
 }
 
 // The worker shows notifications and receives what other apps share; it needs a secure page (https or localhost).
-registerWorker();
-store.subscribe(updateBadge);
-store.subscribe(syncPushSubscription);
+if (inPane) {
+    const stop = announcePane();
+
+    addEventListener("pagehide", (event) => {
+        if (!event.persisted) {
+            stop();
+            render(null, root);
+        }
+    });
+} else {
+    registerWorker();
+    store.subscribe(updateBadge);
+    store.subscribe(syncPushSubscription);
+}
+
 start();
 // Something shared from another app: the service worker kept it, and redirected here to choose where it goes.
 const shared = new URLSearchParams(location.search).get("share");
