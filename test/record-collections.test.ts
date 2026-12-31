@@ -360,6 +360,211 @@ test("delegated group grants check the complete live roster, not the members sho
     await change(grant("read"), manager.token, 404);
 });
 
+test("one People edit revokes a bound roster across a pane, sessions, a tool, a watch and warm queries", async (t) => {
+    const s = await setup(t, "bound-roster");
+    const { app, api, first, second, guest, tool } = s;
+    const other = app.config.addUser("Fellow", "guest");
+    const user = guest.user.id;
+    const tree = "lists/tree";
+    const native = "lists/native";
+    const rows = "lists/tree-rows";
+    const team = "lists/team-rows";
+    const inspect = (path: string) => api<RecordSharingView>(path);
+    const edit = async (path: string, change: object, status = 200) =>
+        api<RecordSharingView>(
+            path,
+            { revision: (await inspect(path)).revision, change },
+            undefined,
+            status,
+        );
+    const query = (token = guest.token) => api("lists/query", undefined, token);
+    const saveRows = async (...changes: object[]) => api(rows, save(await api(rows), ...changes));
+
+    writeFileSync(
+        join(root, "bound-roster", "extensions", "lists.js"),
+        "export default function setup() {}\n",
+    );
+    await s.install(
+        "lists",
+        teamwork.replace(
+            "const versions =",
+            'web.client("lists.js", {access:"view"}); const versions =',
+        ),
+    );
+    await s.install(
+        "reader",
+        consumer.replace(
+            "const service =",
+            'web.route("GET", "query", r => service().query(r), {access:"view"}); const service =',
+        ),
+    );
+    const workspace = (await edit(native, { create: "workspace", name: "Company" })).places[0]!.id;
+    const group = (await edit(native, { create: "group", name: "Cast" })).groups[0]!.id;
+    const project = (await edit(native, { create: "project", parent: workspace, name: "Show" }))
+        .places[1]!.id;
+    const scoped = (await edit(native, { create: "group", name: "Local", parent: project }))
+        .groups[1]!.id;
+    const local = (await edit(tree, { create: "workspace", name: "List" })).places[0]!.id;
+    const child = (await edit(tree, { create: "project", name: "Child", parent: local })).places[1]!
+        .id;
+    const direct = (await edit(tree, { create: "project", name: "Group only" })).places[2]!.id;
+    const bind = (kind: string, id: string, access = "edit", place = local) => ({
+        bind: place,
+        source: { kind, id, access },
+    });
+    const include = (include: boolean) => edit(native, { member: group, user, include });
+    const cap = (access: string | null) => edit(native, { limit: project, user, access });
+
+    await edit(native, { roster: group, users: [user, other.user.id] });
+    await edit(native, { grant: workspace, group, access: "manage" });
+    await edit(native, { session: Number(second), place: project });
+    await edit(native, bind("place", project), 404);
+    await edit(tree, bind("group", scoped), 404);
+    await edit(tree, bind("place", project, "manage"), 404);
+    await edit(tree, bind("place", project));
+    const unused = (await edit(native, { create: "group", name: "Another" })).groups[2]!.id;
+
+    await edit(tree, bind("group", unused, "read", direct));
+    await edit(native, { remove: unused }, 409);
+    await edit(tree, bind("group", group, "read", direct));
+    await edit(native, { remove: unused });
+    const third = await newSession(app);
+
+    await edit(tree, { session: Number(third), place: child });
+    const visible = await api<RecordSharingView>("lists/team", undefined, guest.token);
+
+    assert.equal(visible.places.find((p) => p.id === child)?.role, "edit");
+    assert.equal(visible.native, undefined);
+    assert.doesNotMatch(JSON.stringify(visible), /Company|Cast|Show|controls/);
+
+    for (const change of [bind("place", project), { limit: child, user, access: "none" }]) {
+        await api("lists/team", { revision: visible.revision, change }, guest.token, 403);
+    }
+
+    const saved = await saveRows(
+        { ...add("Rehearsal"), place: child },
+        { ...add("Handbill"), place: direct },
+        add("Independent"),
+    );
+    const [row, handbill, keep] = saved.rows.map((r) => r.id) as [string, string, string];
+
+    await saveRows(grant(keep, user, "read"), grant(keep, other.user.id, "read"));
+    const firstPage = await api(team, undefined, guest.token);
+
+    assert.equal(firstPage.rows.length, 3);
+    assert.match(await tool("read"), /Rehearsal/);
+    await api(team, save(firstPage, change(handbill, "denied")), guest.token, 404);
+    const report = (await inspect(`lists/row/${row}`)).record!;
+
+    assert.match(report.effective.find((p) => p.user === user)!.via, /People · Cast · Company/);
+    await cap("read");
+    assert.equal(app.canSee(guest.user, second), false);
+    assert.equal(app.canSee(guest.user, third), false);
+    assert.equal(app.canSee(other.user, second), true);
+    assert.equal(app.canSee(other.user, third), true);
+    assert.equal((await query()).rows.length, 3);
+    await api(
+        team,
+        save(await api(team, undefined, guest.token), change(row, "denied")),
+        guest.token,
+        404,
+    );
+    await cap("none");
+    assert.deepEqual(new Set((await query()).rows.map((r) => r.id)), new Set([handbill, keep]));
+    assert.equal((await query(other.token)).rows.length, 3);
+    await cap(null);
+    await api(team, save(firstPage, change(row, "stale")), guest.token, 409);
+    await edit(tree, { limit: child, user, access: "none" });
+    assert.equal(app.canSee(guest.user, second), true);
+    assert.equal(app.canSee(guest.user, third), false);
+    assert.equal((await query()).rows.length, 2);
+    await edit(tree, { grant: child, user, access: "read" });
+    assert.equal((await query()).rows.length, 3, "direct grant survives the inherited limit");
+    await edit(tree, { grant: child, user, access: null });
+    await edit(tree, { limit: child, user, access: null });
+    await edit(native, { grant: workspace, group, access: "read" });
+    await cap("edit");
+    assert.equal(app.canSee(guest.user, second), false, "an edit ceiling cannot elevate read");
+    await cap(null);
+    await edit(native, { grant: workspace, group, access: "edit" });
+
+    const tab = fakeTab(first, guest.user);
+    const active = fakeTab(third, guest.user);
+    const watch = { module: "lists", consumer: "lists", collection: "fruit" };
+    const room = await app.room(second);
+
+    assert.ok(room);
+    await app.attach(tab.client);
+
+    try {
+        app.paneWatch.set(guest.user, tab.client.connection, 0, 1, [second]);
+        await until(() => room.panes.size === 1, "a pane in the native project");
+        app.recordWatch.set(guest.user, tab.client.connection, 1, [watch]);
+        await cap("none");
+        assert.equal(room.panes.size, 0);
+        assert.equal(tab.last("pane")?.missing, true);
+        assert.deepEqual(tab.last("records"), watch);
+        assert.doesNotMatch(await tool("read"), /Rehearsal/);
+        await cap(null);
+        await app.attach(active.client);
+        app.paneWatch.set(guest.user, tab.client.connection, 0, 2, [second]);
+        await until(() => room.panes.size === 1, "the project after lifting the personal limit");
+        tab.events.length = 0;
+        const reviewed = await inspect(tree);
+        const stale = await api(team, undefined, guest.token);
+
+        for (const path of ["lists/query", "reader/query"]) {
+            assert.equal((await api(path, undefined, guest.token)).rows.length, 3);
+        }
+
+        await include(false);
+        assert.equal(room.panes.size, 0);
+        assert.equal(tab.last("pane")?.missing, true);
+        assert.equal(active.last("missing")?.conversationId, Number(third));
+        assert.deepEqual(tab.last("records"), watch);
+        assert.deepEqual(tab.last("sharing"), {});
+        assert.equal(app.canSee(guest.user, second), false);
+        assert.equal(app.canSee(guest.user, third), false);
+        assert.equal(app.canSee(guest.user, first), true);
+        assert.equal(app.canSee(other.user, third), true);
+        assert.deepEqual(
+            JSON.parse(await tool("read")).map((r: { id: string }) => r.id),
+            [keep],
+        );
+
+        for (const path of [team, "lists/query", "reader/query"]) {
+            assert.deepEqual(
+                (await api(path, undefined, guest.token)).rows.map((r) => r.id),
+                [keep],
+            );
+        }
+
+        await api(
+            tree,
+            { revision: reviewed.revision, change: { bind: local, source: null } },
+            undefined,
+            409,
+        );
+        await include(true);
+        await api(team, save(stale, change(row, "old roster")), guest.token, 409);
+        assert.equal((await query()).rows.length, 3);
+    } finally {
+        app.detach(tab.client);
+        app.detach(active.client);
+    }
+
+    await s.restart();
+    assert.equal(s.app.canSee(guest.user, third), true);
+    await s.app.setExtensionEnabled(owner(s.app), "lists.ts", false);
+    await edit("../extension-records/spaces", { member: group, user, include: false });
+    assert.equal(s.app.canSee(guest.user, third), false);
+    await s.app.setExtensionEnabled(owner(s.app), "lists.ts", true);
+    assert.deepEqual(
+        (await query()).rows.map((r) => r.id),
+        [keep],
+    );
+});
+
 test("project managers, membership changes and inherited access stay scoped through removal and restart", async (t) => {
     const s = await setup(t, "teamwork");
     const { api, first, second, guest, tool } = s;

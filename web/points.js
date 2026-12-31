@@ -89,6 +89,7 @@ const fixed = {
     "core:goal-bar": slot("Done when bar"),
     "core:context-summary": slot("Context summary"),
     "core:memory": slot("Memory"),
+    "core:roster": slot("Group members", { layout: true }),
 };
 
 export const CORE_POINTS = Object.freeze(

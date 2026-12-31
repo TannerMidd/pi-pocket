@@ -548,7 +548,10 @@ export class ExtensionWebs {
 
     constructor(options: Options = {}) {
         this.#options = options;
-        this.stores = new RecordStores((change) => this.#options.recordChanged?.(change));
+        this.stores = new RecordStores(
+            (change) => this.#options.recordChanged?.(change),
+            (module) => this.recordBindings(module),
+        );
     }
 
     /** What a module registers while `file` (in `directory`) loads, and the `web` its default export gets. */

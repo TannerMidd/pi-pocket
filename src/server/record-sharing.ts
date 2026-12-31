@@ -6,7 +6,15 @@ import { RecordSharing, type Grants, type Tree } from "./record-roles.ts";
 import type { Audience } from "./record-rows.ts";
 import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
 import { changedUsers, changeSharing, sharingView } from "./sharing-actions.ts";
-import { conversationTree, SharingDoc, treeKey, type AppSharing } from "./sharing-docs.ts";
+import {
+    appGraph,
+    conversationTree,
+    nativeTree,
+    SharingDoc,
+    treeKey,
+    treeModule,
+    type AppSharing,
+} from "./sharing-docs.ts";
 
 function detach(tree?: Tree) {
     return new RecordSharing(tree && JSON.parse(JSON.stringify(tree)));
@@ -18,19 +26,16 @@ export async function readSharing(
     request: Pick<ManagedAccess, "snapshot" | "context" | "source">,
 ) {
     const { snapshot, context, source } = request;
-    const tree = app
-        ? (await snapshot(SharingDoc, context))?.trees[treeKey(module)]
-        : await snapshot(conversationTree(module), source!, context);
 
-    return detach(tree);
+    return app
+        ? appGraph(module, (await snapshot(SharingDoc, context))?.trees)
+        : detach(await snapshot(conversationTree(module), source!, context));
 }
 
 export async function writeSharing(module: string, app: boolean, tx: Tx, source?: ConversationId) {
-    const tree = app
-        ? (await tx.doc(SharingDoc)).trees[treeKey(module)]
-        : await tx.doc(conversationTree(module), source!);
-
-    return detach(tree);
+    return app
+        ? appGraph(module, (await tx.doc(SharingDoc)).trees)
+        : detach(await tx.doc(conversationTree(module), source!));
 }
 
 export async function readAudience(
@@ -69,9 +74,7 @@ export async function inspectSharing(
 
     requireDirectory(request);
     const doc = app ? await request.snapshot(SharingDoc, request.context) : undefined;
-    const graph = app
-        ? detach(doc?.trees[treeKey(module)])
-        : await readSharing(module, false, request);
+    const graph = app ? appGraph(module, doc?.trees) : await readSharing(module, false, request);
 
     return sharingView(
         module,
@@ -97,7 +100,7 @@ export async function saveSharing(
         const shared = app ? await tx.doc(SharingDoc) : undefined;
         const local = app ? undefined : await tx.doc(conversationTree(module), request.source!);
         const key = treeKey(module);
-        const graph = detach(shared ? shared.trees[key] : local);
+        const graph = shared ? appGraph(module, shared.trees) : detach(local);
         const current = access(true);
         const sessions = shared
             ? (JSON.parse(JSON.stringify(shared.sessions)) as AppSharing["sessions"])
@@ -121,6 +124,24 @@ export async function saveSharing(
             throw new HttpError(403, "This call cannot use sharing.");
         }
 
+        // Notify each bound tree's own readers, including people who just lost the last path. Never
+        // copy a roster into a module, or allow native deletion to strand even a disabled binding.
+        const bound = new Map<string, Set<string>>();
+
+        if (shared && module === nativeTree) {
+            for (const [name, tree] of Object.entries(shared.trees)) {
+                if (name === key || !Object.values(tree.places).some((item) => item.source)) {
+                    continue;
+                }
+
+                const local = JSON.parse(JSON.stringify(tree)) as Tree;
+                const before = new RecordSharing(local, graph);
+                const after = new RecordSharing(local, next);
+
+                bound.set(treeModule(name), changedUsers(before, after, directory()));
+            }
+        }
+
         if (shared) {
             shared.trees[key] = next.tree;
             shared.sessions = sessions!;
@@ -130,7 +151,7 @@ export async function saveSharing(
 
         const view: RecordSharingView = sharingView(module, load, scope, next, fresh, sessions);
 
-        return { view, users: changedUsers(graph, next, directory()) };
+        return { view, users: changedUsers(graph, next, directory()), bound };
     });
 
     return result;

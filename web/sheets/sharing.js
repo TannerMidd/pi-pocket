@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
+import { renderView } from "../views.js";
 
 const native = "@pocket";
 const options = (items) =>
@@ -25,6 +26,69 @@ function AccessReport({ view, entries }) {
             )}
         </div>
     </details>`;
+}
+
+function Inheritance({ view, current, busy, save }) {
+    const { id, controls } = current;
+    const { limits = {}, source } = controls;
+    const count = Object.keys(limits).length;
+    const links = view.native && [
+        ...view.native.places.map((place) => ({ ...place, kind: "place" })),
+        ...view.native.groups.map((group) => ({ ...group, kind: "group" })),
+    ];
+
+    return html`
+        ${
+            links?.length > 0 &&
+            html`<label>
+            Access from People
+            <select
+                aria-label="Access from People"
+                disabled=${busy}
+                value=${source ? `${source.id}:${source.access}` : ""}
+                onChange=${(event) => {
+                    const [key, access] = event.target.value.split(":");
+                    const match = links.find((link) => link.id === key);
+
+                    save({
+                        bind: id,
+                        source: match ? { id: key, kind: match.kind, access } : null,
+                    });
+                }}
+            >
+                <option value="">Not linked</option>
+                ${links.map(
+                    (link) => html`<optgroup label=${`${link.name} · ${link.kind}`}>
+                    <option value=${`${link.id}:read`}>${link.name} · Read only</option>
+                    <option value=${`${link.id}:edit`}>${link.name} · Up to Edit</option>
+                </optgroup>`,
+                )}
+            </select>
+        </label>`
+        }
+        <details>
+            <summary>Personal limits${count ? ` · ${count}` : ""}</summary>
+            <div class="widget-form">
+                <span class="muted small">Limits apply to parent, group and linked access. Direct grants still apply.</span>
+                ${view.recipients.map(
+                    ({ id: user, name }) => html`<div key=${user} class="widget-row">
+                    <span class="grow">${name}</span>
+                    <select
+                        aria-label=${`Limit for ${name}`}
+                        disabled=${busy}
+                        value=${limits[user] ?? ""}
+                        onChange=${(e) => save({ limit: id, user, access: e.target.value || null })}
+                    >
+                        <option value="">No limit</option>
+                        <option value="edit">Up to Edit</option>
+                        <option value="read">Read only</option>
+                        <option value="none">None</option>
+                    </select>
+                </div>`,
+                )}
+            </div>
+        </details>
+    `;
 }
 
 function SharingControls({ view, save, rowSave, busy }) {
@@ -184,7 +248,39 @@ function SharingControls({ view, save, rowSave, busy }) {
                 current.members &&
                 html`
                 <strong>Members</strong>
-                ${personToggle("Member", current.members, (user, include) => ({ member: chosen, user, include }))}
+                ${renderView(
+                    "core:roster",
+                    () =>
+                        personToggle("Member", current.members, (user, include) => ({
+                            member: chosen,
+                            user,
+                            include,
+                        })),
+                    () => ({
+                        instance: view.revision,
+                        model: {
+                            id: chosen,
+                            name: current.name,
+                            busy,
+                            people: people.map(({ id, name }) => ({
+                                id,
+                                name,
+                                member: current.members.includes(id),
+                            })),
+                        },
+                        actions: {
+                            member(user, include) {
+                                if (
+                                    !busy &&
+                                    typeof include === "boolean" &&
+                                    people.some((p) => p.id === user)
+                                ) {
+                                    save({ member: chosen, user, include });
+                                }
+                            },
+                        },
+                    }),
+                )}
             `
             }
             ${
@@ -217,6 +313,7 @@ function SharingControls({ view, save, rowSave, busy }) {
                     </select>
                 </label>`
                 }
+                <${Inheritance} view=${view} current=${current} busy=${busy} save=${save} />
             `
             }
             ${
@@ -342,6 +439,7 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
     const [error, setError] = useState("");
     const [saving, setSaving] = useState(false);
     const [epoch, refresh] = useState(0);
+    const [loaded, reviewed] = useState(-1);
     const online = store.state.connection === "open";
     const path =
         sheet.module === native
@@ -378,6 +476,7 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
             (view) => {
                 if (!request.signal.aborted) {
                     setData(view);
+                    reviewed(epoch);
                 }
             },
             (reason) => {
@@ -392,7 +491,7 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
     }, [read, online, epoch, rowRevision]);
 
     const save = async (change) => {
-        if (saving || !data || !online) {
+        if (saving || !data || !online || loaded !== epoch) {
             return;
         }
 
@@ -452,7 +551,12 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
                 </select>
             </label>`
             }
-            <${SharingControls} view=${data} save=${save} rowSave=${rowSave} busy=${saving || pending} />
+            <${SharingControls}
+                view=${data}
+                save=${save}
+                rowSave=${rowSave}
+                busy=${saving || pending || loaded !== epoch}
+            />
         `
         }
     </div>`;

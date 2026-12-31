@@ -196,11 +196,17 @@ Since 1.0.0 · Experimental
 
 `"read"`, `"edit"` or `"manage"` at a workspace or project. The host still checks the server role, session, request, turn and operation.
 
+### `RecordPlaceSource`
+
+Since 1.0.0 · Experimental
+
+`{ kind: "place" | "group"; id: string; access: "read" | "edit" }`. The id must name a native People place or owner-managed group. `access` caps an existing place role, or gives that role to members of the group. It cannot delegate Manage.
+
 ### `RecordSharingChange`
 
 Since 1.0.0 · Experimental
 
-A single closed command. Use `create`, `rename`, `move`, `inherit`, `remove`, `grant`, `candidate`, `member`, `roster` or `session`. `null` clears a direct grant. Never send a caller id. See [command examples and limits](../records.md#sharing-trees).
+A single closed command. Use `create`, `rename`, `move`, `inherit`, `remove`, `grant`, `candidate`, `member`, `roster` or `session`. Only the owner can use `{ bind: placeId, source: RecordPlaceSource | null }` on a module's app tree or `{ limit: placeId, user, access: "edit" | "read" | "none" | null }` on any place. `null` clears that binding, limit or direct grant. Never send a caller id. See [command examples and limits](../records.md#sharing-trees).
 
 ### `RecordSharingView`
 
@@ -209,6 +215,7 @@ Since 1.0.0 · Experimental
 - `revision`: pass back the version reviewed. It is not a row revision.
 - `owner`: whether this request can use the owner controls.
 - `places`, `groups`: visible workspaces, projects and groups, with `controls` or `members` only where permitted. A place's `role` is the caller's role. The owner's `effective` rows show the strongest access and a source.
+- `native`: only for the owner on a module's app tree. `places` and `groups` give eligible sources as `{ id, name }`. Only the owner sees `controls.source` and the active `controls.limits` keyed by account id.
 - `recipients`: eligible people for this request. Only the owner sees the full directory.
 - `sessions`: only for an app tree and only for the owner. The session ids with explicit rules, their `place` (or `"private"`), `direct` full-account grants and `effective` readers. `otherSessions` lists ids already bound to other trees. Session-only invites remain separate.
 - `record`: the owner's report for `list.sharing.read(request, rowId)`, with the record's `id`, optional `place`, direct `groups` and `effective` readers.

@@ -292,7 +292,7 @@ export function revision(
                     audience!.sharing?.record(item, user)?.stamp,
                 ]),
             ]),
-            audience!.owner && !audience!.others ? audience!.sharing?.tree : undefined,
+            audience!.owner && !audience!.others ? audience!.sharing?.policy : undefined,
         ]);
     }
 

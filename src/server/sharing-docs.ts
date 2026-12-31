@@ -8,7 +8,24 @@ import { emptyTree, RecordSharing, type Tree } from "./record-roles.ts";
 export type SessionRule = { module: string; place: string; direct: string[] };
 export type AppSharing = { trees: Record<string, Tree>; sessions: Record<string, SessionRule> };
 export const nativeTree = "@pocket";
-export const treeKey = (module: string) => `module:${module}`;
+const prefix = "module:";
+
+export const treeKey = (module: string) => `${prefix}${module}`;
+export const treeModule = (key: string) => key.slice(prefix.length);
+
+/** Keep graph inputs detached from Durable drafts. Only an app tree can depend on People, never in reverse. */
+export function appGraph(module: string, trees: AppSharing["trees"] = {}) {
+    const copy = (name: string) => {
+        const tree = trees[treeKey(name)];
+
+        return tree && JSON.parse(JSON.stringify(tree));
+    };
+
+    const native = module === nativeTree ? undefined : new RecordSharing(copy(nativeTree));
+
+    return new RecordSharing(copy(module), native);
+}
+
 export const appSharing = (): AppSharing => ({ trees: {}, sessions: {} });
 export const SharingDoc = defineDoc<AppSharing>({
     kind: "pocket.sharing",
@@ -79,7 +96,7 @@ export class SessionSharing {
             }
 
             if (!this.#trees.has(rule.module)) {
-                this.#trees.set(rule.module, new RecordSharing(doc.trees[treeKey(rule.module)]));
+                this.#trees.set(rule.module, appGraph(rule.module, doc.trees));
             }
         }
     }

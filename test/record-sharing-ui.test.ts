@@ -360,7 +360,86 @@ test(
 );
 
 test(
-    "a replacement roster page can go away; native People keeps enforcing its session rule",
+    "an owner links an app project to People and limits just one member on a phone",
+    browser,
+    async (t) => {
+        const { api, app, guest, other, tab, id } = await setup(t, "bound-phone");
+        const tree = "extension-records/inventory/catalog/sharing";
+        const native = "extension-records/spaces";
+        const update = async (path: string, change: object) =>
+            api<RecordSharingView>(path, {
+                revision: (await api<RecordSharingView>(path)).revision,
+                change,
+            });
+        const group = (await update(native, { create: "group", name: "Crew" })).groups[0]!.id;
+        const local = (await update(tree, { create: "project", name: "Costumes" })).places[0]!.id;
+
+        await update(native, { roster: group, users: [guest.user.id, other.user.id] });
+        const conversation = "extension-records/inventory/items/sharing";
+        const isolated = await api<RecordSharingView>(`${conversation}?conversationId=${id}`);
+
+        assert.equal(isolated.native, undefined);
+        const separate = await api<RecordSharingView>(conversation, {
+            conversationId: id,
+            revision: isolated.revision,
+            change: { create: "workspace", name: "Conversation" },
+        });
+
+        await api(
+            conversation,
+            {
+                conversationId: id,
+                revision: separate.revision,
+                change: {
+                    bind: separate.places[0]!.id,
+                    source: { kind: "group", id: group, access: "edit" },
+                },
+            },
+            undefined,
+            404,
+        );
+        const page = await tab(1, app.config.ownerToken);
+        const picker = 'select[aria-label="Workspaces, projects & groups"]';
+        const link = 'select[aria-label="Access from People"]';
+        const limit = 'select[aria-label="Limit for Ada"]';
+        const roles = async () =>
+            (await api<RecordSharingView>(tree)).places[0]!.controls!.effective;
+
+        await page.evaluate(`inventory.shareRecord({ collection: "catalog" })`);
+        await see(page, `!!document.querySelector('${picker}')`);
+        await page.select({ selector: picker }, local);
+        await see(page, `!!document.querySelector('${link}')`);
+        await page.select({ selector: link }, `${group}:edit`);
+        await see(
+            page,
+            `document.querySelector('.sheet')?.textContent.includes('edit · People · Crew')`,
+        );
+        await page.evaluate(`document.querySelector('${limit}').closest('details').open = true`);
+        await page.select({ selector: limit }, "read");
+        await see(
+            page,
+            `document.querySelector('.sheet')?.textContent.includes('Costumes limit: read')`,
+        );
+        await page.select({ selector: limit }, "none");
+        await until(async () => (await roles())?.length === 1, "Ada lost inherited access");
+        assert.deepEqual(await roles(), [
+            { user: other.user.id, role: "edit", via: "People · Crew" },
+        ]);
+        await see(
+            page,
+            `document.querySelector('${limit}')?.disabled === false && !document.querySelector('.sheet').textContent.includes('Costumes limit: read')`,
+        );
+        await page.select({ selector: link }, "");
+        await until(async () => !(await roles())?.length, "unlink removes only the bound grant");
+        assert.deepEqual(
+            page.logs().filter((entry) => entry.level === "error"),
+            [],
+        );
+    },
+);
+
+test(
+    "a live roster page and the selected People view can go away without changing session rules",
     browser,
     async (t) => {
         const { app, api, id, guest, other, tab, install } = await setup(t, "fallback");
@@ -397,14 +476,24 @@ test(
         await see(page, `document.querySelector('${toggle}')?.innerText.includes('On stage')`);
         assert.equal(app.canSee(guest.user, id), true);
         assert.equal(app.canSee(other.user, id), false);
+        await update({ member: team, user: guest.user.id, include: false });
+        await see(page, `document.querySelector('${toggle}')?.innerText.includes('Off stage')`);
+        await update({ member: team, user: guest.user.id, include: true });
+        await see(page, `document.querySelector('${toggle}')?.innerText.includes('On stage')`);
         const member = fakeTab(id, guest.user);
 
         await app.attach(member.client);
         t.after(() => app.detach(member.client));
-        await app.setExtensionEnabled(owner(app), "roster.ts", false);
+        await page.evaluate(`roster.closePage()`);
         await see(page, `!document.querySelector('${toggle}')`);
-        assert.equal(app.canSee(other.user, id), false);
-        await page.evaluate(`(await import('/store.js')).openSheet({type:'people'})`);
+        await page.evaluate(`
+            globalThis.notices = [];
+            const stop = roster.onSharing((online) => notices.push(online));
+            stop();
+            roster.onSharing(() => globalThis.liveCount = (globalThis.liveCount || 0) + 1);
+            (await import('/view-choices.js')).setViewChoice('core:roster', 'ext:roster:cast');
+            (await import('/store.js')).openSheet({type:'people'});
+        `);
         await see(
             page,
             `[...document.querySelectorAll('.sheet button')].some(b => b.innerText.includes('Workspaces'))`,
@@ -417,10 +506,22 @@ test(
         await see(page, `!!document.querySelector('${picker}')`);
         await page.select({ selector: picker }, team);
         const remove = '[aria-label="Member: Ada"]';
+        const cast = ".sheet .widget-form button[aria-pressed]";
 
+        await see(page, `document.querySelector('${cast}')?.innerText.includes('On stage')`);
+        assert.equal(await page.evaluate(`!!document.querySelector('${remove}')`), "false");
+        await clickNavigation(page, { selector: `${cast}:nth-child(2)` });
+        await until(() => app.canSee(other.user, id), "People uses the host membership action");
+        await see(page, `globalThis.liveCount > 1`);
+        assert.equal(await page.evaluate(`JSON.stringify(notices)`), "[true]");
+        await app.setExtensionEnabled(owner(app), "roster.ts", false);
         await see(page, `document.querySelector('${remove}')?.innerText === 'Remove'`);
+        const count = await page.evaluate(`globalThis.liveCount`);
+
+        assert.equal(app.canSee(other.user, id), true);
         await clickNavigation(page, { selector: remove });
         await until(() => member.client.conversationId === undefined, "evicted on revocation");
+        assert.equal(await page.evaluate(`globalThis.liveCount`), count);
         assert.equal(app.canSee(guest.user, id), false);
         assert.ok(!app.sessions(guest.user).some((session) => session.id === Number(id)));
         assert.deepEqual(

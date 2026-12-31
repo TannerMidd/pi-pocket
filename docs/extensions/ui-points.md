@@ -99,6 +99,7 @@ A `core:` point belongs to the app. A `<module>.<point>` needs that module and a
 | `core:goal-bar`           | [Done when bar](points.md#plans-checks-summaries-and-lessons)                    | `slot` |
 | `core:context-summary`    | [Context summary](points.md#plans-checks-summaries-and-lessons)                  | `slot` |
 | `core:memory`             | [Memory](points.md#plans-checks-summaries-and-lessons)                           | `slot` |
+| `core:roster`             | [Group members](points.md#group-members)                                         | `slot` |
 | `core:background`         | [Background commands](points.md#background-commands-schedules-and-watches)       | `slot` |
 | `core:background-status`  | [Background status](points.md#background-commands-schedules-and-watches)         | `slot` |
 | `core:schedules`          | [Scheduled messages](points.md#background-commands-schedules-and-watches)        | `slot` |

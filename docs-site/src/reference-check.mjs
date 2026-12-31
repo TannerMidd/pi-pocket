@@ -105,6 +105,7 @@ export const PAGES = {
         "RecordOptions",
         "RecordRecipient",
         "RecordRole",
+        "RecordPlaceSource",
         "RecordSharingChange",
         "RecordSharingView",
         "RecordSnapshot",

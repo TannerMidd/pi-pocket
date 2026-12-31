@@ -1139,7 +1139,11 @@ function sync(list, known, run) {
         closePage();
     }
 
-    if ((sheet?.type === "ext" || sheet?.type === "record-share") && gone(sheet.module)) {
+    // People belongs to the host. Removing a roster provider must leave the native controls open.
+    if (
+        (sheet?.type === "ext" || (sheet?.type === "record-share" && sheet.module !== "@pocket")) &&
+        gone(sheet.module)
+    ) {
         closeSheet();
     }
 
@@ -2813,6 +2817,55 @@ function pocketFor(record) {
             });
         },
         onPreferences: (run) => listen("onPreferences", "pocket:preferences", run),
+        /** No ids or roster data travel on the stream. Re-read through this module's own route. */
+        onSharing(listener) {
+            tick(record);
+
+            if (typeof listener !== "function") {
+                throw new Error("pocket.onSharing: give it a function");
+            }
+
+            const { signal } = record.lifetime;
+            let stopped = false;
+            let unsubscribe;
+            let { connection, streamId } = store.state;
+
+            const hear = () => {
+                if (!stopped && live() && paired(record)) {
+                    try {
+                        listener(connection === "open");
+                    } catch (error) {
+                        console.error(`${record.title}: an onSharing listener failed`, error);
+                    }
+                }
+            };
+
+            const stop = () => {
+                stopped = true;
+                unsubscribe?.();
+                window.removeEventListener("pocket:sharing", hear);
+                signal.removeEventListener("abort", stop);
+            };
+
+            whenLive(record, () => {
+                if (stopped || signal.aborted) {
+                    return;
+                }
+
+                window.addEventListener("pocket:sharing", hear);
+                signal.addEventListener("abort", stop, { once: true });
+                ({ connection, streamId } = store.state);
+                unsubscribe = store.subscribe((state) => {
+                    if (connection !== state.connection || streamId !== state.streamId) {
+                        ({ connection, streamId } = state);
+                        hear();
+                    }
+                });
+                hear();
+            });
+
+            return stop;
+        },
         shareRecord(target) {
             tick(record);
             const { collection, conversationId } = recordTarget("shareRecord", target);

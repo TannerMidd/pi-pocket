@@ -11,6 +11,7 @@ import {
     RecordSharing,
     role,
     sharingStamp,
+    validSource,
     type Grants,
 } from "./record-roles.ts";
 import type { ManagedAccess } from "./record-stores.ts";
@@ -57,6 +58,17 @@ export function sharingView(
         });
     const view: RecordSharingView = { revision: "", owner, places: [], groups: [], recipients: [] };
 
+    if (owner && sharing.native) {
+        const native = sharing.native.tree;
+
+        view.native = {
+            places: Object.entries(native.places).map(([id, { name }]) => ({ id, name })),
+            groups: Object.entries(native.groups).flatMap(([id, { name, parent }]) =>
+                parent ? [] : [{ id, name }],
+            ),
+        };
+    }
+
     for (const [id, place] of Object.entries(places)) {
         const access = sharing.place(id, actor);
 
@@ -93,7 +105,17 @@ export function sharingView(
                         .filter(([group]) => owner || groups[group]?.parent === id)
                         .map(([group, edge]) => [group, edge.role]),
                 ),
-                ...(owner ? { effective: effective((user) => sharing.place(id, user)) } : {}),
+                ...(owner
+                    ? {
+                          limits: Object.fromEntries(
+                              Object.entries(place.limits ?? {}).flatMap(([user, { access }]) =>
+                                  access ? [[user, access]] : [],
+                              ),
+                          ),
+                          ...(place.source ? { source: { ...place.source } } : {}),
+                          effective: effective((user) => sharing.place(id, user)),
+                      }
+                    : {}),
             };
         }
 
@@ -162,7 +184,14 @@ export function sharingView(
     }
 
     // The same graph revision applies to all of this scope's rows. A row edit uses the list revision instead.
-    view.revision = sharingStamp([module, scope, load, actor, view, owner ? sharing.tree : stamps]);
+    view.revision = sharingStamp([
+        module,
+        scope,
+        load,
+        actor,
+        view,
+        owner ? sharing.policy : stamps,
+    ]);
 
     if (record) {
         const { id, grants } = record;
@@ -374,6 +403,45 @@ export async function changeSharing(
 
         item.inherit = access;
         item.stamp = randomUUID();
+    } else if (exact(change, ["limit", "user", "access"]) && rowId(change.limit)) {
+        permit();
+        const item = places[change.limit];
+        const { access } = change;
+
+        if (
+            !item ||
+            (access !== null && access !== "edit" && access !== "read" && access !== "none")
+        ) {
+            throw invalid();
+        }
+
+        const user = target(change.user, undefined, access === null);
+
+        if (access === null && !item.limits?.[user]) {
+            throw notFound();
+        }
+
+        (item.limits ??= {})[user] = { access, stamp: randomUUID() };
+    } else if (exact(change, ["bind", "source"]) && rowId(change.bind)) {
+        permit();
+        const item = places[change.bind];
+        const { source } = change;
+
+        if (
+            !item ||
+            !sharing.native ||
+            (source !== null && (!validSource(source) || !sharing.canBind(source)))
+        ) {
+            throw notFound();
+        }
+
+        if (source === null) {
+            delete item.source;
+        } else {
+            item.source = { ...source };
+        }
+
+        item.stamp = randomUUID();
     } else if (
         exact(change, ["candidate", "user", "allow"]) &&
         rowId(change.candidate) &&
@@ -480,7 +548,7 @@ export async function changeSharing(
         throw invalid();
     }
 
-    return new RecordSharing(tree);
+    return new RecordSharing(tree, sharing.native);
 }
 
 function toggle(ids: string[], id: string, add: boolean) {

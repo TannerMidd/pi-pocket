@@ -635,6 +635,16 @@ Since 1.0.0 · Experimental
 
 Subscribe to 1–64 [`onRecords`](#onrecords) targets, then GET this module's own route. Call as a hook in a component. List **every** collection the route depends on, including the target of a join. Visible changes, a provider switch and reconnect cause a fresh read. The hook aborts superseded requests, clears stale results, and stops listening on unmount. It does not grant access. [Live dashboard](../records.md#query-a-table).
 
+### `onSharing`
+
+```ts
+onSharing(listener: (online: boolean) => void): () => void;
+```
+
+Since 1.0.0 · Experimental
+
+Calls `listener` initially, when sharing changes for this account and when the event connection changes. It gives only the connection status, never a roster, names, ids or a target. Clear stale data and cancel any older read. If `online`, read again through your module's authorized route. Return the stop function from the effect. Removing the module stops its listeners. For row changes, use `onRecords` too. See the [Cast example](../records.md#sharing-trees).
+
 ### `onRecords`
 
 ```ts

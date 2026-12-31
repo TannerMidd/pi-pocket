@@ -3571,6 +3571,17 @@ export type RecordFields<T> = T extends {
 export type RecordRole = "read" | "edit" | "manage";
 
 /**
+ * A one-way link to a native place or an owner-managed native group. Never delegates management.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordPlaceSource = {
+    kind: "place" | "group";
+    id: string;
+    access: "read" | "edit";
+};
+
+/**
  * One checked change to a sharing tree. Ids come from the current view, never names.
  * @since 1.0.0
  * @experimental
@@ -3581,6 +3592,8 @@ export type RecordSharingChange =
     | { remove: string }
     | { move: string; parent: string | null }
     | { inherit: string; access: "all" | "read" | "none" }
+    | { limit: string; user: string; access: "edit" | "read" | "none" | null }
+    | { bind: string; source: RecordPlaceSource | null }
     | { candidate: string; user: string; allow: boolean }
     | { member: string; user: string; include: boolean }
     | { roster: string; users: readonly string[] }
@@ -3605,6 +3618,9 @@ export interface RecordSharingView {
         parent?: string;
         controls?: {
             inherit: "all" | "read" | "none";
+            /** Owner only. Personal ceilings on inherited, group and native access, not direct grants. */
+            limits?: Record<string, "edit" | "read" | "none">;
+            source?: RecordPlaceSource;
             candidates: string[];
             users: Record<string, RecordRole>;
             groups: Record<string, RecordRole>;
@@ -3613,6 +3629,8 @@ export interface RecordSharingView {
     }[];
     groups: { id: string; name: string; parent?: string; members?: string[] }[];
     recipients: RecordRecipient[];
+    /** Only the owner of an app-scoped extension tree can bind one of these native sources. */
+    native?: { places: { id: string; name: string }[]; groups: { id: string; name: string }[] };
     /** Owner only, app scope. Unlisted sessions use ordinary Pocket access. */
     sessions?: {
         id: number;
@@ -8126,6 +8144,19 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
     "core:goal-bar": ContributionSpec<GoalBar>;
     "core:context-summary": ContributionSpec<ContextSummary>;
     "core:memory": ContributionSpec<MemorySheet>;
+    /** The selected group's visible candidates. The host checks every membership change. */
+    "core:roster": ContributionSpec<
+        ViewData<
+            {
+                id: string;
+                name: string;
+                busy: boolean;
+                people: readonly Readonly<{ id: string; name: string; member: boolean }>[];
+            },
+            { member(user: string, include: boolean): void },
+            never
+        >
+    >;
     "pocket-home.welcome": ContributionSpec<Pick<ViewMap["home"], "model" | "actions">>;
     "pocket-sessions.header": SessionPart;
     "pocket-sessions.search": SessionPart;
@@ -10504,6 +10535,13 @@ export interface Pocket {
         target: { module?: string; collection: string; conversationId?: number },
         listener: () => void,
     ): () => void;
+    /**
+     * Called initially, on a sharing invalidation for this account and on a connection change. No
+     * roster data. Clear stale facts; if online, read through your route. Returns how to stop.
+     * @since 1.0.0
+     * @experimental
+     */
+    onSharing(listener: (online: boolean) => void): () => void;
     /**
      * Shows a notice, as the app's own.
      * @since 0.14.0

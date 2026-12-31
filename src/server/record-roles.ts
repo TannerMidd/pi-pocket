@@ -1,6 +1,6 @@
 /** The same decision for a row, a transcript audience, a workspace and a session. No caller-supplied actor. */
 import { createHash } from "node:crypto";
-import type { RecordRole } from "../../types/pocket.d.ts";
+import type { RecordPlaceSource, RecordRole } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
 import { exact, plain, rowId } from "./record-fields.ts";
 
@@ -17,6 +17,9 @@ export type Place = {
     name: string;
     parent?: string;
     inherit: "all" | "read" | "none";
+    // Keep a stamp when lifting a ceiling: old edits must stay stale after a deny/restore cycle.
+    limits?: Record<string, { access: "none" | "read" | "edit" | null; stamp: string }>;
+    source?: RecordPlaceSource;
     stamp: string;
     users: Record<string, Edge>;
     groups: Record<string, Edge>;
@@ -66,6 +69,15 @@ export function groupFits(tree: Tree, group: string, place?: string) {
     return !!item && (!item.parent || item.parent === place);
 }
 
+export function validSource(value: unknown): value is RecordPlaceSource {
+    return (
+        exact(value, ["kind", "id", "access"]) &&
+        rowId(value.id) &&
+        (value.kind === "place" || value.kind === "group") &&
+        (value.access === "read" || value.access === "edit")
+    );
+}
+
 export function validateTree(tree: Tree) {
     if (
         !exact(tree, ["places", "groups"]) ||
@@ -103,7 +115,20 @@ export function validateTree(tree: Tree) {
                 "groups",
                 "candidates",
                 ...(item?.parent ? ["parent"] : []),
+                ...(item?.source ? ["source"] : []),
+                ...(item?.limits ? ["limits"] : []),
             ]) ||
+            (item.source && !validSource(item.source)) ||
+            (item.limits &&
+                (!plain(item.limits) ||
+                    Object.entries(item.limits).some(
+                        ([id, limit]) =>
+                            !rowId(id) ||
+                            !exact(limit, ["access", "stamp"]) ||
+                            !rowId(limit.stamp) ||
+                            (limit.access !== null &&
+                                !["none", "read", "edit"].includes(limit.access)),
+                    ))) ||
             nameOf(item.name) !== item.name ||
             (item.kind !== "workspace" && item.kind !== "project") ||
             !["all", "read", "none"].includes(item.inherit) ||
@@ -141,11 +166,59 @@ const higher = (old: Decision | undefined, next: Decision) =>
 /** One validated, detached snapshot, cached only within a read or transaction. */
 export class RecordSharing {
     readonly tree: Tree;
+    readonly native?: RecordSharing;
     readonly #roles = new Map<string, Map<string, Decision | undefined>>();
 
-    constructor(tree: Tree = emptyTree()) {
+    constructor(tree: Tree = emptyTree(), native?: RecordSharing) {
         validateTree(tree);
         this.tree = tree;
+        this.native = native;
+
+        for (const { source } of Object.values(tree.places)) {
+            if (source && !this.canBind(source)) {
+                invalid();
+            }
+        }
+    }
+
+    /** Only app collections can import native rights. A delegated group cannot grant outside its place. */
+    canBind(source: RecordPlaceSource) {
+        const tree = this.native?.tree;
+
+        return (
+            !!tree &&
+            (source.kind === "place" ? !!tree.places[source.id] : groupFits(tree, source.id))
+        );
+    }
+
+    /** A reviewed save or recovery covers the live policy, never a saved copy of a native roster. */
+    get policy() {
+        return this.native && Object.values(this.tree.places).some((place) => place.source)
+            ? [this.tree, this.native.tree]
+            : this.tree;
+    }
+
+    #bound(source: RecordPlaceSource, user: string): Decision | undefined {
+        const native = this.native!;
+
+        if (source.kind === "group") {
+            const group = native.tree.groups[source.id]!;
+            const membership = group.members[user];
+
+            return membership
+                ? { role: source.access, via: `People · ${group.name}`, stamp: membership }
+                : undefined;
+        }
+
+        const at = native.place(source.id, user);
+
+        return (
+            at && {
+                role: at.role === "read" ? "read" : source.access,
+                via: `People · ${at.via}`,
+                stamp: at.stamp,
+            }
+        );
     }
 
     place(id: string, user: string): Decision | undefined {
@@ -165,7 +238,7 @@ export class RecordSharing {
         }
 
         const direct = item.users[user];
-        let best: Decision | undefined = direct && { ...direct, via: item.name };
+        let best: Decision | undefined;
 
         for (const [group, edge] of Object.entries(item.groups)) {
             const roster = this.tree.groups[group]!;
@@ -188,6 +261,34 @@ export class RecordSharing {
                 via: inherited.via,
                 stamp: item.stamp + inherited.stamp,
             });
+        }
+
+        const bound = item.source && this.#bound(item.source, user);
+
+        if (bound) {
+            best = higher(best, { ...bound, stamp: item.stamp + bound.stamp });
+        }
+
+        const limit = item.limits?.[user];
+
+        if (best && limit) {
+            const { access } = limit;
+
+            best =
+                access === "none"
+                    ? undefined
+                    : {
+                          role: access && rank[access] < rank[best.role] ? access : best.role,
+                          via: access ? `${best.via} · ${item.name} limit: ${access}` : best.via,
+                          stamp: limit.stamp + best.stamp,
+                      };
+        }
+
+        // Direct grants are independent of membership, even at a place with a personal ceiling.
+        if (direct) {
+            const own = { ...direct, via: item.name };
+
+            best = best ? higher(own, best) : own;
         }
 
         roles.set(user, best);
@@ -243,8 +344,12 @@ export class RecordSharing {
             addGroup(group);
         }
 
-        let at = item.place;
+        this.#principals(item.place, include);
 
+        return readers;
+    }
+
+    #principals(at: string | undefined, include: (user: string) => void) {
         while (at) {
             const place = this.tree.places[at];
 
@@ -253,10 +358,18 @@ export class RecordSharing {
             }
 
             Object.keys(place.users).forEach(include);
-            Object.keys(place.groups).forEach(addGroup);
+
+            for (const group of Object.keys(place.groups)) {
+                Object.keys(this.tree.groups[group]!.members).forEach(include);
+            }
+
+            if (place.source?.kind === "group") {
+                Object.keys(this.native!.tree.groups[place.source.id]!.members).forEach(include);
+            } else if (place.source) {
+                this.native!.#principals(place.source.id, include);
+            }
+
             at = place.inherit === "none" ? undefined : place.parent;
         }
-
-        return readers;
     }
 }

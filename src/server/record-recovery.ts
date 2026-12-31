@@ -329,7 +329,7 @@ export async function recoverRecords(
                     module,
                     source,
                     saved.seal,
-                    graph.tree,
+                    graph.policy,
                     meta.schema,
                     encode(target),
                     changes,
@@ -355,8 +355,8 @@ export async function recoverRecords(
 
             // A fork may have inherited newer rows while the owner reviewed the snapshot or during our last scan.
             if (
-                digest((await writeSharing(module, source === undefined, tx, source)).tree) !==
-                    digest(graph.tree) ||
+                digest((await writeSharing(module, source === undefined, tx, source)).policy) !==
+                    digest(graph.policy) ||
                 current.schema !== meta.schema ||
                 digest(doc) !== digest(saved) ||
                 (source !== undefined &&

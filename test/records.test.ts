@@ -20,7 +20,7 @@ import { after, test, type TestContext } from "node:test";
 import { type ConversationId, defineDoc, type Storage } from "@earendil-works/pi-durable";
 import { createHandler } from "../src/server/http.ts";
 import { beginStage, readFirst, versionOf } from "../src/server/staged-dropins.ts";
-import type { RecordSnapshot } from "../types/pocket.d.ts";
+import type { RecordSharingView, RecordSnapshot } from "../types/pocket.d.ts";
 import { sidecar } from "../src/server/record-adoption.ts";
 import { checkpointDocuments } from "../src/server/record-checkpoint.ts";
 import { digest, type SavedRows } from "../src/server/record-rows.ts";
@@ -127,6 +127,27 @@ async function setup(dir: string, source = v1, module = "trip") {
         stop,
         get app() {
             return app;
+        },
+        async spaces(change: object) {
+            const path = new URL("/api/extension-records/spaces", base);
+            const headers = {
+                authorization: `Bearer ${people.owner}`,
+                "x-pocket": "1",
+                "content-type": "application/json",
+            };
+            const { revision } = (await (
+                await fetch(path, { headers })
+            ).json()) as RecordSharingView;
+            const response = await fetch(path, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ revision, change }),
+            });
+            const text = await response.text();
+
+            assert.equal(response.status, 200, text);
+
+            return JSON.parse(text) as RecordSharingView;
         },
         async recover(body: object, status = 200, who: keyof typeof people = "owner") {
             const response = await fetch(
@@ -859,6 +880,55 @@ test("app-wide recovery ignores session confirmations and leaves the session col
     await s.enabled(true);
     assert.deepEqual((await read()).tags.rows, before.tags.rows);
     assert.deepEqual((await read(s.second)).items.rows, before.items.rows);
+});
+
+test("app recovery uses the current native binding and limits, not checkpoint-era rights", async (t) => {
+    const code = (v: number) => placedList(v).replace("grants:true", 'grants:true,scope:"app"');
+    const s = await setup("recover-bound", code(1));
+
+    t.after(s.stop);
+    const { save, edit, read } = placedRecords(s.call);
+    const user = s.app.config.users.find((each) => each.name === "Jay")!.id;
+    const crew = (await s.spaces({ create: "group", name: "Crew" })).groups[0]!.id;
+    const place = (await s.spaces({ create: "project", name: "Show" })).places[0]!.id;
+    const local = (await edit({ create: "workspace", name: "Inventory" })).places[0]!.id;
+    const cap = (access: string | null) => s.spaces({ limit: place, user, access });
+
+    await s.spaces({ member: crew, user, include: true });
+    await s.spaces({ grant: place, group: crew, access: "edit" });
+    await edit({ bind: local, source: { kind: "place", id: place, access: "edit" } });
+    const row = (await save({ add: { title: "Map" }, place: local })).rows[0]!.id;
+
+    await s.load(code(2));
+    await save({ place: row, parent: null });
+    await s.enabled(false);
+    const before = await s.recover({});
+
+    assert.deepEqual(before.changes[0].sharing, [{ name: "Jay", read: 0, edit: 1, removed: 0 }]);
+    await cap("read");
+    await s.recover({ confirm: before.revision }, 409);
+    const reduced = await s.recover({});
+
+    assert.deepEqual(reduced.changes[0].sharing, [{ name: "Jay", read: 1, edit: 0, removed: 0 }]);
+    await cap("none");
+    await s.recover({ confirm: reduced.revision }, 409);
+    const denied = await s.recover({});
+
+    assert.deepEqual(denied.changes[0].sharing, []);
+    await s.spaces({ member: crew, user, include: false });
+    await s.recover({ confirm: denied.revision }, 409);
+    await cap(null);
+    const removed = await s.recover({});
+
+    assert.deepEqual(removed.changes[0].sharing, []);
+    assert.ok((await s.recover({ confirm: removed.revision })).restored);
+    await s.boot(code(1));
+    await s.enabled(true);
+    const restored = await read();
+
+    assert.equal(restored.list.rows[0]?.place, local);
+    assert.equal(restored.tree.places[0]?.controls?.source?.id, place);
+    assert.deepEqual(restored.tree.places[0]?.controls?.effective, []);
 });
 
 test("recovery drops only missing places and invalid group grants, leaving rows movable", async (t) => {

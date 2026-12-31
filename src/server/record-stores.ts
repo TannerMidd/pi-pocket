@@ -356,9 +356,14 @@ export class RecordStores {
     readonly #tails = new Map<string, Promise<void>>();
     readonly #indexes = new RecordIndexes();
     readonly #onChange?: (change: RecordChange) => void;
+    readonly #bindings: (module: string) => RecordBinding[];
 
-    constructor(onChange?: (change: RecordChange) => void) {
+    constructor(
+        onChange?: (change: RecordChange) => void,
+        bindings: (module: string) => RecordBinding[] = () => [],
+    ) {
         this.#onChange = onChange;
+        this.#bindings = bindings;
     }
 
     /** Called after commit, still under the module fence. Drop all projections before notifying any listener. */
@@ -369,7 +374,15 @@ export class RecordStores {
 
     /** Hold through commit settlement or the synchronous activation. A cancelled waiter cannot skip its predecessor. */
     reserve(module: string) {
-        const ready = this.#tails.get(module) ?? Promise.resolve();
+        // A native edit can change any bound module's audience, including a cached query. A native
+        // turn waits for all earlier readers; later module turns wait for its invalidations. Ordinary
+        // modules still run independently. The turn is reserved synchronously, before any await.
+        const ready =
+            module === nativeTree
+                ? Promise.all(this.#tails.values()).then(() => {})
+                : Promise.all([this.#tails.get(module), this.#tails.get(nativeTree)]).then(
+                      () => {},
+                  );
         const { promise, resolve } = Promise.withResolvers<void>();
         const end = ready.then(() => promise);
 
@@ -623,27 +636,38 @@ export class RecordStores {
                         await this.#checkRemoval(context, bindings, command.remove);
                     }
 
-                    const { view, users } = await saveSharing(context, revision, command);
+                    const { view, users, bound } = await saveSharing(context, revision, command);
+                    const notify = new Set(users);
 
-                    let first = true;
+                    // Only the native edit has dependents. Include a lost reader even if the native
+                    // place itself was not visible. One payload-free roster notification per person.
+                    bound.set(module, users);
 
-                    for (const { reader } of bindings) {
-                        if (reader.grants && (reader.scope === "app") === app) {
-                            this.publish({
-                                module,
-                                collection: reader.name,
-                                source,
-                                users,
-                                sharing: first,
-                            });
-                            first = false;
+                    for (const [name, affected] of bound) {
+                        const sets = name === module ? bindings : this.#bindings(name);
+
+                        this.#indexes.invalidate(name);
+                        affected.forEach((id) => notify.add(id));
+
+                        for (const { reader } of sets) {
+                            if (reader.grants && (reader.scope === "app") === app) {
+                                this.#onChange?.({
+                                    module: name,
+                                    collection: reader.name,
+                                    source,
+                                    users: affected,
+                                });
+                            }
                         }
                     }
 
-                    // Native spaces and a disabled module still have a live host sheet.
-                    if (first) {
-                        this.publish({ module, collection: "", source, users, sharing: true });
-                    }
+                    this.#onChange?.({
+                        module,
+                        collection: "",
+                        source,
+                        users: notify,
+                        sharing: true,
+                    });
 
                     access(true);
 

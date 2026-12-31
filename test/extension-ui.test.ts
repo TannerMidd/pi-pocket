@@ -102,6 +102,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     api: true,
     on: true,
     shareRecord: true,
+    onSharing: true,
     onRecords: true,
     useRecordQuery: true,
     notify: true,

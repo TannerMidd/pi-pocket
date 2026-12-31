@@ -589,6 +589,10 @@ Use `pocket.contribute("core:settings", { id, key, title, component })`. This li
 
 Only the owner with PiP gets the PiP and Assistant facts and controls. A retained settings action cannot change a preference after its sheet closes.
 
+## Group members
+
+`core:roster` draws the selected group's member list in **Workspaces & groups**. Choose a provider in Appearance → Layout. `model` has the group's `id`, `name`, a `busy` flag and `people`, the permitted candidates as `{ id, name, member }`. A manager gets only visible candidates. Do not infer that this is the complete roster. `actions.member(id, include)` requests one change for this group. The host keeps the sheet, identity, revision, checks and delivery. Removing the provider restores the native list. See [Cast](../examples/roster.js) for both this drawing and an independent live roster page.
+
 ## Plans, checks, summaries and lessons
 
 These are `slot`s of the app that the person can choose another view for. Pi Pocket's own are in `pocket-progress`, and for lessons in `memory`. The app keeps what they show, checks each action, and draws a plain version without them.
