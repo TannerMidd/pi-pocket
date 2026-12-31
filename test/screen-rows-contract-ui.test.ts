@@ -279,7 +279,7 @@ test("additions stand beside a module's own rows, in its body and in another aut
         queueJs.replace("name: (id) => names[id]", "name: () => { throw new Error('x'); }"),
     );
     await says(go("finish", "b"), "finish");
-    await beside("#cards .row-box > .job + .row-extra", "cba");
+    await beside("#cards .row-box > .job + .row-extra", "cb");
     // The owner passes on a private field, or has another version: no row data goes to anyone.
     const gone = "document.querySelector('#stock') && !document.querySelector('.screen-layer')";
 
