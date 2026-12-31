@@ -8,7 +8,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { OwnedQueryDef, OwnedStore, OwnedStoreSpec } from "../src/server/api/owned-store.ts";
 import { checkStoreSpec, ownedStoreHandle } from "../src/server/owned-store.ts";
-import { DurableBarrier, IntentOps, type JournalPause } from "../src/server/owned-store-intents.ts";
+import { DurableBarrier, IntentOps, type PauseRunner } from "../src/server/owned-store-intents.ts";
 import { OwnedStoreRecovery } from "../src/server/owned-store-recovery.ts";
 import {
     OwnedStoreRegistry,
@@ -49,7 +49,7 @@ export function spec<Q extends Record<string, OwnedQueryDef>>(
 
 export async function openFixture(
     options: {
-        readonly pause?: (point: JournalPause, op: string) => Promise<void>;
+        readonly pause?: PauseRunner;
         readonly worker?: SnapshotWorker;
     } = {},
 ): Promise<Fixture> {

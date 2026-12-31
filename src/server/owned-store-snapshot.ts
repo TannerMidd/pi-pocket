@@ -30,7 +30,7 @@ import { uuidv7 } from "@earendil-works/chord";
 import { ownedStoreObject, type OwnedStoreSnapshotManifest } from "./api/owned-store.ts";
 import { describe, HttpError } from "./errors.ts";
 import { startOwnProcess } from "./own-process.ts";
-import type { DurableBarrier } from "./owned-store-intents.ts";
+import type { DurableBarrier, PauseRunner } from "./owned-store-intents.ts";
 import { snapshotsFolder, storeFile, storesFolder } from "./owned-store-paths.ts";
 import type { StoreEntry } from "./owned-store-registry.ts";
 
@@ -154,6 +154,7 @@ export class OwnedStoreSnapshots {
     readonly #worker: SnapshotWorker;
     readonly #log: (line: string) => void;
     readonly #digest: (module: string) => string;
+    readonly #pause: PauseRunner | undefined;
 
     constructor(options: {
         readonly dataDir: string;
@@ -163,6 +164,8 @@ export class OwnedStoreSnapshots {
         readonly log?: (line: string) => void;
         /** A digest of the module version whose store is copied (`manifest.moduleDigest`). */
         readonly digest?: (module: string) => string;
+        /** Test points (`snapshot-captured`). */
+        readonly pause?: PauseRunner;
     }) {
         this.#dataDir = options.dataDir;
         this.#key = options.key;
@@ -170,6 +173,7 @@ export class OwnedStoreSnapshots {
         this.#worker = options.worker ?? childSnapshotWorker;
         this.#log = options.log ?? (() => {});
         this.#digest = options.digest ?? (() => "");
+        this.#pause = options.pause;
     }
 
     /**
@@ -205,6 +209,8 @@ export class OwnedStoreSnapshots {
             if (facts.integrity !== "ok") {
                 throw new Error(`the copy failed its check: ${facts.integrity}`);
             }
+
+            await this.#pause?.("snapshot-captured", { module: entry.module, snapshotId: id });
 
             const durableSeq = await entry.journal.registerSnapshotPins(id, facts.pendingIntentOps);
             const unsealed = {

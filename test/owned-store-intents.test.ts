@@ -8,7 +8,7 @@ import test from "node:test";
 import type { DurableIntentOp } from "../src/server/api/owned-store.ts";
 import { int, str, table } from "../src/server/api/owned-store-entry.ts";
 import { storeMirrorDoc, storeOpLedgerDoc } from "../src/server/owned-store-docs.ts";
-import type { JournalPause } from "../src/server/owned-store-intents.ts";
+import type { JournalPause, StorePause } from "../src/server/owned-store-intents.ts";
 import type { StoreEntry } from "../src/server/owned-store-registry.ts";
 import { childSnapshotWorker, type SnapshotWorker } from "../src/server/owned-store-snapshot.ts";
 import { context, openFixture, spec, type Fixture } from "./owned-store-fixture.ts";
@@ -67,8 +67,8 @@ function gate(point: JournalPause, op: string) {
     const arrived = new Promise<void>((resolve) => (reached = resolve));
 
     return {
-        pause: async (at: JournalPause, which: string) => {
-            if (at === point && which === op) {
+        pause: async (at: JournalPause, which: StorePause) => {
+            if (at === point && which.op === op) {
                 reached();
                 await released;
             }
@@ -265,7 +265,7 @@ test("a restore past the 1,024-op window never applies an op twice: pins, the ca
             [s1Id, "op-race-1"],
         ] as const) {
             const preview = await f.recovery.preview("ledger", id);
-            const result = await f.recovery.restore("ledger", id, preview.revision);
+            const result = await f.recovery.restore("ledger", id, preview.confirm);
 
             assert.deepEqual(result.alreadyAppliedOps, [op]);
             assert.deepEqual(result.rolledForwardOps, []);

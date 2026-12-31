@@ -144,7 +144,7 @@ test("the owner's restore of a snapshot needs the preview's revision and keeps t
         assert.equal(preview.discardsCommits, 1);
         await assert.rejects(f.recovery.restore("events", id, "0".repeat(64)), /changed since/);
 
-        const result = await f.recovery.restore("events", id, preview.revision);
+        const result = await f.recovery.restore("events", id, preview.confirm);
 
         assert.equal(result.restored, true);
         assert.ok(await store.get(EventsV1, { id: "e0001" }, context));

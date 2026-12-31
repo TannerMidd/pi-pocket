@@ -405,8 +405,47 @@ export interface ReconcileReport {
     blocked?: string;
 }
 
-/** Points where a test can hold the journal. */
-export type JournalPause = "after-step-1" | "after-step-2" | "before-step-3";
+/** Points where a test can hold the protocol (`OwnedStores.pauseAt`). */
+export type JournalPause = "after-step-1" | "after-step-2" | "before-step-3" | "snapshot-captured";
+
+/**
+ * What a pause sees. `durableSeq` and `checkpointedSeq` (at `before-step-3`) count Durable commits as the barrier does,
+ * in this process: the op's ticket, and the highest ticket a checkpoint proved on disk.
+ */
+export interface StorePause {
+    readonly module: string;
+    readonly op?: string;
+    readonly opSeq?: number;
+    readonly durableSeq?: number;
+    readonly checkpointedSeq?: number;
+    readonly snapshotId?: string;
+}
+
+/** Runs the pauses of a point; the protocol waits until they settle. */
+export type PauseRunner = (point: JournalPause, at: StorePause) => Promise<void>;
+
+/**
+ * The 4-case rule of a restore or an open (depth design §1(b)), for one intent left in a store: 1, Durable's ledger has
+ * the op (applied: never again); 2, the store recorded it in `_pocket_applied_ops` (step 3 ran); 3, neither, and its
+ * `opSeq` is above every op ever dropped from the ledger's window (never applied: roll forward once); 4, neither, and
+ * not above it (it may have been applied and dropped: quarantine, never apply).
+ */
+export function restoreCase(input: {
+    readonly inLedger: boolean;
+    readonly applied: boolean;
+    readonly opSeq: number;
+    readonly evictedThroughOpSeq: number;
+}): 1 | 2 | 3 | 4 {
+    if (input.inLedger) {
+        return 1;
+    }
+
+    if (input.applied) {
+        return 2;
+    }
+
+    return input.opSeq > input.evictedThroughOpSeq ? 3 : 4;
+}
 
 /** A FIFO of async turns: each starts after the one before settled. */
 class Queue {
@@ -428,7 +467,7 @@ export class IntentJournal {
     readonly #barrier: DurableBarrier;
     readonly #ops: IntentOps;
     readonly #log: (line: string) => void;
-    readonly #pause: ((point: JournalPause, op: string) => Promise<void>) | undefined;
+    readonly #pause: PauseRunner | undefined;
     readonly #queue = new Queue();
     /** Ops whose step 2 committed and whose step 3 has not run: never dropped from the ledger's window. */
     readonly #awaitingStep3 = new Map<string, number>();
@@ -444,7 +483,7 @@ export class IntentJournal {
         ops: IntentOps,
         options: {
             readonly log?: (line: string) => void;
-            readonly pause?: (point: JournalPause, op: string) => Promise<void>;
+            readonly pause?: PauseRunner;
         } = {},
     ) {
         this.#access = access;
@@ -499,7 +538,7 @@ export class IntentJournal {
 
             this.#nextOpSeq = opSeq + 1;
             this.#awaitingStep3.set(op, opSeq);
-            await this.#pause?.("after-step-1", op);
+            await this.#pause?.("after-step-1", { module: this.module, op, opSeq });
 
             let durableSeq: number;
 
@@ -516,8 +555,15 @@ export class IntentJournal {
                 );
             }
 
-            await this.#pause?.("after-step-2", op);
-            void this.#step3Later(intent, durableSeq, this.#barrier.ticket());
+            const ticket = this.#barrier.ticket();
+
+            await this.#pause?.("after-step-2", {
+                module: this.module,
+                op,
+                opSeq,
+                durableSeq: ticket,
+            });
+            void this.#step3Later(intent, durableSeq, ticket);
 
             return result;
         });
@@ -620,14 +666,22 @@ export class IntentJournal {
                 const ledger =
                     (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
                 const entry = ledger && ledgerEntry(ledger, intent.op);
+                const decided = restoreCase({
+                    inLedger: entry !== undefined,
+                    applied:
+                        entry === undefined &&
+                        (await applied.get({ op: intent.op }, context)) !== undefined,
+                    opSeq: intent.opSeq,
+                    evictedThroughOpSeq: ledger?.evictedThroughOpSeq ?? 0,
+                });
 
-                if (entry !== undefined) {
-                    await this.#finish(intent, entry.durableSeq);
+                if (decided === 1) {
+                    await this.#finish(intent, entry!.durableSeq);
                     report.alreadyAppliedOps.push(intent.op);
                     continue;
                 }
 
-                if ((await applied.get({ op: intent.op }, context)) !== undefined) {
+                if (decided === 2) {
                     await this.#access.reservedTx(async (tx, tables) => {
                         tx.delete(tables.intents, { op: intent.op });
                     });
@@ -635,7 +689,7 @@ export class IntentJournal {
                     continue;
                 }
 
-                if (intent.opSeq > (ledger?.evictedThroughOpSeq ?? 0)) {
+                if (decided === 3) {
                     if (this.#ops.get(intent.opKind) === undefined) {
                         report.blocked = `${intent.op} needs ${intent.opKind}, which Pi Pocket cannot apply here yet`;
                         break;
@@ -751,7 +805,13 @@ export class IntentJournal {
                 return;
             }
 
-            await this.#pause?.("before-step-3", intent.op);
+            await this.#pause?.("before-step-3", {
+                module: this.module,
+                op: intent.op,
+                opSeq: intent.opSeq,
+                durableSeq: ticket,
+                checkpointedSeq: this.#barrier.checkpointed,
+            });
             await this.#finish(intent, durableSeq);
         } catch (error) {
             this.#log(`${this.module}: op ${intent.op} keeps its intent: ${describe(error)}`);

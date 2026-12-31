@@ -5,7 +5,7 @@
  * - `GET /` the modules with a store; `GET /<module>` its state and snapshots.
  * - `GET /<module>/export?format=sqlite` a copy of the store file, made off the server's thread.
  * - `POST /<module>/snapshot` a snapshot now.
- * - `POST /<module>/recover` `{ snapshotId }` previews a restore; `{ snapshotId, confirm }` restores.
+ * - `POST /<module>/recover` `{ snapshotId }` previews a restore (with `confirm`); `{ snapshotId, confirm }` restores.
  * - `PATCH /<module>/quota` `{ quotaMiB }` (`null`: the module's own) sets the owner's quota.
  * - `DELETE /<module>/data` removes the store and its snapshots, only while the module is off.
  */
@@ -168,13 +168,19 @@ export async function ownedStoreRoutes(
             throw new HttpError(400, "Give the snapshot id and, to restore it, its confirmation.");
         }
 
-        return json(
-            response,
-            200,
-            body.confirm === undefined
-                ? await stores.recovery.preview(module, body.snapshotId)
-                : await stores.recovery.restore(module, body.snapshotId, body.confirm),
-        );
+        if (body.confirm === undefined) {
+            return json(response, 200, await stores.recovery.preview(module, body.snapshotId));
+        }
+
+        const result = await stores.recovery.restore(module, body.snapshotId, body.confirm);
+        const restored = stores.registry.entry(module);
+
+        // With its module off, the store does not stay open: the owner can export or delete it.
+        if (stores.liveBinding(module) === undefined) {
+            await restored.gate.exclusive(() => restored.close());
+        }
+
+        return json(response, 200, result);
     }
 
     if (action === "quota" && method === "PATCH") {

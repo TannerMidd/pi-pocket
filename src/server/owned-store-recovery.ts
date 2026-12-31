@@ -1,6 +1,6 @@
 /**
  * The owner's restore of an owned store from one of its snapshots (Tier B). A preview says what the restore does and
- * gives a revision; the restore needs that revision back, so the owner confirms exactly what they saw (as record
+ * gives a confirmation; the restore needs it back, so the owner confirms exactly what they saw (as record
  * recovery does, `record-recovery.ts`). The restore holds the store's exclusive turn: it closes the store, removes the
  * `-wal` and `-shm` files, puts the verified snapshot in place, opens it again, and reconciles its intents with the
  * host-only 4-case rule, so that no Durable op is applied twice. No module code runs.
@@ -27,7 +27,8 @@ export interface OwnedStoreRestorePreview {
     readonly discardsCommits: number;
     readonly pendingIntents: number;
     readonly notice: string;
-    readonly revision: string;
+    /** Send it back to restore (`restore(module, snapshotId, confirm)`). */
+    readonly confirm: string;
 }
 
 /** Restores snapshots of an app's stores. */
@@ -74,7 +75,7 @@ export class OwnedStoreRecovery {
         // Not the store's seq: steps 3 of the intent journal move it on their own while the owner reads.
         return {
             ...body,
-            revision: this.#revision([
+            confirm: this.#revision([
                 module,
                 snapshotId,
                 manifest.sha256,
@@ -84,18 +85,18 @@ export class OwnedStoreRecovery {
         };
     }
 
-    /** Restores after the owner confirmed `revision` from `preview`. */
+    /** Restores after the owner sent back `confirm` from `preview`. */
     async restore(
         module: string,
         snapshotId: string,
-        revision: string,
+        confirm: string,
     ): Promise<OwnedStoreRestoreResult> {
         const entry = this.#registry.entry(module);
 
         return entry.gate.exclusive(async () => {
             const preview = await this.preview(module, snapshotId);
 
-            if (typeof revision !== "string" || preview.revision !== revision) {
+            if (typeof confirm !== "string" || preview.confirm !== confirm) {
                 throw new HttpError(
                     409,
                     "The store or the snapshot changed since the preview. Review the restore again.",

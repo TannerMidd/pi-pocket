@@ -11,9 +11,25 @@
  * binds. A binding that nobody started (a group change) starts on the handle's first use.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import type { OwnedQueryDef, OwnedStore, OwnedStoreSpec } from "./api/owned-store.ts";
+import { DatabaseSync } from "node:sqlite";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import {
+    ownedStoreObject,
+    type OwnedQueryDef,
+    type OwnedStore,
+    type OwnedStoreSpec,
+    type StoreOpLedgerDoc,
+} from "./api/owned-store.ts";
 import type { PocketApp } from "./app.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { DepthWebPart, WebPart } from "./extension-web.ts";
@@ -22,8 +38,16 @@ import type { LoaderHook, StageEvent } from "./loader-hooks.ts";
 import { npmHooks } from "./npm-hooks.ts";
 import { STORE_PART_KEY, storeReviewHook } from "./npm-store-review.ts";
 import { checkStoreSpec, ownedStoreHandle, type StoreBindingLike } from "./owned-store.ts";
-import { DurableBarrier, IntentOps, type DurableSide } from "./owned-store-intents.ts";
-import { storeFolder } from "./owned-store-paths.ts";
+import { storedVersions } from "./owned-store-disclosure.ts";
+import { storeMirrorDoc, storeOpLedgerDoc } from "./owned-store-docs.ts";
+import {
+    DurableBarrier,
+    IntentOps,
+    type DurableSide,
+    type JournalPause,
+    type StorePause,
+} from "./owned-store-intents.ts";
+import { storeFile, storeFolder, storesFolder } from "./owned-store-paths.ts";
 import { HARD_CAP_MIB, quotaBytesOf } from "./owned-store-quota.ts";
 import { OwnedStoreRecovery } from "./owned-store-recovery.ts";
 import {
@@ -90,6 +114,22 @@ export class StoreBinding implements StoreBindingLike {
     }
 }
 
+/** `OwnedStores.state`. */
+export interface OwnedStoreState {
+    readonly ledger: StoreOpLedgerDoc;
+    /** The namespaces of `pocket.store-mirror.<module>` (`kv.patch`). */
+    readonly mirror: Readonly<Record<string, JsonValue>>;
+    readonly pendingIntents: readonly { readonly op: string; readonly opSeq: number }[];
+    readonly quarantinedIntents: readonly {
+        readonly op: string;
+        readonly opSeq: number;
+        readonly reason: string;
+    }[];
+    /** Ops of `_pocket_applied_ops`, by `opSeq`. */
+    readonly appliedOps: readonly string[];
+    readonly tableVersions: Readonly<Record<string, number>>;
+}
+
 /** The app's owned stores (`app.depth.ownedStores`). */
 export interface OwnedStores {
     readonly registry: OwnedStoreRegistry;
@@ -101,6 +141,18 @@ export interface OwnedStores {
     liveBinding(module: string): StoreBinding | undefined;
     ownerQuotaMiB(module: string): number | undefined;
     setOwnerQuota(module: string, quotaMiB: number | undefined): Promise<void>;
+    /** What a module's store holds, read by the host only (also while the module is off). For the owner and tests. */
+    state(module: string): Promise<OwnedStoreState>;
+    /** Holds the protocol of `module` at `point` until `pause` settles. Returns how to take it out. For tests. */
+    pauseAt(
+        module: string,
+        point: JournalPause,
+        pause: (at: StorePause) => Promise<void> | void,
+    ): () => void;
+    /** Drops the ledger pins of a snapshot: it then counts as a backup from elsewhere. For tests. */
+    forgetPins(module: string, snapshotId: string): Promise<void>;
+    /** Resolves once the start's reconcile of stores with leftover intents is done. */
+    readonly swept: Promise<void>;
     /** The server stops: close every store. */
     close(): Promise<void>;
 }
@@ -118,6 +170,9 @@ class OwnedStoresService implements OwnedStores {
     readonly #staged = new Map<string, StoreBinding>();
     /** The staged version whose change goes live now, by module: `extraDigests` keeps its snapshot. */
     readonly #activating = new Map<string, StoreBinding>();
+    readonly #pauses = new Map<string, Set<(at: StorePause) => Promise<void> | void>>();
+    readonly #durable: DurableSide;
+    readonly swept: Promise<void>;
     #closed = false;
 
     constructor(app: PocketApp) {
@@ -144,6 +199,13 @@ class OwnedStoresService implements OwnedStores {
                 }),
         };
 
+        const pause = async (point: JournalPause, at: StorePause) => {
+            for (const each of [...(this.#pauses.get(`${at.module}\n${point}`) ?? [])]) {
+                await each(at);
+            }
+        };
+
+        this.#durable = durable;
         this.#barrier = new DurableBarrier(() => app.sqliteDatabase()?.db, { log });
         this.registry = new OwnedStoreRegistry({
             dataDir: app.dataDir,
@@ -152,6 +214,7 @@ class OwnedStoresService implements OwnedStores {
             ops: this.ops,
             log,
             ownerQuotaMiB: (module) => this.ownerQuotaMiB(module),
+            pause,
         });
         this.snapshots = new OwnedStoreSnapshots({
             dataDir: app.dataDir,
@@ -159,6 +222,7 @@ class OwnedStoresService implements OwnedStores {
             barrier: this.#barrier,
             log,
             digest: (module) => specDigest(this.liveBinding(module)?.spec),
+            pause,
         });
         this.recovery = new OwnedStoreRecovery(
             this.registry,
@@ -169,6 +233,133 @@ class OwnedStoresService implements OwnedStores {
             app.loaderHooks.register(HOOK, this.#hooks()),
             npmHooks.register(HOOK, storeReviewHook(app.dataDir)),
         );
+        this.swept = this.#sweep().catch((error: unknown) =>
+            this.log(`Owned stores with leftover intents were not reconciled: ${describe(error)}`),
+        );
+    }
+
+    /**
+     * At start, once Durable is open: each store that holds intents is opened with the host's own object and reconciled,
+     * also when its module is off (no module code runs). A store whose module is off closes again.
+     */
+    async #sweep(): Promise<void> {
+        await this.#durable.harness();
+
+        let modules: string[];
+
+        try {
+            modules = readdirSync(storesFolder(this.#app.dataDir));
+        } catch {
+            return;
+        }
+
+        for (const module of modules) {
+            const rows = this.#readStore(module, (db, table) =>
+                db.prepare(`SELECT count(*) AS n FROM ${table("_pocket_intents")}`).get(),
+            ) as { n: number } | undefined;
+
+            if (this.#closed || rows === undefined || rows.n === 0) {
+                continue;
+            }
+
+            const entry = this.registry.entry(module);
+
+            await entry.gate.exclusive(async () => {
+                await entry.openFiles();
+
+                if (entry.spec === undefined && !this.#bound(module)) {
+                    await entry.close();
+                }
+            });
+        }
+    }
+
+    /** Whether a version of `module` declared a store in this process. */
+    #bound(module: string): boolean {
+        return [...(this.#bindings.get(module) ?? [])].some((binding) => !binding.disposed);
+    }
+
+    /** Runs `read` on a read-only connection to the module's store file; undefined without one. */
+    #readStore<T>(
+        module: string,
+        read: (db: DatabaseSync, table: (name: string) => string) => T,
+    ): T | undefined {
+        let path: string;
+
+        try {
+            path = storeFile(this.#app.dataDir, module);
+        } catch {
+            return undefined;
+        }
+
+        if (!existsSync(path)) {
+            return undefined;
+        }
+
+        const db = new DatabaseSync(path, { readOnly: true, timeout: 2000 });
+        const table = (name: string) =>
+            `"${`${ownedStoreObject(module)}:${name}`.replaceAll('"', '""')}"`;
+
+        try {
+            return read(db, table);
+        } catch {
+            return undefined;
+        } finally {
+            db.close();
+        }
+    }
+
+    async state(module: string): Promise<OwnedStoreState> {
+        await this.swept;
+
+        const harness = await this.#durable.harness();
+        const ledger = (await harness.snapshot(storeOpLedgerDoc(module), BACKGROUND_CONTEXT)) ?? {
+            lastOpSeq: 0,
+            lastDurableSeq: 0,
+            recent: [],
+            evictedThroughOpSeq: 0,
+            pinned: {},
+            awaitingPin: {},
+        };
+        const mirror = await harness.snapshot(storeMirrorDoc(module), BACKGROUND_CONTEXT);
+        const rows = <T>(sql: (table: (name: string) => string) => string) =>
+            this.#readStore(module, (db, table) => db.prepare(sql(table)).all() as T[]) ?? [];
+
+        return {
+            ledger,
+            mirror: mirror?.namespaces ?? {},
+            pendingIntents: rows<{ op: string; opSeq: number }>(
+                (table) => `SELECT op, opSeq FROM ${table("_pocket_intents")} ORDER BY opSeq, op`,
+            ).map(({ op, opSeq }) => ({ op, opSeq: Number(opSeq) })),
+            quarantinedIntents: rows<{ op: string; opSeq: number; reason: string }>(
+                (table) =>
+                    `SELECT op, opSeq, reason FROM ${table("_pocket_quarantined_intents")} ORDER BY opSeq, op`,
+            ).map(({ op, opSeq, reason }) => ({ op, opSeq: Number(opSeq), reason })),
+            appliedOps: rows<{ op: string }>(
+                (table) => `SELECT op FROM ${table("_pocket_applied_ops")} ORDER BY opSeq, op`,
+            ).map(({ op }) => op),
+            tableVersions: storedVersions(this.#app.dataDir, module),
+        };
+    }
+
+    pauseAt(
+        module: string,
+        point: JournalPause,
+        pause: (at: StorePause) => Promise<void> | void,
+    ): () => void {
+        const key = `${module}\n${point}`;
+        const set = this.#pauses.get(key) ?? new Set();
+
+        set.add(pause);
+        this.#pauses.set(key, set);
+
+        return () => {
+            set.delete(pause);
+        };
+    }
+
+    async forgetPins(module: string, snapshotId: string): Promise<void> {
+        await this.registry.entry(module).journal.dropSnapshotPins([snapshotId]);
     }
 
     log(line: string): void {

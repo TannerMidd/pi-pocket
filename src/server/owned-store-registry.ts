@@ -51,7 +51,7 @@ import {
     type DurableBarrier,
     type DurableSide,
     type IntentOps,
-    type JournalPause,
+    type PauseRunner,
     type ReconcileReport,
     type ReservedTables,
 } from "./owned-store-intents.ts";
@@ -150,7 +150,7 @@ export interface RegistryOptions {
     /** The owner's quota of a module, in MiB, if the owner set one. */
     readonly ownerQuotaMiB?: (module: string) => number | undefined;
     /** Test points of the intent journal. */
-    readonly pause?: (point: JournalPause, op: string) => Promise<void>;
+    readonly pause?: PauseRunner;
 }
 
 /** A module's store: its files, its Chord store and host, its gate and its journal. */
@@ -160,7 +160,7 @@ export class StoreEntry {
     readonly journal: IntentJournal;
     readonly #options: RegistryOptions;
     readonly #contract;
-    #path: string | undefined;
+    readonly #path: string;
     #db: NodeSqliteDatabase | undefined;
     #store: ChordStore | undefined;
     #host: Host<Principal> | undefined;
@@ -175,10 +175,10 @@ export class StoreEntry {
     /** What the last open's reconcile did. */
     lastReconcile: ReconcileReport | undefined;
 
-    constructor(module: string, options: RegistryOptions, release: (path: string) => void) {
+    constructor(module: string, options: RegistryOptions, path: string) {
         this.module = module;
         this.#options = options;
-        this.#release = release;
+        this.#path = path;
         this.#contract = local(ownedStoreObject(module), {
             version: 1,
             params: {},
@@ -197,14 +197,12 @@ export class StoreEntry {
         );
     }
 
-    readonly #release: (path: string) => void;
-
     get open(): boolean {
         return this.#store !== undefined;
     }
 
-    /** The canonical path of the store file, once opened. */
-    get path(): string | undefined {
+    /** The canonical path of the store file. */
+    get path(): string {
         return this.#path;
     }
 
@@ -277,9 +275,15 @@ export class StoreEntry {
             return;
         }
 
-        const path = this.#path ?? prepareStoreFolder(this.#options.dataDir, this.module);
+        // Again: the owner may have deleted the folder since (`DELETE /data`).
+        const path = prepareStoreFolder(this.#options.dataDir, this.module);
 
-        this.#path = path;
+        if (path !== this.#path) {
+            throw new HttpError(
+                409,
+                `The store folder of ${this.module} moved: restart Pi Pocket.`,
+            );
+        }
 
         for (const file of [path, `${path}-wal`, `${path}-shm`]) {
             noLink(file);
@@ -393,7 +397,7 @@ export class StoreEntry {
      * files, copies the file over and syncs it, opens it again, reconciles its intents, and serves `spec`.
      */
     async swapIn(file: string, spec: CheckedStoreSpec | undefined): Promise<ReconcileReport> {
-        const path = this.#path ?? prepareStoreFolder(this.#options.dataDir, this.module);
+        const path = this.#path;
 
         await this.#closeFiles();
 
@@ -511,14 +515,10 @@ export class StoreEntry {
         return this.#quota === undefined ? 0 : this.#quota.used(this.lastSeq);
     }
 
-    /** Closes the store; the registry forgets its path. */
+    /** Closes the store. The entry stays the only one of its file: it can open it again. */
     async close(): Promise<void> {
         await this.#closeFiles();
         this.#spec = undefined;
-
-        if (this.#path !== undefined) {
-            this.#release(this.#path);
-        }
     }
 
     async #serve(spec: CheckedStoreSpec | undefined): Promise<void> {
@@ -676,13 +676,7 @@ export class OwnedStoreRegistry {
                 );
             }
 
-            entry = new StoreEntry(module, this.options, (released) => {
-                if (this.#paths.get(released) === module) {
-                    this.#paths.delete(released);
-                }
-
-                this.#entries.delete(module);
-            });
+            entry = new StoreEntry(module, this.options, path);
             this.#paths.set(path, module);
             this.#entries.set(module, entry);
         }
