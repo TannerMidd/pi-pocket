@@ -179,7 +179,7 @@ Since 1.0.0 · Experimental
 ### `client`
 
 ```ts
-client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?: true }): void;
+client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?: true; screens?: true }): void;
 ```
 
 Since 0.14.0 · Stable
@@ -190,7 +190,7 @@ Sets the module's browser module. A module has one browser module at most.
 - A `.js` or `.mjs` file is served alone.
 - A folder must have an `index.js`, which loads first and can import the other files of the folder.
 - `access` says whose tabs load it. The default is `"owner"`. See [`WebAccess`](#webaccess).
-- `transcript: true` requests session history and live tools in the [conversation or tool card](../views.md#conversation-the-transcript). `editor: true` requests the unsent draft in the [editor](../views.md#composer-the-message-box). Both are experimental on Web. Use literal options. State what the module reads. The person must choose that view in **Appearance → Layout** on this device after reading the disclosure. An imported layout, an automatic choice or an older selection does not grant access. Switching away revokes the selection. These checks protect the public API, not against hostile code in the same page or process.
+- `transcript: true` requests session history and live tools in the [conversation or tool card](../views.md#conversation-the-transcript). `editor: true` requests the unsent draft in the [editor](../views.md#composer-the-message-box). `screens: true` requests [replacement screen controllers](../screen-replacements.md), file names and review navigation. These are experimental on Web. Use literal options. State what the module reads. The person must choose that view in **Appearance → Layout** on this device after reading the disclosure. An imported layout, an automatic choice or an older selection does not grant access. Switching away revokes the selection. These checks protect the public API, not against hostile code in the same page or process.
 
 [Browser modules](../browser-modules.md) tells you which files a folder serves, and when tabs load a new version.
 

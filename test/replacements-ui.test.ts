@@ -42,7 +42,7 @@ test("a public command palette, version table and independent host reviews on ph
     writeFileSync(join(folder, "pending.js"), `export default function setup() {}`);
     writeFileSync(
         join(folder, "probe.ts"),
-        `export default (_, web) => { web.client("probe.js", { access: "owner" }); };`,
+        `export default (_, web) => { web.client("probe.js", { access: "owner", screens: true }); };`,
     );
     writeFileSync(
         join(folder, "probe.js"),
@@ -109,9 +109,25 @@ test("a public command palette, version table and independent host reviews on ph
         await page.press("Enter");
     };
 
+    const allow = async (area: string, title: string) => {
+        const slot = area.replace(/^drawing:/, "screen:");
+        const access = `(await import('/views.js')).viewAccess('${slot}', 'screens')`;
+        const field = `[...document.querySelectorAll('[data-area="${area}"] .layout-choice')].find(node => node.innerText.includes('${title}'))`;
+
+        await page.evaluate(`${host}.openSheet({ type: 'appearance', tab: 'layout', area: '${area}' })`);
+        await see(`${field}?.innerText.includes('Reads')`);
+        await page.evaluate(`${field}.querySelector('input').focus()`);
+        await page.press("Space");
+        await see(access);
+        await close();
+    };
+
     await see(`window.reviews && ${host}.viewSynced(${id})`);
     await page.evaluate(`(await import('/theme.js')).setPrefs({motion:'reduced'})`);
     await pick(choices);
+    assert.equal(await page.evaluate(`!!(await import('/views.js')).viewAccess('${launcher}', 'screens')`), "false");
+    await allow(launcher, "Fuzzy destinations");
+    await allow(review, "Review by topic");
     const keys =
         (await page.evaluate("/Mac|iPhone|iPad/.test(navigator.platform)")) === "true"
             ? "Meta+k"
@@ -142,7 +158,7 @@ test("a public command palette, version table and independent host reviews on ph
     await page.evaluate(`${host}.closeSheet()`);
     await see(`!${host}.store.state.sheet || ${host}.store.state.sheet.type === 'extensions'`);
     await close();
-    await pick({ [review]: "ext:probe:probe" });
+    await allow(review, "Review probe");
     await type(".composer textarea", "Compare the alternative");
     await press(".send-button.ready");
     await see(
@@ -168,7 +184,7 @@ test("a public command palette, version table and independent host reviews on ph
         /private-field|Example key|signin/,
     );
     await page.evaluate(`${host}.store.set({auth:null})`);
-    await pick({ "screen:core:sheet:find": "ext:probe:find" });
+    await allow("drawing:core:sheet:find", "Find words");
     await show("find");
     await type("#probe-query", "Compare");
     await see(`document.querySelector('.probe-hit')?.textContent.includes('alternative')`);

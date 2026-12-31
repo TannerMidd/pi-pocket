@@ -118,6 +118,7 @@ export function checkNpmCode(
         access: BrowserReview["client"];
         transcript: boolean;
         editor: boolean;
+        screens: boolean;
     }[] = [];
     const routes: { name: string; route: string; access: BrowserReview["client"] }[] = [];
     const pages = new Set<string>();
@@ -257,6 +258,7 @@ export function checkNpmCode(
                     access: audience(options),
                     transcript: requests(options, "transcript"),
                     editor: requests(options, "editor"),
+                    screens: requests(options, "screens"),
                 });
             }
         }
@@ -306,12 +308,14 @@ export function checkNpmCode(
     let audienceLimit: BrowserReview["client"] = null;
     let transcript = false;
     let editor = false;
+    let screens = false;
 
     for (const registration of clients) {
         if (server.has(registration.name)) {
             served.add(registration.client);
             transcript ||= registration.transcript;
             editor ||= registration.editor;
+            screens ||= registration.screens;
             audienceLimit = widerAudience(audienceLimit, registration.access);
         }
     }
@@ -391,6 +395,7 @@ export function checkNpmCode(
         client: audienceLimit ?? (possible ? "unknown" : null),
         ...(transcript && { transcript }),
         ...(editor && { editor }),
+        ...(screens && { screens }),
         entries: served,
         routes: access,
         page: [...pages].some((path) => server.has(path)),

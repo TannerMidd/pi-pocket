@@ -437,6 +437,7 @@ function WebPart({ module }) {
         web.client && `browser module for ${ACCESS_WORDS[web.client] ?? web.client}`,
         web.transcript && "chosen views can read transcript history and live tool data",
         web.editor && "a chosen editor can read unsent drafts",
+        web.screens && "chosen screens can read searches, results, filenames, settings and form text, and navigate reviews",
         web.publicPage && "pages for anyone with a link, no sign-in",
         web.service && "a service for other modules",
     ].filter(Boolean);

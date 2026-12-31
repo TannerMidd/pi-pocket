@@ -45,6 +45,7 @@ export interface ModuleReach {
     client?: "owner" | "steer" | "view";
     transcript?: true;
     editor?: true;
+    screens?: true;
     /** It draws public pages. */
     page: boolean;
     pip: boolean;
