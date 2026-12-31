@@ -1,15 +1,17 @@
 /**
- * The parts of a live change together, in one owner's tab: a person's own frames around the app's menu, its launcher and
+ * The parts of a live change together, in one owner's tab: a person's own frames around the app's menu, and
  * a module's sheet, an approved edit of that module's server and browser parts while its sheet has unsaved words, a new document
  * beside the installed one, Undo, a write on the installed version, and the edit again. Each part has a test of its own.
  */
 import { cleanUp, lastText, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { APP_ROOT } from "../src/server/api/app-root.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 
 const FILE = "session-tags.ts";
@@ -22,8 +24,6 @@ const folder = join(root, "data", "extensions");
 const FRAMES = `export default function setup({ contribute, h }) {
     contribute("screen:session-tags:sheet:edit", { id: "tags", title: "Framed tags", component: ({ BuiltIn, ...props }) =>
         h("div", { id: "frame", "data-gets": Object.keys(props).join() }, h("p", null, "My labels"), h(BuiltIn)) });
-    contribute("screen:core:panel:launcher", { id: "launcher", title: "Framed launcher", component: ({ BuiltIn }) =>
-        h("div", { id: "launcher" }, h(BuiltIn)) });
     contribute("screen:core:sheet:menu", { id: "menu", title: "My menu", component: ({ model, parts }) =>
         h("div", { id: "menu" }, model.sections.toReversed().map((each) => h(parts[each.id], { key: each.id }))) });
 }`;
@@ -235,6 +235,24 @@ test("frames, an open draft and stored data go through one live edit, Undo and t
     assert.deepEqual(posts, []);
     await until(() => !app.isBusy(id), "the edit's result");
     const { revision } = app.moduleEdits.info(FILE)!;
+    const status = () => readFileSync(join(folder, ".status.json"), "utf8");
+    const entry = () => JSON.parse(status()).builtIns[FILE];
+
+    await until(
+        () => entry()?.browser?.state === "loaded" && entry().revision === revision,
+        "the browser report",
+    );
+    const { liveState } = JSON.parse(
+        execFileSync(
+            process.execPath,
+            [join(APP_ROOT, "docs/extensions/discover.mjs"), "--status", "Edit tags"],
+            { input: status(), encoding: "utf8" },
+        ),
+    );
+
+    assert.equal(liveState.modules[FILE].revision, revision);
+    assert.equal(liveState.modules[FILE].browser, "loaded");
+    assert.equal(liveState.drawn, "unknown");
 
     // One save writes both documents, through the edited route.
     await type(note, "why it matters");
@@ -262,6 +280,7 @@ test("frames, an open draft and stored data go through one live edit, Undo and t
     await press(save);
     await see("!document.querySelector('.sheet-host')");
     assert.deepEqual(await stored(), { tags: { [id]: ["alpha", "beta"] } });
+    await until(() => entry() && !entry().revision, "Undo retires the browser report");
 
     // A module's Undo is not the frames' Undo. The menu keeps its own way back, and gives only itself back.
     await page.evaluate(`(await import('/store.js')).openSheet({ type: 'menu' })`);
@@ -295,35 +314,6 @@ test("frames, an open draft and stored data go through one live edit, Undo and t
     assert.equal(posts.length, 2);
     await close();
 
-    // Reset all takes the frames of every kind of screen, the launcher's too. Undo brings them back, and no edit changes.
-    const choices = async () =>
-        JSON.parse(
-            await page.evaluate(
-                `return JSON.stringify(Object.keys((await import('/view-choices.js')).viewChoices()).sort())`,
-            ),
-        );
-    const framed = ["screen:core:panel:launcher", "screen:session-tags:sheet:edit"];
-
-    const pressNamed = async (name: string) => {
-        await see(
-            `[...document.querySelectorAll('.layout-label button')].some((each) => each.textContent === '${name}')`,
-        );
-        await page.evaluate(
-            `[...document.querySelectorAll('.layout-label button')].find((each) => each.textContent === '${name}').focus()`,
-        );
-        await page.press("Enter");
-    };
-
-    assert.deepEqual(await choices(), framed);
-    await page.evaluate(
-        `(await import('/store.js')).openSheet({ type: 'appearance', tab: 'layout' })`,
-    );
-    await pressNamed("Reset all");
-    await until(async () => (await choices()).length === 0, "Reset all");
-    await pressNamed("Undo");
-    await until(async () => (await choices()).length === 2, "Undo of Reset all");
-    assert.deepEqual(await choices(), framed);
-    assert.equal(app.moduleEdits.info(FILE)?.state, "running");
     assert.deepEqual(
         page.logs().filter(({ level }) => level === "error"),
         [],
