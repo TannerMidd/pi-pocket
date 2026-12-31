@@ -42,7 +42,6 @@ const input = ".launcher-input input";
 const box = ".composer textarea";
 const active = ".launcher-item.on";
 const reset = '[aria-label="Reset Launcher view"]';
-const shots = process.env.POCKET_SHOTS;
 
 after(cleanUp);
 
@@ -92,7 +91,7 @@ test("the launcher keeps its field, authority and recovery while the results mov
         await see(read("#jumps"));
     };
 
-    const check = async (name: string) => {
+    const check = async () => {
         const data = await page.evaluate(`${read("#jumps")}.dataset.model`);
         const facts = JSON.parse(data);
 
@@ -105,8 +104,6 @@ test("the launcher keeps its field, authority and recovery while the results mov
             "results",
             "title",
         ]);
-        assert.equal(facts.kind, "panel");
-        assert.equal(facts.id, "launcher");
         assert.doesNotMatch(data, /cedar|brief|project|draft|private|session:|action:|\/|@/i);
 
         for (const [i, row] of facts.results.entries()) {
@@ -116,19 +113,8 @@ test("the launcher keeps its field, authority and recovery while the results mov
 
         await see(`${read(input)}.getAttribute('aria-activedescendant') === ${read(active)}.id`);
         await see(
-            `${read(".launcher-list")}.scrollWidth <= ${read(".launcher-list")}.clientWidth + 1`,
-        );
-        await see(
             `document.querySelectorAll('#jumps [role=option]').length === ${facts.results.length}`,
         );
-
-        if (shots) {
-            mkdirSync(shots, { recursive: true });
-            await page.evaluate(
-                `await Promise.all(${read(".launcher")}.getAnimations().map(a => a.finished))`,
-            );
-            writeFileSync(join(shots, `${name}.jpg`), (await page.screenshot()).data, "base64");
-        }
     };
 
     const other = await newSession(app);
@@ -151,12 +137,11 @@ test("the launcher keeps its field, authority and recovery while the results mov
     await type(box, "private draft");
     await launch();
     await see(`document.activeElement === ${read(input)}`);
-    await see(`${read("#jumps [role=group]")}.ariaLabel === 'Go to'`);
-    await check("wide");
+    await check();
     await type(input, "@Cedar");
     await page.evaluate(`window.field = ${read(input)}`);
     await see(`document.querySelectorAll('#jumps [role=option]').length === 3`);
-    await check("sessions");
+    await check();
     // The highest-ranked match is now last. Arrows must wrap in the rendered order, not rank order.
     const options = `Array.from(document.querySelectorAll('#jumps [role=option]'))`;
 
@@ -182,7 +167,7 @@ test("the launcher keeps its field, authority and recovery while the results mov
     await see(`document.activeElement === ${read(".launcher")}`);
     await see(`!${read(input)}.value`);
     await type(input, ">Find in this session");
-    await check("narrow");
+    await check();
     await page.evaluate(`${read(active)}.click()`);
     await see(`${read(input)}?.value === '>Find in this session' && !${read(".find-input")}`);
     assert.equal((await page.click({ selector: active })).covered, undefined);

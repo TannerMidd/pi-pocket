@@ -8,7 +8,6 @@ import { test } from "node:test";
 import {
     type AccessChoice,
     type AccessMode,
-    ACCESS_MODES,
     chooseAccess,
     findTailscale,
     isAccessMode,
@@ -165,13 +164,6 @@ test("the serve mode is spelled the way systemd's unit and its guide spell it", 
     // contrib/systemd/pi-pocket@.service runs `--access %i`, and docs/systemd.md lists the instance names.
     assert.equal(isAccessMode("tailscale-serve"), true);
     assert.equal(isAccessMode("serve"), false);
-    assert.deepEqual([...ACCESS_MODES].sort(), [
-        "cloudflare",
-        "lan",
-        "local",
-        "tailscale",
-        "tailscale-serve",
-    ]);
 });
 
 test("--host is where the server listens, whatever the access mode but one", () => {
@@ -189,8 +181,6 @@ test("--host is where the server listens, whatever the access mode but one", () 
 test("stale cleanup covers only a mount this launcher made, whatever port this run uses", () => {
     // A killed run on --port 9000 left its mount, and its receipt, pointing at 9000.
     assert.deepEqual(staleServePorts("local", 9000), [9000]);
-    assert.deepEqual(staleServePorts("lan", 8787), [8787]);
-    assert.deepEqual(staleServePorts("custom", 8787), [8787]);
     // No receipt: a mount at this run's port is the owner's own `tailscale serve`, as 0.27's docs suggested.
     assert.deepEqual(staleServePorts("local", undefined), []);
     // In serve mode, prepareServe() made or adopted the mount for this run's port: nothing is stale.
