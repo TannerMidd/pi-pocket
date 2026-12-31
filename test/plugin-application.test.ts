@@ -49,7 +49,13 @@ test(
         cpSync(join(repo, "docs/extensions/npm/poster"), folder, { recursive: true });
         mkdirSync(file("node_modules/@silvia-odwyer"), { recursive: true });
 
-        for (const pkg of ["esbuild", "@silvia-odwyer/photon", "get-east-asian-width", "marked"]) {
+        for (const pkg of [
+            "esbuild",
+            "@silvia-odwyer/photon",
+            "get-east-asian-width",
+            "marked",
+            "isexe",
+        ]) {
             symlinkSync(
                 realpathSync(pkg === "esbuild" ? esbuild : join(repo, "node_modules", pkg)),
                 file("node_modules/" + pkg),
@@ -59,9 +65,22 @@ test(
 
         const manifest = JSON.parse(read("package.json").toString());
 
-        manifest.piPocket.bundled.marked = JSON.parse(
-            read("node_modules/marked/package.json").toString(),
-        ).version;
+        for (const dep of ["marked", "isexe"]) {
+            manifest.piPocket.bundled[dep] = JSON.parse(
+                read(`node_modules/${dep}/package.json`).toString(),
+            ).version;
+        }
+
+        // isexe is a real CommonJS package with literal require('fs') calls in both platform branches.
+        writeFileSync(
+            file("src/server.ts"),
+            read("src/server.ts") +
+                `
+            import isexe from 'isexe';
+            import {resolve} from 'path';
+            if (!isexe.sync(resolve(process.execPath), {pathExt: '.EXE'})) throw new Error('Expected a Node executable');
+        `,
+        );
         writeFileSync(file("package.json"), JSON.stringify(manifest));
         writeFileSync(
             file("src/worker-parse.ts"),
@@ -73,6 +92,9 @@ test(
         const lock = read("pocket-build.lock");
 
         assert.match(lock.toString(), /get-east-asian-width\/lookup.js/);
+        assert.match(lock.toString(), /isexe\/index.js/);
+        assert.match(helper.toString(), /["']node:fs["']/);
+        assert.match(helper.toString(), /["']node:path["']/);
         writeFileSync(file("pocket-build.lock"), "{}");
         writeFileSync(
             file("src/server.ts"),

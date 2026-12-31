@@ -446,10 +446,7 @@ export async function prepareNpm(
     const title = `${verb} ${target}`;
     const needs = peers(app, directory, item, list, remove);
     const live = app.webs.live(file);
-    const records =
-        action === "update" && release
-            ? recordReview(release.records, live, change.first)
-            : undefined;
+    const records = release ? recordReview(release.records, live, change.first) : undefined;
     const summary = [
         `${file} · npm${old && !remove ? ` · replaces ${old.version}` : ""}`,
         ...(records?.lines ?? []),
