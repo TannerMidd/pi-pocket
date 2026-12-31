@@ -56,6 +56,26 @@ let expected = null;
 /** Route changes the app shows already whose turn in `chain` has not come: each writes its own address. */
 let routesWaiting = 0;
 
+// A browser navigation (an address typed, a bookmark) leaves the old document usable until the new
+// one arrives. A layer closed meanwhile must not take its entry back off: that history.go cancels
+// the navigation, and the person stays where they were. Watch only while layers have entries: a
+// beforeunload listener can cost a page its back/forward cache in some browsers.
+let departure = null;
+
+function leaving(event) {
+    departure = event;
+}
+
+function resumeLayers() {
+    if (departure) {
+        departure = null;
+        settle();
+    }
+}
+
+addEventListener("pageshow", resumeLayers);
+window.navigation?.addEventListener("navigateerror", resumeLayers);
+
 /**
  * Go `delta` entries through history and wait until there. With `follow`, the traversal should stay on the route the
  * app shows, and should it land on another one, the app follows the address, unless a newer route waits its turn.
@@ -90,6 +110,11 @@ async function reconcile() {
         const at = depth();
 
         if (at > layers.length) {
+            // A listener that asks the person to confirm can keep the page: then history follows as usual.
+            if (departure && !departure.defaultPrevented && !departure.returnValue) {
+                return;
+            }
+
             await traverse(layers.length - at, { follow: true });
         } else {
             if (at < layers.length && !touched()) {
@@ -102,6 +127,10 @@ async function reconcile() {
                 }
 
                 return;
+            }
+
+            if (!inPane && layers.length) {
+                addEventListener("beforeunload", leaving);
             }
 
             for (let count = at + 1; count <= layers.length; count++) {
@@ -152,6 +181,12 @@ function settle() {
 }
 
 addEventListener("popstate", (event) => {
+    departure = null;
+
+    if (!depth()) {
+        removeEventListener("beforeunload", leaving);
+    }
+
     if (expected) {
         const { done, follow } = expected;
 
@@ -321,6 +356,8 @@ addEventListener(
 export function addLayer(close, { shown = true } = {}) {
     const layer = { close, gone: false, shown };
 
+    // Stopping a browser load need not fire navigateerror. A new opening uses the stack again.
+    departure = null;
     layers.push(layer);
     moved();
     settle();

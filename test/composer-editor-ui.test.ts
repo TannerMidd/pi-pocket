@@ -11,6 +11,7 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import { waitForComposer } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -131,7 +132,8 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await see(
         `(await import('/views.js')).viewOptions('${slot}').some(x => x.id === 'ext:outline:checklist')`,
     );
-    await page.type({ selector: stock }, "Review steps");
+    await waitForComposer(page, id, stock);
+    await page.fill({ selector: stock }, "Review steps");
     await choose("ext:ordinary:field");
     await see(`${native}?.value === 'Review steps'`);
     await choose("ext:outline:checklist");

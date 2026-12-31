@@ -15,6 +15,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForComposer } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -251,8 +252,9 @@ before(async () => {
     await page.navigate(
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${lead}`,
     );
-    await see(has(editor));
-    await page.type({ selector: editor }, draft);
+    await waitForComposer(page, lead, editor);
+    await page.fill({ selector: editor }, draft);
+    await see(`${has(editor)}?.value === ${JSON.stringify(draft)}`);
 });
 
 after(async () => {

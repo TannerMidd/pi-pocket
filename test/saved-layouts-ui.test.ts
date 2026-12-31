@@ -97,9 +97,17 @@ test(
         }
 
         const app = await openApp(scriptedModel());
-        const server = createServer(
-            createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart() {} }),
-        );
+        const handle = createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart() {} });
+        let resumeHome: (() => void) | undefined;
+        const server = createServer((request, response) => {
+            if (request.url === "/?slow-home") {
+                resumeHome = () => handle(request, response);
+
+                return;
+            }
+
+            return handle(request, response);
+        });
         const browsers = new Browsers({
             dataDir: join(root, "layouts"),
             load: async () => undefined,
@@ -277,7 +285,8 @@ test(
 
         // Focus supplies a second real Home action. The person's explicit override wins.
         await a.run(`closeSheet()`);
-        await a.page.navigate(`${base}/`);
+        await a.see(`!box && history.state?.pocket?.layers === 0`);
+        assert.equal((await a.page.navigate(`${base}/`)).error, undefined);
         await a.see(`document.body.innerText.includes('Review next')`);
         await a.appearance();
         await a.pick(preset, "Focus");
@@ -342,5 +351,34 @@ test(
             "sign out clears the private cache",
         );
         await g.see(`!status.items.length && !status.base && !viewChoice('home')`);
+
+        // The guest closes Appearance with a real click while the request for a new document waits.
+        // The step back for the closed sheet must not abort that navigation. The step is due 40 ms
+        // after the close, before the sheet's exit ends, so the old document reports that exit.
+        // Evaluations can wait for the new document, so they cannot observe the old one here.
+        await g.see(`box && history.state?.pocket?.layers === 1`);
+        await g.run(`
+            setPrefs({motion:'full'});
+            const host = box.closest('.sheet-host');
+            const removed = new MutationObserver(() => {
+                if (!host.isConnected) {
+                    removed.disconnect();
+                    console.info('Appearance closed');
+                }
+            });
+            removed.observe(host.parentNode, {childList:true});
+        `);
+        const { x, y } = await g.page.locate({ selector: '.sheet-head [aria-label="Close"]' });
+        const home = g.page.navigate(`${base}/?slow-home`);
+
+        await until(() => !!resumeHome, "the request for Home");
+        await g.page.input([{ type: "click", x, y }]);
+        await until(
+            () => g.page.logs().some((log) => log.text === "Appearance closed"),
+            "sheet exit",
+        );
+        resumeHome!();
+        assert.equal((await home).error, undefined);
+        await g.see(`location.search === '?slow-home' && store.state.sessionsLoaded && !box`);
     },
 );
