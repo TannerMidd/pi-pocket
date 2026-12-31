@@ -400,10 +400,18 @@ export function NotificationsSheet() {
                 </div>`;
 
     const custom = replaces("notifications");
+
     const replace = () => {
-        const rows = screenRows("kind", ready ? KINDS.filter(([, , , comes]) => comes?.() ?? true) : [], ([id, label, hint]) => ({
-            id, label, hint, on: Boolean(info.prefs[id]),
-        }));
+        const rows = screenRows(
+            "kind",
+            ready ? KINDS.filter(([, , , comes]) => comes?.() ?? true) : [],
+            ([id, label, hint]) => ({
+                id,
+                label,
+                hint,
+                on: Boolean(info.prefs[id]),
+            }),
+        );
 
         return {
             model: { enabled: on, ready, kinds: rows.list },

@@ -458,6 +458,52 @@ test("CLI and conversation share verified releases, consent and the live table/c
     assert.equal(readFileSync(file("fruit-chart.ts"), "utf8"), "// owner's own drop-in");
 });
 
+test("a screen controller upgrade requires its own disclosed client scope before loading", async () => {
+    const name = "screen-reader";
+    const file = `${name}.ts`;
+    const release = (version: string, options: string) =>
+        publish(
+            name,
+            version,
+            tar({
+                "package.json": JSON.stringify({
+                    name,
+                    version,
+                    piPocket: { module: name, api: 2 },
+                }),
+                [file]: `export default (_, web) => { web.client("screen-reader.js", { access: "owner", ${options} }); };`,
+                "screen-reader.js": "export default function start() {}",
+            }),
+        );
+    const preview = () => good(npm("update", name));
+
+    release("1.0.0", "editor: true");
+    const old = await good(npm("install", name));
+
+    assert.doesNotMatch(old.summary, /Chosen screen replacements/);
+    await good(npm("install", name, old.digest));
+    assert.equal(app.webs.describe(file)?.editor, true);
+    assert.equal(app.webs.describe(file)?.screens, undefined);
+
+    release("2.0.0", "editor: true, screens: Boolean(1)");
+    const hidden = await preview();
+
+    assert.doesNotMatch(hidden.summary, /Chosen screen replacements/);
+    const rejected = await npm("update", name, hidden.digest);
+
+    assert.match(rejected.body.error ?? "", /access outside its preview/);
+    assert.equal(app.webs.describe(file)?.screens, undefined);
+    release("2.0.1", "screens: true");
+    const next = await preview();
+
+    assert.match(next.summary, /Chosen screen replacements.*filenames/);
+    assert.doesNotMatch(next.summary, /read unsent drafts|read transcript history/);
+    await good(npm("update", name, next.digest));
+    assert.equal(app.webs.describe(file)?.screens, true);
+    assert.equal(app.webs.describe(file)?.editor, undefined);
+    assert.equal(app.webs.describe(file)?.transcript, undefined);
+});
+
 test("npm warns before the first incompatible save, binds the exact release and checks hidden registrations", async () => {
     const name = "crates";
     const marker = join(root, "crates-ran");

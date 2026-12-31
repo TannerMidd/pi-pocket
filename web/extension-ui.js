@@ -5613,9 +5613,11 @@ export function screenChoices() {
     const slots = {};
 
     for (const { record, spec } of added("contribution")) {
-        if (record.status === "ready" &&
+        if (
+            record.status === "ready" &&
             (screenAddress(spec.point) || spec.point === "pocket-files.picker") &&
-            stands(record, spec)) {
+            stands(record, spec)
+        ) {
             const { record: owner, spec: slot } = points.definition(spec.point);
 
             // What ships is no other choice: with nothing else there, there is nothing to choose.
@@ -5941,9 +5943,15 @@ function slotComponent(name) {
                 () => fallback,
                 // For the shipped picker, keep the tree's private context behind real host
                 // parts. A retained action ends with its listing, provider, or local grant.
-                () => name === "pocket-files.picker"
-                    ? { model: props.model, actions: props.actions, parts: props.parts, instance: props.model }
-                    : { props },
+                () =>
+                    name === "pocket-files.picker"
+                        ? {
+                              model: props.model,
+                              actions: props.actions,
+                              parts: props.parts,
+                              instance: props.model,
+                          }
+                        : { props },
                 undefined,
                 // The module that draws this decides how long it stands.
                 { own: false },

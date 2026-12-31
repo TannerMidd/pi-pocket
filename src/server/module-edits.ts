@@ -132,7 +132,9 @@ export function wider(allowed: ModuleReach, next: ModuleReach): string[] {
     }
 
     if (next.screens && !allowed.screens) {
-        more.push("chosen screen replacements can read search results, filenames, settings and form text, and navigate reviews");
+        more.push(
+            "chosen screen replacements can read search results, filenames, settings and form text, and navigate reviews",
+        );
     }
 
     if (next.editor && !allowed.editor) {

@@ -334,6 +334,7 @@ const TITLES = {
 };
 
 const openSection = (section) => openSheet({ type: "menu", section });
+
 // Separate a destination from what it can do. In particular never turn the list of
 // rendered controls into a list of callbacks (it also has Restart and Sign out).
 function menuController(sheet) {
@@ -345,9 +346,16 @@ function menuController(sheet) {
         ["models", "Pocket Models"],
         ["spend", "Spend"],
         ["extensions", "Extensions"],
-        ...(collab() ? [["notifications", "Notifications"], ["people", "People"]] : []),
+        ...(collab()
+            ? [
+                  ["notifications", "Notifications"],
+                  ["people", "People"],
+              ]
+            : []),
         ...(store.state.me?.role === "owner" ? [["providers", "Providers"]] : []),
-        ...(store.state.view.conversation ? ["all", "commands", "manage", "context"].map((id) => [id, TITLES[id]]) : []),
+        ...(store.state.view.conversation
+            ? ["all", "commands", "manage", "context"].map((id) => [id, TITLES[id]])
+            : []),
     ];
     const rows = screenRows("destination", choices, ([id, label]) => ({ id, label }));
 

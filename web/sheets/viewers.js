@@ -542,7 +542,18 @@ export function ArtifactShareSheet({ id, version }) {
         bodyRef=${root}
         wide=${true}
     >
-        ${steer && reviewIndex("sharing", [["download", "Download"], ["publish", "Public links"]], root, close)}
+        ${
+            steer &&
+            reviewIndex(
+                "sharing",
+                [
+                    ["download", "Download"],
+                    ["publish", "Public links"],
+                ],
+                root,
+                close,
+            )
+        }
         <div class="hook" data-review-section="download">
             <div class="hook-head">
                 <strong class="grow">Download</strong>

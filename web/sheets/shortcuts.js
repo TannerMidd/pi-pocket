@@ -341,13 +341,18 @@ export function ShortcutsSheet() {
         return {
             model: { groups: list, canReset },
             replace() {
-                const commands = screenRows("command", actions, (row) => ({
-                    id: row.id,
-                    label: row.label,
-                    key: row.key ? keyText(row.key) : "",
-                    changed: Boolean(row.changed),
-                    recording: editing?.id === row.id,
-                }), (row) => draw(row.id));
+                const commands = screenRows(
+                    "command",
+                    actions,
+                    (row) => ({
+                        id: row.id,
+                        label: row.label,
+                        key: row.key ? keyText(row.key) : "",
+                        changed: Boolean(row.changed),
+                        recording: editing?.id === row.id,
+                    }),
+                    (row) => draw(row.id),
+                );
 
                 return { model: { commands: commands.list }, parts: commands.parts };
             },

@@ -129,7 +129,9 @@ test("a public command palette, version table and independent host reviews on ph
         const access = `(await import('/views.js')).viewAccess('${slot}', 'screens')`;
         const field = `[...document.querySelectorAll('[data-area="${area}"] .layout-choice')].find(node => node.innerText.includes('${title}'))`;
 
-        await page.evaluate(`${host}.openSheet({ type: 'appearance', tab: 'layout', area: '${area}' })`);
+        await page.evaluate(
+            `${host}.openSheet({ type: 'appearance', tab: 'layout', area: '${area}' })`,
+        );
         await see(`${field}?.innerText.includes('Reads')`);
         await page.evaluate(`${field}.querySelector('input').focus()`);
         await page.press("Space");
@@ -140,7 +142,10 @@ test("a public command palette, version table and independent host reviews on ph
     await see(`window.reviews && ${host}.viewSynced(${id})`);
     await page.evaluate(`(await import('/theme.js')).setPrefs({motion:'reduced'})`);
     await pick(choices);
-    assert.equal(await page.evaluate(`!!(await import('/views.js')).viewAccess('${launcher}', 'screens')`), "false");
+    assert.equal(
+        await page.evaluate(`!!(await import('/views.js')).viewAccess('${launcher}', 'screens')`),
+        "false",
+    );
     await allow("screen:core:sheet:folder", "Folder list");
     await allow(launcher, "Fuzzy destinations");
     await allow(review, "Review by topic");
@@ -177,9 +182,9 @@ test("a public command palette, version table and independent host reviews on ph
 
     await page.evaluate(`${files}.show('files')`);
     await see(`document.querySelector('.ft-tree .probe-file')`);
-    await type('.ft-filter', 'alpha');
+    await type(".ft-filter", "alpha");
     await see(`document.querySelector('.probe-file')?.textContent === 'alpha.txt'`);
-    await press('.probe-file');
+    await press(".probe-file");
     await see(`document.querySelector('.ft-view')?.innerText.includes('Open in Files')`);
     await page.evaluate(`${files}.hide()`);
     await show("extensions");

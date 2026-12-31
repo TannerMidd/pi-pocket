@@ -67,9 +67,12 @@ export function SignIn() {
             />
             <button class="button primary" type="submit" disabled=${!value.trim()}>Sign in</button>
         </form>
-        ${presentation && html`<button class="link" onClick=${() => {
-            keepSignIn(null);
-            setPresentation(null);
-        }}>Reset appearance</button>`}
+        ${
+            presentation &&
+            html`<button class="link" onClick=${() => {
+                keepSignIn(null);
+                setPresentation(null);
+            }}>Reset appearance</button>`
+        }
     </div>`;
 }

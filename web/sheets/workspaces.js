@@ -479,6 +479,7 @@ export function WorkspaceSheet({ id, draft }) {
     };
 
     const idOf = useScreenIds();
+
     const replace = () => {
         const choices = screenRows("folder", rows, (folder) => ({
             id: idOf(folder),
@@ -504,13 +505,20 @@ export function WorkspaceSheet({ id, draft }) {
                 },
                 browse: () => !busy && canSteer() && addFolder(),
                 move(step) {
-                    if (!busy && item && (step === 1 || step === -1) && spot + step >= 0 && spot + step < list.length) {
+                    if (
+                        !busy &&
+                        item &&
+                        (step === 1 || step === -1) &&
+                        spot + step >= 0 &&
+                        spot + step < list.length
+                    ) {
                         setMoved(spot + step - at);
                     }
                 },
             },
         };
     };
+
     const sections = [
         [
             "About",
@@ -639,11 +647,13 @@ export function WorkspaceSheet({ id, draft }) {
         size="small"
         className="workspace-sheet"
     >
-        ${replaces("workspace")
-            ? html`${sectionsBody(open, "Workspace", closeSheet, sections.slice(0, -2), replace)}
+        ${
+            replaces("workspace")
+                ? html`${sectionsBody(open, "Workspace", closeSheet, sections.slice(0, -2), replace)}
                 <form onSubmit=${save}>${sections.slice(-2).map(([, node]) => node)}</form>`
-            : html`<form onSubmit=${save}>
+                : html`<form onSubmit=${save}>
                 ${sectionsBody(open, "Workspace", closeSheet, sections)}
-            </form>`}
+            </form>`
+        }
     <//>`;
 }

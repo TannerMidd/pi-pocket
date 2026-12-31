@@ -114,7 +114,9 @@ export function browserSummary(next: BrowserReview, old: WebPart | undefined, up
     }
 
     if (next.screens) {
-        lines.push("Chosen screen replacements can read search terms, results, filenames, settings and form text, and navigate reviews.");
+        lines.push(
+            "Chosen screen replacements can read search terms, results, filenames, settings and form text, and navigate reviews.",
+        );
     }
 
     if (next.editor) {

@@ -92,7 +92,9 @@ export function reviewOf(slot, view, exact = false) {
     const key =
         !exact && tool && viewChoice(slot) !== view.id && viewChoice(`${TOOL}*`) === view.id
             ? `${TOOL}*`
-            : screen ? drawingSlot(slot) : slot;
+            : screen
+              ? drawingSlot(slot)
+              : slot;
     const stamp = JSON.stringify([me.id, me.role, view.id, kind, key, client[kind]]);
 
     return {
@@ -101,11 +103,13 @@ export function reviewOf(slot, view, exact = false) {
         stamp,
         client,
         granted: viewChoice(key) === view.id && grants()[key] === stamp,
-        text: screen ?? (editor
-            ? "Reads and edits unsent drafts"
-            : tool
-              ? "Reads tool inputs, live output and saved results"
-              : "Reads session history, attachments and live tool inputs and results"),
+        text:
+            screen ??
+            (editor
+                ? "Reads and edits unsent drafts"
+                : tool
+                  ? "Reads tool inputs, live output and saved results"
+                  : "Reads session history, attachments and live tool inputs and results"),
     };
 }
 

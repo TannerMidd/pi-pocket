@@ -175,20 +175,18 @@ export default function setup({ h, contribute, useState }) {
                         "section",
                         { key: title },
                         h("h3", null, title),
-                        rows
-                            .reverse()
-                            .map((row) =>
-                                h(
-                                    "button",
-                                    {
-                                        class: "button small",
-                                        key: row.id,
-                                        "aria-current": row.current,
-                                        onClick: () => actions.visit(row.id),
-                                    },
-                                    row.label,
-                                ),
+                        rows.reverse().map((row) =>
+                            h(
+                                "button",
+                                {
+                                    class: "button small",
+                                    key: row.id,
+                                    "aria-current": row.current,
+                                    onClick: () => actions.visit(row.id),
+                                },
+                                row.label,
                             ),
+                        ),
                     ),
                 ),
             );

@@ -318,13 +318,17 @@ function Area({ area, options, items, open, onToggle }) {
                 <div class="layout-actions">
                     ${canAsk(id) && html`<${ChangeWithPi} part=${id} />`}
                     ${
-                        id === behaviorSlot(REVIEW) && reviewStyle("signin") &&
+                        id === behaviorSlot(REVIEW) &&
+                        reviewStyle("signin") &&
                         html`<button
                             class="button ghost small"
                             onClick=${(event) => {
                                 if (event.isTrusted) {
                                     if (keepSignIn(reviewStyle("signin"))) {
-                                        notify("info", "Copied the appearance to this tab’s sign-in page.");
+                                        notify(
+                                            "info",
+                                            "Copied the appearance to this tab’s sign-in page.",
+                                        );
                                     } else {
                                         notify("error", "This tab cannot save the appearance.");
                                     }

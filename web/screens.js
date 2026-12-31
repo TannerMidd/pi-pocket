@@ -404,7 +404,11 @@ const SHEETS = {
     notifications: {
         ...sectioned("Notifications", ["Status", "Device", "Kinds", "Test"], ["subscription"]),
         replacement: {
-            model: { enabled: flag, ready: flag, kinds: rows({ label: text, on: flag, hint: text }) },
+            model: {
+                enabled: flag,
+                ready: flag,
+                kinds: rows({ label: text, on: flag, hint: text }),
+            },
             actions: ["toggle", "test"],
             omit: ["Status", "Device"],
             protected: ["subscription", "device", "permission prompt", "errors"],
@@ -434,9 +438,22 @@ const SHEETS = {
         ["downloads", "access", "Lancet Guard"],
     ),
     "pi-sessions": {
-        ...sectioned("Continue a Pi session", ["Intro", "Status", "Search", "Results", "Preview"], ["search", "paths", "messages"]),
+        ...sectioned(
+            "Continue a Pi session",
+            ["Intro", "Status", "Search", "Results", "Preview"],
+            ["search", "paths", "messages"],
+        ),
         replacement: {
-            model: { query: text, loading: flag, matches: rows({ label: text, folder: text, messages: { type: "integer" }, current: flag }) },
+            model: {
+                query: text,
+                loading: flag,
+                matches: rows({
+                    label: text,
+                    folder: text,
+                    messages: { type: "integer" },
+                    current: flag,
+                }),
+            },
             actions: ["input", "preview"],
             protected: ["access", "history", "continuation"],
         },
@@ -486,9 +503,17 @@ const SHEETS = {
         replacement: { protected: ["keyboard", "access"] },
     },
     workspace: {
-        ...sectioned("Workspace", ["About", "Name", "Folders", "Place", "Save", "Delete"], ["names", "paths"]),
+        ...sectioned(
+            "Workspace",
+            ["About", "Name", "Folders", "Place", "Save", "Delete"],
+            ["names", "paths"],
+        ),
         replacement: {
-            model: { name: text, folders: rows({ label: text, selected: flag, other: selection }), ready: flag },
+            model: {
+                name: text,
+                folders: rows({ label: text, selected: flag, other: selection }),
+                ready: flag,
+            },
             actions: ["input", "toggle", "browse", "move"],
             omit: ["Save", "Delete"],
             protected: ["access", "conflicts", "save", "delete"],
