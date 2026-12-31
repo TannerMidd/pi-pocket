@@ -6,7 +6,7 @@ export const pocketApi = 2;
 
 export default function setup(_host: Host, web: Web) {
     web.route("GET", "chart/:id", async (request) => {
-        const table = web.use("fruit-table") as Table | undefined;
+        const table = web.use<Table>("fruit-table");
 
         if (typeof table?.counts !== "function") {
             throw web.error(409, "Turn on the fruit table to see this chart.");

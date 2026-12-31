@@ -61,3 +61,23 @@ test("a type-only point contract gives the guide's browser add-on the publisher'
         /TS2339: Property 'id' does not exist/,
     );
 });
+
+test("the npm chart uses only the table package's exported contract and notices a removed method", (t) => {
+    const contract = guide("npm/table/contract.d.ts");
+    const manifest = guide("npm/table/package.json");
+    const code = guide("npm/chart/fruit-chart.ts");
+    const check = consumer(t, "@orchard/table", manifest, "fruit-chart.ts", code);
+
+    assert.match(code, /web\.use<Table>\("fruit-table"\)/);
+    assert.doesNotMatch(
+        ts.transpileModule(code, {
+            compilerOptions: { module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },
+        }).outputText,
+        /@orchard/,
+    );
+    assert.equal(check(contract), "");
+    assert.match(
+        check(contract.replace("counts(", "totals(")),
+        /TS2339: Property 'counts' does not exist/,
+    );
+});
