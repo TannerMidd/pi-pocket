@@ -5,7 +5,14 @@ import type { RecordRecipient, RecordRole, RecordSharingView } from "../../types
 import { SessionsDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import { exact, plain, rowId } from "./record-fields.ts";
-import { groupFits, nameOf, RecordSharing, role, sharingStamp, type Grants } from "./record-roles.ts";
+import {
+    groupFits,
+    nameOf,
+    RecordSharing,
+    role,
+    sharingStamp,
+    type Grants,
+} from "./record-roles.ts";
 import type { ManagedAccess } from "./record-stores.ts";
 import { sessionAccess, type AppSharing } from "./sharing-docs.ts";
 
@@ -18,8 +25,13 @@ const notFound = () => new HttpError(404, "No such place, group or eligible acco
 
 /** Only the owner can enumerate the directory. Managers get the owner's explicit candidates at this place. */
 export function sharingView(
-    module: string, load: string, scope: number | undefined, sharing: RecordSharing, request: Pick<ManagedAccess, "audience" | "directory" | "delegate" | "viewer">,
-    sessions?: Rules, record?: { id: string; grants: Grants },
+    module: string,
+    load: string,
+    scope: number | undefined,
+    sharing: RecordSharing,
+    request: Pick<ManagedAccess, "audience" | "directory" | "delegate" | "viewer">,
+    sessions?: Rules,
+    record?: { id: string; grants: Grants },
 ): RecordSharingView {
     const { actor, manage: owner } = request.audience;
     const { places, groups } = sharing.tree;
@@ -29,16 +41,17 @@ export function sharingView(
         throw denied();
     }
 
-    const available = new Set(directory.map(({id}) => id));
+    const available = new Set(directory.map(({ id }) => id));
     const visible = (id: string) => owner || !!sharing.place(id, actor);
-    const manages = (id: string) => owner || (request.delegate && sharing.place(id, actor)?.role === "manage");
+    const manages = (id: string) =>
+        owner || (request.delegate && sharing.place(id, actor)?.role === "manage");
     const offered = new Set<string>();
     const stamps: string[] = [];
     const effective = (decision: (user: string) => { role: RecordRole; via: string } | undefined) =>
         directory.flatMap(({ id: user }) => {
             const access = decision(user);
 
-            const role = request.viewer?.(user) ? "read" as const : access?.role;
+            const role = request.viewer?.(user) ? ("read" as const) : access?.role;
 
             return access && role ? [{ user, role, via: access.via }] : [];
         });
@@ -52,7 +65,10 @@ export function sharingView(
         }
 
         const item: RecordSharingView["places"][number] = {
-            id, name: place.name, kind: place.kind, role: owner ? "manage" : request.viewer?.(actor) ? "read" : access!.role,
+            id,
+            name: place.name,
+            kind: place.kind,
+            role: owner ? "manage" : request.viewer?.(actor) ? "read" : access!.role,
             ...(place.parent && visible(place.parent) ? { parent: place.parent } : {}),
         };
 
@@ -65,9 +81,18 @@ export function sharingView(
 
             candidates.forEach((user) => offered.add(user));
             item.controls = {
-                inherit: place.inherit, candidates,
-                users: Object.fromEntries(Object.entries(place.users).filter(([user]) => owner || candidates.includes(user)).map(([user, edge]) => [user, edge.role])),
-                groups: Object.fromEntries(Object.entries(place.groups).filter(([group]) => owner || groups[group]?.parent === id).map(([group, edge]) => [group, edge.role])),
+                inherit: place.inherit,
+                candidates,
+                users: Object.fromEntries(
+                    Object.entries(place.users)
+                        .filter(([user]) => owner || candidates.includes(user))
+                        .map(([user, edge]) => [user, edge.role]),
+                ),
+                groups: Object.fromEntries(
+                    Object.entries(place.groups)
+                        .filter(([group]) => owner || groups[group]?.parent === id)
+                        .map(([group, edge]) => [group, edge.role]),
+                ),
                 ...(owner ? { effective: effective((user) => sharing.place(id, user)) } : {}),
             };
         }
@@ -88,9 +113,19 @@ export function sharingView(
         }
 
         view.groups.push({
-            id, name: group.name,
+            id,
+            name: group.name,
             ...(group.parent && visible(group.parent) ? { parent: group.parent } : {}),
-            ...(control ? { members: Object.keys(group.members).filter((user) => owner || (available.has(user) && places[group.parent!]!.candidates.includes(user))) } : {}),
+            ...(control
+                ? {
+                      members: Object.keys(group.members).filter(
+                          (user) =>
+                              owner ||
+                              (available.has(user) &&
+                                  places[group.parent!]!.candidates.includes(user)),
+                      ),
+                  }
+                : {}),
         });
     }
 
@@ -117,7 +152,12 @@ export function sharingView(
                 }
             }
 
-            view.sessions.push({ id: Number(id), place: item.place, direct: [...item.direct], effective: readers });
+            view.sessions.push({
+                id: Number(id),
+                place: item.place,
+                direct: [...item.direct],
+                effective: readers,
+            });
         }
     }
 
@@ -128,7 +168,9 @@ export function sharingView(
         const { id, grants } = record;
 
         view.record = {
-            id, ...(grants.place ? { place: grants.place } : {}), groups: { ...grants.groups },
+            id,
+            ...(grants.place ? { place: grants.place } : {}),
+            groups: { ...grants.groups },
             effective: effective((user) => {
                 const access = sharing.record(grants, user);
 
@@ -141,11 +183,18 @@ export function sharingView(
 }
 
 /** Which users can see a changed policy, including a last lost membership? Never broadcast an unfiltered change. */
-export function changedUsers(before: RecordSharing, after: RecordSharing, directory: RecordRecipient[]) {
+export function changedUsers(
+    before: RecordSharing,
+    after: RecordSharing,
+    directory: RecordRecipient[],
+) {
     const users = new Set<string>();
+
     const stamp = (sharing: RecordSharing, actor: string) => {
         const state = sharingView("", "", undefined, sharing, {
-            audience: { actor, owner: false, manage: false }, directory: () => directory, delegate: true,
+            audience: { actor, owner: false, manage: false },
+            directory: () => directory,
+            delegate: true,
         });
 
         return state.revision;
@@ -162,20 +211,29 @@ export function changedUsers(before: RecordSharing, after: RecordSharing, direct
 
 /** No management authority travels through a reference, a name, a service, an invite, or a tool. */
 export async function changeSharing(
-    tx: Tx, module: string, sharing: RecordSharing, request: ManagedAccess, change: unknown,
+    tx: Tx,
+    module: string,
+    sharing: RecordSharing,
+    request: ManagedAccess,
+    change: unknown,
     sessions?: Rules,
 ) {
     const { actor, manage: owner, eligible } = request.audience;
     const tree = structuredClone(sharing.tree);
     const { places, groups } = tree;
+
     const permit = (id?: string) => {
         if (!owner && (!request.delegate || !id || sharing.place(id, actor)?.role !== "manage")) {
             throw denied();
         }
     };
+
     const target = (user: unknown, id?: string, remove = false): string => {
-        if (!rowId(user) || (!owner && (user === actor || !id || !places[id]?.candidates.includes(user))) ||
-            (!remove && !eligible?.(user))) {
+        if (
+            !rowId(user) ||
+            (!owner && (user === actor || !id || !places[id]?.candidates.includes(user))) ||
+            (!remove && !eligible?.(user))
+        ) {
             throw notFound();
         }
 
@@ -190,7 +248,12 @@ export async function changeSharing(
         permit();
         const session = change.session;
 
-        if (!sessions || typeof session !== "number" || !Number.isSafeInteger(session) || session < 1) {
+        if (
+            !sessions ||
+            typeof session !== "number" ||
+            !Number.isSafeInteger(session) ||
+            session < 1
+        ) {
             throw invalid();
         }
 
@@ -211,7 +274,11 @@ export async function changeSharing(
             } else {
                 throw notFound();
             }
-        } else if (rule && exact(change, ["session", "user", "allow"]) && typeof change.allow === "boolean") {
+        } else if (
+            rule &&
+            exact(change, ["session", "user", "allow"]) &&
+            typeof change.allow === "boolean"
+        ) {
             const user = target(change.user, undefined, !change.allow);
 
             rule.direct = toggle(rule.direct, user, change.allow);
@@ -221,8 +288,10 @@ export async function changeSharing(
     } else if ("create" in change) {
         const { parent, create } = change;
 
-        if (!exact(change, ["create", "name", ...(parent === undefined ? [] : ["parent"])]) ||
-            (parent !== undefined && !rowId(parent))) {
+        if (
+            !exact(change, ["create", "name", ...(parent === undefined ? [] : ["parent"])]) ||
+            (parent !== undefined && !rowId(parent))
+        ) {
             throw invalid();
         }
 
@@ -234,8 +303,14 @@ export async function changeSharing(
             groups[id] = { name, ...(parent ? { parent } : {}), members: {} };
         } else if (create === "workspace" || create === "project") {
             places[id] = {
-                kind: create, name, ...(parent ? { parent } : {}), inherit: "all", stamp: randomUUID(),
-                users: {}, groups: {}, candidates: [],
+                kind: create,
+                name,
+                ...(parent ? { parent } : {}),
+                inherit: "all",
+                stamp: randomUUID(),
+                users: {},
+                groups: {},
+                candidates: [],
             };
         } else {
             throw invalid();
@@ -259,13 +334,21 @@ export async function changeSharing(
             throw notFound();
         }
 
-        if (Object.values(sessions ?? {}).some((rule) => rule.module === module && rule.place === id)) {
+        if (
+            Object.values(sessions ?? {}).some(
+                (rule) => rule.module === module && rule.place === id,
+            )
+        ) {
             throw new HttpError(409, "Move the sessions out of this place first.");
         }
 
         delete places[id];
         delete groups[id];
-    } else if (exact(change, ["move", "parent"]) && rowId(change.move) && (change.parent === null || rowId(change.parent))) {
+    } else if (
+        exact(change, ["move", "parent"]) &&
+        rowId(change.move) &&
+        (change.parent === null || rowId(change.parent))
+    ) {
         permit();
         const item = places[change.move];
 
@@ -291,7 +374,11 @@ export async function changeSharing(
 
         item.inherit = access;
         item.stamp = randomUUID();
-    } else if (exact(change, ["candidate", "user", "allow"]) && rowId(change.candidate) && typeof change.allow === "boolean") {
+    } else if (
+        exact(change, ["candidate", "user", "allow"]) &&
+        rowId(change.candidate) &&
+        typeof change.allow === "boolean"
+    ) {
         permit();
         const item = places[change.candidate];
 
@@ -299,8 +386,16 @@ export async function changeSharing(
             throw notFound();
         }
 
-        item.candidates = toggle(item.candidates, target(change.user, undefined, !change.allow), change.allow);
-    } else if (exact(change, ["member", "user", "include"]) && rowId(change.member) && typeof change.include === "boolean") {
+        item.candidates = toggle(
+            item.candidates,
+            target(change.user, undefined, !change.allow),
+            change.allow,
+        );
+    } else if (
+        exact(change, ["member", "user", "include"]) &&
+        rowId(change.member) &&
+        typeof change.include === "boolean"
+    ) {
         const group = groups[change.member];
 
         permit(group?.parent);
@@ -316,7 +411,11 @@ export async function changeSharing(
         } else {
             delete group.members[id];
         }
-    } else if (exact(change, ["roster", "users"]) && rowId(change.roster) && Array.isArray(change.users)) {
+    } else if (
+        exact(change, ["roster", "users"]) &&
+        rowId(change.roster) &&
+        Array.isArray(change.users)
+    ) {
         permit();
         const group = groups[change.roster];
 
@@ -324,11 +423,13 @@ export async function changeSharing(
             throw invalid();
         }
 
-        group.members = Object.fromEntries(Array.from(change.users, (user) => {
-            const id = target(user);
+        group.members = Object.fromEntries(
+            Array.from(change.users, (user) => {
+                const id = target(user);
 
-            return [id, group.members[id] ?? randomUUID()];
-        }));
+                return [id, group.members[id] ?? randomUUID()];
+            }),
+        );
     } else if (rowId(change.grant) && (role(change.access) || change.access === null)) {
         const { grant, access } = change;
 

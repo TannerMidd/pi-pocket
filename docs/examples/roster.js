@@ -25,7 +25,9 @@ export default function setup(pocket) {
             }
         };
 
-        useEffect(() => { void request(); }, []);
+        useEffect(() => {
+            void request();
+        }, []);
 
         const toggle = (person) => {
             const users = new Set(group.members);
@@ -40,25 +42,32 @@ export default function setup(pocket) {
         return html`<section class="widget-form" style="padding: 1rem; overflow: auto">
             ${error && html`<div role="alert">${error}</div>`}
             ${view && !group && html`<div>Create a group in People → Workspaces & groups.</div>`}
-            ${group && html`
-                <select
-                    aria-label="Group"
-                    disabled=${busy}
-                    value=${group.id}
-                    onChange=${(event) => select(event.target.value)}
-                >
-                    ${view.groups.map((g) => html`<option value=${g.id}>${g.name}</option>`)}
-                </select>
-                ${view.recipients.map((person) => html`<button
-                    key=${person.id}
-                    class="button"
-                    disabled=${busy}
-                    aria-pressed=${group.members.includes(person.id)}
-                    onClick=${() => toggle(person.id)}
-                >
-                    ${person.name} · ${group.members.includes(person.id) ? "On stage" : "Off stage"}
-                </button>`)}
-            `}
+            ${
+                group &&
+                html`
+                    <select
+                        aria-label="Group"
+                        disabled=${busy}
+                        value=${group.id}
+                        onChange=${(event) => select(event.target.value)}
+                    >
+                        ${view.groups.map((g) => html`<option value=${g.id}>${g.name}</option>`)}
+                    </select>
+                    ${view.recipients.map(
+                        (person) =>
+                            html`<button
+                                key=${person.id}
+                                class="button"
+                                disabled=${busy}
+                                aria-pressed=${group.members.includes(person.id)}
+                                onClick=${() => toggle(person.id)}
+                            >
+                                ${person.name} ·
+                                ${group.members.includes(person.id) ? "On stage" : "Off stage"}
+                            </button>`,
+                    )}
+                `
+            }
             <button class="button" disabled=${busy} onClick=${() => request()}>Refresh</button>
         </section>`;
     }

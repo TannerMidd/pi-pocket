@@ -16,7 +16,13 @@ import type {
 import { HttpError } from "./errors.ts";
 import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
-import { inspectSharing, readAudience, saveSharing, writeSharing, type SharingContext } from "./record-sharing.ts";
+import {
+    inspectSharing,
+    readAudience,
+    saveSharing,
+    writeSharing,
+    type SharingContext,
+} from "./record-sharing.ts";
 import { rowId } from "./record-fields.ts";
 import { nativeTree } from "./sharing-docs.ts";
 import { RecordIndexes } from "./record-index.ts";
@@ -544,7 +550,11 @@ export class RecordStores {
     }
 
     /** Under the same module fence as row writes. A removed group or place cannot strand a live row. */
-    async #checkRemoval({ module, app, access }: SharingContext, bindings: RecordBinding[], id: string) {
+    async #checkRemoval(
+        { module, app, access }: SharingContext,
+        bindings: RecordBinding[],
+        id: string,
+    ) {
         const { audience, snapshot: read, context, source } = access(true);
 
         if (!audience.manage) {
@@ -563,8 +573,15 @@ export class RecordStores {
             const { records, shared } = documents(module, binding);
             const rows = app ? await read(shared, context) : await read(records, source!, context);
 
-            if (Object.values(rows?.grants ?? {}).some((row) => row.place === id || row.groups?.[id])) {
-                throw new HttpError(409, `Move the records or remove the group grant in “${binding.reader.name}” first.`);
+            if (
+                Object.values(rows?.grants ?? {}).some(
+                    (row) => row.place === id || row.groups?.[id],
+                )
+            ) {
+                throw new HttpError(
+                    409,
+                    `Move the records or remove the group grant in “${binding.reader.name}” first.`,
+                );
             }
         }
     }
@@ -574,55 +591,64 @@ export class RecordStores {
         const { module, access, app } = context;
 
         return {
-            read: (row?: string) => this.#run(module, async () => {
-                if (row === undefined) {
-                    return inspectSharing(context);
-                }
-
-                const { snapshot: read, context: ctx, source, audience } = access(false);
-
-                if (!binding || !audience.manage || !rowId(row) || !binding.reader.grants) {
-                    throw new HttpError(403, "This call cannot inspect a record.");
-                }
-
-                const { ledger, records, shared } = documents(module, binding);
-                const full = verify(binding, await read(ledger, ctx), module);
-                const data = app ? await read(shared, ctx) : await read(records, source!, ctx);
-                const grants = openRows(data, binding.stored, full).grants?.[row];
-
-                if (!grants) {
-                    throw new HttpError(404, "No such record.");
-                }
-
-                return inspectSharing(context, { id: row, grants });
-            }),
-            change: (revision: string, change: RecordSharingChange) => this.#run(module, async () => {
-                const source = app ? undefined : access(true).source;
-                const command = structuredClone(change);
-
-                if (exact(command, ["remove"]) && rowId(command.remove)) {
-                    await this.#checkRemoval(context, bindings, command.remove);
-                }
-
-                const { view, users } = await saveSharing(context, revision, command);
-
-                let first = true;
-
-                for (const { reader } of bindings) {
-                    if (reader.grants && (reader.scope === "app") === app) {
-                        this.publish({ module, collection: reader.name, source, users, sharing: first });
-                        first = false;
+            read: (row?: string) =>
+                this.#run(module, async () => {
+                    if (row === undefined) {
+                        return inspectSharing(context);
                     }
-                }
 
-                // Native spaces and a disabled module still have a live host sheet.
-                if (first) {
-                    this.publish({ module, collection: "", source, users, sharing: true });
-                }
+                    const { snapshot: read, context: ctx, source, audience } = access(false);
 
-                access(true);
-                return view;
-            }),
+                    if (!binding || !audience.manage || !rowId(row) || !binding.reader.grants) {
+                        throw new HttpError(403, "This call cannot inspect a record.");
+                    }
+
+                    const { ledger, records, shared } = documents(module, binding);
+                    const full = verify(binding, await read(ledger, ctx), module);
+                    const data = app ? await read(shared, ctx) : await read(records, source!, ctx);
+                    const grants = openRows(data, binding.stored, full).grants?.[row];
+
+                    if (!grants) {
+                        throw new HttpError(404, "No such record.");
+                    }
+
+                    return inspectSharing(context, { id: row, grants });
+                }),
+            change: (revision: string, change: RecordSharingChange) =>
+                this.#run(module, async () => {
+                    const source = app ? undefined : access(true).source;
+                    const command = structuredClone(change);
+
+                    if (exact(command, ["remove"]) && rowId(command.remove)) {
+                        await this.#checkRemoval(context, bindings, command.remove);
+                    }
+
+                    const { view, users } = await saveSharing(context, revision, command);
+
+                    let first = true;
+
+                    for (const { reader } of bindings) {
+                        if (reader.grants && (reader.scope === "app") === app) {
+                            this.publish({
+                                module,
+                                collection: reader.name,
+                                source,
+                                users,
+                                sharing: first,
+                            });
+                            first = false;
+                        }
+                    }
+
+                    // Native spaces and a disabled module still have a live host sheet.
+                    if (first) {
+                        this.publish({ module, collection: "", source, users, sharing: true });
+                    }
+
+                    access(true);
+
+                    return view;
+                }),
         };
     }
 
@@ -751,7 +777,10 @@ export class RecordStores {
                         JSON.stringify(current) !== JSON.stringify(audience) ||
                         edits.some(
                             (edit) =>
-                                "grant" in edit && "user" in edit && edit.access && !current.eligible?.(edit.user),
+                                "grant" in edit &&
+                                "user" in edit &&
+                                edit.access &&
+                                !current.eligible?.(edit.user),
                         )
                     ) {
                         throw new HttpError(403, "This call cannot use these records.");
@@ -807,9 +836,17 @@ export class RecordStores {
         const access = (request: WebRequest | ToolCallRef, write: boolean) =>
             authorizeRequest(request, binding, write);
 
-        const sharing = (request: WebRequest) => this.sharing({
-            module, app: reader.scope === "app", load: binding.load!, access: (write) => access(request, write),
-        }, bindings, binding);
+        const sharing = (request: WebRequest) =>
+            this.sharing(
+                {
+                    module,
+                    app: reader.scope === "app",
+                    load: binding.load!,
+                    access: (write) => access(request, write),
+                },
+                bindings,
+                binding,
+            );
 
         return {
             sharing: {

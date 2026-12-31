@@ -40,7 +40,11 @@ export class ExtensionRequest implements RequestActor {
         return this.#stopped.signal;
     }
 
-    async createSession(request: { cwd: string; title?: string; place?: string }): Promise<{ id: number }> {
+    async createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }> {
         if (this.#access !== "owner" || this.current().role !== "owner") {
             throw new HttpError(403, "Only the owner can start an app-wide session here.");
         }
@@ -51,28 +55,35 @@ export class ExtensionRequest implements RequestActor {
 
         const { place } = request;
 
-        return this.#app.commands.createSession(this.current(), {
-            cwd: request.cwd,
-            ...(request.title === undefined ? {} : { title: request.title }),
-        }, {
-            init: async (tx, id) => {
-                this.current();
+        return this.#app.commands.createSession(
+            this.current(),
+            {
+                cwd: request.cwd,
+                ...(request.title === undefined ? {} : { title: request.title }),
+            },
+            {
+                init: async (tx, id) => {
+                    this.current();
 
-                if (place !== undefined) {
-                    const doc = await tx.doc(SharingDoc);
+                    if (place !== undefined) {
+                        const doc = await tx.doc(SharingDoc);
 
-                    if (place !== "private" && (!rowId(place) || !doc.trees[treeKey(nativeTree)]?.places[place])) {
-                        throw new HttpError(404, "No such place.");
+                        if (
+                            place !== "private" &&
+                            (!rowId(place) || !doc.trees[treeKey(nativeTree)]?.places[place])
+                        ) {
+                            throw new HttpError(404, "No such place.");
+                        }
+
+                        doc.sessions[String(id)] = { module: nativeTree, place, direct: [] };
+                    } else if (this.#source !== undefined) {
+                        await inheritSharing(tx, this.#source, id);
                     }
 
-                    doc.sessions[String(id)] = { module: nativeTree, place, direct: [] };
-                } else if (this.#source !== undefined) {
-                    await inheritSharing(tx, this.#source, id);
-                }
-
-                this.current();
+                    this.current();
+                },
             },
-        });
+        );
     }
 
     async archiveSession(id: number, archived = true): Promise<void> {

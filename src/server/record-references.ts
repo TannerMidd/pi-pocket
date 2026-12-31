@@ -74,7 +74,9 @@ function changedGrant(
 
     return (
         write?.audience.manage &&
-        write.edits.some((edit) => "grant" in edit && "user" in edit && edit.grant === row && edit.user === user)
+        write.edits.some(
+            (edit) => "grant" in edit && "user" in edit && edit.grant === row && edit.user === user,
+        )
     );
 }
 
@@ -130,8 +132,10 @@ export function checkReferences(
                 const from = data.grants![id]!;
                 const to = target.grants[value]!;
 
-                if ((from.place && from.place !== to.place) ||
-                    Object.keys(from.groups ?? {}).some((group) => !to.groups?.[group])) {
+                if (
+                    (from.place && from.place !== to.place) ||
+                    Object.keys(from.groups ?? {}).some((group) => !to.groups?.[group])
+                ) {
                     throw invalidLink();
                 }
 

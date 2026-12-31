@@ -12,23 +12,36 @@ function detach(tree?: Tree) {
     return new RecordSharing(tree && JSON.parse(JSON.stringify(tree)));
 }
 
-export async function readSharing(module: string, app: boolean, request: Pick<ManagedAccess, "snapshot" | "context" | "source">) {
+export async function readSharing(
+    module: string,
+    app: boolean,
+    request: Pick<ManagedAccess, "snapshot" | "context" | "source">,
+) {
     const { snapshot, context, source } = request;
-    const tree = app ? (await snapshot(SharingDoc, context))?.trees[treeKey(module)] :
-        await snapshot(conversationTree(module), source!, context);
+    const tree = app
+        ? (await snapshot(SharingDoc, context))?.trees[treeKey(module)]
+        : await snapshot(conversationTree(module), source!, context);
 
     return detach(tree);
 }
 
 export async function writeSharing(module: string, app: boolean, tx: Tx, source?: ConversationId) {
-    const tree = app ? (await tx.doc(SharingDoc)).trees[treeKey(module)] : await tx.doc(conversationTree(module), source!);
+    const tree = app
+        ? (await tx.doc(SharingDoc)).trees[treeKey(module)]
+        : await tx.doc(conversationTree(module), source!);
 
     return detach(tree);
 }
 
-export async function readAudience(module: string, binding: RecordBinding, access: () => ManagedAccess): Promise<Audience> {
+export async function readAudience(
+    module: string,
+    binding: RecordBinding,
+    access: () => ManagedAccess,
+): Promise<Audience> {
     const { reader } = binding;
-    const sharing = reader.grants ? await readSharing(module, reader.scope === "app", access()) : undefined;
+    const sharing = reader.grants
+        ? await readSharing(module, reader.scope === "app", access())
+        : undefined;
 
     return { ...access().audience, sharing };
 }
@@ -48,17 +61,34 @@ function requireDirectory(request: ManagedAccess) {
     return request.directory;
 }
 
-export async function inspectSharing({ module, app, load, access }: SharingContext, record?: { id: string; grants: Grants }) {
+export async function inspectSharing(
+    { module, app, load, access }: SharingContext,
+    record?: { id: string; grants: Grants },
+) {
     const request = access(false);
 
     requireDirectory(request);
     const doc = app ? await request.snapshot(SharingDoc, request.context) : undefined;
-    const graph = app ? detach(doc?.trees[treeKey(module)]) : await readSharing(module, false, request);
+    const graph = app
+        ? detach(doc?.trees[treeKey(module)])
+        : await readSharing(module, false, request);
 
-    return sharingView(module, load, Number(request.source) || undefined, graph, access(false), app ? doc?.sessions ?? {} : undefined, record);
+    return sharingView(
+        module,
+        load,
+        Number(request.source) || undefined,
+        graph,
+        access(false),
+        app ? (doc?.sessions ?? {}) : undefined,
+        record,
+    );
 }
 
-export async function saveSharing({ module, app, load, access }: SharingContext, expected: string, change: unknown) {
+export async function saveSharing(
+    { module, app, load, access }: SharingContext,
+    expected: string,
+    change: unknown,
+) {
     const request = access(true);
     const scope = Number(request.source) || undefined;
 
@@ -69,7 +99,9 @@ export async function saveSharing({ module, app, load, access }: SharingContext,
         const key = treeKey(module);
         const graph = detach(shared ? shared.trees[key] : local);
         const current = access(true);
-        const sessions = shared ? JSON.parse(JSON.stringify(shared.sessions)) as AppSharing["sessions"] : undefined;
+        const sessions = shared
+            ? (JSON.parse(JSON.stringify(shared.sessions)) as AppSharing["sessions"])
+            : undefined;
         const candidates = JSON.stringify(requireDirectory(current)());
         const previous = sharingView(module, load, scope, graph, current, sessions);
 
@@ -81,8 +113,11 @@ export async function saveSharing({ module, app, load, access }: SharingContext,
         const fresh = access(true);
         const directory = requireDirectory(fresh);
 
-        if (fresh.audience.manage !== current.audience.manage || fresh.delegate !== current.delegate ||
-            JSON.stringify(directory()) !== candidates) {
+        if (
+            fresh.audience.manage !== current.audience.manage ||
+            fresh.delegate !== current.delegate ||
+            JSON.stringify(directory()) !== candidates
+        ) {
             throw new HttpError(403, "This call cannot use sharing.");
         }
 

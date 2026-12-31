@@ -18,15 +18,16 @@ export const SharingDoc = defineDoc<AppSharing>({
     checkpointWhen: () => true,
 });
 
-export const conversationTree = (module: string) => defineDoc<Tree>({
-    kind: `pocket.record-sharing.${module}`,
-    version: 1,
-    scope: "conversation",
-    history: "latest",
-    fork: "current",
-    initial: emptyTree,
-    checkpointWhen: () => true,
-});
+export const conversationTree = (module: string) =>
+    defineDoc<Tree>({
+        kind: `pocket.record-sharing.${module}`,
+        version: 1,
+        scope: "conversation",
+        history: "latest",
+        fork: "current",
+        initial: emptyTree,
+        checkpointWhen: () => true,
+    });
 
 /** A fork or linked worker must not publish private history or a private task to the whole server. */
 export async function inheritSharing(tx: Tx, from: ConversationId, to: ConversationId) {
@@ -39,7 +40,12 @@ export async function inheritSharing(tx: Tx, from: ConversationId, to: Conversat
 }
 
 /** A full-account guest can steer every open session. A read-only grant must never authorize steering. */
-export function sessionAccess(tree: RecordSharing, rule: SessionRule, actor: string, viewer: boolean) {
+export function sessionAccess(
+    tree: RecordSharing,
+    rule: SessionRule,
+    actor: string,
+    viewer: boolean,
+) {
     if (rule.direct.includes(actor)) {
         return "Direct";
     }
@@ -61,9 +67,14 @@ export class SessionSharing {
         this.#sessions = doc.sessions;
 
         for (const [key, rule] of Object.entries(doc.sessions)) {
-            if (!/^[1-9]\d*$/.test(key) || !exact(rule, ["module", "place", "direct"]) ||
-                typeof rule.module !== "string" || (rule.place !== "private" && !rowId(rule.place)) ||
-                !Array.isArray(rule.direct) || !rule.direct.every(rowId)) {
+            if (
+                !/^[1-9]\d*$/.test(key) ||
+                !exact(rule, ["module", "place", "direct"]) ||
+                typeof rule.module !== "string" ||
+                (rule.place !== "private" && !rowId(rule.place)) ||
+                !Array.isArray(rule.direct) ||
+                !rule.direct.every(rowId)
+            ) {
                 throw new HttpError(409, "Cannot verify a session restriction.");
             }
 
@@ -94,6 +105,10 @@ export class SessionSharing {
     allows(user: User, root: ConversationId) {
         const rule = this.#sessions[String(root)];
 
-        return !rule || user.role === "owner" || !!sessionAccess(this.#trees.get(rule.module)!, rule, user.id, user.role === "viewer");
+        return (
+            !rule ||
+            user.role === "owner" ||
+            !!sessionAccess(this.#trees.get(rule.module)!, rule, user.id, user.role === "viewer")
+        );
     }
 }

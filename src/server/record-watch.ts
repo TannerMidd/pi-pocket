@@ -149,7 +149,8 @@ export class RecordWatch {
     revalidate(client: Client) {
         for (const watch of this.#tabs.get(client)?.watches ?? []) {
             const actor = this.#actor(watch);
-            const allowed = !!actor && this.#allowed(watch.spec, this.#provider(watch.spec.module), actor);
+            const allowed =
+                !!actor && this.#allowed(watch.spec, this.#provider(watch.spec.module), actor);
 
             if (watch.authorized !== allowed) {
                 watch.authorized = allowed;

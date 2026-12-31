@@ -232,7 +232,9 @@ For records, the declaring module has a separate tree per scope: one for its app
 ```ts
 // In a declaring owner-only POST. A manager can create a child under an existing managed place.
 const tree = await fruit.sharing.change(request, treeRevision, {
-    create: "project", name: "Market", parent: workspace,
+    create: "project",
+    name: "Market",
+    parent: workspace,
 });
 // In a later POST use the selected project's id and a fresh row revision, not tree.revision.
 await fruit.save(request, listRevision, [{ add: { name: "Pear" }, place: project }]);

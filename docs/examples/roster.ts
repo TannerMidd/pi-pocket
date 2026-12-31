@@ -10,8 +10,12 @@ export default function setup(_host: Host, web: Web) {
     web.route("POST", "cast", (request) => {
         const { revision, group, users } = request.body;
 
-        if (typeof revision !== "string" || typeof group !== "string" || !Array.isArray(users) ||
-            !users.every((id) => typeof id === "string")) {
+        if (
+            typeof revision !== "string" ||
+            typeof group !== "string" ||
+            !Array.isArray(users) ||
+            !users.every((id) => typeof id === "string")
+        ) {
             throw web.error(400, "Choose a group and its members.");
         }
 

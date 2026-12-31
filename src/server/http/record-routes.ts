@@ -97,36 +97,59 @@ export async function extensionRecordRoutes(
 
         const owner = user.role === "owner";
         const module = url.searchParams.get("module") ?? nativeTree;
-        const scope = new ExtensionRequest(app, user.id, owner ? "owner" : method === "GET" ? "view" : "steer");
+        const scope = new ExtensionRequest(
+            app,
+            user.id,
+            owner ? "owner" : method === "GET" ? "view" : "steer",
+        );
 
         response.once("close", scope.close);
 
         try {
-            const trees = owner ? (await scope.snapshot(SharingDoc, scope.context))?.trees ?? {} : {};
+            const trees = owner
+                ? ((await scope.snapshot(SharingDoc, scope.context))?.trees ?? {})
+                : {};
 
-            if (module !== nativeTree && (!owner || !MODULE_NAME.test(module) || !trees[treeKey(module)])) {
+            if (
+                module !== nativeTree &&
+                (!owner || !MODULE_NAME.test(module) || !trees[treeKey(module)])
+            ) {
                 throw new HttpError(404, "No such sharing tree.");
             }
 
             const bindings = app.webs.recordBindings(module);
-            const sharing = app.webs.stores.sharing({
-                module, app: true, load: `${app.boot}:${bindings[0]?.load ?? ""}`,
-                access: () => {
-                    if (bindings[0] !== app.webs.recordBindings(module)[0]) {
-                        throw new HttpError(409, "The module changed. Review sharing again.");
-                    }
+            const sharing = app.webs.stores.sharing(
+                {
+                    module,
+                    app: true,
+                    load: `${app.boot}:${bindings[0]?.load ?? ""}`,
+                    access: () => {
+                        if (bindings[0] !== app.webs.recordBindings(module)[0]) {
+                            throw new HttpError(409, "The module changed. Review sharing again.");
+                        }
 
-                    return app.webs.sharingAccess(scope.current(), owner, {
-                        context: scope.context, snapshot: scope.snapshot, commit: scope.commit,
-                    });
+                        return app.webs.sharingAccess(scope.current(), owner, {
+                            context: scope.context,
+                            snapshot: scope.snapshot,
+                            commit: scope.commit,
+                        });
+                    },
                 },
-            }, bindings);
-            const body = method === "POST" ? await readJson<Record<string, unknown>>(request) : undefined;
-            const view = body ? await sharing.change(body.revision as string, body.change as RecordSharingChange) : await sharing.read();
+                bindings,
+            );
+            const body =
+                method === "POST" ? await readJson<Record<string, unknown>>(request) : undefined;
+            const view = body
+                ? await sharing.change(body.revision as string, body.change as RecordSharingChange)
+                : await sharing.read();
 
             return json(response, 200, {
                 ...view,
-                modules: owner ? Object.keys(trees).map((key) => key.slice(treeKey("").length)).filter((id) => id !== nativeTree) : [],
+                modules: owner
+                    ? Object.keys(trees)
+                          .map((key) => key.slice(treeKey("").length))
+                          .filter((id) => id !== nativeTree)
+                    : [],
             });
         } finally {
             scope.close();
@@ -189,7 +212,12 @@ export async function extensionRecordRoutes(
 
     const entry = app.webs.recordHandle(module, collection);
 
-    if (!entry?.part.client || !mayUse(user, entry.part.client.access) || !entry.binding.reader.grants || (!tree && !rowId(row))) {
+    if (
+        !entry?.part.client ||
+        !mayUse(user, entry.part.client.access) ||
+        !entry.binding.reader.grants ||
+        (!tree && !rowId(row))
+    ) {
         throw new HttpError(404, "No such shareable record.");
     }
 
@@ -241,7 +269,12 @@ export async function extensionRecordRoutes(
         app.webs.bindRequest(input, part, access, () => scope.current(), source);
 
         if (tree) {
-            const view = body ? await handle.sharing.change(input, body.revision as string, body.change as RecordSharingChange)
+            const view = body
+                ? await handle.sharing.change(
+                      input,
+                      body.revision as string,
+                      body.change as RecordSharingChange,
+                  )
                 : await handle.sharing.read(input, url.searchParams.get("row") ?? undefined);
 
             return json(response, 200, view);
@@ -261,9 +294,17 @@ export async function extensionRecordRoutes(
             }
 
             if (exact(body, [...keys, "parent"]) && (body.parent === null || rowId(body.parent))) {
-                page = await handle.save(input, body.revision, [{ place: row, parent: body.parent }]);
-            } else if (exact(body, [...keys, "group", "access"]) && rowId(body.group) && (body.access === "read" || body.access === "edit" || body.access === null)) {
-                page = await handle.save(input, body.revision, [{ grant: row, group: body.group, access: body.access }]);
+                page = await handle.save(input, body.revision, [
+                    { place: row, parent: body.parent },
+                ]);
+            } else if (
+                exact(body, [...keys, "group", "access"]) &&
+                rowId(body.group) &&
+                (body.access === "read" || body.access === "edit" || body.access === null)
+            ) {
+                page = await handle.save(input, body.revision, [
+                    { grant: row, group: body.group, access: body.access },
+                ]);
             } else {
                 throw new HttpError(400, "Check the parent or group grant.");
             }

@@ -33,7 +33,12 @@ export function role(value: unknown): value is RecordRole {
 }
 
 export function nameOf(value: unknown): string {
-    if (typeof value !== "string" || !value.trim() || value.length > 80 || /[\p{Cc}\p{Bidi_Control}]/u.test(value)) {
+    if (
+        typeof value !== "string" ||
+        !value.trim() ||
+        value.length > 80 ||
+        /[\p{Cc}\p{Bidi_Control}]/u.test(value)
+    ) {
         throw new HttpError(400, "Use a name of 1 to 80 characters.");
     }
 
@@ -45,8 +50,13 @@ function invalid(): never {
 }
 
 function edges(items: Record<string, Edge>) {
-    return plain(items) && Object.entries(items).every(([id, edge]) =>
-        rowId(id) && exact(edge, ["role", "stamp"]) && role(edge.role) && rowId(edge.stamp));
+    return (
+        plain(items) &&
+        Object.entries(items).every(
+            ([id, edge]) =>
+                rowId(id) && exact(edge, ["role", "stamp"]) && role(edge.role) && rowId(edge.stamp),
+        )
+    );
 }
 
 /** A managed group can confer rights only where its managers already have management. */
@@ -57,26 +67,57 @@ export function groupFits(tree: Tree, group: string, place?: string) {
 }
 
 export function validateTree(tree: Tree) {
-    if (!exact(tree, ["places", "groups"]) || !plain(tree.places) || !plain(tree.groups) ||
+    if (
+        !exact(tree, ["places", "groups"]) ||
+        !plain(tree.places) ||
+        !plain(tree.groups) ||
         Object.keys(tree.places).length + Object.keys(tree.groups).length > 256 ||
-        Buffer.byteLength(JSON.stringify(tree)) > 512 * 1024) {
+        Buffer.byteLength(JSON.stringify(tree)) > 512 * 1024
+    ) {
         invalid();
     }
 
     for (const [id, group] of Object.entries(tree.groups)) {
-        if (!rowId(id) || tree.places[id] || !exact(group, ["name", "members", ...(group?.parent ? ["parent"] : [])]) ||
-            (group.parent && (!rowId(group.parent) || !tree.places[group.parent])) || nameOf(group.name) !== group.name ||
-            !plain(group.members) || Object.entries(group.members).some(([user, stamp]) => !rowId(user) || !rowId(stamp))) {
+        if (
+            !rowId(id) ||
+            tree.places[id] ||
+            !exact(group, ["name", "members", ...(group?.parent ? ["parent"] : [])]) ||
+            (group.parent && (!rowId(group.parent) || !tree.places[group.parent])) ||
+            nameOf(group.name) !== group.name ||
+            !plain(group.members) ||
+            Object.entries(group.members).some(([user, stamp]) => !rowId(user) || !rowId(stamp))
+        ) {
             invalid();
         }
     }
 
     for (const [id, item] of Object.entries(tree.places)) {
-        if (!rowId(id) || !exact(item, ["kind", "name", "inherit", "stamp", "users", "groups", "candidates", ...(item?.parent ? ["parent"] : [])]) ||
-            nameOf(item.name) !== item.name || (item.kind !== "workspace" && item.kind !== "project") ||
-            !["all", "read", "none"].includes(item.inherit) || !rowId(item.stamp) ||
-            !Array.isArray(item.candidates) || !item.candidates.every(rowId) || !edges(item.users) || !edges(item.groups) ||
-            Object.entries(item.groups).some(([key, edge]) => !groupFits(tree, key, id) || (edge.role === "manage" && tree.groups[key]!.parent))) {
+        if (
+            !rowId(id) ||
+            !exact(item, [
+                "kind",
+                "name",
+                "inherit",
+                "stamp",
+                "users",
+                "groups",
+                "candidates",
+                ...(item?.parent ? ["parent"] : []),
+            ]) ||
+            nameOf(item.name) !== item.name ||
+            (item.kind !== "workspace" && item.kind !== "project") ||
+            !["all", "read", "none"].includes(item.inherit) ||
+            !rowId(item.stamp) ||
+            !Array.isArray(item.candidates) ||
+            !item.candidates.every(rowId) ||
+            !edges(item.users) ||
+            !edges(item.groups) ||
+            Object.entries(item.groups).some(
+                ([key, edge]) =>
+                    !groupFits(tree, key, id) ||
+                    (edge.role === "manage" && tree.groups[key]!.parent),
+            )
+        ) {
             invalid();
         }
 
@@ -131,7 +172,11 @@ export class RecordSharing {
             const membership = roster.members[user];
 
             if (membership) {
-                best = higher(best, { role: edge.role, via: `${roster.name} · ${item.name}`, stamp: edge.stamp + membership });
+                best = higher(best, {
+                    role: edge.role,
+                    via: `${roster.name} · ${item.name}`,
+                    stamp: edge.stamp + membership,
+                });
             }
         }
 
@@ -146,12 +191,17 @@ export class RecordSharing {
         }
 
         roles.set(user, best);
+
         return best;
     }
 
     record(item: Grants, user: string): Decision | undefined {
         const direct = item.users[user];
-        let best: Decision | undefined = direct && { role: direct, via: "Direct", stamp: item.revision };
+        let best: Decision | undefined = direct && {
+            role: direct,
+            via: "Direct",
+            stamp: item.revision,
+        };
 
         for (const [group, role] of Object.entries(item.groups ?? {})) {
             const roster = this.tree.groups[group];
@@ -174,11 +224,13 @@ export class RecordSharing {
         }
 
         const readers = { ...item.users };
+
         const addGroup = (group: string) => {
             for (const id of Object.keys(this.tree.groups[group]?.members ?? {})) {
                 include(id);
             }
         };
+
         const include = (user: string) => {
             const access = this.record(item, user);
 

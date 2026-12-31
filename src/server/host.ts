@@ -1101,7 +1101,11 @@ export type WebMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 /** A request to a module's route, as its handler gets it. */
 export interface WebRequest {
     /** @experimental @since 0.28.0 */
-    createSession(request: { cwd: string; title?: string; place?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     /** Archive or unarchive a session from an owner-only route. @experimental @since 0.31.0 */
     archiveSession?(id: number, archived?: boolean): Promise<void>;
     /** The owner's default folder and favorite folders, for owner-only pickers. @experimental @since 0.31.0 */

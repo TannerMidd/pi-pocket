@@ -463,7 +463,11 @@ Since 0.32.0 · Experimental: a handler can also return a Web `Response` to stre
 
 ```ts
 interface WebRequest {
-    createSession(request: { cwd: string; title?: string; place?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     archiveSession?(id: number, archived?: boolean): Promise<void>;
     folders?(): Promise<{ defaultCwd: string; favorites: string[] }>;
     readonly method: WebMethod;

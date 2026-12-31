@@ -127,7 +127,11 @@ export class Auth {
 
     readonly #mayInvite?: (creator: User, session: string) => boolean;
 
-    constructor(config: ConfigStore, push?: PushStore, mayInvite?: (creator: User, session: string) => boolean) {
+    constructor(
+        config: ConfigStore,
+        push?: PushStore,
+        mayInvite?: (creator: User, session: string) => boolean,
+    ) {
         this.#mayInvite = mayInvite;
         this.#config = config;
         this.#push = push;

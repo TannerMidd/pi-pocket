@@ -26,7 +26,9 @@ export const maxChanges = (set: History) => (large(set) ? 10_000 : MOST);
 export { rowId } from "./record-fields.ts";
 
 type Change = Parameters<ConversationRecords["save"]>[2][number];
-type Changes = readonly (Exclude<Change, { add: Fields }> | { add: Fields; id: string; place?: string })[];
+type Changes = readonly (
+    Exclude<Change, { add: Fields }> | { add: Fields; id: string; place?: string }
+)[];
 export type Aliases = Map<string, { collection: string; id: string }>;
 export type Audience = {
     actor: string;
@@ -40,6 +42,7 @@ export type Audience = {
     sharing?: RecordSharing;
 };
 const directOnly = new RecordSharing();
+
 export type SavedRows = {
     revision: string;
     version: number;
@@ -85,7 +88,8 @@ export function checkedChanges(changes: unknown, reader: History, aliases?: Alia
     }
 
     return Array.from(changes, (item) => {
-        const placed = reader.grants && plain(item) && rowId(item.place) ? { place: item.place } : {};
+        const placed =
+            reader.grants && plain(item) && rowId(item.place) ? { place: item.place } : {};
         const keys = Object.keys(placed);
 
         if (exact(item, ["add", ...keys])) {
@@ -111,12 +115,21 @@ export function checkedChanges(changes: unknown, reader: History, aliases?: Alia
             };
         }
 
-        if (reader.grants && exact(item, ["place", "parent"]) && rowId(item.place) && (item.parent === null || rowId(item.parent))) {
+        if (
+            reader.grants &&
+            exact(item, ["place", "parent"]) &&
+            rowId(item.place) &&
+            (item.parent === null || rowId(item.parent))
+        ) {
             return { place: item.place, parent: item.parent };
         }
 
-        if (reader.grants && plain(item) && rowId(item.grant) &&
-            (item.access === "read" || item.access === "edit" || item.access === null)) {
+        if (
+            reader.grants &&
+            plain(item) &&
+            rowId(item.grant) &&
+            (item.access === "read" || item.access === "edit" || item.access === null)
+        ) {
             if (exact(item, ["grant", "user", "access"]) && rowId(item.user)) {
                 return { grant: item.grant, user: item.user, access: item.access };
             }
@@ -200,10 +213,20 @@ export function openRows(
                 const item = saved.grants![id];
 
                 if (
-                    !exact(item, ["revision", "users", ...(item?.place ? ["place"] : []), ...(item?.groups ? ["groups"] : [])]) ||
+                    !exact(item, [
+                        "revision",
+                        "users",
+                        ...(item?.place ? ["place"] : []),
+                        ...(item?.groups ? ["groups"] : []),
+                    ]) ||
                     !rowId(item.revision) ||
                     (item.place !== undefined && !rowId(item.place)) ||
-                    (item.groups !== undefined && (!plain(item.groups) || Object.entries(item.groups).some(([key, role]) => !rowId(key) || (role !== "read" && role !== "edit")))) ||
+                    (item.groups !== undefined &&
+                        (!plain(item.groups) ||
+                            Object.entries(item.groups).some(
+                                ([key, role]) =>
+                                    !rowId(key) || (role !== "read" && role !== "edit"),
+                            ))) ||
                     !plain(item.users) ||
                     Object.entries(item.users).some(
                         ([key, role]) => !rowId(key) || (role !== "read" && role !== "edit"),
@@ -212,7 +235,11 @@ export function openRows(
                     throw bad();
                 }
 
-                grants[id] = { ...item, users: { ...item.users }, ...(item.groups ? { groups: { ...item.groups } } : {}) };
+                grants[id] = {
+                    ...item,
+                    users: { ...item.users },
+                    ...(item.groups ? { groups: { ...item.groups } } : {}),
+                };
             }
 
             rows[id] = advance(checkFields(fields, prior, true), version, full);
@@ -256,9 +283,14 @@ export function revision(
             source,
             load,
             audience!.actor,
-            visible.map(([id, item]) => [id, item.revision,
+            visible.map(([id, item]) => [
+                id,
+                item.revision,
                 !audience!.owner && audience!.sharing?.record(item, audience!.actor)?.stamp,
-                audience!.others?.map((user) => [user, audience!.sharing?.record(item, user)?.stamp]),
+                audience!.others?.map((user) => [
+                    user,
+                    audience!.sharing?.record(item, user)?.stamp,
+                ]),
             ]),
             audience!.owner && !audience!.others ? audience!.sharing?.tree : undefined,
         ]);
@@ -285,8 +317,14 @@ export function snapshot(
                 id,
                 fields: project(fields, reader, full),
                 ...(item && audience?.manage ? { grants: { ...item.users } } : {}),
-                ...(item?.groups && audience?.manage && Object.keys(item.groups).length ? { groups: { ...item.groups } } : {}),
-                ...(item?.place && audience?.declaring && (audience.manage || audience.sharing?.place(item.place, audience.actor)) ? { place: item.place } : {}),
+                ...(item?.groups && audience?.manage && Object.keys(item.groups).length
+                    ? { groups: { ...item.groups } }
+                    : {}),
+                ...(item?.place &&
+                audience?.declaring &&
+                (audience.manage || audience.sharing?.place(item.place, audience.actor))
+                    ? { place: item.place }
+                    : {}),
             });
         }
     }
@@ -318,7 +356,14 @@ export function applyChanges(
             const { id } = change;
 
             if (grants) {
-                if (!audience?.manage && !(change.place && audience?.delegate && audience.sharing?.place(change.place, audience.actor)?.role === "manage")) {
+                if (
+                    !audience?.manage &&
+                    !(
+                        change.place &&
+                        audience?.delegate &&
+                        audience.sharing?.place(change.place, audience.actor)?.role === "manage"
+                    )
+                ) {
                     throw new HttpError(
                         403,
                         "Only the owner's route can create or share a protected record.",
@@ -329,7 +374,11 @@ export function applyChanges(
                     throw new HttpError(404, "No such place.");
                 }
 
-                grants[id] = { revision: randomUUID(), users: {}, ...(change.place ? { place: change.place } : {}) };
+                grants[id] = {
+                    revision: randomUUID(),
+                    users: {},
+                    ...(change.place ? { place: change.place } : {}),
+                };
                 touched.add(id);
             }
 
@@ -338,7 +387,13 @@ export function applyChanges(
         }
 
         const id =
-            "grant" in change ? change.grant : "place" in change ? change.place : "replace" in change ? change.replace : change.remove;
+            "grant" in change
+                ? change.grant
+                : "place" in change
+                  ? change.place
+                  : "replace" in change
+                    ? change.replace
+                    : change.remove;
 
         if (grants && !touched.has(id)) {
             touched.add(id);
@@ -365,8 +420,15 @@ export function applyChanges(
                     throw new HttpError(404, "No such place.");
                 }
 
-                if (Object.keys(item.groups ?? {}).some((group) => !groupFits(graph, group, change.parent ?? undefined))) {
-                    throw new HttpError(409, "Revoke the scoped group grant before moving this record.");
+                if (
+                    Object.keys(item.groups ?? {}).some(
+                        (group) => !groupFits(graph, group, change.parent ?? undefined),
+                    )
+                ) {
+                    throw new HttpError(
+                        409,
+                        "Revoke the scoped group grant before moving this record.",
+                    );
                 }
 
                 if (change.parent) {

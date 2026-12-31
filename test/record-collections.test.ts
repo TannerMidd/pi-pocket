@@ -177,7 +177,14 @@ const grant = (id: string, user: string, access: "read" | "edit" | null) => ({
 
 // An alternative workflow: the drop-in supplies its own roster, binds a project to a session and
 // uses ordinary managed rows, service calls and a real tool. No actor or decision comes from the module.
-const teamwork = lists.replace('const fruit = web.records("fruit", {', 'const fruit = web.records("fruit", {scope:"app",').replace('web.provide({read: fruit.read, save: save(fruit)});', `
+const teamwork = lists
+    .replace(
+        'const fruit = web.records("fruit", {',
+        'const fruit = web.records("fruit", {scope:"app",',
+    )
+    .replace(
+        "web.provide({read: fruit.read, save: save(fruit)});",
+        `
     web.provide({read: fruit.read, save: save(fruit), tree:fruit.sharing.read, query:r => fruit.query(r)});
     web.route("GET", "query", r => fruit.query(r), {access:"view"});
     for (const [path, access] of [["tree", "owner"], ["team", "steer"]]) {
@@ -190,27 +197,35 @@ const teamwork = lists.replace('const fruit = web.records("fruit", {', 'const fr
     web.route("POST", "new", r => r.createSession(r.body));
     web.route("GET", "native", r => web.sharing.read(r));
     web.route("POST", "native", r => web.sharing.change(r,r.body.revision,r.body.change));
-`);
+`,
+    );
 
 test("native session rules are atomic, survive a fork and respect invite and server role ceilings", async (t) => {
     const { app, api, first, guest, install } = await setup(t, "private-session");
     const viewer = app.config.addUser("Viewer", "viewer");
     const invited = app.config.addUser("Invite", "guest", [String(first)]);
     const path = "lists/native";
-    const edit = async (change: object, status = 200) => api<RecordSharingView>(path, {
-        revision: (await api<RecordSharingView>(path)).revision, change,
-    }, undefined, status);
-    const create = (place: string) => api<{ id: typeof first }>("lists/new", { cwd:work, place });
+    const edit = async (change: object, status = 200) =>
+        api<RecordSharingView>(
+            path,
+            {
+                revision: (await api<RecordSharingView>(path)).revision,
+                change,
+            },
+            undefined,
+            status,
+        );
+    const create = (place: string) => api<{ id: typeof first }>("lists/new", { cwd: work, place });
 
     await install("lists", teamwork);
-    const root = (await edit({create:"workspace", name:"Space"})).places[0]!.id;
-    const band = (await edit({create:"group", name:"Band"})).groups[0]!.id;
+    const root = (await edit({ create: "workspace", name: "Space" })).places[0]!.id;
+    const band = (await edit({ create: "group", name: "Band" })).groups[0]!.id;
     const members = [guest.user.id, viewer.user.id];
 
     await edit({ roster: band, users: [...members, invited.user.id] }, 404);
     await edit({ roster: band, users: members });
     await edit({ grant: root, group: band, access: "read" });
-    await edit({ session:Number(first), place:"private" });
+    await edit({ session: Number(first), place: "private" });
     assert.equal(app.canSee(invited.user, first), true);
     assert.equal(app.canSee(guest.user, first), false);
     await api("../extension-records/spaces", undefined, invited.token, 403);
@@ -228,13 +243,16 @@ test("native session rules are atomic, survive a fork and respect invite and ser
     await edit({ grant: root, group: band, access: "edit" });
     assert.equal(app.canSee(guest.user, child.id), true);
     assert.equal(app.mayInviteToSession(guest.user, String(child.id)), false);
-    await edit({ session:Number(child.id), user:guest.user.id, allow:true });
-    await edit({ roster:band, users:[] });
+    await edit({ session: Number(child.id), user: guest.user.id, allow: true });
+    await edit({ roster: band, users: [] });
     assert.equal(app.canSee(guest.user, child.id), true);
     assert.equal(app.canSee(guest.user, parent.id), false);
     assert.equal(app.canSee(viewer.user, child.id), false);
-    assert.equal(app.sessions(guest.user).find((item) => item.id === Number(child.id))?.forkedFrom, undefined);
-    await edit({ session:Number(child.id), user:guest.user.id, allow:false });
+    assert.equal(
+        app.sessions(guest.user).find((item) => item.id === Number(child.id))?.forkedFrom,
+        undefined,
+    );
+    await edit({ session: Number(child.id), user: guest.user.id, allow: false });
     assert.equal(app.canSee(guest.user, child.id), false);
 });
 
@@ -247,18 +265,28 @@ test("project managers, membership changes and inherited access stay scoped thro
     const rowPath = "lists/tree-rows";
     const teamPath = "lists/team-rows";
     const spaces = "../extension-records/spaces";
-    const tree = (path = "lists/tree", token?: string) => api<RecordSharingView>(path, undefined, token);
-    const update = async (change: object, token?: string, status = 200, path = token ? "lists/team" : "lists/tree") => {
+    const tree = (path = "lists/tree", token?: string) =>
+        api<RecordSharingView>(path, undefined, token);
+
+    const update = async (
+        change: object,
+        token?: string,
+        status = 200,
+        path = token ? "lists/team" : "lists/tree",
+    ) => {
         const { revision } = await tree(path, token);
 
         return api<RecordSharingView>(path, { revision, change }, token, status);
     };
 
     await s.install("lists", teamwork);
-    const peer = consumer.replace('const service =', `
+    const peer = consumer.replace(
+        "const service =",
+        `
         web.route("GET", "query", r => service().query(r), {access:"view"});
         web.route("GET", "tree", r => service().tree(r));
-        const service =`);
+        const service =`,
+    );
 
     await s.install("reader", peer);
     await s.install("editor", peer);
@@ -267,13 +295,18 @@ test("project managers, membership changes and inherited access stay scoped thro
 
     await update({ roster: group, users: [user] });
     await update({ grant: root, group, access: "edit" });
-    const project = (await update({ create: "project", parent: root, name: "Live" })).places.find((p) => p.parent)!.id;
+    const project = (await update({ create: "project", parent: root, name: "Live" })).places.find(
+        (p) => p.parent,
+    )!.id;
 
     await update({ grant: project, user: manager.user.id, access: "manage" });
     await update({ candidate: project, user, allow: true });
     const view = await tree("lists/team", manager.token);
 
-    assert.deepEqual(view.recipients.map((r) => r.id), [user]);
+    assert.deepEqual(
+        view.recipients.map((r) => r.id),
+        [user],
+    );
     assert.equal(view.places.length, 1);
     assert.doesNotMatch(JSON.stringify(view), /Band|Studio|Outside/);
     assert.deepEqual((await tree("lists/team", outsider.token)).places, []);
@@ -284,7 +317,9 @@ test("project managers, membership changes and inherited access stay scoped thro
     await update({ session: Number(first), place: project }, manager.token, 403);
     await update({ grant: project, user, access: "read" }, manager.token);
     await update({ grant: project, user, access: null }, manager.token);
-    const subgroup = (await update({create:"group",parent:project,name:"Guests"},manager.token)).groups[0]!.id;
+    const subgroup = (
+        await update({ create: "group", parent: project, name: "Guests" }, manager.token)
+    ).groups[0]!.id;
 
     await update({ member: subgroup, user, include: true }, manager.token);
     await update({ grant: project, group: subgroup, access: "read" }, manager.token);
@@ -296,7 +331,16 @@ test("project managers, membership changes and inherited access stay scoped thro
     assert.equal(s.app.canSee(guest.user, first), true);
     assert.equal(s.app.canSee(guest.user, second), false);
     assert.equal(s.app.canSee(outsider.user, first), false);
-    const row = (await api(teamPath, save(await api(teamPath, undefined, manager.token), { ...add("Rehearsal"), place: project }), manager.token)).rows[0]!.id;
+    const row = (
+        await api(
+            teamPath,
+            save(await api(teamPath, undefined, manager.token), {
+                ...add("Rehearsal"),
+                place: project,
+            }),
+            manager.token,
+        )
+    ).rows[0]!.id;
     const read = `reader/list/${first}`;
 
     await update({ remove: project }, undefined, 409);
@@ -320,7 +364,12 @@ test("project managers, membership changes and inherited access stay scoped thro
 
     await update({ grant: root, group, access: "read" });
     await api(teamPath, save(visible, change(row, "stale")), guest.token, 409);
-    await api(teamPath, save(await api(teamPath, undefined, guest.token), change(row, "read only")), guest.token, 404);
+    await api(
+        teamPath,
+        save(await api(teamPath, undefined, guest.token), change(row, "read only")),
+        guest.token,
+        404,
+    );
     await update({ grant: root, group, access: "edit" });
     await update({ roster: group, users: [] });
     assert.ok(events.mock.calls.at(-1)?.arguments[0].users?.has(user));

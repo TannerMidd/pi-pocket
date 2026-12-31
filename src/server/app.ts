@@ -2508,7 +2508,8 @@ export class PocketApp {
             // about PiP reaches the tabs with its panel open too: the panel has no notices of its own.
             const reaches =
                 conversationId === undefined
-                    ? client.user.sessions === undefined && (client.user.role === "owner" || !this.#sharing.restricted)
+                    ? client.user.sessions === undefined &&
+                      (client.user.role === "owner" || !this.#sharing.restricted)
                     : (client.conversationId === conversationId ||
                           client.pip?.conversationId === conversationId) &&
                       this.canSee(client.user, conversationId);
@@ -3345,11 +3346,16 @@ export class PocketApp {
         const scope = viewer.sessions;
 
         return this.config.users
-            .filter(
-                (each) =>
-                    scope === undefined
-                        ? viewer.role === "owner" || each.sessions === undefined || each.sessions.some((id) => this.canSee(viewer, Number(id) as unknown as ConversationId))
-                        : scope.some((id) => this.canSee(each, Number(id) as unknown as ConversationId)),
+            .filter((each) =>
+                scope === undefined
+                    ? viewer.role === "owner" ||
+                      each.sessions === undefined ||
+                      each.sessions.some((id) =>
+                          this.canSee(viewer, Number(id) as unknown as ConversationId),
+                      )
+                    : scope.some((id) =>
+                          this.canSee(each, Number(id) as unknown as ConversationId),
+                      ),
             )
             .map((each) => ({
                 id: each.id,
@@ -3360,7 +3366,11 @@ export class PocketApp {
                 ...(each.lastSeen === undefined ? {} : { lastSeen: each.lastSeen }),
                 ...(each.sessions === undefined || scope !== undefined
                     ? {}
-                    : { sessions: each.sessions.map(Number).filter((id) => this.canSee(viewer, id as unknown as ConversationId)) }),
+                    : {
+                          sessions: each.sessions
+                              .map(Number)
+                              .filter((id) => this.canSee(viewer, id as unknown as ConversationId)),
+                      }),
             }));
     }
 
@@ -3416,7 +3426,9 @@ export class PocketApp {
         }
 
         // A single-session invitation is an independent grant and an absolute upper bound.
-        return user.sessions === undefined ? this.#sharing.allows(user, root) : user.sessions.includes(String(root));
+        return user.sessions === undefined
+            ? this.#sharing.allows(user, root)
+            : user.sessions.includes(String(root));
     }
 
     mayInviteToSession(user: User, session: string) {
@@ -3670,11 +3682,7 @@ export class PocketApp {
         const start = Number(source);
         const startMeta = this.#sessions[String(start)];
 
-        if (
-            startMeta === undefined ||
-            startMeta.pip !== undefined ||
-            !this.canSee(user, source)
-        ) {
+        if (startMeta === undefined || startMeta.pip !== undefined || !this.canSee(user, source)) {
             return [];
         }
 
@@ -4151,7 +4159,11 @@ export class PocketApp {
             for (const client of this.#clients) {
                 const scope = client.user.sessions;
 
-                if (scope === undefined && (!this.#sharing.restricted || client.user.role === "owner") && (!privateReview || client.user.role !== "owner")) {
+                if (
+                    scope === undefined &&
+                    (!this.#sharing.restricted || client.user.role === "owner") &&
+                    (!privateReview || client.user.role !== "owner")
+                ) {
                     this.#sendSessions(client, all, allJson);
                 } else {
                     // Scoped lists need their own metadata projection, not just a filter over the global list.
@@ -4171,7 +4183,9 @@ export class PocketApp {
                         client,
                         scope === undefined && !this.#sharing.restricted
                             ? board
-                            : board.filter((entry) => this.canSee(client.user, entry.id as unknown as ConversationId)),
+                            : board.filter((entry) =>
+                                  this.canSee(client.user, entry.id as unknown as ConversationId),
+                              ),
                     );
                 }
             }
@@ -4373,7 +4387,10 @@ export class PocketApp {
                 return {
                     id: Number(id),
                     ...shown,
-                    ...(forkedFrom && (!user || this.canSee(user, forkedFrom.id as unknown as ConversationId)) ? { forkedFrom } : {}),
+                    ...(forkedFrom &&
+                    (!user || this.canSee(user, forkedFrom.id as unknown as ConversationId))
+                        ? { forkedFrom }
+                        : {}),
                     ...linkage,
                     ...(teams?.strictDelegation?.(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),

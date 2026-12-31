@@ -63,6 +63,7 @@ function RowShareSheet({ sheet }) {
     }, [readPath, online, refresh]);
 
     const saveGrant = (user, access) => save({ user, access });
+
     const save = async (change) => {
         if (pending || !data || !online) {
             return;
@@ -217,17 +218,20 @@ function RowShareSheet({ sheet }) {
                     >
                         Groups & inherited access
                     </button>
-                    ${more && html`<${SharingPanel}
+                    ${
+                        more &&
+                        html`<${SharingPanel}
                         sheet=${sheet}
                         rowSave=${save}
                         rowRevision=${data.revision}
                         saved=${async () => {
                             const latest = await api(readPath, undefined, { moduleLoad });
 
-                            setData((current) => current === data ? latest : current);
+                            setData((current) => (current === data ? latest : current));
                         }}
                         pending=${pending}
-                    />`}
+                    />`
+                    }
                 `
             }
         </div>

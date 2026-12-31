@@ -4,7 +4,8 @@ import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
 
 const native = "@pocket";
-const options = (items) => items.map(({ id, name }) => html`<option key=${id} value=${id}>${name}</option>`);
+const options = (items) =>
+    items.map(({ id, name }) => html`<option key=${id} value=${id}>${name}</option>`);
 
 function AccessReport({ view, entries }) {
     if (!entries) {
@@ -15,10 +16,12 @@ function AccessReport({ view, entries }) {
         <summary>Effective access</summary>
         <div class="widget-form">
             ${!entries.length && html`<span class="muted small">No other full accounts.</span>`}
-            ${entries.map(({ user, role, via }) => html`<div key=${user} class="widget-row">
-                <span class="grow">${view.recipients.find((p) => p.id === user)?.name}</span>
-                <span>${role} · ${via}</span>
-            </div>`)}
+            ${entries.map(
+                ({ user, role, via }) => html`<div key=${user} class="widget-row">
+                    <span class="grow">${view.recipients.find((p) => p.id === user)?.name}</span>
+                    <span>${role} · ${via}</span>
+                </div>`,
+            )}
         </div>
     </details>`;
 }
@@ -34,34 +37,45 @@ function SharingControls({ view, save, rowSave, busy }) {
     const controls = current?.controls;
     const parent = current?.controls ? current : places.find((item) => item.id === current?.parent);
     const candidates = parent?.controls?.candidates ?? [];
-    const people = owner ? recipients : recipients.filter((p) => candidates.includes(p.id) && p.id !== store.state.me.id);
+    const people = owner
+        ? recipients
+        : recipients.filter((p) => candidates.includes(p.id) && p.id !== store.state.me.id);
     const rule = sessions?.find((item) => item.id === session);
     const canCreate = owner || controls;
+
     const saved = async () => {
         const updated = await save({ create: kind, name, ...(controls ? { parent: chosen } : {}) });
 
         if (updated) {
-            const created = [...updated.places, ...updated.groups].find((item) => !items.some(({ id }) => id === item.id));
+            const created = [...updated.places, ...updated.groups].find(
+                (item) => !items.some(({ id }) => id === item.id),
+            );
 
             setChosen(created?.id ?? "");
             setName("");
         }
     };
-    const personToggle = (label, ids, change) => people.map(({ id, name }) => html`<div class="widget-row" key=${id}>
-        <span class="grow">${name}</span>
-        <button
-            class="button small"
-            aria-label=${`${label}: ${name}`}
-            aria-pressed=${ids.includes(id)}
-            disabled=${busy}
-            onClick=${() => save(change(id, !ids.includes(id)))}
-        >
-            ${ids.includes(id) ? "Remove" : "Add"}
-        </button>
-    </div>`);
-    const grant = ({id, name}, type, edges, row = false, allowManage = false) => {
+
+    const personToggle = (label, ids, change) =>
+        people.map(
+            ({ id, name }) => html`<div class="widget-row" key=${id}>
+                <span class="grow">${name}</span>
+                <button
+                    class="button small"
+                    aria-label=${`${label}: ${name}`}
+                    aria-pressed=${ids.includes(id)}
+                    disabled=${busy}
+                    onClick=${() => save(change(id, !ids.includes(id)))}
+                >
+                    ${ids.includes(id) ? "Remove" : "Add"}
+                </button>
+            </div>`,
+        );
+
+    const grant = ({ id, name }, type, edges, row = false, allowManage = false) => {
         const role = edges[id];
-        const change = (access) => row ? rowSave({ group: id, access }) : save({ grant: chosen, [type]: id, access });
+        const change = (access) =>
+            row ? rowSave({ group: id, access }) : save({ grant: chosen, [type]: id, access });
 
         return html`<div class="widget-row" key=${id}>
             <span class="grow">${name}</span>
@@ -80,7 +94,9 @@ function SharingControls({ view, save, rowSave, busy }) {
     };
 
     return html`<div class="widget-form">
-        ${record && html`
+        ${
+            record &&
+            html`
             <label>
                 Record location
                 <select
@@ -95,8 +111,11 @@ function SharingControls({ view, save, rowSave, busy }) {
             </label>
             ${groups.filter((g) => !g.parent || g.parent === record.place).map((g) => grant(g, "group", record.groups, true))}
             <${AccessReport} view=${view} entries=${record.effective} />
-        `}
-        ${(items.length || owner) ? html`<label>
+        `
+        }
+        ${
+            items.length || owner
+                ? html`<label>
             Workspaces, projects & groups
             <select
                 aria-label="Workspaces, projects & groups"
@@ -105,19 +124,26 @@ function SharingControls({ view, save, rowSave, busy }) {
                 onChange=${(e) => setChosen(e.target.value)}
             >
                 <option value="">${owner ? "Top level" : "Choose…"}</option>
-                ${items.map((item) => html`<option key=${item.id} value=${item.id}>
+                ${items.map(
+                    (item) => html`<option key=${item.id} value=${item.id}>
                     ${item.name} · ${item.kind ?? "group"}${!owner && item.role ? ` · ${item.role}` : ""}
-                </option>`)}
+                </option>`,
+                )}
             </select>
-        </label>` : html`<span class="muted">No shared places or groups.</span>`}
-        ${current && (controls || current.members) && html`
+        </label>`
+                : html`<span class="muted">No shared places or groups.</span>`
+        }
+        ${
+            current &&
+            (controls || current.members) &&
+            html`
             <div class="widget-row">
                 <strong class="grow">${current.name}</strong>
                 <button
                     class="button small"
                     disabled=${busy}
                     onClick=${() => {
-                        const renamed = prompt("New name", current.name);
+                        const renamed = window.prompt("New name", current.name);
 
                         if (renamed) {
                             save({ rename: chosen, name: renamed });
@@ -126,23 +152,35 @@ function SharingControls({ view, save, rowSave, busy }) {
                 >
                     Rename
                 </button>
-                ${owner && html`<button
+                ${
+                    owner &&
+                    html`<button
                     class="button small"
                     disabled=${busy}
                     onClick=${async () => {
-                        if (confirm(`Remove ${current.name} and its inherited access?`) && await save({ remove: chosen })) {
+                        if (
+                            confirm(`Remove ${current.name} and its inherited access?`) &&
+                            (await save({ remove: chosen }))
+                        ) {
                             setChosen("");
                         }
                     }}
                 >
                     Remove
-                </button>`}
+                </button>`
+                }
             </div>
-            ${current.members && html`
+            ${
+                current.members &&
+                html`
                 <strong>Members</strong>
                 ${personToggle("Member", current.members, (user, include) => ({ member: chosen, user, include }))}
-            `}
-            ${owner && controls && html`
+            `
+            }
+            ${
+                owner &&
+                controls &&
+                html`
                 <label>
                     Parent
                     <select
@@ -154,7 +192,9 @@ function SharingControls({ view, save, rowSave, busy }) {
                         ${options(places.filter((p) => p.id !== chosen))}
                     </select>
                 </label>
-                ${current.parent && html`<label>
+                ${
+                    current.parent &&
+                    html`<label>
                     Inherit
                     <select
                         value=${controls.inherit}
@@ -165,22 +205,34 @@ function SharingControls({ view, save, rowSave, busy }) {
                         <option value="read">Read only</option>
                         <option value="none">Nothing</option>
                     </select>
-                </label>`}
-            `}
-            ${controls && html`
+                </label>`
+                }
+            `
+            }
+            ${
+                controls &&
+                html`
                 <strong>Direct roles</strong>
                 ${people.map((p) => grant(p, "user", controls.users, false, owner))}
                 ${groups.filter((g) => (owner && !g.parent) || g.parent === chosen).map((g) => grant(g, "group", controls.groups, false, owner && !g.parent))}
                 <${AccessReport} view=${view} entries=${controls.effective} />
-                ${owner && html`<details>
+                ${
+                    owner &&
+                    html`<details>
                     <summary>People managers can share with</summary>
                     <div class="widget-form">
                         ${personToggle("Candidate", candidates, (user, allow) => ({ candidate: chosen, user, allow }))}
                     </div>
-                </details>`}
-            `}
-        `}
-        ${canCreate && !current?.members && html`<div class="widget-form">
+                </details>`
+                }
+            `
+            }
+        `
+        }
+        ${
+            canCreate &&
+            !current?.members &&
+            html`<div class="widget-form">
             <label>
                 ${current ? `Create in ${current.name}` : "Create at top level"}
                 <select
@@ -208,8 +260,11 @@ function SharingControls({ view, save, rowSave, busy }) {
                     Create
                 </button>
             </div>
-        </div>`}
-        ${sessions && html`<details>
+        </div>`
+        }
+        ${
+            sessions &&
+            html`<details>
             <summary>Session access</summary>
             <div class="widget-form">
                 <label>
@@ -220,12 +275,16 @@ function SharingControls({ view, save, rowSave, busy }) {
                         onChange=${(event) => setSession(Number(event.target.value))}
                     >
                         <option value="">Choose a session…</option>
-                        ${options(store.state.sessions.map(({id,title}) => ({id,name:title || `Session ${id}`})))}
+                        ${options(store.state.sessions.map(({ id, title }) => ({ id, name: title || `Session ${id}` })))}
                     </select>
                 </label>
-                ${view.otherSessions?.includes(session) ? html`<span class="muted small">
+                ${
+                    view.otherSessions?.includes(session)
+                        ? html`<span class="muted small">
                     This session uses a different sharing tree.
-                </span>` : session > 0 && html`<label>
+                </span>`
+                        : session > 0 &&
+                          html`<label>
                     Full-account access
                     <select
                         value=${rule?.place ?? ""}
@@ -233,7 +292,12 @@ function SharingControls({ view, save, rowSave, busy }) {
                         onChange=${(event) => {
                             const place = event.target.value || null;
 
-                            if (place || confirm("Restore normal server access for this session and clear its direct grants?")) {
+                            if (
+                                place ||
+                                confirm(
+                                    "Restore normal server access for this session and clear its direct grants?",
+                                )
+                            ) {
                                 save({ session, place });
                             } else {
                                 event.target.value = rule.place;
@@ -244,15 +308,20 @@ function SharingControls({ view, save, rowSave, busy }) {
                         <option value="private">Private · direct only</option>
                         ${options(places)}
                     </select>
-                </label>`}
-                ${rule && html`
+                </label>`
+                }
+                ${
+                    rule &&
+                    html`
                     <div class="muted small">Steering accounts need Edit. Session invitations remain separate.</div>
                     <strong>Direct access</strong>
                     ${personToggle("Session access", rule.direct, (user, allow) => ({ session, user, allow }))}
                     <${AccessReport} view=${view} entries=${rule.effective} />
-                `}
+                `
+                }
             </div>
-        </details>`}
+        </details>`
+        }
     </div>`;
 }
 
@@ -264,9 +333,10 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
     const [saving, setSaving] = useState(false);
     const [epoch, refresh] = useState(0);
     const online = store.state.connection === "open";
-    const path = sheet.module === native
-        ? `extension-records/spaces?module=${encodeURIComponent(module)}`
-        : `extension-records/${encodeURIComponent(module)}/${encodeURIComponent(sheet.collection)}/sharing`;
+    const path =
+        sheet.module === native
+            ? `extension-records/spaces?module=${encodeURIComponent(module)}`
+            : `extension-records/${encodeURIComponent(module)}/${encodeURIComponent(sheet.collection)}/sharing`;
     const params = new URLSearchParams();
 
     if (conversationId) {
@@ -310,6 +380,7 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
 
         return () => request.abort();
     }, [read, online, epoch, rowRevision]);
+
     const save = async (change) => {
         if (saving || !data || !online) {
             return;
@@ -319,7 +390,11 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
         setError("");
 
         try {
-            const view = await api(path, { revision: data.revision, conversationId, change }, { moduleLoad });
+            const view = await api(
+                path,
+                { revision: data.revision, conversationId, change },
+                { moduleLoad },
+            );
 
             await saved?.();
             reload();
@@ -335,25 +410,41 @@ export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {
 
     return html`<div class="widget-form">
         ${!online && html`<div role="status">Offline. Reconnecting…</div>`}
-        ${error && html`<div role="alert">
+        ${
+            error &&
+            html`<div role="alert">
             ${error}
-            <button class="button" onClick=${() => {setError(""); reload();}}>Reload</button>
-        </div>`}
+            <button class="button" onClick=${() => {
+                setError("");
+                reload();
+            }}>Reload</button>
+        </div>`
+        }
         ${online && !data && !error && html`<${Loader} label="Loading access" />`}
-        ${data && online && html`
-            ${data.modules?.length > 0 && html`<label>
+        ${
+            data &&
+            online &&
+            html`
+            ${
+                data.modules?.length > 0 &&
+                html`<label>
                 Sharing for
                 <select
                     value=${module}
                     disabled=${saving}
-                    onChange=${(e) => {setData(null); setModule(e.target.value);}}
+                    onChange=${(e) => {
+                        setData(null);
+                        setModule(e.target.value);
+                    }}
                 >
                     <option value=${native}>Pocket</option>
-                    ${options(data.modules.map((id) => ({id, name:id})))}
+                    ${options(data.modules.map((id) => ({ id, name: id })))}
                 </select>
-            </label>`}
+            </label>`
+            }
             <${SharingControls} view=${data} save=${save} rowSave=${rowSave} busy=${saving || pending} />
-        `}
+        `
+        }
     </div>`;
 }
 

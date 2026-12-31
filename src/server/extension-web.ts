@@ -582,19 +582,28 @@ export class ExtensionWebs {
         };
 
         const sharingLoad = randomUUID();
-        const sharing = (input: WebRequest) => this.stores.sharing({
-            module: nativeTree, app: true, load: sharingLoad,
-            access: (write) => {
-                const user = this.request(input, write ? "steer" : "view", web);
-                const { documents, source, access } = this.#requests.get(input)!;
+        const sharing = (input: WebRequest) =>
+            this.stores.sharing(
+                {
+                    module: nativeTree,
+                    app: true,
+                    load: sharingLoad,
+                    access: (write) => {
+                        const user = this.request(input, write ? "steer" : "view", web);
+                        const { documents, source, access } = this.#requests.get(input)!;
 
-                if (write && documents.method === "GET") {
-                    throw new HttpError(403, "Use a non-GET request to change sharing.");
-                }
+                        if (write && documents.method === "GET") {
+                            throw new HttpError(403, "Use a non-GET request to change sharing.");
+                        }
 
-                return this.sharingAccess(user, access === "owner", { ...documents, source });
-            },
-        }, []);
+                        return this.sharingAccess(user, access === "owner", {
+                            ...documents,
+                            source,
+                        });
+                    },
+                },
+                [],
+            );
         const web: ExtensionWeb = {
             api: POCKET_API,
             module: part.module,
@@ -1071,9 +1080,10 @@ export class ExtensionWebs {
             },
             delegate,
             viewer: this.#options.recordViewer,
-            directory: own && binding.reader.grants
-                ? () => this.#options.recordRecipients?.(recipientScope) ?? []
-                : undefined,
+            directory:
+                own && binding.reader.grants
+                    ? () => this.#options.recordRecipients?.(recipientScope) ?? []
+                    : undefined,
             recipients:
                 manage && binding.reader.grants
                     ? () => this.#options.recordRecipients?.(recipientScope) ?? []
@@ -1134,11 +1144,17 @@ export class ExtensionWebs {
     }
 
     /** An owner action on a broad route is not an owner-only request. No caller chooses the actor. */
-    sharingAccess(user: User, ownerOnly: boolean, documents: Omit<RecordAccess, "source"> & { source?: ConversationId }): ManagedAccess {
+    sharingAccess(
+        user: User,
+        ownerOnly: boolean,
+        documents: Omit<RecordAccess, "source"> & { source?: ConversationId },
+    ): ManagedAccess {
         return {
             ...documents,
             audience: {
-                actor: user.id, owner: user.role === "owner", manage: ownerOnly && user.role === "owner",
+                actor: user.id,
+                owner: user.role === "owner",
+                manage: ownerOnly && user.role === "owner",
                 eligible: (id) => this.#options.recordRecipient?.(id) ?? false,
             },
             delegate: user.role === "guest",

@@ -3043,7 +3043,11 @@ export interface WebRequest {
      * @since 0.28.0
      * @experimental
      */
-    createSession(request: { cwd: string; title?: string; place?: string }): Promise<{ id: number }>;
+    createSession(request: {
+        cwd: string;
+        title?: string;
+        place?: string;
+    }): Promise<{ id: number }>;
     /**
      * Archives or unarchives a session from an owner-only route.
      * @since 0.31.0
@@ -3736,7 +3740,11 @@ export interface ConversationRecords<F = RecordValues> {
     recipients(request: WebRequest): Promise<RecordRecipient[]>;
     readonly sharing: {
         read(request: WebRequest, row?: string): Promise<RecordSharingView>;
-        change(request: WebRequest, revision: string, change: RecordSharingChange): Promise<RecordSharingView>;
+        change(
+            request: WebRequest,
+            revision: string,
+            change: RecordSharingChange,
+        ): Promise<RecordSharingView>;
     };
 }
 
@@ -3776,7 +3784,10 @@ export interface AdoptedRecords<T extends JsonObject> {
         revision: string,
         changes: readonly (
             | { add: Record<string, string | number | boolean> }
-            | Exclude<Parameters<ConversationRecords["save"]>[2][number], { grant: string } | { place: string } | { add: unknown }>
+            | Exclude<
+                  Parameters<ConversationRecords["save"]>[2][number],
+                  { grant: string } | { place: string } | { add: unknown }
+              >
         )[],
     ): Promise<RecordSnapshot>;
     reconcile(
@@ -3839,7 +3850,11 @@ export interface Web {
      */
     readonly sharing: {
         read(request: WebRequest): Promise<RecordSharingView>;
-        change(request: WebRequest, revision: string, change: RecordSharingChange): Promise<RecordSharingView>;
+        change(
+            request: WebRequest,
+            revision: string,
+            change: RecordSharingChange,
+        ): Promise<RecordSharingView>;
     };
     /**
      * Save a batch in one transaction. Key both changes and returned snapshots by collection name.

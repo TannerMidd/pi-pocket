@@ -221,7 +221,11 @@ export async function recoverRecords(
             storage.conversation(id, scope.context),
         );
         const others = await otherVersions(storage, scope, module, source, catalog, point);
-        const graph = await readSharing(module, source === undefined, { source, snapshot: scope.snapshot, context: scope.context });
+        const graph = await readSharing(module, source === undefined, {
+            source,
+            snapshot: scope.snapshot,
+            context: scope.context,
+        });
         const entries = new Map(point.entries.map((each) => [each.name, each]));
         const live = new Map<string, Readonly<SavedRows>>();
         const proposed = new Map<string, Readonly<SavedRows>>();
@@ -318,7 +322,8 @@ export async function recoverRecords(
 
             // A fork may have inherited newer rows while the owner reviewed the snapshot or during our last scan.
             if (
-                digest((await writeSharing(module, source === undefined, tx, source)).tree) !== digest(graph.tree) ||
+                digest((await writeSharing(module, source === undefined, tx, source)).tree) !==
+                    digest(graph.tree) ||
                 current.schema !== meta.schema ||
                 digest(doc) !== digest(saved) ||
                 (source !== undefined &&
