@@ -155,6 +155,7 @@ export function createPocketHost(
         registerModelProvider: (provider, config) => app.modelProviders.register(provider, config),
         registerNativeProvider: (provider, options) =>
             app.modelProviders.registerNative(provider, options),
+        reportUsage: (provider, limits) => app.modelProviders.reportUsage(provider, limits),
         requestPlace: (sessionId) => app.modelProviders.place(sessionId),
         agentEnv: (env) => ({ ...env, ...agentEnvChanges(env) }),
         registerWorkspaceProvider: (scheme, provider) =>

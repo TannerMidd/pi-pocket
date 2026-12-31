@@ -66,9 +66,32 @@ export interface OutsideSignIn {
     readonly help: string;
 }
 
+/** One limit of a provider's account: how much of it is used in a window of time. */
+export interface UsageLimit {
+    /** The window's length, which also names it: 300 is the 5-hour window. */
+    readonly minutes: number;
+    /** Percent used, from 0 to 100. */
+    readonly used: number;
+    /** When the window resets, in epoch milliseconds. */
+    readonly resetAt?: number;
+    /** For a limit of some models only: a word in their ids, such as `opus`. */
+    readonly model?: string;
+    /** The provider refuses requests for it now, whatever `used` says. */
+    readonly reached?: boolean;
+}
+
+/** What is left of the account's limits, for a provider that has no usage endpoint in core. */
+export interface ProviderUsage {
+    /** Whether the account has limits, as last known: `false` also drops the numbers of before. Undefined: not known. */
+    available(): boolean | undefined;
+    /** All limits now, without a request to a model. None when it cannot say. */
+    ask(signal: AbortSignal): Promise<readonly UsageLimit[]>;
+}
+
 /** What a native provider tells about itself. */
 export interface NativeProviderOptions {
     readonly signIn?: OutsideSignIn;
+    readonly usage?: ProviderUsage;
     /**
      * End what the provider holds, such as its processes. `removed`: no request comes after those on their way. `stop`:
      * the server ends, and work that goes on is stored, so end all of it now, in 5 seconds at most.
@@ -828,6 +851,13 @@ export interface PocketHost {
      * @experimental @since 1.0.0
      */
     registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+    /**
+     * Say what an answer of a native provider with `usage` told of its limits, for the owner's Usage panel. It need not
+     * name each limit: one of some models only stays until its `resetAt`.
+     *
+     * @experimental @since 1.0.0
+     */
+    reportUsage(provider: string, limits: readonly UsageLimit[]): void;
     /**
      * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
      * run or compaction sends it now. Undefined for any other request, such as one for a title.

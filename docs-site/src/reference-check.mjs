@@ -54,6 +54,8 @@ export const PAGES = {
         "ClassifyRequest",
         "NativeProviderOptions",
         "OutsideSignIn",
+        "ProviderUsage",
+        "UsageLimit",
         "RequestPlace",
         "OnnxRuntimeInstall",
         "AskRequest",

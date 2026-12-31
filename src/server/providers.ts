@@ -190,18 +190,39 @@ export class Providers {
         const { modelProviders, models } = this.#app;
         const signIn = modelProviders.signInOf(providerId);
 
-        if (signIn === undefined || (await signIn.check()) !== true) {
+        if (signIn === undefined) {
             return;
         }
 
+        const known = models.getProviderAuthStatus(providerId).configured;
+        const changed = (await signIn.check()) === true;
+
         // Another version, or none, can be there by now.
-        if (modelProviders.signInOf(providerId) === signIn) {
+        if (modelProviders.signInOf(providerId) !== signIn) {
+            return;
+        }
+
+        if (changed) {
             await models.refresh({
                 allowNetwork: process.env.PI_OFFLINE === undefined,
                 providers: [providerId],
             });
-            this.#signedInOrOut(providerId);
+
+            if (known) {
+                this.#signedInOrOut(providerId);
+            } else {
+                // Not signed in as far as known, as at the first look after a start: the last known numbers stay, but
+                // nothing waits for an old limit, as the person can have another account now.
+                this.#app.limits.reset(providerId);
+            }
+
             this.#changed();
+        }
+
+        // Also when the plan went while the server was off.
+        if (modelProviders.hasUsage(providerId) === false) {
+            this.#app.usage.forget(providerId);
+            this.#app.usageRefresher.forget(providerId);
         }
     }
 

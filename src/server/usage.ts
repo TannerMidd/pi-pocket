@@ -234,7 +234,7 @@ export function windowName(minutes: number): { tag: string; label: string } {
  * What a window shows from the raw percent left (before rounding): a window is limited only when it is exhausted (`exhausted`,
  * decided by the caller from the raw numbers), never because the rounded percent is 0. Less than one percent left is `tiny`.
  */
-function measure(
+export function measure(
     raw: number | undefined,
     exhausted: boolean,
 ): { left?: number; tiny?: true; state: WindowState } {
@@ -1243,6 +1243,10 @@ function retryAfterMs(headers: Headers, baseCooldownMs: number, now: number): nu
 export type UsageRefresherDeps = {
     store: UsageStore;
     getToken: (providerId: string, signal: AbortSignal) => Promise<string | undefined>;
+    /** How to ask a provider that a module registered, which has no endpoint here (`app/model-providers-api.ts`). */
+    ownUsage?: (
+        providerId: string,
+    ) => ((signal: AbortSignal) => Promise<UsageWindow[]>) | undefined;
     fetch?: typeof fetch;
     now?: () => number;
     cooldownMs?: number;
@@ -1286,7 +1290,9 @@ export class UsageRefresher {
         providerIds: readonly string[],
         signal?: AbortSignal,
     ): Promise<{ refreshed: string[]; cooldownMs: number; failed: string[] }> {
-        const unique = [...new Set(providerIds)].filter((id) => REFRESHABLE_SUBSCRIPTIONS.has(id));
+        const unique = [...new Set(providerIds)].filter(
+            (id) => REFRESHABLE_SUBSCRIPTIONS.has(id) || this.#deps.ownUsage?.(id) !== undefined,
+        );
         const refreshed: string[] = [];
         const failed: string[] = [];
         let cooldownMs = 0;
@@ -1358,6 +1364,20 @@ export class UsageRefresher {
         this.#cooldownUntil.set(providerId, startedAt + this.#cooldownMs);
 
         try {
+            const own = this.#deps.ownUsage?.(providerId);
+
+            if (own !== undefined) {
+                const windows = await own(combined);
+
+                if (stale() || windows.length === 0) {
+                    return { status: "failed" };
+                }
+
+                this.#deps.store.recordWindows(providerId, windows);
+
+                return { status: "refreshed" };
+            }
+
             const token = await this.#deps.getToken(providerId, combined);
 
             if (stale() || !isUsableUsageToken(providerId, token)) {
@@ -1589,12 +1609,25 @@ export class UsageStore {
             return;
         }
 
+        windows.push(...this.kept(provider, windows, at));
         this.#entries.set(provider, { windows, at, silent: false });
         this.#save();
 
         if (JSON.stringify(before?.windows) !== JSON.stringify(windows) || before?.silent) {
             this.#deps.changed();
         }
+    }
+
+    /** The windows of one model (a weekly Opus limit) that a response does not name: each holds until its reset. */
+    kept(
+        provider: string,
+        windows: readonly UsageWindow[],
+        at: number = this.#now(),
+    ): UsageWindow[] {
+        return (this.#entries.get(provider)?.windows ?? []).filter(
+            ({ id, model, resetAt = 0 }) =>
+                model !== undefined && resetAt > at && !windows.some((each) => each.id === id),
+        );
     }
 
     /** Record windows obtained directly from an on-demand subscription usage check, always updating `asOf`. */

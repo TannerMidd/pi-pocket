@@ -44,7 +44,7 @@ A shaper can change what a provider bills, or how it answers. Tell the owner tha
 
 `host.registerModelProvider(provider, config)` adds a model provider to Pi, or changes one, with Pi's own provider config. Pass the returned function to `web.onDispose`, so the provider goes with the module. The last registration of a name wins, and a registration with a built-in provider's name and another `baseUrl` sends the owner's stored key there. See [`registerModelProvider`](reference/host.md#registermodelprovider).
 
-`host.registerNativeProvider(provider, options)` (experimental since 1.0.0) is for a provider that answers by itself, such as one that asks another program on this computer. Claude Code in Pi Pocket is one: `src/server/extensions/claude-code.ts`. `host.requestPlace` says which conversation a request is from, and `host.agentEnv` makes the environment for the program. See [`registerNativeProvider`](reference/host.md#registernativeprovider).
+`host.registerNativeProvider(provider, options)` (experimental since 1.0.0) is for a provider that answers by itself, such as one that asks another program on this computer. Claude Code in Pi Pocket is one: `src/server/extensions/claude-code.ts`. With `usage` in the options and `host.reportUsage`, the owner's Usage panel shows what is left of its limits. `host.requestPlace` says which conversation a request is from, and `host.agentEnv` makes the environment for the program. See [`registerNativeProvider`](reference/host.md#registernativeprovider).
 
 ## Local models
 

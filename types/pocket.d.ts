@@ -347,6 +347,15 @@ export interface Host {
      */
     registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
     /**
+     * Says what came with an answer about the limits of the account, for the owner's Usage panel. `provider` is the id
+     * of a provider that `registerNativeProvider` got with `usage`; for any other, or while `available()` gives `false`,
+     * nothing happens. `limits` need not name each limit: one with a `model` that it leaves out stays until its
+     * `resetAt`.
+     * @since 1.0.0
+     * @experimental
+     */
+    reportUsage(provider: string, limits: readonly UsageLimit[]): void;
+    /**
      * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
      * run or compaction sends it now. `undefined` for any other request, such as one for a title.
      * @since 1.0.0
@@ -820,6 +829,12 @@ export interface NativeProviderOptions {
      */
     readonly signIn?: OutsideSignIn;
     /**
+     * For a provider whose account has limits, such as a plan: the owner's Usage panel then shows what is left.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly usage?: ProviderUsage;
+    /**
      * Ends what the provider holds, such as its processes. `removed`: the module was turned off or replaced, and no
      * request comes after those on their way. `stop`: the server ends, and the work that goes on is stored. End all of
      * it then, in 5 seconds at most.
@@ -827,6 +842,68 @@ export interface NativeProviderOptions {
      * @experimental
      */
     close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+
+/**
+ * What is left of the limits of a provider's account.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface ProviderUsage {
+    /**
+     * Whether the account has limits, as the provider last knew: Pi Pocket calls it often, so do not ask anything here.
+     * With `true`, the owner can refresh the numbers. With `false`, such as after a sign-out or for a key that is billed
+     * by use, Pi Pocket also drops the numbers it had. `undefined` means not known, and changes nothing.
+     * @since 1.0.0
+     * @experimental
+     */
+    available(): boolean | undefined;
+    /**
+     * Gives all limits now, without a request to a model. Pi Pocket calls it when the owner opens Usage or refreshes it,
+     * at most once a minute, and stops after 10 seconds. An empty list means that the provider cannot say: the numbers
+     * from before stay.
+     * @since 1.0.0
+     * @experimental
+     */
+    ask(signal: AbortSignal): Promise<readonly UsageLimit[]>;
+}
+
+/**
+ * One limit of a provider's account: how much is used in a window of time.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface UsageLimit {
+    /**
+     * The window's length in minutes, a whole number. It also names the limit: 300 shows as "5-hour window".
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly minutes: number;
+    /**
+     * Percent used, from 0 to 100.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly used: number;
+    /**
+     * When the window resets, in epoch milliseconds.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly resetAt?: number;
+    /**
+     * For a limit of some models only: a word in the ids of those models, such as `opus`.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly model?: string;
+    /**
+     * True when the provider refuses requests for this limit now, whatever `used` says.
+     * @since 1.0.0
+     * @experimental
+     */
+    readonly reached?: boolean;
 }
 
 /**
