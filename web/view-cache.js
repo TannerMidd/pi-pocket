@@ -42,6 +42,7 @@ function keepable(view) {
         view.conversation != null &&
         view.build != null &&
         view.build === store.state.server?.build &&
+        view.accessStamp === ownerOf(store.state.me) &&
         loadedFrom(view) < view.order.length &&
         ![...view.entries.values()].some((entry) => entry.partial)
     );
@@ -69,8 +70,31 @@ function keptRecord(view) {
     };
 }
 
-/** Whether the session `id` shows with a view the server sent since: not one this tab kept, which may be old. */
-export const viewSynced = (id) => synced === id && store.state.view.conversation?.id === id;
+/** A full, authorized view on this connection, never a preview or the previous connection's view. */
+export const viewSynced = (id) =>
+    id != null &&
+    synced === id &&
+    store.state.connection === "open" &&
+    store.state.view.accessStamp === ownerOf(store.state.me) &&
+    store.state.view.conversation?.id === id;
+
+// While a replacement stream authenticates, keep the old entries only to merge an authorized delta.
+let suspended = null;
+let awaitingHello = false;
+
+export function suspendViews() {
+    synced = null;
+    awaitingHello = true;
+
+    if (store.state.view.conversation) {
+        suspended = store.state.view;
+        store.set({ view: emptyView() });
+    }
+}
+
+export function resumeViews() {
+    awaitingHello = false;
+}
 
 /** Keep the view of the session this tab leaves, to show it again at once (`keptView`), here and on the device. */
 export function keepView(view) {
@@ -177,6 +201,7 @@ function newestOf(view) {
  * kept view could show what they may no longer see.
  */
 export function forgetKept() {
+    suspended = null;
     keptViews.clear();
     unsaved.clear();
     lastSaved = null;
@@ -234,19 +259,20 @@ export function stopDeviceCache() {
 }
 
 /**
- * Whose sessions these are, and what they may see: a person's id, role, and shared sessions. What the device kept for
- * another, or before this person's rights changed, is not shown.
+ * The server binds the opaque stamp to this account and its effective session access. No fallback to
+ * the old local fingerprint: it did not include grants through groups. No stamp means no device cache.
  */
-const ownerOf = (me) => fingerprint(JSON.stringify([me.id, me.role, me.sessions ?? null]));
+const ownerOf = (me) =>
+    typeof me?.accessStamp === "string" && me.accessStamp ? me.accessStamp : null;
 
 /** The view the device last saved for the session shown, and where the reader was then: not saved again unchanged. */
 let lastSaved = null;
 
 /** Save a kept session on the device: `kept` as `keptRecord` makes it. A failure keeps nothing there, which is fine. */
 async function saveToDevice(kept) {
-    const me = store.state.me;
+    const owner = ownerOf(store.state.me);
 
-    if (!onDevice() || !me) {
+    if (!onDevice() || !owner || kept.view.accessStamp !== owner || awaitingHello) {
         return;
     }
 
@@ -256,7 +282,7 @@ async function saveToDevice(kept) {
         await disk.save(
             kept.view.conversation.id,
             { view: kept.view, place: kept.place, seen: kept.seen },
-            { owner: ownerOf(me), build: kept.view.build, size: kept.size },
+            { owner, build: kept.view.build, size: kept.size },
             DEVICE_CHARS,
         );
     } catch {
@@ -326,8 +352,11 @@ export function usable(found, id, { me, server } = store.state) {
     return (
         found !== undefined &&
         onDevice() &&
-        me != null &&
+        !awaitingHello &&
+        server?.deviceCache !== false &&
+        ownerOf(me) !== null &&
         found.info.owner === ownerOf(me) &&
+        found.record.view?.accessStamp === found.info.owner &&
         found.info.build === server?.build &&
         found.record.view?.build === server.build &&
         found.record.view.conversation?.id === id
@@ -358,12 +387,13 @@ let warmedFor = null;
  */
 export async function warmFromDevice() {
     const { me, server } = store.state;
+    const owner = ownerOf(me);
 
-    if (!onDevice() || !me || !server?.build) {
+    if (!onDevice() || !owner || !server?.build || awaitingHello) {
         return;
     }
 
-    const key = `${server.build}:${ownerOf(me)}`;
+    const key = `${server.build}:${owner}`;
 
     if (warmedFor === key) {
         return;
@@ -391,7 +421,9 @@ export async function warmFromDevice() {
     const listed = new Set(store.state.sessions.map((session) => session.id));
 
     for (const info of infos
-        .filter((each) => listed.has(each.id))
+        .filter(
+            (each) => listed.has(each.id) && each.owner === owner && each.build === server.build,
+        )
         .sort((a, b) => b.usedAt - a.usedAt)) {
         if (total + info.size > KEPT_CHARS) {
             break;
@@ -453,6 +485,14 @@ export async function warmFromDevice() {
 
 /** Drop what the device kept of one session (the server says it is missing, or it did not go on from what it had). */
 export function dropFromDevice(id) {
+    if (synced === id) {
+        synced = null;
+    }
+
+    if (suspended?.conversation.id === id) {
+        suspended = null;
+    }
+
     if (typeof indexedDB !== "undefined") {
         void disk.drop((info) => info.id === id).catch(() => {});
     }
@@ -464,7 +504,7 @@ export function tidyDevice(me, server) {
         return;
     }
 
-    if (server?.deviceCache !== true || !me) {
+    if (server?.deviceCache !== true || !ownerOf(me)) {
         void disk.clear().catch(() => {});
 
         return;
@@ -519,9 +559,14 @@ function holdsFor(kept) {
  * come, as a session does that was not kept.
  */
 export function keptView(id) {
-    const kept = keptViews.get(id);
+    const candidate = awaitingHello ? undefined : keptViews.get(id);
+    const kept =
+        store.state.me && candidate?.view.accessStamp !== ownerOf(store.state.me)
+            ? undefined
+            : candidate;
 
     keptViews.delete(id);
+    suspended = null;
     synced = null;
     shownSeen = kept?.seen ?? null;
 
@@ -553,6 +598,8 @@ export function keptView(id) {
  * leaves those out of the view it sends. Null with nothing to name.
  */
 export function haveOf(view) {
+    view = suspended ?? view;
+
     // A light entry (`partial`) is not had: the server sends it whole after it, and would not if it were named.
     if (
         view.conversation?.id !== store.state.conversationId ||
@@ -572,13 +619,17 @@ export function haveOf(view) {
 
 export function applyView(data) {
     // One of a session this tab has left, sent before the server heard of the switch (`show`): not the one it shows.
-    if (data.conversation.id !== store.state.conversationId) {
+    if (awaitingHello || data.conversation.id !== store.state.conversationId) {
         return;
     }
 
+    const previous = suspended ?? store.state.view;
+
+    suspended = null;
+
     // A view that goes on from what this tab kept must go on from what it has. If it does not, which should not happen,
     // the session opens again from the start.
-    if (data.orderFrom !== undefined && !goesOn(store.state.view, data)) {
+    if (data.orderFrom !== undefined && !goesOn(previous, data)) {
         keptViews.delete(data.conversation.id);
         dropFromDevice(data.conversation.id);
         store.set({ view: emptyView() });
@@ -592,11 +643,11 @@ export function applyView(data) {
     }
 
     // A session held for its changes (`holdsFor`) shows with them.
-    store.set((state) => ({
-        view: mergeView(state.view, data),
+    store.set({
+        view: { ...mergeView(previous, data), accessStamp: ownerOf(store.state.me) },
         missing: null,
         holding: null,
-    }));
+    });
 }
 
 /**
