@@ -26,7 +26,21 @@ import {
     type Sent,
     type SentError,
 } from "./agent-frames.ts";
+import type { FacetRuntime } from "./agent-facet-worker.ts";
 import { replaceFile } from "./replace-file.ts";
+
+/** The server set a memory limit for this process alone (`AgentProcesses.facets`): its commands get what was there. */
+const NODE_OPTIONS = process.env.PI_POCKET_FACET_NODE_OPTIONS;
+
+if (NODE_OPTIONS !== undefined) {
+    if (NODE_OPTIONS === "") {
+        delete process.env.NODE_OPTIONS;
+    } else {
+        process.env.NODE_OPTIONS = NODE_OPTIONS;
+    }
+
+    delete process.env.PI_POCKET_FACET_NODE_OPTIONS;
+}
 
 /** Live output goes out together, at most this often. */
 const OUTPUT_MS = 25;
@@ -379,6 +393,14 @@ async function run(ask: Work, context: Context): Promise<{ result: Sent; handle?
     return { result: sent(result) };
 }
 
+/** The agent facets of this process: loaded with the first of them, so a process without one stays as it was. */
+let facets: Promise<FacetRuntime> | undefined;
+
+const facetRuntime = () =>
+    (facets ??= import("./agent-facet-worker.ts").then(
+        ({ FacetRuntime }) => new FacetRuntime(say, envIn, end),
+    ));
+
 async function drop(handle: number): Promise<void> {
     const opened = handles.get(handle) as { close?: Close; stop?: Close } | undefined;
 
@@ -409,6 +431,37 @@ process.stdin.on(
             case "locked":
                 calls.get(ask.id)?.locked?.(ask.refused);
                 break;
+
+            case "rpc-done":
+                void facetRuntime().then((runtime) => runtime.rpcDone(ask.id, ask.result));
+                break;
+
+            case "facet": {
+                const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
+
+                calls.set(ask.id, { cancel });
+                facetRuntime()
+                    .then((runtime) => runtime.run(ask.id, ask.ask, context.abortSignal!))
+                    .then(
+                        (value): Sent => ({ ok: true, value }),
+                        (error: unknown): Sent => ({ ok: false, error: sentError(error) }),
+                    )
+                    .then((result) => {
+                        calls.delete(ask.id);
+
+                        try {
+                            say({ kind: "done", id: ask.id, result });
+                        } catch (error) {
+                            // A value that does not cross.
+                            say({
+                                kind: "done",
+                                id: ask.id,
+                                result: { ok: false, error: sentError(error) },
+                            });
+                        }
+                    });
+                break;
+            }
 
             default: {
                 const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
