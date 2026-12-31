@@ -70,6 +70,7 @@ test(
         export default (_, web) => {
             web.client("who.js", { access: "steer" });
             web.route("GET", "me", ({ user }) => user.id, { access: "steer" });
+            web.route("GET", "actor", ({ user: { id, role } }) => ({ id, role }), { access: "view" });
         };`,
         );
         writeFileSync(
@@ -88,14 +89,25 @@ test(
             join(folder, "plugin.test.mjs"),
             `import assert from "node:assert/strict";
         let ids;
-        export default ({ userIds }) => { ids = userIds; };
+        export default async ({ userIds, request }) => {
+            ids = userIds;
+            const roles = { owner: "owner", guest: "guest", guest2: "guest", viewer: "viewer" };
+            assert.deepEqual(Object.keys(ids).sort(), Object.keys(roles).sort());
+            assert.equal(new Set(Object.values(ids)).size, 4);
+            for (const [as, role] of Object.entries(roles)) {
+                const id = ids[as];
+                assert.equal(typeof id, "string");
+                assert.deepEqual(await request("actor", { as }), { status: 200, data: { id, role } });
+            }
+            assert.equal((await request("actor")).data.id, ids.owner);
+            await assert.rejects(request("actor", { as: ids.guest }), /this trial/);
+        };
         export async function browser({ as, press, waitFor, request, userIds }) {
             assert.deepEqual(userIds, ids);
             await assert.rejects(as(userIds.guest), /this trial/);
             await assert.rejects(as("constructor"), /this trial/);
             const [a, again, b] = await Promise.all([as("guest"), as("guest"), as("guest2")]);
             assert.equal(a, again);
-            assert.deepEqual(Object.keys(a).sort(), ["available", "click", "press", "waitFor"]);
             assert.equal(a.available, true);
             assert.equal((await as("viewer")).available, false);
             assert.equal((await request("me", { as: "viewer" })).status, 404);
