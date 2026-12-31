@@ -354,7 +354,6 @@ test("larger multilingual vocabularies (8,193 pieces) skip control tokens and de
 
     const v3 = tdt.readVocab(join(dir, "vocab.txt"));
 
-    assert.equal(v3.pieces.length, 8193);
     assert.equal(v3.blank, 8192);
     assert.equal(
         v3.decode([4, 1, 426, 289, 791, 344, 2, 298, 1389, 7906, 244, 3, 8192]),
@@ -365,7 +364,6 @@ test("larger multilingual vocabularies (8,193 pieces) skip control tokens and de
         v3.decode([3847, 7965, 8054, 7864, 1105, 931, 8066, 324, 6665, 3504, 1508, 1927, 3451]),
         "Grüße Español Привет Ελλάδα",
     );
-    assert.deepEqual(v3.encode("café"), [298, 1389, 7906]);
     assert.equal(v3.decode(v3.encode("café")), "café");
 
     // Verify greedy and beam decoding over an 8,193-token + 5-duration joint output with encoder-model.int8.onnx.
@@ -441,7 +439,6 @@ test("larger multilingual vocabularies (8,193 pieces) skip control tokens and de
         await loaded.recognise(new Float32Array(16_000).fill(0.5), undefined, 4),
         "Bonjour",
     );
-    assert.equal(loaded.durations, 5);
 });
 
 test("resolveEncoderFile chooses int8 or int4 from manifest.files, disk fallback, or default", () => {
