@@ -53,7 +53,13 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { ComposerLayout } from "./composer-more.js";
-import { fieldOf, inField, renderEditor } from "./composer-editor.js";
+import {
+    editingLocally,
+    editorSelected,
+    fieldOf,
+    inField,
+    renderEditor,
+} from "./composer-editor.js";
 import { sessionVisit } from "./store-state.js";
 import { defineItem } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
@@ -296,6 +302,7 @@ function placeMention(draft, at, mention, blocks) {
 
 export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
+    const local = editingLocally();
     const personId = store.state.me?.id ?? null;
     const opened = useRef({ conversationId, personId });
 
@@ -494,9 +501,9 @@ export function Composer({ focusOnOpen = true }) {
     const dock = useRef(null);
     const picker = useRef(null);
     const busy = view.live.busy;
-    const online = () => store.state.connection === "open" && viewSynced(conversationId);
-    // An already mounted engine keeps its local draft. No request based on a stale session.
-    const canRequest = () => !box.current?.field || online();
+    const online = () => viewSynced(conversationId);
+    // The selected editor and its temporary native fallback can edit, but not send from a preview.
+    const canRequest = () => online() || (!box.current?.field && !editorSelected());
     const agent = view.agent;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
@@ -933,7 +940,7 @@ export function Composer({ focusOnOpen = true }) {
     // Ctrl+R: what was sent before that has the words in the box.
     const recalled = searching ? searchHistory(searchQuery, historyScope) : [];
     const chosenRecall = recalled[Math.min(pick, recalled.length - 1)];
-    const suggestions = hideCommands || searching ? [] : suggestCommands(text);
+    const suggestions = local || hideCommands || searching ? [] : suggestCommands(text);
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = searching ? null : parseCommand(text);
     const template = parsed || searching ? null : parseTemplate(text);
@@ -1141,6 +1148,7 @@ export function Composer({ focusOnOpen = true }) {
     }, [failed, files.length]);
 
     const canSend =
+        canRequest() &&
         store.state.me != null &&
         !sending &&
         !uploading &&
@@ -1205,7 +1213,6 @@ export function Composer({ focusOnOpen = true }) {
     const send = async (event, other = false) => {
         if (
             !canSend ||
-            !canRequest() ||
             !writable() ||
             (box.current.field &&
                 (!event.isTrusted || box.current.composing || box.current.value !== text))
@@ -2074,10 +2081,10 @@ export function Composer({ focusOnOpen = true }) {
         (!collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id)));
 
     useEffect(() => {
-        if (!writes) {
+        if (!writes || local) {
             dictation.stop(true);
         }
-    }, [writes]);
+    }, [writes, local]);
 
     if (unavailable !== null) {
         const archived =
@@ -2169,7 +2176,7 @@ export function Composer({ focusOnOpen = true }) {
 
     // A local update can draw the outgoing composer after navigation cleared the view, before the
     // workspace unmounts it. Do not mount a writable layout without the selected session's view.
-    if (view.conversation == null || view.conversation.id !== conversationId) {
+    if (!local && view.conversation?.id !== conversationId) {
         return null;
     }
 
@@ -2190,7 +2197,7 @@ export function Composer({ focusOnOpen = true }) {
             opened.current.conversationId === conversationId &&
             opened.current.personId === personId &&
             now.conversationId === conversationId &&
-            current.conversation?.id === conversationId &&
+            (current.conversation?.id === conversationId || editingLocally()) &&
             !now.missing &&
             me &&
             now.me?.id === me.id &&
@@ -2206,7 +2213,8 @@ export function Composer({ focusOnOpen = true }) {
         );
     };
 
-    const writable = () => authorized() && box.current?.isConnected;
+    const editable = () => authorized() && box.current?.isConnected;
+    const writable = () => editable() && canRequest();
 
     const viewActions = {
         focus() {
@@ -2285,7 +2293,7 @@ export function Composer({ focusOnOpen = true }) {
         files,
         sending,
         active: () => !visit.aborted && !searching && !browsing && authorized(),
-        writable,
+        writable: editable,
         online,
         strips,
         dropStrip: dropStrips,
@@ -2393,7 +2401,7 @@ export function Composer({ focusOnOpen = true }) {
             setCaret(event.currentTarget.selectionStart);
             setMarked(null);
         }}
-        onFocus=${readyMentions}
+        onFocus=${() => canRequest() && readyMentions()}
         onPaste=${onPaste}
         enterkeyhint=${coarse ? "enter" : "send"}
     ></textarea>`;
@@ -2594,6 +2602,7 @@ export function Composer({ focusOnOpen = true }) {
         }`,
         Editor: () => html`
             ${
+                !local &&
                 files.length > 0 &&
                 html`<div
                     class="files"
@@ -2735,12 +2744,12 @@ export function Composer({ focusOnOpen = true }) {
             />`,
         Mode: () => html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />
             <${ModePick} mode=${sendMode} onPick=${setSendMode} />`,
-        Stop: () => html`<${StopButton} allow=${() => writable() && canRequest()} />`,
+        Stop: () => html`<${StopButton} allow=${writable} />`,
         Mic: () => html`<${MicButton}
             dictation=${dictation}
             class="composer-mic"
             part="composer-button"
-            disabled=${sending}
+            disabled=${sending || local}
         />`,
         Send: () => html`<button
             class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
@@ -2824,8 +2833,13 @@ export function Composer({ focusOnOpen = true }) {
         }}
     >
         <div class="dock" data-part="dock" ref=${dock}>
-            <${TypingLine} where="pi" />
-            <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
+            ${
+                !local &&
+                html`
+                    <${TypingLine} where="pi" />
+                    <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
+                `
+            }
             ${
                 // How many wait: shown when the queue does not show them all (`dock.js`).
                 inbox.length > 0 &&
@@ -2942,15 +2956,20 @@ export function Composer({ focusOnOpen = true }) {
                     })}
                 </div>`
             }
-            ${collab() && html`<${DriverBar} />`}
-            <${PlanBar} blocked=${blocked} />
-            <${FolderWaitBar} />
-            <${GoalBar} />
-            <${WatchBar} />
-            <${TeamBar} />
-            <${TrustBar} />
+            ${
+                !local &&
+                html`
+                    ${collab() && html`<${DriverBar} />`}
+                    <${PlanBar} blocked=${blocked} />
+                    <${FolderWaitBar} />
+                    <${GoalBar} />
+                    <${WatchBar} />
+                    <${TeamBar} />
+                    <${TrustBar} />
+                `
+            }
         </div>
-        <${ParentSessionButton} />
+        ${!local && html`<${ParentSessionButton} />`}
         ${
             blocked
                 ? html`${
@@ -2961,7 +2980,7 @@ export function Composer({ focusOnOpen = true }) {
                       </div>`
                   }`
                 : html`<${ComposerLayout}
-                      context=${{ picker, agent, level, view, dictation, writable }}
+                      context=${{ picker, agent, level, view, dictation, writable, conversationId }}
                       actions=${viewActions}
                       controls=${controls}
                       state=${state}
@@ -2969,7 +2988,7 @@ export function Composer({ focusOnOpen = true }) {
                       dismiss=${dismiss}
                   />`
         }
-        <${StatusLine} />
+        ${!local && html`<${StatusLine} />`}
     </footer>`;
 }
 

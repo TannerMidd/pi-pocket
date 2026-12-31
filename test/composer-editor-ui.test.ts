@@ -181,13 +181,39 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     // A new SSE stream can answer with a ping before the server checks session access.
     // Keep this engine and its Undo, but do not accept network gestures or start a new editor.
     const reconnect = `(await import('/store.js')).connect()`;
-    const connected = `(await import('/store.js')).store.state.connection === 'open'`;
 
-    pingOnly = true;
-    await page.evaluate(
-        `window.fieldBefore = ${edit}; window.caretBefore = outline.model.start; ${reconnect}`,
+    const suspend = async () => {
+        pingOnly = true;
+        await page.evaluate(`
+            window.fieldBefore = ${edit};
+            window.caretBefore = outline.model.start;
+            window.pinged = false;
+            const savedStream = window.EventSource;
+            window.EventSource = class extends savedStream {
+                constructor(...args) {
+                    super(...args);
+                    this.addEventListener('ping', () => window.pinged = true);
+                }
+            };
+            ${reconnect};
+            window.EventSource = savedStream;
+        `);
+        await see(
+            `pinged && !${state}.online && !${state}.canSubmit && !(await import('/store.js')).viewSynced(${id})`,
+        );
+        assert.equal(
+            await read(`!(await import('/store.js')).store.state.view.conversation`),
+            true,
+        );
+    };
+
+    await suspend();
+    assert.equal(
+        await read(
+            `!${state}.canStop && !${state}.queue.length && document.querySelector('.send-button').disabled && !(await import('/store.js')).store.state.view.entries.size`,
+        ),
+        true,
     );
-    await see(`${connected} && !${state}.online && !${state}.canSubmit`);
     assert.equal(
         await read(`${edit} === fieldBefore && ${state}.start === caretBefore && ${state}.focused`),
         true,
@@ -199,19 +225,28 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await see(`${state}.online && ${edit} === fieldBefore && ${state}.canSubmit`);
     await page.press("Ctrl+z");
     await see(`${state}.text === '- [ ] Review steps'`);
-    pingOnly = true;
-    await page.evaluate(reconnect);
-    await see(`${connected} && !${state}.online`);
+    await page.evaluate(`window.cached = (await import('/store.js')).store.state.view`);
+    await suspend();
+    await page.type(undefined, "Edited while offline");
+    await see(
+        `${edit} === fieldBefore && ${state}.text === 'Edited while offline' && !${state}.canSubmit`,
+    );
     await page.evaluate(`
         const {store} = await import('/store.js');
-        window.cached = store.state.view;
-        store.set({view: {...cached, turns: {on:true, driver:'someone-else'}}});
+        window.ownerBefore = store.state.me;
+        window.lost = outline.actions;
+        store.set({me:{...ownerBefore, accessStamp:'revoked'}});
     `);
     await see(`!${edit}`);
-    await page.evaluate(`(await import('/store.js')).store.set({view:cached})`);
-    await see(`${native}?.value === '- [ ] Review steps'`);
+    await page.evaluate(
+        `(await import('/store.js')).store.set({view:cached,me:ownerBefore}); lost.edit('Forged after loss')`,
+    );
+    await see(`${native}?.value === 'Edited while offline'`);
     await page.type({ selector: stock }, "Local only");
+    await page.press("Ctrl+Enter");
     assert.notEqual(await read(`${state}.text`), "Local only");
+    assert.equal(await read(`document.querySelector('.send-button').disabled`), true);
+    assert.deepEqual(sent, []);
     pingOnly = false;
     await page.evaluate(reconnect);
     await see(`${edit} && ${state}.online && ${state}.text === 'Local only'`);
@@ -234,6 +269,14 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
         }));
     `);
     await see(`${state}.text === 'First\\nSecond'`);
+    await page.evaluate(
+        `${edit}.querySelector('span').dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))`,
+    );
+    await see(`${state}.composing`);
+    await page.evaluate(
+        `${edit}.querySelector('span').dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))`,
+    );
+    await see(`!${state}.composing`);
     assert.equal(await read(`pasteAt(${edit}.querySelector('input'))`), true);
     assert.equal(await read(`pasteAt(${edit}.querySelector('span'))`), false);
     await see(`${state}.text === 'First\\nSecond[Pasted text #1 · 24 lines]'`);
@@ -310,7 +353,9 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await page.evaluate(`
         const original = window.fetch;
         window.requests = [];
+        window.abortUrls = [];
         window.fetch = async (url, init) => {
+            if (String(url).endsWith('/abort')) abortUrls.push(url);
             const response = await original(url, init);
             if (String(url).endsWith('/submit')) {
                 requests.push([JSON.parse(init.body).requestId, (await response.clone().json()).submissionId]);
@@ -338,12 +383,14 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     // The chosen provider can add controls, not impersonate a press or relabel a Stop as Queue.
     await page.evaluate(`
         const root = ${edit}.parentElement;
+        window.stopPresses = [];
         for (const action of ['mode', 'stop']) {
             const button = document.createElement('button');
             button.id = 'editor-' + action;
             button.textContent = action;
             button.setAttribute('data-composer-' + action, action === 'mode' ? 'followUp' : '');
             button.onclick = event => {
+                if (event.isTrusted && action === 'stop') stopPresses.push(outline.model.canStop);
                 outline.actions.stop(event);
                 outline.actions.setMode('interrupt', event);
                 outline.actions.setMode('followUp', event);
@@ -371,9 +418,26 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
         mine: true,
         mode: "followUp",
     });
+    // A real Stop press during reauthorization must not abort this run or a later one.
+    await suspend();
+    await see(
+        `!${state}.canStop && !${state}.queue.length && !document.querySelector('.queued-mode, .stop-button') && ${edit} === fieldBefore`,
+    );
+    await page.evaluate(`document.querySelector('#editor-stop').focus()`);
+    await page.press("Enter");
+    assert.deepEqual(await read("stopPresses"), [false]);
+    pingOnly = false;
+    await page.evaluate(reconnect);
+    await see(
+        `${state}.online && ${state}.canStop && ${state}.queue.length === 2 && ${edit} === fieldBefore`,
+    );
     assert.equal(stops, 0);
-    await click("#editor-stop");
-    await until(() => stops === 1, "one host Stop from the editor");
+    await page.evaluate(`document.querySelector('#editor-stop').focus()`);
+    await page.press("Enter");
+    assert.deepEqual(await read("stopPresses"), [false, true]);
+    assert.deepEqual(await read("abortUrls"), [`/api/c/${id}/abort`]);
+    await until(() => stops >= 1, "one host Stop from the editor");
+    assert.equal(stops, 1);
     waiting.resolve();
     await see(`!${state}.busy && !${state}.sending`);
     await page.setViewport(VIEWPORTS.mobile);

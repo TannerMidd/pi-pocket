@@ -10,6 +10,27 @@ const slot = "core:composer-editor";
 const input = "[data-composer-input]";
 
 export const fieldOf = (box) => box?.field ?? box;
+export const editorSelected = () => viewAccess(slot, "editor");
+
+// One Composer per document (a second pane has its own document). A reconnect removes
+// the server view. Only a field mounted before that gap may keep its local draft open.
+let mounted = null;
+
+export function editingLocally() {
+    const { view, me, missing } = store.state;
+
+    return Boolean(
+        !view.conversation &&
+        !missing &&
+        me &&
+        mounted?.isConnected &&
+        !mounted.retired &&
+        !mounted.visit.aborted &&
+        mounted.stamp === me.accessStamp &&
+        mounted.key === viewKey(slot) &&
+        editorSelected(),
+    );
+}
 
 // A rich editor can focus a line or dispatch paste and beforeinput on a text span. Nested
 // controls and non-editable islands own their events, including Enter and their clipboard.
@@ -36,6 +57,8 @@ function buffer(value, refresh) {
     return {
         value,
         visit: sessionVisit(),
+        stamp: store.state.me?.accessStamp,
+        key: viewKey(slot),
         presses: new WeakMap(),
         selectionStart: value.length,
         selectionEnd: value.length,
@@ -105,6 +128,7 @@ function Surface({ port, box, setBox, handlers, children }) {
 
         if (field) {
             port.field = field;
+            mounted = port;
             setBox(port);
         }
 
@@ -133,6 +157,10 @@ function Surface({ port, box, setBox, handlers, children }) {
                 setBox(null);
             }
 
+            if (mounted === port) {
+                mounted = null;
+            }
+
             port.field = null;
         };
     }, []);
@@ -149,7 +177,11 @@ function Editor({ native, host, active }) {
     const [, refresh] = useReducer((n) => n + 1, 0);
     const [port] = useState(() => buffer(text, refresh));
     const live = () =>
-        !port.retired && !port.visit.aborted && active() && viewAccess(slot, "editor");
+        !port.retired &&
+        !port.visit.aborted &&
+        port.stamp === store.state.me?.accessStamp &&
+        active() &&
+        editorSelected();
     const current = () => box.current === port && live() && writable();
     const editable = () => current() && !sending && !host.pending();
     const online = host.online();
@@ -370,7 +402,7 @@ function Editor({ native, host, active }) {
             focus: () => current() && port.focus({ preventScroll: true }),
             attach: () => editable() && host.online() && host.attach(),
             retry: (key) => editable() && host.online() && host.retry(key),
-            remove: (key) => editable() && host.remove(key),
+            remove: (key) => editable() && host.online() && host.remove(key),
             removeQuote(strip) {
                 const index = strips.indexOf(strip);
 
@@ -410,7 +442,7 @@ function Editor({ native, host, active }) {
 }
 
 export function renderEditor(native, host) {
-    if (!host.active() || !viewAccess(slot, "editor")) {
+    if (!host.active() || !editorSelected()) {
         return native();
     }
 

@@ -23,6 +23,7 @@ import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
 import { PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, StatusLine } from "./composer.js";
+import { editingLocally } from "./composer-editor.js";
 import "./files-service.js";
 import {
     browserModuleState,
@@ -784,7 +785,7 @@ function App() {
     const placed = Boolean(board || page || family);
     const session = inConversation && !placed;
     const stray = STRAY.test(location.pathname);
-    const composing = session && ready && !missing;
+    const composing = session && !missing && (ready || editingLocally());
     const listBeside = sidebar && !rail && !leftOut.sessions;
     const dock = !extPanelShown(state)
         ? null
@@ -859,7 +860,7 @@ function App() {
             !sidebarMenu &&
             html`
                 <${Drawn} name="sessions" />
-                <${SidebarList} folded=${rail} canFind=${composing} />
+                <${SidebarList} folded=${rail} canFind=${composing && ready} />
             `,
         Menu: () => sidebarMenu && html`<${Drawn} name="sessions" /><${SidebarNavigation} />`,
         Resize: () => sidebar && !rail && html`<${ResizeHandle} />`,
