@@ -5,6 +5,7 @@ import { attempt } from "../notices.js";
 import {
     listRow,
     screenRows,
+    replaces,
     sectionsBody,
     sheetBody,
     useOpenSheet,
@@ -477,6 +478,47 @@ export function WorkspaceSheet({ id, draft }) {
         void attempt(() => deleteWorkspace(item));
     };
 
+    const idOf = useScreenIds();
+
+    const replace = () => {
+        const choices = screenRows("folder", rows, (folder) => ({
+            id: idOf(folder),
+            label: shortPath(folder, home),
+            selected: folders.includes(folder),
+            other: owner.get(folder)?.name ?? null,
+        }));
+
+        return {
+            model: { name, ready, folders: choices.list },
+            actions: {
+                input(value) {
+                    if (!busy && value.length <= 60) {
+                        setTyped({ now: value, was: typed?.was ?? name });
+                    }
+                },
+                toggle(key) {
+                    const folder = choices.find(key);
+
+                    if (folder && !busy) {
+                        toggle(folder);
+                    }
+                },
+                browse: () => !busy && canSteer() && addFolder(),
+                move(step) {
+                    if (
+                        !busy &&
+                        item &&
+                        (step === 1 || step === -1) &&
+                        spot + step >= 0 &&
+                        spot + step < list.length
+                    ) {
+                        setMoved(spot + step - at);
+                    }
+                },
+            },
+        };
+    };
+
     const sections = [
         [
             "About",
@@ -605,8 +647,13 @@ export function WorkspaceSheet({ id, draft }) {
         size="small"
         className="workspace-sheet"
     >
-        <form onSubmit=${save}>
-            ${sectionsBody(open, "Workspace", closeSheet, sections)}
-        </form>
+        ${
+            replaces("workspace")
+                ? html`${sectionsBody(open, "Workspace", closeSheet, sections.slice(0, -2), replace)}
+                <form onSubmit=${save}>${sections.slice(-2).map(([, node]) => node)}</form>`
+                : html`<form onSubmit=${save}>
+                ${sectionsBody(open, "Workspace", closeSheet, sections)}
+            </form>`
+        }
     <//>`;
 }

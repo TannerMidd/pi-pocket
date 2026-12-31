@@ -129,6 +129,12 @@ export function wider(allowed: ModuleReach, next: ModuleReach): string[] {
         more.push("a chosen view can read transcript history and live tool data");
     }
 
+    if (next.screens && !allowed.screens) {
+        more.push(
+            "chosen screen replacements can read search results, filenames, settings and form text, and navigate reviews",
+        );
+    }
+
     if (next.editor && !allowed.editor) {
         more.push("a chosen editor can read unsent drafts");
     }

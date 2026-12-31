@@ -25,7 +25,7 @@ import {
     usePulse,
     watchModels,
 } from "../pocket-models.js";
-import { ownBody } from "../screen-view.js";
+import { ownBody, replaces, screenRows } from "../screen-view.js";
 import { speechAvailable } from "../speech.js";
 import { SpeechSwitch } from "../pip-settings.js";
 import { closeSheet, openSheet, store } from "../store.js";
@@ -1112,6 +1112,40 @@ export function ModelsSheet({ focus = null }) {
     const cards = { owner, confirm, setConfirm };
     // It turns the guard on and off: with a person's own view of the rest, it stays the app's, after the view.
     const own = ownBody("models");
+    const custom = replaces("models");
+    const [details, setDetails] = useState(null);
+    // A replacement may pick and organize engines. Setup and the actual decision stay
+    // in a host card. A pending confirmation pins its target until the person answers.
+    const active = custom && (confirm?.startsWith("remove:") ? confirm.slice(7) : details);
+
+    const replace = () => {
+        const rows = screenRows(
+            "engine",
+            [
+                ["hush", "Hush", statuses.hush],
+                ["pippen", "Pippen voice", statuses.pippen],
+                ["pulse", "Pulse Nano", pulse],
+            ],
+            ([id, label, status]) => ({
+                id,
+                label,
+                ready: status?.state === "ready",
+                current: id === active,
+            }),
+        );
+
+        return {
+            model: { engines: rows.list },
+            actions: {
+                details(id) {
+                    if (!confirm && rows.find(id)) {
+                        setDetails(id === details ? null : id);
+                    }
+                },
+            },
+        };
+    };
+
     const lancet = html`<${LancetCard} ...${cards} />`;
 
     const heading = html`<div class="models-head">
@@ -1129,13 +1163,26 @@ export function ModelsSheet({ focus = null }) {
 
     return html`<${Sheet}
         title="Pocket Models"
+        replace=${replace}
         eyebrow="App settings"
         onClose=${closeSheet}
         className="models-sheet"
         sections=${[
             ["Assistant", html`<${AssistantHero} owner=${owner} focus=${focus} />`],
             ["Heading", heading],
-            ["Models", models],
+            custom
+                ? [
+                      null,
+                      active &&
+                          html`<section class="models-cards" aria-label="Model details">
+                ${
+                    active === "pulse"
+                        ? html`<${PulseCard} ...${cards} />`
+                        : html`<${ExtensionCard} id=${active} ...${cards} />`
+                }
+            </section>`,
+                  ]
+                : ["Models", models],
             [
                 null,
                 own &&

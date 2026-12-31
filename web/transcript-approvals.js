@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { applyCustomization } from "./live-apply.js";
 import { personStorage } from "./person-storage.js";
+import { ResetReview, reviewIndex, reviewProps } from "./review.js";
 import { safeMode } from "./safe-mode.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { settledFor } from "./transcript-shared.js";
@@ -232,7 +233,7 @@ function initialAnswers(approval) {
 }
 
 /** Sent only by that person, and declined by anyone who can steer. Only the `ask` tool passes what is typed on to Pi. */
-function AskCard({ approval, fresh }) {
+function AskCard({ approval, fresh, section }) {
     const { me, users } = store.state;
     const form = approval.form;
     const owner = users?.find?.((each) => each.role === "owner")?.id;
@@ -336,6 +337,8 @@ function AskCard({ approval, fresh }) {
     return html`<form
         class=${`approval ask ${fresh ? "arriving" : ""}`}
         data-part="approval"
+        data-review-section=${section}
+        ...${reviewProps("approval")}
         onSubmit=${(event) => {
             event.preventDefault();
 
@@ -345,6 +348,7 @@ function AskCard({ approval, fresh }) {
         }}
     >
         <div class="approval-head">
+            <${ResetReview} flow="approval" />
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">
                 <span class="approval-ask">${form.title}</span>
@@ -498,14 +502,28 @@ function ApprovalPicker({ choice, selected, change, busy }) {
     </div>`;
 }
 
-export function ApprovalCard({ approval }) {
+// The navigator sees only ordinal numbers and question/approval, not who, what, or any answer.
+export function approvalIndex(approvals, column) {
+    if (!approvals.length || store.state.sheet) {
+        return null;
+    }
+
+    const sections = approvals.map(({ form }, i) => [
+        `decision-${i}`,
+        `${form ? "Question" : "Approval"} ${i + 1}`,
+    ]);
+
+    return reviewIndex("approval", sections, column, () => column.current?.focus());
+}
+
+export function ApprovalCard({ approval, section }) {
     const [fresh] = useState(() => settledFor === approval.conversationId);
 
     if (approval.form) {
         // One card for each ask: a later one with the same id starts anew.
         const key = `${approval.conversationId}:${askEntry(approval)}`;
 
-        return html`<${AskCard} key=${key} approval=${approval} fresh=${fresh} />`;
+        return html`<${AskCard} key=${key} approval=${approval} fresh=${fresh} section=${section} />`;
     }
 
     const { me, server } = store.state;
@@ -576,8 +594,14 @@ export function ApprovalCard({ approval }) {
             ? `Allow this ${approval.tool} call?`
             : `Lancet Guard asks before this ${approval.tool} call`;
 
-    return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
+    return html`<div
+        class=${`approval ${fresh ? "arriving" : ""}`}
+        data-part="approval"
+        data-review-section=${section}
+        ...${reviewProps("approval")}
+    >
         <div class="approval-head">
+            <${ResetReview} flow="approval" />
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">
                 <span class="approval-ask">${pending ? "Preparing the approved change…" : title}</span>

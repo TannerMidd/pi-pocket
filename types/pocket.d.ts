@@ -3879,7 +3879,10 @@ export interface Web {
      * Sets the browser module: a `.js` file beside the module, or a folder with an `index.js`.
      * @since 0.14.0
      */
-    client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?: true }): void;
+    client(
+        entry: string,
+        options?: { access?: WebAccess; transcript?: true; editor?: true; screens?: true },
+    ): void;
     /**
      * Adds the command `/name` to the message box.
      * @since 0.14.0
@@ -7745,8 +7748,281 @@ export interface ContributionSpec<P extends object = object, D = unknown, I = un
 type Drawings<Map> = {
     [K in keyof Map]: ContributionSpec<Map[K] & object>;
 };
+type BodyWith<
+    P extends ScreenBody,
+    M = unknown,
+    A = unknown,
+    Part extends string = never,
+    Omitted extends string = never,
+> = ScreenBody<
+    Omit<P["model"], keyof M> & M,
+    P["actions"] & A,
+    Exclude<Extract<keyof P["parts"], string>, Omitted> | Part
+> & {
+    readonly parts: Readonly<Partial<Record<`beside:${string}`, FunctionComponent>>>;
+};
+type NamedRows<P extends ScreenBody, K extends keyof P["model"], More = unknown> = {
+    [Field in K]: P["model"][Field] extends ReadonlyArray<infer R>
+        ? readonly Readonly<R & { label: string } & More>[]
+        : never;
+};
+type EditorBody = BodyWith<
+    CoreScreens["rename"],
+    {
+        value: string;
+        busy: boolean;
+        canSave: boolean;
+        label: string;
+        placeholder: string;
+    },
+    { input(value: string): void; save(): void },
+    never,
+    "Hint"
+>;
+
+/**
+ * Full web bodies. Specify `contract: 2` on the contribution. The first contract and layers
+ * never gain the extra fields. `input` takes exactly what a person types in this drawing.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface ScreenReplacements {
+    find: BodyWith<
+        FindScreen,
+        NamedRows<FindScreen, "results", { snippet: string; speaker: string }> & {
+            query: string;
+            searching: boolean;
+            switches: readonly CoreScreenRow<{ label: string; on: boolean }>[];
+        },
+        { input(value: string): void; toggle(id: string): void },
+        "Search"
+    >;
+    launcher: BodyWith<
+        LauncherScreen,
+        NamedRows<LauncherScreen, "results", { detail: string }> & {
+            query: string;
+            commands: readonly CoreScreenRow<{ label: string; detail: string }>[];
+        },
+        { command(id: string): void; filter(prefix: "" | "@" | "#" | ">"): void }
+    >;
+    folder: BodyWith<
+        FolderScreen,
+        NamedRows<FolderScreen, "entries"> & {
+            mode: "new" | "change" | "pick";
+            location: string;
+            loading: boolean;
+            hidden: boolean;
+            places: readonly CoreScreenRow<{
+                label: string;
+                group: "place" | "favorite" | "recent";
+            }>[];
+        },
+        { select(id: string | null): void; visit(id: string): void; toggleHidden(): void },
+        never,
+        "Footer"
+    >;
+    model: BodyWith<
+        ModelScreen,
+        NamedRows<
+            ModelScreen,
+            "models",
+            {
+                name: string;
+                provider: string;
+                context: number;
+                images: boolean;
+                usable: boolean;
+                scoped: boolean;
+            }
+        > & {
+            query: string;
+            busy: boolean;
+            favoritesOnly: boolean;
+            all: boolean;
+            thinking: string;
+        },
+        { input(value: string): void; filter(value: "any" | "favorites" | "scoped" | "all"): void },
+        "Search"
+    >;
+    appearance: BodyWith<
+        CoreScreens["appearance"],
+        {
+            settings: readonly CoreScreenRow<{ value: string; options: readonly string[] }>[];
+        },
+        { set(id: string, value: string): void }
+    >;
+    usage: BodyWith<
+        CoreScreens["usage"],
+        NamedRows<
+            CoreScreens["usage"],
+            "providers",
+            {
+                summary: string;
+                expanded: boolean;
+            }
+        >,
+        { expand(id: string): void }
+    >;
+    branch: BodyWith<CoreScreens["branch"], NamedRows<CoreScreens["branch"], "branches">>;
+    workspaces: BodyWith<
+        CoreScreens["workspaces"],
+        NamedRows<CoreScreens["workspaces"], "workspaces">
+    >;
+    "workspace-start": BodyWith<
+        CoreScreens["workspace-start"],
+        NamedRows<CoreScreens["workspace-start"], "folders">
+    >;
+    places: BodyWith<
+        CoreScreens["places"],
+        { places: readonly CoreScreenRow<{ label: string }>[] },
+        { menu(): void }
+    >;
+    share: BodyWith<
+        CoreScreens["share"],
+        {
+            recent: readonly CoreScreenRow<{ label: string }>[];
+            loading: boolean;
+            canStart: boolean;
+        },
+        { start(): void; visit(id: string): void },
+        never,
+        "Content" | "Note"
+    >;
+    models: BodyWith<
+        CoreScreens["models"],
+        {
+            engines: readonly CoreScreenRow<{ label: string; ready: boolean; current: boolean }>[];
+        },
+        { details(id: string): void },
+        never,
+        "Models"
+    >;
+    "pi-session": BodyWith<
+        CoreScreens["pi-session"],
+        {
+            label: string;
+            folder: string;
+            messages: number;
+            available: boolean;
+            continued: boolean;
+        },
+        { open(): void },
+        never,
+        "Status" | "Model" | "Continue"
+    >;
+    menu: BodyWith<
+        CoreScreens["menu"],
+        {
+            section: string;
+            destinations: readonly CoreScreenRow<{ label: string }>[];
+        },
+        { visit(id: string): void }
+    >;
+    notifications: BodyWith<
+        CoreScreens["notifications"],
+        {
+            enabled: boolean;
+            ready: boolean;
+            kinds: readonly CoreScreenRow<{ label: string; hint: string; on: boolean }>[];
+        },
+        { toggle(id: string): void; test(): void },
+        never,
+        "Device" | "Status"
+    >;
+    shortcuts: BodyWith<
+        CoreScreens["shortcuts"],
+        {
+            commands: readonly CoreScreenRow<{
+                label: string;
+                key: string;
+                changed: boolean;
+                recording: boolean;
+            }>[];
+        },
+        unknown,
+        `command:${string}`
+    >;
+    "pi-sessions": BodyWith<
+        CoreScreens["pi-sessions"],
+        {
+            query: string;
+            loading: boolean;
+            matches: readonly CoreScreenRow<{
+                label: string;
+                folder: string;
+                messages: number;
+                current: boolean;
+            }>[];
+        },
+        { input(value: string): void; preview(id: string): void }
+    >;
+    workspace: BodyWith<
+        CoreScreens["workspace"],
+        {
+            name: string;
+            ready: boolean;
+            folders: readonly CoreScreenRow<{
+                label: string;
+                selected: boolean;
+                other: string | null;
+            }>[];
+        },
+        {
+            input(value: string): void;
+            toggle(id: string): void;
+            browse(): void;
+            move(step: -1 | 1): void;
+        },
+        never,
+        "Save" | "Delete"
+    >;
+    session: BodyWith<CoreScreens["session"]>;
+    "composer-more": BodyWith<CoreScreens["composer-more"]>;
+    rename: EditorBody;
+    instructions: EditorBody;
+    compact: EditorBody;
+}
+
+type ReviewFlow =
+    | "account"
+    | "signin"
+    | "approval"
+    | "spend"
+    | "recovery"
+    | "sharing"
+    | "extensions"
+    | "destructive";
+type ReviewLayout = Partial<
+    Record<
+        ReviewFlow | "default",
+        {
+            frame?: "plain" | "inset" | "rail";
+            density?: "normal" | "roomy";
+            actions?: "row" | "stack";
+            navigation?: "plain" | "index";
+        }
+    >
+>;
+type ReviewDirectory = ScreenBody<
+    {
+        flow: ReviewFlow;
+        entries: readonly CoreScreenRow<{
+            label: string;
+            group: string;
+            detail: string;
+            current: boolean;
+        }>[];
+    },
+    { visit(id: string): void }
+>;
+
+type BodySpec<K, P extends object, D> = K extends keyof ScreenReplacements
+    ? | (ContributionSpec<P, D> & { contract?: 1 })
+      | (ContributionSpec<ScreenReplacements[K]> & { contract: 2; data?: never })
+    : ContributionSpec<P, D>;
 type SheetPoints = {
-    [K in keyof CoreScreens as `screen:core:sheet:${K}`]: ContributionSpec<
+    [K in keyof CoreScreens as `screen:core:sheet:${K}`]: BodySpec<
+        K,
         CoreScreens[K],
         K extends "find" ? FindRule : unknown
     >;
@@ -7800,7 +8076,10 @@ type FileAction = {
  * @experimental
  */
 export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationViews>, SheetPoints {
-    "screen:core:panel:launcher": ContributionSpec<LauncherScreen, CommandBindings>;
+    "screen:core:panel:launcher": BodySpec<"launcher", LauncherScreen, CommandBindings>;
+    "screen:core:panel:review":
+        | (ContributionSpec<ReviewDirectory> & { data?: never })
+        | (ContributionSpec<object, { layout: ReviewLayout }> & { component?: never; run?: never });
     "core:session-index": ContributionSpec<{
         readonly model: ViewMap["sessions"]["model"] & { readonly scope: string | number };
         readonly actions: ViewMap["sessions"]["actions"] & { back(): void };
@@ -7885,6 +8164,23 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
         { icon?: string; iconPath?: string; extensions?: string[] },
         FileAction
     >;
+    "pocket-files.picker": ContributionSpec<{
+        readonly model: Readonly<{
+            conversationId: number;
+            query: string;
+            depth: number;
+            items: readonly Readonly<{
+                id: string;
+                name: string;
+                folder: boolean;
+                open: boolean;
+                current: boolean;
+                changed: boolean;
+            }>[];
+        }>;
+        readonly actions: { choose(id: string): void };
+        readonly parts: Readonly<Partial<Record<`children:${string}`, FunctionComponent>>>;
+    }>;
     "pocket-files.viewer": ContributionSpec<
         Pick<FileViewerProps, "bytes"> & { readonly file: FileAction["file"] },
         { reads: "text" | "bytes" }

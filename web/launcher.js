@@ -13,7 +13,7 @@ import { useDragToClose } from "./gestures.js";
 import { actionKeys, keyNames } from "./keys.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openWalkthrough } from "./onboarding.js";
-import { listRow, screenBody, screenRows, useScreenIds } from "./screen-view.js";
+import { listRow, replaces, screenBody, screenRows, useScreenIds } from "./screen-view.js";
 import { behaviorSlot, screenInfo } from "./screens.js";
 import { finishedUnseen } from "./seen.js";
 import { openActions } from "./session-actions.js";
@@ -842,6 +842,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
     const idOf = useScreenIds();
     const drawing = viewKey(launcher.target);
     const custom = Boolean(drawing);
+    const replacement = replaces("launcher", "panel");
     // A layer can choose a result too. It leaves the rows, their order and the keys as they are.
     const guarded = custom || hasLayers(launcher.target);
     const choices = screenChoicesOf(launcher.target);
@@ -1293,6 +1294,24 @@ export function Launcher({ leaving, returnTo, over = null }) {
             return;
         }
 
+        // With a new result list the host's highlighted item may not even be present. Walk
+        // the actual controls; let Enter press only a focused button, never a hidden command.
+        if (replacement) {
+            const buttons = [...list.current.querySelectorAll("button:not(:disabled)")];
+            const at = buttons.indexOf(event.target);
+            const field = onDialog || event.target === input.current;
+            const down = key === "ArrowDown" || (field && key === "Enter");
+
+            if ((field || at >= 0) && (down || key === "ArrowUp") && buttons.length) {
+                event.preventDefault();
+                const next = at === -1 ? (down ? 0 : buttons.length - 1) : at + (down ? 1 : -1);
+
+                (buttons[next] ?? input.current).focus();
+            }
+
+            return;
+        }
+
         // Toolbar buttons keep their native Enter/Space behavior; options and the input share navigation.
         if (
             !onDialog &&
@@ -1488,8 +1507,47 @@ export function Launcher({ leaving, returnTo, over = null }) {
 
                 return {
                     model: {
-                        activeId: ordinary(selected) ? idOf(selected.key) : null,
+                        activeId: selected && ordinary(selected) ? idOf(selected.key) : null,
                         results: rows.list,
+                    },
+                    replace: () => {
+                        // Before the built-in fuzzy matcher or display cap. Only navigation is
+                        // delegated, and a press resolves the current destination afresh.
+                        const commands = screenRows(
+                            "command",
+                            actionItems().filter(ordinary),
+                            (item) => ({
+                                id: idOf(item.key),
+                                label: item.label,
+                                detail: item.detail ?? "",
+                            }),
+                        );
+
+                        return {
+                            model: { query, commands: commands.list },
+                            row: ({ id }) => ({ detail: rows.find(id).detail.text }),
+                            actions: {
+                                command(id) {
+                                    const command = commands.find(id);
+
+                                    if (command) {
+                                        run(
+                                            actionItems().find(
+                                                (item) =>
+                                                    ordinary(item) &&
+                                                    item.key === command.key &&
+                                                    item.label === command.label,
+                                            ),
+                                        );
+                                    }
+                                },
+                                filter: (token) => {
+                                    if (token === "" || Object.hasOwn(PREFIXES, token)) {
+                                        chooseType(token);
+                                    }
+                                },
+                            },
+                        };
                     },
                     actions: { choose: (id) => run(rows.find(id)), clear },
                     parts: rows.parts,
@@ -1505,7 +1563,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
             return bodyOf(groups);
         }
 
-        if (!flat.some(ordinary)) {
+        if (!replacement && !flat.some(ordinary)) {
             return groups.map(draw);
         }
 
@@ -1534,7 +1592,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
             .filter((group) => group.items.length);
         const body = bodyOf(publicGroups);
 
-        return ordinary(flat[0]) ? [body, other] : [other, body];
+        return !flat.length || ordinary(flat[0]) ? [body, other] : [other, body];
     };
 
     return html`<div
@@ -1555,7 +1613,8 @@ export function Launcher({ leaving, returnTo, over = null }) {
             aria-label="Launcher"
             tabindex="-1"
             onKeyDown=${onKey}
-            onMouseDown=${(event) => event.target !== input.current && event.preventDefault()}
+            onMouseDown=${(event) =>
+                !replacement && event.target !== input.current && event.preventDefault()}
         >
             <div class="grip" aria-hidden="true"></div>
             <div class="launcher-input" data-part="launcher-input">
@@ -1572,7 +1631,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
                     aria-expanded="true"
                     aria-autocomplete="list"
                     aria-controls="launcher-results"
-                    aria-activedescendant=${selected ? optionId(selected) : undefined}
+                    aria-activedescendant=${!replacement && selected ? optionId(selected) : undefined}
                     onInput=${(event) => changeQuery(event.currentTarget.value)}
                 />
                 ${
@@ -1655,6 +1714,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
                 ${results()}
             </div>
             ${
+                !replacement &&
                 flat.length === 0 &&
                 html`<div class="launcher-empty">
                     <strong>No matches for “${needle}”.</strong>

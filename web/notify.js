@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
 import { delegationOn } from "./delegation.js";
 import { callHost, hostCan } from "./host.js";
+import { replaces, screenRows } from "./screen-view.js";
 import { api, attempt, closeSheet, notify, sessionUnread } from "./store.js";
 import { html, Loader, Sheet, Switch } from "./ui.js";
 
@@ -397,14 +398,44 @@ export function NotificationsSheet() {
                     )}
                 </div>`;
 
+    const custom = replaces("notifications");
+
+    const replace = () => {
+        const rows = screenRows(
+            "kind",
+            ready ? KINDS.filter(([, , , comes]) => comes?.() ?? true) : [],
+            ([id, label, hint]) => ({
+                id,
+                label,
+                hint,
+                on: Boolean(info.prefs[id]),
+            }),
+        );
+
+        return {
+            model: { enabled: on, ready, kinds: rows.list },
+            actions: {
+                test: () => ready && on && test(),
+                toggle(id) {
+                    const row = rows.find(id);
+
+                    if (row && (row[3]?.() ?? true)) {
+                        setPref(id, !info.prefs[id]);
+                    }
+                },
+            },
+        };
+    };
+
     return html`<${Sheet}
         title="Notifications"
+        replace=${replace}
         onClose=${closeSheet}
         className="notifications-sheet"
         size="form"
         sections=${[
-            ["Status", (problem || !ready) && status],
-            ["Device", device],
+            [custom ? null : "Status", (problem || !ready) && status],
+            [custom ? null : "Device", device],
             ["Kinds", kinds],
             [
                 "Test",

@@ -64,6 +64,7 @@ export interface BrowserReview {
     client: Audience;
     transcript?: boolean;
     editor?: boolean;
+    screens?: boolean;
     entries: Set<string>;
     routes: Map<string, Audience>;
     page: boolean;
@@ -112,6 +113,12 @@ export function browserSummary(next: BrowserReview, old: WebPart | undefined, up
         lines.push("Chosen views can read transcript history, live tool inputs and results.");
     }
 
+    if (next.screens) {
+        lines.push(
+            "Chosen screen replacements can read search terms, results, filenames, settings and form text, and navigate reviews.",
+        );
+    }
+
     if (next.editor) {
         lines.push("A chosen editor can read unsent drafts.");
     }
@@ -146,6 +153,7 @@ export function withinReview(plan: BrowserReview, part: WebPart) {
         client &&
         ((client.transcript && !plan.transcript) ||
             (client.editor && !plan.editor) ||
+            (client.screens && !plan.screens) ||
             order.indexOf(client.access) > order.indexOf(plan.client) ||
             (plan.entries.size && !plan.entries.has(client.name)))
     ) {

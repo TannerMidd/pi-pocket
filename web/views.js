@@ -41,7 +41,7 @@ export function viewOptions(slot) {
         .filter(({ spec }) => spec !== usual)
         .map(({ id, spec, pocket, record }) => ({
             id,
-            review: reviewOf(slot, { id, record }, true),
+            review: reviewOf(slot, { id, record, spec }, true),
             title: spec.title,
             module: pocket.module,
             moduleTitle: pocket.title,

@@ -40,7 +40,7 @@ import {
 import { viewRows } from "./transcript-views.js";
 import { transcriptReader } from "./transcript-reader.js";
 import { hasView, renderDefault, renderView, viewKey } from "./views.js";
-import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
+import { ApprovalCard, approvalIndex, pendingLabel } from "./transcript-approvals.js";
 import {
     ActivityGroup,
     activityShift,
@@ -2244,8 +2244,13 @@ export function Transcript({ jumpSlot }) {
             }
             ${body}
             <${PendingShells} conversationId=${conversation.id} rows=${rows} />
+            ${approvalIndex(approvals, column)}
             ${approvals.map(
-                (approval) => html`<${ApprovalCard} key=${approval.id} approval=${approval} />`,
+                (approval, i) => html`<${ApprovalCard}
+                    key=${approval.id}
+                    approval=${approval}
+                    section=${`decision-${i}`}
+                />`,
             )}
             ${
                 failure &&

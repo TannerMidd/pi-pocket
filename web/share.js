@@ -10,6 +10,7 @@ import {
     scoped,
     store,
 } from "./store.js";
+import { replaces, screenRows, useScreenIds } from "./screen-view.js";
 import { html, Icon, Loader, shortPath, Sheet, timeAgo } from "./ui.js";
 
 const SHARE_CACHE = "pocket-share";
@@ -90,6 +91,36 @@ export function ShareSheet({ share }) {
         });
 
     const steer = canSteer();
+    const custom = replaces("share");
+    const idOf = useScreenIds();
+
+    const replace = () => {
+        const rows = screenRows("session", steer ? recent : [], (session) => ({
+            id: idOf(session.id),
+            label: session.title ?? "New session",
+        }));
+
+        return {
+            model: { recent: rows.list, loading: !sessionsLoaded, canStart: steer && !scoped() },
+            actions: {
+                start: () => canSteer() && !scoped() && startNew(),
+                visit(id) {
+                    const session = rows.find(id);
+
+                    if (
+                        session &&
+                        canSteer() &&
+                        store.state.sessions.some(
+                            (entry) => entry.id === session.id && !entry.archived,
+                        )
+                    ) {
+                        deliver(session.id);
+                    }
+                },
+            },
+        };
+    };
+
     const content =
         (share.text || share.files.length > 0) &&
         html`${share.text && html`<p class="share-text">${share.text}</p>`}
@@ -126,11 +157,12 @@ export function ShareSheet({ share }) {
 
     return html`<${Sheet}
         title="Share to Pi"
+        replace=${replace}
         onClose=${closeSheet}
         size="form"
         sections=${[
-            ["Content", content],
-            ["Note", note],
+            [custom ? null : "Content", content],
+            [custom ? null : "Note", note],
             ["New", fresh],
             ["Recent", list],
         ]}

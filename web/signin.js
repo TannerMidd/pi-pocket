@@ -1,10 +1,12 @@
 // The sign-in screen, for a browser that is not signed in.
 
 import { useState } from "preact/hooks";
+import { keepSignIn, signInLayout } from "./protected-layout.js";
 import { html } from "./ui.js";
 
 export function SignIn() {
     const [value, setValue] = useState("");
+    const [presentation, setPresentation] = useState(signInLayout);
 
     const go = () => {
         const text = value.trim();
@@ -39,7 +41,13 @@ export function SignIn() {
         go();
     };
 
-    return html`<div class="signin" data-part="sign-in">
+    return html`<div
+        class="signin"
+        data-part="sign-in"
+        data-review-frame=${presentation?.frame}
+        data-review-density=${presentation?.density}
+        data-review-actions=${presentation?.actions}
+    >
         <div class="pi big">π</div>
         <h1>Pi Pocket</h1>
         <p class="muted">
@@ -59,5 +67,12 @@ export function SignIn() {
             />
             <button class="button primary" type="submit" disabled=${!value.trim()}>Sign in</button>
         </form>
+        ${
+            presentation &&
+            html`<button class="link" onClick=${() => {
+                keepSignIn(null);
+                setPresentation(null);
+            }}>Reset appearance</button>`
+        }
     </div>`;
 }

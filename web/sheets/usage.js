@@ -443,7 +443,7 @@ function Panel({ onClose }) {
     // A person's own view arranges the app's drawings: it gets no provider's name and no amount. The filter is of the
     // app's own list, so all of them are here.
     const describe = () => {
-        const { list, parts, required, name } = screenRows(
+        const { list, parts, required, name, find } = screenRows(
             "provider",
             [
                 ...(current ? [current] : []),
@@ -461,6 +461,21 @@ function Panel({ onClose }) {
 
         return {
             model: { providers: list, canRefresh: canRefresh && !refreshing && cooldownLeft === 0 },
+            replace: () => ({
+                row: ({ id }) => ({
+                    summary: summary(find(id), now)?.text ?? "",
+                    expanded: find(id) === current || find(id).provider.id === expanded,
+                }),
+                actions: {
+                    expand(id) {
+                        const view = find(id);
+
+                        if (view && view !== current) {
+                            toggle(view.provider.id);
+                        }
+                    },
+                },
+            }),
             actions: {
                 refresh: () => {
                     if (store.state.me?.role === "owner" && !refreshing) {

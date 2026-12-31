@@ -136,9 +136,13 @@ Use the exact `screen:<module>:<kind>:<id>` below. Choose one [screen view](poin
 
 To **add without taking over**, use [`pocket.layer`](points.md#layers) with `screens: [target]` and `place: "above"` or `"below"` where offered. Each layer is a separate choice per screen in Layout or on Apply. It gets the model and actions, never `BuiltIn` or `parts`. For `place: "row"`, the **Row layer** column names the list in `model`; the layer gets one `row`. Use [`RowName`](points.md#say-which-row) to label a button without reading a private name.
 
+### Replace the controls
+
+For an independent body, read the [controller inventory and working examples](screen-replacements.md). Look for `replacement` in discovery, use `contract: 2` on that **same** target and declare `screens: true` on the client. The person selects the drawing locally. This can replace even the picker input and result list. **Files** has its own `pocket-files.picker` point. A [review layout or navigator](screen-replacements.md#change-the-organization-of-reviews) can reorganize protected flows without receiving credentials or decisions.
+
 ### Wrap or rearrange
 
-These screens all take layers above and below. Draw `BuiltIn` **or** the required parts that are present. For `result:<id>`, mount `parts["result:" + id]` for each current result. For sections, use the ids in `model.sections`. See [`CoreScreens`](reference/pocket.md#corescreens) and [`LauncherScreen`](reference/pocket.md#launcherscreen) for the full model and optional parts.
+The following table describes the **original** contracts, not the optional controllers. These screens all take layers above and below. Draw `BuiltIn` **or** the required parts that are present. For `result:<id>`, mount `parts["result:" + id]` for each current result. For sections, use the ids in `model.sections`. See [`CoreScreens`](reference/pocket.md#corescreens) and [`LauncherScreen`](reference/pocket.md#launcherscreen) for the full model and optional parts.
 
 | Target                              | Screen                     | Required parts                                                           | Actions besides `close`                    | Row layer    |
 | ----------------------------------- | -------------------------- | ------------------------------------------------------------------------ | ------------------------------------------ | ------------ |
@@ -212,7 +216,7 @@ Make a separate contribution to the **same target** without a component. Choose 
 
 ### What stays with the app
 
-Discovery's `unexposed` entries have no public body. `composable` lists child points to try instead. `host` points to another owner. `protected` gives the reason; `missing` means the host needs a change first. Sign-in, trust, approvals, spend limits, extension management and recovery are not replaceable. A part such as `Approve` lets you place the real control, not implement it.
+Discovery's `unexposed` entries have no public body. `composable` lists child points to try instead. `host` points to another owner. `protected` gives the reason; `missing` means the host needs a change first. Look for `presentation` on a protected entry. A review can change its organization but not the identity, credential prompt, warning, actual decision, authorization, spending limit or recovery operation. A part such as `Approve` lets you place the real control, not implement it.
 
 ## Add a control or page
 

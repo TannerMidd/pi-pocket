@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { copyText, html, Loader, Sheet } from "../ui.js";
 import { widgetLink } from "../widget-target.js";
@@ -134,7 +135,7 @@ function Grants({ grants, change, pending }) {
     const update = (id, value) =>
         change(`/grants/${encodeURIComponent(id)}`, { role: value }, "PUT");
 
-    return html`<details>
+    return html`<details data-review-section="people">
         <summary>People · ${grants.length}</summary>
         <div class="widget-form">
             <div class="muted small">Viewers can see source, change shared data and request messages. Participants and editors can publish scripts. Admins can also share and delete.</div>
@@ -184,7 +185,7 @@ function Shares({ version, shares, change, pending }) {
     const create = () =>
         change("/shares", { ...(pin ? { version } : {}), hours: hours || null }, "POST");
 
-    return html`<details>
+    return html`<details data-review-section="links">
         <summary>Public links · ${shares.length}</summary>
         <div class="widget-form">
             <div class="muted small">Anyone with a link can run this HTML and see its source, without signing in. Public pages cannot use the widget bridge, shared data or agent. Some scripts may not work.</div>
@@ -226,6 +227,7 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
     const [error, setError] = useState("");
     const [refresh, setRefresh] = useState(0);
     const dataRef = useRef(null);
+    const root = useRef(null);
     const online = store.state.connection === "open";
 
     const updateData = (next) => {
@@ -289,7 +291,7 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
     }, [path, admin, online, refresh]);
 
     return html`<${Sheet} title="Share widget" onClose=${closeSheet} size="form">
-        <div class="widget-form">
+        <div class="widget-form" ref=${root}>
             <strong>${data?.detail.name ?? thing.name}</strong>
             <div>Only people with access · ${pinned ? `v${version}` : "latest version"}</div>
             <${Link} href=${widgetLink(thing.id, pinned ? version : null)} label="Widget link" />
@@ -301,6 +303,15 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
                 data &&
                 online &&
                 html`
+                ${reviewIndex(
+                    "sharing",
+                    [
+                        ["people", "People"],
+                        ["links", "Public links"],
+                    ],
+                    root,
+                    closeSheet,
+                )}
                 <${Settings}
                     detail=${data.detail}
                     draft=${draft}

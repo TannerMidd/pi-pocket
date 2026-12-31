@@ -176,6 +176,7 @@ export interface ExtensionInfo {
         client?: WebAccess;
         transcript?: true;
         editor?: true;
+        screens?: true;
         access?: WebAccess;
         commands?: string[];
         publicPage?: boolean;

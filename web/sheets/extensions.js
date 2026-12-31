@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState } from "../extension-ui.js";
 import { canCustomize, startCustomizing } from "../customize.js";
+import { directory } from "../review.js";
 import { api, attempt, closeSheet, store } from "../store.js";
 import { motionLevel } from "../theme.js";
 import { focusLost, html, Icon, Loader, Sheet, shortPath } from "../ui.js";
@@ -318,6 +319,27 @@ export function ExtensionsContent({
         }
     };
 
+    const sheet = store.state.sheet;
+    const listed = (plain) =>
+        directory(
+            "extensions",
+            visible.map((entry) => ({
+                id: entry.file,
+                label: entry.title,
+                group: entry.group,
+                detail: entry.state,
+                current: entry.file === row?.file,
+                visit: () => select(entry),
+            })),
+            plain,
+            {
+                instance: sheet,
+                current: () =>
+                    store.state.sheet === sheet && !store.state.auth && !store.state.launcher,
+                close: closeSheet,
+            },
+        );
+
     return html`<div ref=${root} class=${`extension-library ${selected ? "has-selection" : ""}`}>
         <div class="library-list" onKeyDown=${step}>
             <div class="library-tools">
@@ -347,12 +369,13 @@ export function ExtensionsContent({
                 <${SafeMode} />
                 ${error && html`<div class="error-box small">${error} <button class="link" onClick=${load}>Retry</button></div>`}
                 ${!data && !error && html`<${Loader} label="Loading extensions" />`}
-                ${groupOrder.map((group) => {
-                    const members = visible.filter((each) => each.group === group);
+                ${listed(
+                    groupOrder.map((group) => {
+                        const members = visible.filter((each) => each.group === group);
 
-                    return (
-                        members.length > 0 &&
-                        html`<section key=${group} class="library-group">
+                        return (
+                            members.length > 0 &&
+                            html`<section key=${group} class="library-group">
                         <h3>${group}</h3>
                         ${members.map(
                             (each) => html`<${LibraryRow}
@@ -363,8 +386,9 @@ export function ExtensionsContent({
                         />`,
                         )}
                     </section>`
-                    );
-                })}
+                        );
+                    }),
+                )}
                 ${
                     themes.length > 0 &&
                     renderThemes(themes, theme, (name) => {

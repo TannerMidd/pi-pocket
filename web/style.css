@@ -11134,6 +11134,64 @@ div.group-head {
     flex-shrink: 0;
 }
 
+/* A protected presentation is an allow-list of host rules. Keep facts, warnings, and the
+   final actions in reading order. The index is separate from the form it navigates. */
+.review-index {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+    max-block-size: 30dvh;
+    overflow: auto;
+    isolation: isolate;
+    contain: paint;
+}
+
+[data-review-frame="rail"] {
+    border-inline-start: 4px solid var(--accent);
+}
+
+[data-review-frame="inset"] {
+    box-shadow: inset 0 0 0 2px var(--edge);
+    background-color: color-mix(in srgb, var(--panel), var(--accent) 5%);
+}
+
+[data-review-density="roomy"] :is(.sheet-body, .widget-form, .approval-actions, .sheet-actions),
+[data-review-density="roomy"]:is(.approval, .models-confirm, .ext-inspector-section) {
+    gap: 20px;
+}
+
+[data-review-density="roomy"] :is(.button, .library-row, .spend-row, .person-row) {
+    min-height: 46px;
+}
+
+[data-review-actions="stack"]
+    :is(
+        .approval-actions,
+        .sheet-actions,
+        .models-confirm-actions,
+        .hook-actions,
+        .person-actions,
+        .team-confirm-actions,
+        .widget-row:has(.danger)
+    ) {
+    display: flex;
+    flex-flow: column;
+    align-items: stretch;
+}
+
+[data-review-actions="stack"] .approval-actions .button {
+    flex: none;
+    width: 100%;
+}
+
+[data-review] .sheet-head h2 {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-height: 24dvh;
+    overflow-y: auto;
+}
+
 .sheet-body p {
     margin: 0;
 }
@@ -18916,6 +18974,12 @@ textarea.notes {
     border-radius: var(--r-window);
     background: var(--card);
     box-shadow: var(--shadow);
+}
+
+.signin[data-review-actions="stack"] .row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
 }
 
 .signin .row:focus-within {

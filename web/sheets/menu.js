@@ -26,8 +26,8 @@ import {
     store,
     worktreeReleasedOf,
 } from "../store.js";
-import { describeSections } from "../screen-view.js";
-import { defineItem, slotItems } from "../slots.js";
+import { describeSections, screenRows } from "../screen-view.js";
+import { defineItem, layoutItems, slotItems } from "../slots.js";
 import { appPreferences, plainAppPreferences } from "../pip-settings.js";
 import { settingsRows } from "../settings-rows.js";
 import { isPinned, lookLabel, togglePin } from "../theme.js";
@@ -154,17 +154,33 @@ function PlacesGrid({ common }) {
  */
 export function PlacesSheet() {
     const conversation = store.state.view.conversation;
-    const menu = item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }));
+    const showMenu = () => openSheet({ type: "menu", fromPlaces: true });
+    const menu = item("Session menu", showMenu);
+
+    const describe = () => {
+        const shown = conversation ? slotItems("places") : [];
+
+        return {
+            ...describeSections([...shown.map(({ id, node }) => [id, node]), ["Menu", menu]]),
+            replace() {
+                const names = new Map(
+                    layoutItems("places").map(({ item }) => [item.id, item.label]),
+                );
+                const places = screenRows("place", shown, ({ id }) => ({
+                    id,
+                    label: names.get(id) ?? id,
+                }));
+
+                return { model: { places: places.list }, actions: { menu: showMenu } };
+            },
+        };
+    };
 
     return html`<${Sheet}
         title=${conversation?.title ?? "Open"}
         onClose=${closeSheet}
         className="places-sheet"
-        describe=${() =>
-            describeSections([
-                ...(conversation ? slotItems("places") : []).map(({ id, node }) => [id, node]),
-                ["Menu", menu],
-            ])}
+        describe=${describe}
     >
         <${Places} />
         ${menu}
@@ -272,6 +288,7 @@ export function MenuFrame({ title, eyebrow = "Pi Pocket", children }) {
             eyebrow=${eyebrow}
             onClose=${closeSheet}
             className="nav-menu grouped-menu"
+            replace=${() => menuController(sheet)}
             sections=${[children].flat().map((group, index) => [group?.props?.["data-group"] ?? `group-${index + 1}`, group])}
         />
     </div>`;
@@ -333,6 +350,49 @@ const TITLES = {
 };
 
 const openSection = (section) => openSheet({ type: "menu", section });
+
+// Separate a destination from what it can do. In particular never turn the list of
+// rendered controls into a list of callbacks (it also has Restart and Sign out).
+function menuController(sheet) {
+    const choices = [
+        ["settings", TITLES.settings],
+        ["ext", TITLES.ext],
+        ["appearance", "Appearance"],
+        ["shortcuts", "Keyboard shortcuts"],
+        ["models", "Pocket Models"],
+        ["spend", "Spend"],
+        ["extensions", "Extensions"],
+        ...(collab()
+            ? [
+                  ["notifications", "Notifications"],
+                  ["people", "People"],
+              ]
+            : []),
+        ...(store.state.me?.role === "owner" ? [["providers", "Providers"]] : []),
+        ...(store.state.view.conversation
+            ? ["all", "commands", "manage", "context"].map((id) => [id, TITLES[id]])
+            : []),
+    ];
+    const rows = screenRows("destination", choices, ([id, label]) => ({ id, label }));
+
+    return {
+        model: { section: sheet?.section ?? "menu", destinations: rows.list },
+        actions: {
+            visit(id) {
+                if (!rows.find(id) || (id === "providers" && store.state.me?.role !== "owner")) {
+                    return;
+                }
+
+                if (Object.hasOwn(TITLES, id)) {
+                    openSection(id);
+                } else {
+                    openSheet({ type: id });
+                }
+            },
+        },
+    };
+}
+
 const sectionRow = (section, icon, label = TITLES[section]) =>
     menuRow(label, () => openSection(section), { icon, next: true });
 

@@ -24,6 +24,10 @@ type Entry = {
     protected?: string[];
     data?: Record<string, unknown>;
     status?: string;
+    client?: { screens: boolean };
+    version?: number;
+    replacement?: Entry;
+    presentation?: { target: string; flow: string };
     points?: string[];
 };
 
@@ -62,6 +66,17 @@ test("discovery reads the package, not a person's choices or permissions", () =>
 
     assert.deepEqual(find.actions?.toSorted(), ["clear", "close", "jump"]);
     assert.deepEqual(find.required, ["result:<id>"]);
+    assert.equal(find.replacement?.version, 2);
+    assert.deepEqual(find.replacement.required, []);
+    assert.ok(find.replacement.actions?.includes("input"));
+    assert.ok(
+        screens.filter((row) => row.replacement).every((row) => row.replacement?.client?.screens),
+    );
+    assert.ok(points.find((row) => row.target === "pocket-files.picker")?.client?.screens);
+    assert.deepEqual(unexposed.find((row) => row.id === "record-share")?.presentation, {
+        target: "screen:core:panel:review",
+        flow: "sharing",
+    });
     assert.ok(find.protected?.includes("query"));
     assert.ok(find.data?.match, "the language of a rule for what Find matches");
     assert.ok(unexposed.some((row) => row.owner === "core" && row.id === "trust"));
