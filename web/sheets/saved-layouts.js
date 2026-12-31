@@ -208,9 +208,10 @@ function ProfileBody({ status }) {
     const conflict = current
         ? "Changed elsewhere. Use the latest or save your changes as a copy."
         : "Removed elsewhere. Save a copy to keep your changes.";
-    const help = base && !preview
-        ? "Save updates all your devices using this layout. Changes stay in this tab until you save."
-        : "Save the look, views, panes and rail pins for your other devices. Sessions, access grants and motion stay here.";
+    const help =
+        base && !preview
+            ? "Save updates all your devices using this layout. Changes stay in this tab until you save."
+            : "Save the look, views, panes and rail pins for your other devices. Sessions, access grants and motion stay here.";
     const update = () => saveLayout("update", base.name, snapshot());
     const revert = () => choose(base.id);
     const discard = stale && current ? "Use latest" : "Discard changes";

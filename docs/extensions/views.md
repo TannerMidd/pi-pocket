@@ -18,13 +18,13 @@ For the body of a page, panel or sheet already in the app, use its [screen targe
 
 - Included: theme and color ids, text size, width, density, sidebar, session tabs, grouping, details, tiling, peeks, pane shapes, item visibility and order, rail shortcuts and view ids. A pane shape never includes the session that fills it.
 - Not included: sessions, drafts, paths, credentials, access grants, editor choice, private keys at a module's own keyed point, pinned sessions, keyboard shortcuts, motion, wallpaper, dragged widths or theme files. A missing theme or view uses the app's fallback. Nothing here turns on a module or bypasses safe mode.
-- Changes, including choices applied with Pi, stay in this tab until **Save**. A draft survives reload in this tab when storage works. While disconnected you can edit the last layout. Save after reconnect; no queued overwrite. Other devices using this layout follow saves live. If somebody saved while you edited, choose **Use latest** or **Save as…** with another name. **Undo save** checks the revision too. Removal needs confirmation and is permanent. Sign-out clears local copies, not the server's list. Each account has room for 12 layouts, 128 KiB in all.
+- Changes, including choices applied with Pi, stay in this tab until **Save**. A draft survives reload in this tab when storage works. A draft inside a second interactive pane lasts only in that pane. While disconnected you can edit the last layout. Save after reconnect; no queued overwrite. Other devices using this layout follow saves live. If somebody saved while you edited, choose **Use latest** or **Save as…** with another name. **Undo save** checks the revision too. Removal needs confirmation and is permanent. Sign-out clears local copies, not the server's list. Each account has room for 12 layouts, 128 KiB in all.
 
 ### Offer a preset
 
 Copy [reading-room.ts](../examples/reading-room.ts) and [reading-room.js](../examples/reading-room.js) to the drop-in folder with those names. Turn on **Reading room**. Under **Saved layouts**, review **Focus** or **Review** and select **Try preset**. Close Appearance to try Home on a wide window. Focus resumes the latest session in the built-in workspace. Review opens a session that needs you, or the oldest, beside a reader on a wide screen. **End preview** brings back the previous layout. **Save as…** keeps a snapshot you control, not a subscription to the provider. Turning the example off ends a preview. In a saved copy the built-in Home shows until the provider returns or you reset Home.
 
-A preset is a `core:layout` list contribution with `data.preset.phone`, `data.preset.wide` or both. No component, callback or private profile read. For example, in a browser module:
+A preset is a `core:layout` list contribution with `data.preset.phone`, `data.preset.wide` or both. The person reviews and saves the variant for the current window. A saved copy does not switch variants on its own. No component, callback or private profile read. For example, in a browser module:
 
 ```js
 pocket.contribute("core:layout", {
