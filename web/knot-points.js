@@ -3,9 +3,12 @@
 // draws the knots of one place. The app picks a type's own contribution first, then one for its interfaces in their
 // order, and else the generic card and inspector here. A view that throws, or whose module is off, falls back too.
 // Only while the depth feature `universalKnots` is on: `points.js` adds these points then (a seam the lead lands).
-import { Component } from "preact";
+import htm from "htm";
+import { Component, h } from "preact";
 import { api } from "./api-client.js";
-import { html } from "./ui.js";
+
+// Not `./ui.js`: it imports `points.js`, which imports this file.
+const html = htm.bind(h);
 
 const keyed = (title) => ({ mode: "keyed", title });
 
