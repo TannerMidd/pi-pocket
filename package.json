@@ -96,5 +96,8 @@
         "prettier": "3.9.10",
         "typescript": "^6.0.3",
         "typescript-eslint": "^8.71.1"
+    },
+    "optionalDependencies": {
+        "esbuild": "0.28.2"
     }
 }
