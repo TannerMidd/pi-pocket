@@ -30,10 +30,11 @@ const project = process.argv[2] === "plugin";
 const USAGE = project
     ? `Usage: pi-pocket plugin install|update|remove <npm-name[@version]> [--preview]
        pi-pocket plugin new <folder> [--npm <package-name>]
-       pi-pocket plugin check <folder> [peer folders...]  (files only)
-       pi-pocket plugin test <folder> [peer folders...] [--browser] [--pack <output>] [--from <Gallery pack>]
-For npm, put npm and tsc on PATH. Output is an npm .tgz or a new Gallery folder.
-Test runs the plugin, peers and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
+       pi-pocket plugin check <folder> [peers...]  (files only)
+       pi-pocket plugin test <folder> [peers...] [--browser] [--pack <output>] [--from <previous pack>]
+For npm, put npm and tsc on PATH. Give peers as project folders or .tgz files. Use .tgz for --from and --pack.
+For Gallery, use pack folders. Undo restores files, not data.
+Test runs the plugin, peers, previous pack and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
     : "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
 let options;
 
@@ -305,16 +306,16 @@ process.on("SIGINT", () => void end(0));
 process.on("SIGTERM", () => void end(0));
 app.config.onboarding = "done";
 
-for (const peer of trial?.peers ?? []) {
+if (trial?.install) {
     try {
-        await app.setExtensionEnabled(owner, peer, true);
+        await trial.install(app, owner);
     } catch (error) {
-        console.error(`${peer}: ${error.message}`);
+        console.error(error.message);
         await end(1);
     }
+} else {
+    await app.setExtensionEnabled(owner, file, true).catch(() => {});
 }
-
-await app.setExtensionEnabled(owner, file, true).catch(() => {});
 
 /** What the module is now, in lines a person or an agent reads; false when something is wrong. */
 function report() {

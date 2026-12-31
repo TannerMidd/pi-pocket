@@ -15,7 +15,7 @@ import { packageSpec } from "../src/server/npm-package.ts";
 import { moduleFiles } from "../src/server/plugin-metadata.ts";
 import { BUILT_IN_MODULES } from "../src/server/reload.ts";
 import { pocketPackage, pocketVersion } from "../src/server/versions.ts";
-import { inspectNpm } from "./plugin-npm.js";
+import { checkNpmTrial, inspectNpm, installNpmTrial } from "./plugin-npm.js";
 import { strip } from "./strip-types.js";
 import { checkBrowser } from "./try-extension-browser.js";
 
@@ -272,7 +272,7 @@ async function npmProject(root) {
     return true;
 }
 
-function checkedRegistration(app, entry) {
+function checkedRegistration(app, dropIns, entry) {
     const file = `${entry.module}.ts`;
     const loaded = app.loader.list().find((each) => each.file === file);
 
@@ -284,17 +284,10 @@ function checkedRegistration(app, entry) {
         throw new Error(`${entry.name} failed to load or provide its declared service.`);
     }
 
+    checkNpmTrial(dropIns, entry);
     app.loader.checkPeer(file, entry.files);
 
     return declarations(loaded);
-}
-
-function trialFiles(release) {
-    return {
-        entry: { name: release.entry.module, files: release.entry.files },
-        files: [...release.files].map(([name, bytes]) => ({ name, bytes })),
-        uses: [],
-    };
 }
 
 export async function prepare(command, root, options, dropIns) {
@@ -337,7 +330,7 @@ export async function prepare(command, root, options, dropIns) {
         return create(root, name, options.npm);
     }
 
-    const current = npm ? trialFiles(npm) : await inspect(root, name);
+    const current = npm ?? (await inspect(root, name));
 
     if (command === "check") {
         console.log(
@@ -347,18 +340,27 @@ export async function prepare(command, root, options, dropIns) {
         return;
     }
 
-    const previous = options.from ? await inspect(resolve(options.from), name, true) : undefined;
+    const previous = npm
+        ? npm.previous
+        : options.from
+          ? await inspect(resolve(options.from), name, true)
+          : undefined;
     const test = join(root, "plugin.test.mjs");
 
     if (!(await exists(test)) || !(await lstat(test)).isFile()) {
         throw new Error("Use a regular plugin.test.mjs file with a default test function.");
     }
 
-    for (const peer of npm?.peers.values() ?? []) {
-        await stage(dropIns, trialFiles(peer));
+    if (!npm) {
+        await stage(dropIns, previous ?? current);
     }
 
-    await stage(dropIns, previous ?? current);
+    let updateNpm;
+    const install =
+        npm &&
+        (async (app, owner) => {
+            updateNpm = await installNpmTrial(app, owner, npm);
+        });
 
     const run = async (app, port, sample) => {
         const checks = await import(pathToFileURL(test).href);
@@ -377,7 +379,7 @@ export async function prepare(command, root, options, dropIns) {
         const peers = new Map();
 
         for (const [id, { entry }] of npm?.peers ?? []) {
-            checkedRegistration(app, entry);
+            checkedRegistration(app, dropIns, entry);
             peers.set(id, { request: routes(port, entry.module, tokens) });
         }
 
@@ -401,14 +403,14 @@ export async function prepare(command, root, options, dropIns) {
 
         const verify = async (version, phase) => {
             const entry = npm
-                ? { declares: checkedRegistration(app, npm.entry) }
+                ? { declares: checkedRegistration(app, dropIns, version.entry) }
                 : await galleryEntry(version, phase);
 
             console.log(
                 `${phase}: access ${entry.declares.access}, browser ${entry.declares.client ?? "none"}; routes: ${entry.declares.routes.join(", ") || "none"}.`,
             );
 
-            for (const service of version.uses) {
+            for (const service of version.uses ?? []) {
                 console.log(`${service}: ${provider(service) ?? "no provider in this trial"}`);
             }
 
@@ -427,13 +429,20 @@ export async function prepare(command, root, options, dropIns) {
 
         if (previous) {
             await verify(previous, "before");
-            await stage(dropIns, current, previous);
+
+            if (!npm) {
+                await stage(dropIns, current, previous);
+            }
         }
 
         let entry;
+        let updated = false;
 
         try {
-            if (previous) {
+            if (previous && npm) {
+                await updateNpm();
+                updated = true;
+            } else if (previous) {
                 await app.reloadExtension(file);
             }
 
@@ -448,8 +457,15 @@ export async function prepare(command, root, options, dropIns) {
             }
         } finally {
             if (previous) {
-                await stage(dropIns, previous, current);
-                await app.reloadExtension(file);
+                if (!npm) {
+                    await stage(dropIns, previous, current);
+                    await app.reloadExtension(file);
+                } else if (updated) {
+                    await app.loader.applyStaged(file, { undo: true, still: () => {} });
+                    await app.moduleChanged();
+                    console.log("Staged Undo restores files and the npm receipt, not data.");
+                }
+
                 await verify(previous, "restored");
             }
         }
@@ -462,7 +478,5 @@ export async function prepare(command, root, options, dropIns) {
         }
     };
 
-    const peers = [...(npm?.peers.values() ?? [])].map(({ entry }) => `${entry.module}.ts`);
-
-    return { file, run, peers };
+    return { file, run, install };
 }
