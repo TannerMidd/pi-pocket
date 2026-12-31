@@ -1,8 +1,8 @@
 /**
  * Build receipts and the content-addressed artifact store of machine builds:
- * `extensions/.artifacts/<module>/<buildDigest>/` holds `receipt.json`, `pocket-deps.lock.json`, the built files
- * (`files/…`), and native addons (`native/<addon>.node`), all read-only. `approved.json` beside them lists the builds the
- * owner approved, newest last: the host's journal, which a receipt in the drop-in (`<module>/build.json`) must match
+ * `extensions/.artifacts/<module>/<buildDigest>/` holds `receipt.json`, `pocket-deps.lock.json`, the built files (at
+ * their drop-in paths: `<module>.ts`, `<module>/…`), and native addons (`native/<addon>.node`), all read-only. `approved.json` beside them lists the builds the
+ * owner approved, newest last: the host's journal, which a receipt in the drop-in (`<module>/build.ts`) must match
  * before a native addon loads or an Undo goes live. Undo needs no network and no rebuild: the files are kept.
  */
 import {
@@ -29,8 +29,13 @@ import { HttpError } from "./errors.ts";
 import { canonicalJson, checkLockfile, digestOf, PLATFORMS, sha256 } from "./dep-lockfile.ts";
 import { openNoFollowSync } from "./no-follow.ts";
 
-/** Where a drop-in keeps its receipt. In its own folder, so staged changes, digests, and Undo cover it. */
-export const receiptPath = (module: string) => `${module}/build.json`;
+/**
+ * Where a drop-in keeps its receipt: `<module>/build.ts`, a module whose default export is the receipt
+ * (`receiptModule`). It is in the module's folder, so digests, staged changes, and Undo cover it, and the npm receipt
+ * can list it. It is `.ts` because a staged change takes only code, files the browser module serves, and the npm
+ * receipt: a `build.json` of a module with no browser part could not be staged. Nothing imports it.
+ */
+export const receiptPath = (module: string) => `${module}/build.ts`;
 
 /** The artifact store's folder in the drop-ins' folder. The loader skips dot folders. */
 export const ARTIFACTS = ".artifacts";
@@ -99,8 +104,29 @@ export function checkReceipt(value: unknown, module?: string): BuildReceipt {
     return receipt;
 }
 
-/** A receipt's bytes in the drop-in: canonical JSON, so one receipt has one digest. */
+/** A receipt's bytes in the artifact store (`receipt.json`): canonical JSON, so one receipt has one digest. */
 export const receiptBytes = (receipt: BuildReceipt) => Buffer.from(canonicalJson(receipt) + "\n");
+
+/** A receipt's bytes in the drop-in (`receiptPath`): the canonical JSON as a module's default export. */
+export const receiptModule = (receipt: BuildReceipt) =>
+    Buffer.from(`export default ${canonicalJson(receipt)};\n`);
+
+/** The receipt in `receiptModule` bytes. Throws when they are not exactly that shape. */
+function parseReceiptModule(bytes: Uint8Array, module: string): BuildReceipt {
+    const match = /^export default (\{.*\});\n$/s.exec(Buffer.from(bytes).toString("utf8"));
+
+    if (match === null) {
+        throw bad(`The build receipt of ${module} is not valid.`);
+    }
+
+    const receipt = checkReceipt(JSON.parse(match[1]!), module);
+
+    if (!receiptModule(receipt).equals(Buffer.from(bytes))) {
+        throw bad(`The build receipt of ${module} is not in its canonical form.`);
+    }
+
+    return receipt;
+}
 
 /** The artifact folder of one build. */
 export function artifactFolder(directory: string, module: string, buildDigest: string): string {
@@ -236,7 +262,7 @@ export function verifyArtifacts(directory: string, receipt: BuildReceipt, approv
     };
 
     for (const [path, item] of Object.entries(receipt.artifacts)) {
-        check(`files/${path}`, item);
+        check(path, item);
     }
 
     for (const item of Object.values(receipt.nativeAddons)) {
@@ -267,7 +293,7 @@ export function receiptIn(
         return undefined;
     }
 
-    return checkReceipt(JSON.parse(Buffer.from(bytes).toString("utf8")), module);
+    return parseReceiptModule(bytes, module);
 }
 
 /** The live receipt of `module` in the drop-ins' folder, or undefined. */
@@ -278,7 +304,7 @@ export function liveReceipt(directory: string, module: string): BuildReceipt | u
         return undefined;
     }
 
-    return checkReceipt(JSON.parse(readNoFollow(path, 1024 * 1024).toString("utf8")), module);
+    return parseReceiptModule(readNoFollow(path, 1024 * 1024), module);
 }
 
 /** Make a kept build read-only: files 0o444, folders 0o555. */

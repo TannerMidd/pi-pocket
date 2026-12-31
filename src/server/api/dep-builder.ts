@@ -2,9 +2,10 @@
  * Track 4 contract: machine-built dependencies (locked fetch, offline build, prebuilt N-API addons). Types only. Owned
  * by Track 4 after Day 0. Nothing here runs while the `depBuilder` depth flag is off (`depth-flags.ts`).
  *
- * Outputs of a build, in the drop-in: `serverEntry` becomes `<module>.mjs` (the server bundle that `<module>.ts`
- * imports), `clientEntry` becomes `<module>/index.js`, `agentEntry` becomes `<module>/agent.ts` (plain JavaScript; the place of an agent facet), and the receipt is
- * `<module>/build.json`. Native addons stay in `extensions/.artifacts/<module>/<buildDigest>/native/`.
+ * Outputs of a build, in the drop-in, all plain JavaScript: `serverEntry` becomes the module's entry `<module>.ts`,
+ * `clientEntry` becomes `<module>/index.js`, and `agentEntry` becomes `<module>/agent.ts` (where an agent facet lives).
+ * The receipt is the default export of `<module>/build.ts`. Native addons stay in
+ * `extensions/.artifacts/<module>/<buildDigest>/native/`.
  */
 import type { OwnedStoreDisclosure } from "./owned-store.ts";
 
@@ -102,7 +103,7 @@ export interface BuildLockfilePreview {
     readonly digest: string;
 }
 
-/** `<module>.build.json`. */
+/** `<module>/build.ts` exports it; `.artifacts/<module>/<buildDigest>/receipt.json` keeps it. */
 export interface BuildReceipt {
     readonly schema: 1;
     readonly module: string;

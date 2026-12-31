@@ -47,6 +47,7 @@ import { readArchive, writeTree } from "./dep-archive.ts";
 import {
     nativeBinaries,
     resolveTree,
+    otherPlatformPackages,
     sourceRelease,
     TarballCache,
     FETCH_LIMITS,
@@ -64,6 +65,7 @@ import {
     liveReceipt,
     makeReceipt,
     receiptBytes,
+    receiptModule,
     receiptPath,
     removeFolder,
     sealFolder,
@@ -203,9 +205,12 @@ function moduleOf(value: unknown): string {
     return value;
 }
 
+/** How Stage A reaches the network. The app's defaults: `app.gallery.fetch`, and git over HTTPS. */
 export interface MachineBuilderOptions {
-    /** Tests reach a local repository with it; the app never sets it. */
-    readonly git?: GitTransport;
+    /** The registry's fetch; tests stand in for npm with it. */
+    readonly fetch?: () => Fetcher;
+    /** How git reaches an HTTPS repository; tests map it to a local one. Undefined: the network. */
+    readonly git?: (url: string) => GitTransport | undefined;
 }
 
 /** The app's machine builder (`app.depth.depBuilder`, through `dep-npm-bridge.ts`). */
@@ -234,7 +239,7 @@ export class MachineBuilder {
     }
 
     get #fetcher(): Fetcher {
-        return this.#app.gallery.fetch;
+        return this.#options.fetch?.() ?? this.#app.gallery.fetch;
     }
 
     get #cache(): TarballCache {
@@ -251,7 +256,7 @@ export class MachineBuilder {
 
     /** Stage A, and the first card: the lockfile, or one combined card when a known build repeats exactly. */
     async preview(
-        input: { action?: unknown; source?: unknown },
+        input: { spec?: unknown; action?: unknown },
         signal?: AbortSignal,
     ): Promise<BuildPreview> {
         const plan = await this.#plan(input, signal);
@@ -306,8 +311,12 @@ export class MachineBuilder {
     }
 
     /** The owner approved the lockfile card: Stage B, and the second card (the exact built bytes). */
-    async run(digest: unknown, signal?: AbortSignal): Promise<BuildArtifactPreview> {
-        const pending = this.#take(digest, "lockfile");
+    async run(
+        digest: unknown,
+        signal?: AbortSignal,
+        module?: unknown,
+    ): Promise<BuildArtifactPreview> {
+        const pending = this.#take(digest, module, "lockfile");
 
         this.#check(pending.plan);
 
@@ -326,8 +335,8 @@ export class MachineBuilder {
     }
 
     /** The owner approved the built bytes (or the combined card): the drop-in goes live as a staged change. */
-    async activate(user: User, digest: unknown): Promise<string> {
-        const pending = this.#take(digest, "artifacts", "combined");
+    async activate(user: User, digest: unknown, asked?: unknown): Promise<string> {
+        const pending = this.#take(digest, asked, "artifacts", "combined");
         const { plan, built } = pending as Extract<Pending, { built: Built }>;
         const { module, file } = plan;
         const directory = this.directory;
@@ -450,13 +459,15 @@ export class MachineBuilder {
         this.#pending.set(pending.preview.digest, pending);
     }
 
-    #take(digest: unknown, ...phases: Pending["phase"][]): Pending {
+    /** The preview the owner approved: by its digest, of `module` when the caller names one. */
+    #take(digest: unknown, module: unknown, ...phases: Pending["phase"][]): Pending {
         const pending = typeof digest === "string" ? this.#pending.get(digest) : undefined;
 
         if (
             pending === undefined ||
             pending.expires < Date.now() ||
-            !phases.includes(pending.phase)
+            !phases.includes(pending.phase) ||
+            (module !== undefined && module !== pending.plan.module)
         ) {
             throw stale();
         }
@@ -511,7 +522,10 @@ export class MachineBuilder {
     async #source(input: unknown, signal?: AbortSignal): Promise<Source> {
         if (typeof input === "string" && input.startsWith("git+")) {
             const spec = gitSpec(input);
-            const git = await fetchGitSource(spec, { transport: this.#options.git, signal });
+            const git = await fetchGitSource(spec, {
+                transport: this.#options.git?.(spec.url),
+                signal,
+            });
             const manifest = this.#manifest(git.files);
 
             return {
@@ -594,16 +608,9 @@ export class MachineBuilder {
         return manifest;
     }
 
-    async #plan(
-        input: { action?: unknown; source?: unknown },
-        signal?: AbortSignal,
-    ): Promise<Plan> {
-        const { action } = input;
-
-        if (action !== "install" && action !== "update") {
-            throw bad(
-                "Use install or update with npm:<name>[@<version>] or git+https://<repo>#<ref>.",
-            );
+    async #plan(input: { spec?: unknown; action?: unknown }, signal?: AbortSignal): Promise<Plan> {
+        if (input.action !== undefined && input.action !== "install" && input.action !== "update") {
+            throw bad("Use install or update, or leave action out: it follows what is installed.");
         }
 
         if (pinnedBundler() === undefined) {
@@ -621,7 +628,7 @@ export class MachineBuilder {
             );
         }
 
-        const source = await this.#source(input.source, signal);
+        const source = await this.#source(input.spec, signal);
         const manifest = this.#manifest(source.files);
         const pocket = manifest.piPocket;
 
@@ -656,13 +663,17 @@ export class MachineBuilder {
         const build = buildManifest(pocket.build);
         const file = `${module}.ts`;
 
-        if (!source.files.has(file)) {
-            throw bad(`There is no file ${file} in the package.`);
+        if (source.files.has(file) && build.serverEntry !== file) {
+            throw bad(
+                `The package ships ${file}, which the build makes from ${build.serverEntry}.`,
+            );
         }
 
         const old = this.#installed(module);
         const exists =
             lstatSync(join(this.directory, file), { throwIfNoEntry: false }) !== undefined;
+        const action: BuildAction =
+            (input.action as BuildAction | undefined) ?? (exists ? "update" : "install");
 
         if (action === "install" && exists) {
             throw conflict(`${file} is installed. Use update instead.`);
@@ -679,18 +690,21 @@ export class MachineBuilder {
                 );
             }
 
-            if (source.kind === "npm" && !semver.gt(source.version, old.version)) {
+            // The same release may build again (a rebuild); an older one is not an update.
+            if (source.kind === "npm" && semver.gt(old.version, source.version)) {
                 throw conflict(
-                    `${old.name}@${old.version} is installed. Choose a newer release to update.`,
+                    `${old.name}@${old.version} is installed. Choose this or a newer release.`,
                 );
-            }
-
-            if (old.integrity === source.integrity) {
-                throw conflict(`${old.name}@${old.version} from this source is installed already.`);
             }
         }
 
-        const tree = await resolveTree(this.#fetcher, manifest, platform, signal);
+        const tree = await resolveTree(
+            this.#fetcher,
+            manifest,
+            platform,
+            signal,
+            otherPlatformPackages(build, platform),
+        );
         const binaries = nativeBinaries(build, tree, platform);
         const native = new Set(binaries.map((each) => each.package));
         let total = 0;
@@ -941,7 +955,8 @@ export class MachineBuilder {
             }
 
             const entries = [
-                { kind: "server", entry: build.serverEntry, outfile: join(out, `${module}.mjs`) },
+                // The module's entry itself: review then sees every registration the bundle makes.
+                { kind: "server", entry: build.serverEntry, outfile: join(out, `${module}.ts`) },
                 ...(build.clientEntry
                     ? [
                           {
@@ -1053,9 +1068,13 @@ export class MachineBuilder {
         });
         const files = new Map<string, Buffer>();
 
-        // The author's own drop-in files (the typed entry, web assets) go with the built ones.
+        // The author's own drop-in files (web assets) go with the built ones. The entry is built.
         for (const [path, bytes] of source.files) {
-            if (fileProblem(path, module) === undefined && counts(path)) {
+            if (
+                fileProblem(path, module) === undefined &&
+                counts(path) &&
+                path !== `${module}.ts`
+            ) {
                 if (outputs.has(path) || path === receiptPath(module)) {
                     throw bad(`The package ships ${path}, which the build makes.`);
                 }
@@ -1068,9 +1087,8 @@ export class MachineBuilder {
             files.set(path, bytes);
         }
 
-        files.set(receiptPath(module), receiptBytes(receipt));
+        files.set(receiptPath(module), receiptModule(receipt));
 
-        const server = files.has(`${module}.mjs`);
         const records: RecordCall[] = [];
         const browser = checkNpmCode(
             module,
@@ -1078,7 +1096,6 @@ export class MachineBuilder {
             files,
             new Set(Object.keys(pocketPackage.dependencies ?? {})),
             records,
-            { server },
         );
         const entry: Receipt = {
             name: source.name,
@@ -1087,7 +1104,6 @@ export class MachineBuilder {
             api: plan.api,
             module,
             requires: {},
-            ...(server && { server: "bundle" as const }),
             files: digestsOf(files),
         };
 
@@ -1127,10 +1143,7 @@ export class MachineBuilder {
                         "pocket-deps.lock.json",
                         Buffer.from(JSON.stringify(lockfile, null, 2) + "\n"),
                     ],
-                    ...[...outputs].map(([path, bytes]): [string, Uint8Array] => [
-                        `files/${path}`,
-                        bytes,
-                    ]),
+                    ...[...outputs].map(([path, bytes]): [string, Uint8Array] => [path, bytes]),
                     ...[...native].map(([addon, bytes]): [string, Uint8Array] => [
                         `native/${addon}.node`,
                         bytes,

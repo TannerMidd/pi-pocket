@@ -9,7 +9,9 @@ import type { PocketApp } from "./app.ts";
 import type { BuildArtifactPreview, BuildPreview, BuildStatus } from "./api/dep-builder.ts";
 import type { User } from "./config.ts";
 import { HttpError } from "./errors.ts";
-import { MachineBuilder, type MachineBuilderOptions } from "./dep-builder.ts";
+import { MachineBuilder } from "./dep-builder.ts";
+import { localTransport } from "./dep-git-source.ts";
+import type { Fetcher } from "./gallery/fetch.ts";
 import { wantsBuild } from "./dep-manifest.ts";
 import type { NativeAddons } from "./dep-native.ts";
 import {
@@ -27,15 +29,23 @@ export interface DepBuilder {
     /** The server's loaded native addons (`host.loadNativeAddon`). */
     readonly native: NativeAddons;
     status(): BuildStatus;
-    /** Stage A and the first card (`lockfile`), or one `combined` card. */
+    /**
+     * Stage A and the first card (`lockfile`), or one `combined` card. `spec`: `<name>[@<version>]` (npm, `npm:` prefix
+     * optional) or `git+https://<host>/<path>[#<ref>]`. `action` (`install`, `update`) follows what is installed when
+     * left out.
+     */
     preview(
-        input: { action?: unknown; source?: unknown },
+        input: { spec?: unknown; action?: unknown },
         signal?: AbortSignal,
     ): Promise<BuildPreview>;
-    /** After the lockfile card: Stage B and the artifacts card. */
-    run(digest: unknown, signal?: AbortSignal): Promise<BuildArtifactPreview>;
+    /** After the lockfile card: Stage B and the artifacts card. `module`, when given, must be the preview's. */
+    run(digest: unknown, signal?: AbortSignal, module?: unknown): Promise<BuildArtifactPreview>;
     /** After the artifacts or combined card: the staged change goes live. */
-    activate(user: User, digest: unknown): Promise<string>;
+    activate(user: User, digest: unknown, module?: unknown): Promise<string>;
+    /** Stage A's registry fetch: `app.gallery.fetch` until a test replaces it. */
+    fetch: Fetcher;
+    /** Tests only: a local bare repository for an HTTPS git URL, or undefined for the network. */
+    gitRemote: (url: string) => string | undefined;
     /** The server stops: end running builds. */
     close(): Promise<void>;
 }
@@ -44,7 +54,7 @@ const HOOK = "dep-builder";
 
 /**
  * The receipt a staged change brings, or undefined. A damaged one refuses the change of a module that has approved
- * builds; any other drop-in may keep a `build.json` of its own.
+ * builds; any other drop-in may keep a `build.ts` of its own.
  */
 function stagedReceipt(directory: string, stage: StageEvent) {
     try {
@@ -58,8 +68,19 @@ function stagedReceipt(directory: string, stage: StageEvent) {
     }
 }
 
-export function createDepBuilder(app: PocketApp, options: MachineBuilderOptions = {}): DepBuilder {
-    const builder = new MachineBuilder(app, options);
+export function createDepBuilder(app: PocketApp): DepBuilder {
+    const seams: Pick<DepBuilder, "fetch" | "gitRemote"> = {
+        fetch: (url, init) => app.gallery.fetch(url, init),
+        gitRemote: () => undefined,
+    };
+    const builder = new MachineBuilder(app, {
+        fetch: () => seams.fetch,
+        git: (url) => {
+            const folder = seams.gitRemote(url);
+
+            return folder === undefined ? undefined : localTransport(url, folder);
+        },
+    });
 
     const live = (module: string) => {
         try {
@@ -144,8 +165,20 @@ export function createDepBuilder(app: PocketApp, options: MachineBuilderOptions 
         native: builder.native,
         status: () => builder.status(),
         preview: (input, signal) => builder.preview(input, signal),
-        run: (digest, signal) => builder.run(digest, signal),
-        activate: (user, digest) => builder.activate(user, digest),
+        run: (digest, signal, module) => builder.run(digest, signal, module),
+        activate: (user, digest, module) => builder.activate(user, digest, module),
+        get fetch() {
+            return seams.fetch;
+        },
+        set fetch(fetch) {
+            seams.fetch = fetch;
+        },
+        get gitRemote() {
+            return seams.gitRemote;
+        },
+        set gitRemote(map) {
+            seams.gitRemote = map;
+        },
         close: async () => {
             removeNpm();
             removeLoader();

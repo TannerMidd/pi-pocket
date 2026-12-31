@@ -22,10 +22,10 @@ import type { BuildArtifactPreview, BuildPreview } from "../src/server/api/dep-b
 import { readArchive } from "../src/server/dep-archive.ts";
 import { fetchGitSource, gitSpec, publicAddress } from "../src/server/dep-git-source.ts";
 import { hostPlatform } from "../src/server/dep-lockfile.ts";
-import { createDepBuilder, type DepBuilder } from "../src/server/dep-npm-bridge.ts";
+import type { DepBuilder } from "../src/server/dep-npm-bridge.ts";
 import { runSandboxed, sandboxMode } from "../src/server/dep-sandbox.ts";
 import { pinnedBundler } from "../src/server/dep-builder.ts";
-import { removeFolder } from "../src/server/dep-receipt.ts";
+import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import { tar } from "./npm-tar.ts";
 
@@ -144,16 +144,11 @@ function glyph(version: string, pad: string) {
             },
             scripts: { preinstall: script, postinstall: script, prepare: script },
         }),
-        "glyph.ts": `import setup from "./glyph.mjs";
-
-export default function start(host: any, web: any) {
-    web.client("glyph", { access: "owner" });
-    setup(host, web);
-}
-`,
+        // The build makes glyph.ts from this entry, so the review sees every registration.
         "src/server.ts": `import pad from "pad-dep";
 
 export default function setup(host: any, web: any) {
+    web.client("glyph", { access: "owner" });
     // A native addon loads lazily as well; this one loads as the version starts.
     (globalThis as any).__glyph = pad(String(host.loadNativeAddon(web, "answer").answer));
     web.onDispose(() => {});
@@ -224,8 +219,8 @@ before(async () => {
     publish("@test/glyph", "2.0.0", glyph("2.0.0", "^2.0.0"), { hasInstallScript: true });
 
     app = await openApp(scriptedModel(), data);
-    app.gallery.fetch = fetchStandIn;
     builder = app.depth.depBuilder!;
+    builder.fetch = fetchStandIn;
 });
 
 after(async () => {
@@ -241,8 +236,8 @@ const kept = () =>
         .filter((name) => /^[a-f0-9]{64}$/.test(name))
         .sort();
 
-async function twoCards(action: "install" | "update", source: string) {
-    const lockfile = await builder.preview({ action, source });
+async function twoCards(action: "install" | "update", spec: string) {
+    const lockfile = await builder.preview({ action, spec });
 
     assert.equal(lockfile.phase, "lockfile");
 
@@ -294,7 +289,7 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
     const receipt = (built as BuildArtifactPreview).receipt;
 
     assert.deepEqual(Object.keys(receipt.artifacts).sort(), [
-        "glyph.mjs",
+        "glyph.ts",
         "glyph/agent.ts",
         "glyph/index.js",
     ]);
@@ -304,7 +299,7 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
 
     // It went live, and its server part loaded the checked addon.
     assert.equal((globalThis as { __glyph?: string }).__glyph, "v1:42");
-    assert.equal(existsSync(join(dropIns, "glyph", "build.json")), true);
+    assert.equal(liveReceipt(dropIns, "glyph")?.buildDigest, receipt.buildDigest);
     assert.equal(existsSync(marker), false);
 
     // The built agent entry is plain JavaScript where an agent facet lives, and Node loads it.
@@ -340,13 +335,10 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
     assert.match((globalThis as { __glyph?: string }).__glyph!, /^v1:/);
     assert.equal(builder.native.load<{ answer: number }>("glyph", "answer").answer, 42);
     assert.deepEqual(builder.status().restartRequired, ["glyph"]);
-    assert.equal(
-        JSON.parse(readFileSync(join(dropIns, "glyph", "build.json"), "utf8")).buildDigest,
-        receipt.buildDigest,
-    );
+    assert.equal(liveReceipt(dropIns, "glyph")?.buildDigest, receipt.buildDigest);
 
     // The approved v2 lockfile builds the same bytes again: one combined card.
-    const again = await builder.preview({ action: "update", source: "npm:@test/glyph@2.0.0" });
+    const again = await builder.preview({ spec: "@test/glyph@2.0.0" });
 
     assert.equal(again.phase, "combined");
     assert.match(
@@ -357,17 +349,17 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
 
     // An Undo whose kept artifacts changed is refused: nothing unapproved goes live.
     const running = app.loader.runningVersion("glyph.ts");
-    const v1Folder = join(artifacts(), receipt.buildDigest, "files");
+    const v1Folder = join(artifacts(), receipt.buildDigest);
 
     chmodSync(v1Folder, 0o755);
-    chmodSync(join(v1Folder, "glyph.mjs"), 0o644);
-    writeFileSync(join(v1Folder, "glyph.mjs"), "export default () => {};\n");
+    chmodSync(join(v1Folder, "glyph.ts"), 0o644);
+    writeFileSync(join(v1Folder, "glyph.ts"), "export default () => {};\n");
     await assert.rejects(
         app.loader.applyStaged("glyph.ts", { undo: true, still: () => {} }),
-        /has a changed files\/glyph\.mjs/,
+        /has a changed glyph\.ts/,
     );
     assert.equal(app.loader.runningVersion("glyph.ts"), running);
-    assert.match(readFileSync(join(dropIns, "glyph.mjs"), "utf8"), /"v2:"/);
+    assert.match(readFileSync(join(dropIns, "glyph.ts"), "utf8"), /"v2:"/);
 });
 
 test("a git source is pinned to its commit, and a link in it is refused", async (t) => {
@@ -431,7 +423,7 @@ test("a git source is pinned to its commit, and a link in it is refused", async 
     assert.notEqual(clean, linked);
     assert.equal(source.commitSha, clean);
     assert.match(source.commitSha, /^[a-f0-9]{40}$/);
-    assert.equal(source.files.get("glyph.ts")?.toString(), files["glyph.ts"]);
+    assert.equal(source.files.get("src/server.ts")?.toString(), files["src/server.ts"]);
     assert.equal(existsSync(trap), false);
 
     // A moved branch is refused where a commit is expected.
@@ -440,17 +432,11 @@ test("a git source is pinned to its commit, and a link in it is refused", async 
         /not the approved/,
     );
 
-    // The whole build from the commit, through both cards: a builder that reaches the local repository.
-    const local = createDepBuilder(app, { git: transport });
-    const depth = app.depth;
-
-    app.depth = { ...depth, depBuilder: local };
+    // The whole build from the commit, through both cards, from the local repository.
+    builder.gitRemote = (asked) => (asked === url ? repo : undefined);
 
     try {
-        const preview: BuildPreview = await local.preview({
-            action: "update",
-            source: `git+${url}#main`,
-        });
+        const preview: BuildPreview = await builder.preview({ spec: `git+${url}#main` });
 
         assert.equal(preview.phase, "lockfile");
         assert.equal(
@@ -460,14 +446,13 @@ test("a git source is pinned to its commit, and a link in it is refused", async 
             clean,
         );
 
-        const built = await local.run(preview.digest);
+        const built = await builder.run(preview.digest, undefined, "glyph");
 
-        assert.match(await local.activate(owner(app), built.digest), /is on/);
+        assert.match(await builder.activate(owner(app), built.digest, "glyph"), /is on/);
         assert.equal((globalThis as { __glyph?: string }).__glyph, "v1:42");
         assert.equal(existsSync(trap), false);
     } finally {
-        await local.close();
-        app.depth = depth;
+        builder.gitRemote = () => undefined;
     }
 });
 
@@ -545,7 +530,7 @@ test("only the owner's local launcher can preview, run, or activate a build", as
                 request: { method: "POST", headers, socket: { remoteAddress: address } },
                 response: {},
             } as never,
-            ["preview"],
+            ["preview-lockfile"],
             unused,
         );
 

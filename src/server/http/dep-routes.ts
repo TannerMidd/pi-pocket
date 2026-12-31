@@ -4,9 +4,10 @@
  * anything (an owner's bearer token from this machine, no browser cookie): a browser page has no review card for them.
  *
  * - `GET status`: the sandbox, the pinned bundler, and modules that need a restart.
- * - `POST preview` `{ action, source }`: Stage A; the lockfile card, or one combined card.
- * - `POST run` `{ digest }`: the owner approved the lockfile card; Stage B; the artifacts card.
- * - `POST activate` `{ digest }`: the owner approved the artifacts (or combined) card; it goes live.
+ * - `POST preview-lockfile` `{ spec, action? }`: Stage A; the lockfile card, or one combined card. `spec` is
+ *   `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`; `action` follows what is installed when left out.
+ * - `POST run` `{ module?, digest }`: the owner approved the lockfile card; Stage B; the artifacts card.
+ * - `POST activate` `{ module?, digest }`: the owner approved the artifacts (or combined) card; it goes live.
  */
 import type { DepBuilder } from "../dep-npm-bridge.ts";
 import { HttpError } from "../errors.ts";
@@ -51,13 +52,21 @@ export async function depRoutes(
         return json(response, 200, builder.status());
     }
 
-    if (request.method !== "POST" || !["preview", "run", "activate"].includes(action ?? "")) {
+    if (
+        request.method !== "POST" ||
+        !["preview-lockfile", "run", "activate"].includes(action ?? "")
+    ) {
         throw new HttpError(404, "Not found");
     }
 
     launcherOwner(route);
 
-    const body = await readJson<{ action?: unknown; source?: unknown; digest?: unknown }>(request);
+    const body = await readJson<{
+        spec?: unknown;
+        action?: unknown;
+        module?: unknown;
+        digest?: unknown;
+    }>(request);
     const stop = new AbortController();
 
     response.once("close", () => {
@@ -66,13 +75,19 @@ export async function depRoutes(
         }
     });
 
-    if (action === "preview") {
-        return json(response, 200, await builder.preview(body, stop.signal));
+    if (action === "preview-lockfile") {
+        return json(
+            response,
+            200,
+            await builder.preview({ spec: body.spec, action: body.action }, stop.signal),
+        );
     }
 
     if (action === "run") {
-        return json(response, 200, await builder.run(body.digest, stop.signal));
+        return json(response, 200, await builder.run(body.digest, stop.signal, body.module));
     }
 
-    return json(response, 200, { result: await builder.activate(user, body.digest) });
+    return json(response, 200, {
+        result: await builder.activate(user, body.digest, body.module),
+    });
 }

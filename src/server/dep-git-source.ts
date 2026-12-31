@@ -76,6 +76,17 @@ export interface GitTransport {
     readonly protocols?: string;
     /** Name lookup; default DNS. */
     readonly lookup?: (host: string) => Promise<string[]>;
+    /** A local bare repository that stands in for the HTTPS one: no name lookup, no network. */
+    readonly local?: string;
+}
+
+/** The transport that reads `url` from the local bare repository `folder` (tests only). */
+export function localTransport(url: string, folder: string): GitTransport {
+    return {
+        config: [`url.file://${folder}.insteadOf=${url}`, "protocol.file.allow=always"],
+        protocols: "file",
+        local: folder,
+    };
 }
 
 /** `git+https://host/path[.git][#ref]`, checked: HTTPS only, no credentials, no port but 443. */
@@ -319,7 +330,7 @@ export async function fetchGitSource(
 ): Promise<GitSource> {
     const { url, ref } = spec;
     const { transport, signal } = options;
-    const addresses = await checkHost(url, transport);
+    const addresses = transport?.local === undefined ? await checkHost(url, transport) : [];
     const pinned = pins(url, addresses);
     const home = mkdtempSync(join(tmpdir(), "pocket-git-"));
 
@@ -358,7 +369,8 @@ export async function fetchGitSource(
 
         const repo = join(home, "repo.git");
 
-        await run(["init", "--bare", "--quiet", repo]);
+        // No template: no sample hooks, nothing from the machine's git setup.
+        await run(["init", "--bare", "--quiet", "--template=", repo]);
         await run(
             [
                 "-C",

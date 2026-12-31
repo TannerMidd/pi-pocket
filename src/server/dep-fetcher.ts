@@ -193,42 +193,77 @@ class Registry {
             throw bad(`${name} is not an npm package name.`);
         }
 
-        const document = await this.packument(name);
-        const versions = Object.keys(document.versions ?? {});
-        const tag = document["dist-tags"]?.[range];
-        const latest = document["dist-tags"]?.latest;
-        let version: string | null;
+        // An exact version or a tag: its own document, as npm reads one release (no whole packument).
+        if (semver.valid(range) === range || /^[a-z][a-z0-9-]*$/.test(range)) {
+            return this.#one(name, range);
+        }
 
-        if (tag !== undefined && /^[a-z][a-z0-9-]*$/.test(range)) {
-            version = tag;
-        } else if (!RANGE.test(range) || semver.validRange(range) === null) {
+        if (!RANGE.test(range) || semver.validRange(range) === null) {
             throw bad(
                 `${name}@${range}: a machine build takes registry version ranges only, not git, file, alias, or URL dependencies.`,
             );
-        } else if (latest !== undefined && semver.satisfies(latest, range)) {
-            version = latest;
-        } else {
-            version = extendedSemver.maxSatisfying(versions, range);
         }
 
+        const document = await this.packument(name);
+        const versions = Object.keys(document.versions ?? {});
+        const latest = document["dist-tags"]?.latest;
+        const version =
+            latest !== undefined && semver.satisfies(latest, range)
+                ? latest
+                : extendedSemver.maxSatisfying(versions, range);
         const release = version === null ? undefined : document.versions?.[version];
 
         if (release === undefined || release.version !== version) {
             throw bad(`No release of ${name} fits ${range}.`);
         }
 
-        const integrity = release.dist?.integrity;
+        return checked(name, release);
+    }
 
-        if (
-            release.dist?.tarball !== tarballUrl(name, version) ||
-            typeof integrity !== "string" ||
-            !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)
-        ) {
-            throw bad(`${name}@${version} has no registry tarball with a SHA-512 integrity.`);
+    /** One release's own document: `<registry>/<name>/<version or tag>`. */
+    async #one(name: string, versionOrTag: string): Promise<Release> {
+        const bytes = await registryGet(
+            this.#fetcher,
+            `${REGISTRY}/${name.replace("/", "%2f")}/${versionOrTag}`,
+            FETCH_LIMITS.metadata,
+            `The npm metadata of ${name}@${versionOrTag}`,
+            this.#signal,
+        );
+        let release: Release;
+
+        try {
+            release = JSON.parse(bytes.toString("utf8"));
+        } catch {
+            throw new HttpError(502, `The npm metadata of ${name} is not JSON.`);
         }
 
-        return release;
+        if (
+            release?.name !== name ||
+            typeof release.version !== "string" ||
+            semver.valid(release.version) !== release.version ||
+            (semver.valid(versionOrTag) === versionOrTag && release.version !== versionOrTag)
+        ) {
+            throw new HttpError(502, `The npm registry did not return ${name}@${versionOrTag}.`);
+        }
+
+        return checked(name, release);
     }
+}
+
+/** A release with its registry tarball and SHA-512 integrity, or a refusal. */
+function checked(name: string, release: Release): Release {
+    const { version } = release;
+    const integrity = release.dist?.integrity;
+
+    if (
+        release.dist?.tarball !== tarballUrl(name, version) ||
+        typeof integrity !== "string" ||
+        !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)
+    ) {
+        throw bad(`${name}@${version} has no registry tarball with a SHA-512 integrity.`);
+    }
+
+    return release;
 }
 
 /** The folder a requirement of the package at `from` finds `name` in, nearest first (Node's lookup). */
@@ -256,6 +291,7 @@ export async function resolveTree(
     roots: { dependencies?: unknown; optionalDependencies?: unknown },
     platform: SupportedPlatformArch,
     signal?: AbortSignal,
+    otherPlatforms: ReadonlySet<string> = new Set(),
 ): Promise<Map<string, Resolved>> {
     const [os, cpu] = platform.split("-") as [string, string];
     const registry = new Registry(fetcher, signal);
@@ -294,6 +330,11 @@ export async function resolveTree(
         const found = chain.find((path) => tree.has(path));
 
         if (found !== undefined && semver.satisfies(tree.get(found)!.version, range)) {
+            continue;
+        }
+
+        // Another platform's prebuild (`piPocket.build.nativeAddons`): not even its metadata is read.
+        if (optional && otherPlatforms.has(name)) {
             continue;
         }
 
@@ -447,4 +488,21 @@ export function nativeBinaries(
             tarballIntegrity: owner[1].integrity,
         };
     });
+}
+
+/** The prebuild packages that `build` names for other platforms only: Stage A never reads them. */
+export function otherPlatformPackages(
+    build: PocketBuildManifest,
+    platform: SupportedPlatformArch,
+): Set<string> {
+    const other = new Set<string>();
+    const own = new Set<string>();
+
+    for (const spec of Object.values(build.nativeAddons ?? {})) {
+        for (const [each, prebuild] of Object.entries(spec.platforms)) {
+            (each === platform ? own : other).add(prebuild!.package);
+        }
+    }
+
+    return new Set([...other].filter((name) => !own.has(name)));
 }
