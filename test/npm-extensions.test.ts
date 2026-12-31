@@ -290,10 +290,32 @@ test("only npm browser scripts can use the rest of the 2 MiB installed-file budg
 
     await assert.rejects(pack(large + `import 'not-in-the-import-map';`), /outside its drop-in/);
     await assert.rejects(pack(large + "//\u202e"), /direction controls/);
+    await pack(large + `/* from './absent.js' */ if (!1) require('./node.js');`);
     await assert.rejects(
-        pack(large + "//", { "probe.ts": "export default () => {};" }),
-        /web.client/,
+        pack(large + `if (typeof require === 'function') require('./node.js');`),
+        /browser require\(\).*ESM/,
     );
+    await assert.rejects(pack(large + `if (false) require(name);`), /browser require/);
+    await assert.rejects(
+        pack(large + `export * from /* local */ './absent.js';`),
+        /not one of its own files/,
+    );
+    await assert.rejects(
+        pack(large + `export default 1;`, {
+            "probe.ts": `import type { Web } from 'pi-pocket'; import './probe/bridge.ts'; ${server}`,
+            "probe/bridge.ts": `export * from './relay.js';`,
+            "probe/relay.js": `export const load = () => import(/* lazy */ './math.mjs');`,
+        }),
+        /imported by the server/,
+    );
+
+    for (const setup of ["", "new web.client('probe')", "web[client]('probe')"]) {
+        await assert.rejects(
+            pack(large + "//", { "probe.ts": `export default (_, web) => { ${setup} };` }),
+            /web.client/,
+        );
+    }
+
     await assert.rejects(
         pack(large + "//", { "probe.ts": `import './probe/index.js'; ${server}` }),
         /imported by the server/,
@@ -639,7 +661,10 @@ function bundledSquares() {
 
     return `/* ${license} */
 import { useState } from 'preact/hooks';
+// Source example: import renderer from './renderer.js';
+const hint = 'require("./node-renderer.js")';
 const module = { exports: {} }, exports = module.exports;
+if (!1) module.exports = require('./node-renderer.js');
 ${library}
 export default function setup(pocket) {
     function Squares() {

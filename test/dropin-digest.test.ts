@@ -84,6 +84,37 @@ test("a browser type can cross a read edge or the start of the overlap", (t) => 
     }
 });
 
+test("comments, strings, and dead fallbacks remain in both approvals but name no files", (t) => {
+    const { save, digest, staged } = fixture(t, "desk.js");
+    const source = `/* ${"é".repeat(33_000)} import './absent.js'; web.client('absent'); */
+const hint = 'import("./_pocket.d.ts").Pocket';
+const docs = \`export * from "./missing.js"; new URL("./gone.js", import.meta.url)\`;
+const example = /from "file:missing"/;
+const configure = api => api.client();
+// @param {import("./other.d.ts").Type} pocket
+if (!1) { require("./node-adapter.js"); }
+export default () => hint;`;
+
+    for (const text of [
+        source,
+        setup.replace("./_pocket.d.ts", "./other.d.ts"),
+        layer.replace("./_pocket.d.ts", "./other.d.ts"),
+        setup.replace("./_pocket.d.ts", "./_pocket.d.ts?raw"),
+    ]) {
+        save(text);
+        const expected = createHash("sha256")
+            .update(`"desk.js"\0${text}\0"desk.ts"\0${server}\0`)
+            .digest("hex");
+
+        assert.equal(digest(), expected);
+        const before = staged();
+
+        save(text + " // edit");
+        assert.notEqual(digest(), expected);
+        assert.notEqual(staged(), before);
+    }
+});
+
 test("a type annotation does not exempt other specifiers or an executable import", (t) => {
     const { save, digest, staged } = fixture(t, "desk.js");
     const runtime = `import("./_pocket.d.ts")`;
@@ -100,11 +131,20 @@ test("a type annotation does not exempt other specifiers or an executable import
         `const hint = \`/** @param {\${${runtime}.Pocket} */\``,
         `/** @param {Object} props */ ${runtime}`,
         `${browser}\n${runtime}`,
-        `const hint = 'import("./_pocket.d.ts").Pocket'`,
-        `// @param {${runtime}.Pocket} pocket`,
-        setup.replace("./_pocket.d.ts", "./other.d.ts"),
-        layer.replace("./_pocket.d.ts", "./other.d.ts"),
-        setup.replace("./_pocket.d.ts", "./_pocket.d.ts?raw"),
+        `import /* ${"x".repeat(66_000)} */ "./other.js";`,
+        `import(/* comment */ "\\x2e/other.js");`,
+        `export * from /* comment */ "./other.js";`,
+        `module.require('./missing.js');`,
+        `System.import('./missing.js');`,
+        `web.client(file);`,
+        `require(path);`,
+        `if (flag) require('./missing.js');`,
+        `if (false) import('./missing.js');`,
+        `new URL(\`./\${path}\`, import.meta.url)`,
+        `new URL('./' + file, import.meta.url)`,
+        `web["client"]("other.js");`,
+        `const hint = \`x\${import(name)}\``,
+        `const hint = \`x\${import('./other.js')}\``,
         `import "./other.js";`,
         `web.client("other.js");`,
         `${" ".repeat(64 * 1024 - 7)}${runtime}`,

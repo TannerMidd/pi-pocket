@@ -14,7 +14,7 @@ import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
-import { checkFiles, digestsOf, type Digests } from "./staged-dropins.ts";
+import { digestsOf, type Digests } from "./staged-dropins.ts";
 
 const semver: {
     valid(version: string): string | null;
@@ -518,7 +518,10 @@ export async function checkNpmArchive(
         );
     }
 
-    checkFiles(`${module}.ts`, files, {});
+    if (!files.has(`${module}.ts`)) {
+        throw bad(`There is no file ${module}.ts`);
+    }
+
     const { checkNpmCode } = await import("./npm-code.ts");
     const browser = checkNpmCode(
         module,

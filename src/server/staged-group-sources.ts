@@ -297,9 +297,7 @@ export function checkImports(spec: GroupSpec, snapshot: Sources): void {
             const helper = snapshot.shared.get(path);
 
             if (helper) {
-                source(path, () =>
-                    checkNames(path, helper.toString("latin1"), covered, file.slice(0, -3)),
-                );
+                source(path, () => checkNames(path, helper, covered, file.slice(0, -3)));
             }
         }
     }

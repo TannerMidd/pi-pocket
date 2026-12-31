@@ -1,42 +1,13 @@
 /** Check the module graph in an npm release without loading it. This is not a sandbox. */
-import { type AnyNode, parse, type Program } from "acorn";
-import { isBuiltin, stripTypeScriptTypes } from "node:module";
+import { type AnyNode, getLineInfo, type Program } from "acorn";
+import { isBuiltin } from "node:module";
 import { posix } from "node:path";
+import { literal, parseCode } from "./dropin-code.ts";
+import { checkNames } from "./dropin-digest.ts";
 import { HttpError } from "./errors.ts";
 import { importProblems } from "./gallery/share.ts";
 
 const bad = (message: string) => new HttpError(400, message);
-
-/** Include calls in nested expressions and template substitutions. Acorn nodes have no parent links. */
-function* nodes(root: Program) {
-    const pending: AnyNode[] = [root];
-
-    while (pending.length) {
-        const node = pending.pop()!;
-
-        yield node;
-
-        for (const child of Object.values(node)) {
-            if (Array.isArray(child)) {
-                for (const item of child) {
-                    if (item?.type) {
-                        pending.push(item);
-                    }
-                }
-            } else if (child?.type) {
-                pending.push(child);
-            }
-        }
-    }
-}
-
-function literal(node?: AnyNode) {
-    if (node?.type === "TemplateLiteral" && !node.expressions.length) {
-        return node.quasis[0]?.value.cooked;
-    }
-
-    return node?.type === "Literal" ? node.value : undefined;
-}
 
 function exported(node: AnyNode) {
     return node.type === "Identifier" ? node.name : literal(node);
@@ -94,6 +65,7 @@ export function checkNpmCode(
 ) {
     const entries = new Set([`${module}.ts`]);
     const defaults = new Set<string>();
+    const covered = new Set(files.keys());
     const sources = [...files].map(([name, bytes]) => {
         const imports = new Map<string, boolean>();
 
@@ -103,30 +75,17 @@ export function checkNpmCode(
 
         const text = bytes.toString("utf8");
         const browser = /\.m?js$/i.test(name);
-        let program;
+        const code = parseCode(name, text, 400);
 
-        try {
-            const code = /\.[cm]?ts$/i.test(name) ? stripTypeScriptTypes(text) : text;
-
-            program = parse(code, {
-                ecmaVersion: "latest",
-                sourceType: /\.c[jt]s$/i.test(name) ? "commonjs" : "module",
-            });
-        } catch {
-            throw bad(`Cannot parse ${name}. Use JavaScript or erasable TypeScript.`);
-        }
-
-        if (exportsOf(program, name, api)) {
+        if (exportsOf(code.program, name, api)) {
             defaults.add(name);
         }
 
         function add(source?: AnyNode, require = false) {
             const spec = literal(source);
 
-            if (typeof spec !== "string" || !spec || (browser && require)) {
-                throw bad(
-                    `${name}: use literal module imports, not computed imports or browser require().`,
-                );
+            if (typeof spec !== "string" || !spec) {
+                throw bad(`${name}: use literal module imports, not computed imports.`);
             }
 
             if (spec.startsWith("node:") && !isBuiltin(spec)) {
@@ -150,22 +109,22 @@ export function checkNpmCode(
             imports.set(spec, require && (imports.get(spec) ?? true));
         }
 
-        for (const node of nodes(program)) {
-            if (
-                node.type === "ImportDeclaration" ||
-                node.type === "ImportExpression" ||
-                node.type === "ExportAllDeclaration" ||
-                (node.type === "ExportNamedDeclaration" && node.source)
-            ) {
-                add(node.source!);
-            } else if (
-                browser &&
-                node.type === "NewExpression" &&
-                node.callee.type === "Identifier" &&
-                ["Worker", "SharedWorker"].includes(node.callee.name)
-            ) {
+        for (const { kind, node, source } of code.references) {
+            if (kind === "import") {
+                add(source);
+            } else if (kind === "require") {
+                if (browser) {
+                    const { line, column } = getLineInfo(text, node.start);
+
+                    throw bad(
+                        `${name}:${line}:${column + 1}: browser require() may run. Bundle the browser ESM entry and remove Node fallback code at build time.`,
+                    );
+                }
+
+                add(source, true);
+            } else if (browser && (kind === "Worker" || kind === "SharedWorker")) {
                 // A plain relative worker name resolves against the app page, not the client module.
-                const url = node.arguments[0];
+                const url = source;
 
                 if (
                     url?.type !== "NewExpression" ||
@@ -184,38 +143,31 @@ export function checkNpmCode(
                 }
 
                 add(url.arguments[0]);
-            } else if (node.type === "CallExpression") {
-                const { callee, arguments: args } = node;
+            } else if (browser && kind === "importScripts") {
+                throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
+            } else if (
+                !browser &&
+                kind === "client" &&
+                node.callee.type === "MemberExpression" &&
+                node.callee.object.type === "Identifier" &&
+                node.callee.object.name === "web"
+            ) {
+                const client = literal(source);
 
-                if (browser && callee.type === "Identifier" && callee.name === "importScripts") {
-                    throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
-                }
-
-                if (callee.type === "Identifier" && callee.name === "require") {
-                    add(args[0], true);
-                } else if (
-                    !browser &&
-                    callee.type === "MemberExpression" &&
-                    callee.object.type === "Identifier" &&
-                    callee.object.name === "web" &&
-                    exported(callee.property) === "client"
+                if (
+                    node.type !== "CallExpression" ||
+                    (node.callee.computed && literal(node.callee.property) !== "client") ||
+                    (client !== module && client !== `${module}.js` && client !== `${module}.mjs`)
                 ) {
-                    const client = literal(args[0]);
-
-                    if (
-                        client !== module &&
-                        client !== `${module}.js` &&
-                        client !== `${module}.mjs`
-                    ) {
-                        throw bad(
-                            `${name}: use web.client with the module's own file or folder name.`,
-                        );
-                    }
-
-                    entries.add(client === module ? `${module}/index.js` : client);
+                    throw bad(`${name}: use web.client with the module's own file or folder name.`);
                 }
+
+                entries.add(client === module ? `${module}/index.js` : client);
             }
         }
+
+        // Also enforce the drop-in's own-file rules (including new URL) on the same bytes.
+        checkNames(name, bytes, covered, module, code);
 
         return { name, text, imports };
     });

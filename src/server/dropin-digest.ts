@@ -5,16 +5,18 @@
  * It covers `<name>.ts`; the files beside it with its name (`<name>.js`, `<name>.css`); the code and web files in
  * `<name>/`; and the shared helpers (`_*.ts`). As the browser module's version does (`extension-web.ts`), it leaves out
  * hidden files, `node_modules`, links, and other files, such as a log the module writes. A drop-in that names code
- * outside of it (a relative or absolute import, a `web.client`) is refused, a link too. Only the types that Pi Pocket
- * links there (`_pocket.d.ts`) may be named, by an `import type` or a browser JSDoc parameter, which run nothing.
+ * outside of it (a relative or absolute import, a `web.client`) is refused, a link too. Type-only server imports of
+ * `_pocket.d.ts` and browser JSDoc comments do not load a file.
  * What it cannot know: a package the code imports, an import that the code hides or puts together while it runs, and
  * what it reads or fetches then.
  */
+import type { AnyNode } from "acorn";
 import { createHash } from "node:crypto";
 import { closeSync, type Dirent, fstatSync, lstatSync, readdirSync, readSync } from "node:fs";
 import { extname, join, posix } from "node:path";
+import { literal, parseCode } from "./dropin-code.ts";
 import { HttpError } from "./errors.ts";
-import { MAX_FILES, MAX_FOLDERS, WEB_FILE_TYPES } from "./extension-web.ts";
+import { MAX_FILE_BYTES, MAX_FILES, MAX_FOLDERS, WEB_FILE_TYPES } from "./extension-web.ts";
 import { openNoFollowSync } from "./no-follow.ts";
 
 const CODE = new Set([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"]);
@@ -28,8 +30,6 @@ const SPECIFIER =
 const TYPES_ONLY = /\b(?:import|export)\s+type\b[^;"'`]*$/;
 /** Pi Pocket's own types, a link or a copy that it makes in the drop-in folder (`linkTypes` in `reload.ts`). */
 const TYPES = "_pocket.d.ts";
-const DOC_TYPE = /import\((["'])(?:\.\/|(?:\.\.\/)+)_pocket\.d\.ts\1\)\.[a-zA-Z_]\w*/g;
-const DOC_PARAM = /^[ \t]*\/\*\*[ \t]*@param[ \t]+\{#(?:<#>)?\}[ \t]+[a-zA-Z_]\w*[ \t]*\*\/[ \t]*$/;
 const CLIENT = /\.client\(\s*(["'`])([^"'`\n]+)\1/g;
 
 const refuse = (message: string) => new HttpError(409, message);
@@ -97,13 +97,7 @@ export function dropInDigest(directory: string, file: string): string {
     for (const path of files) {
         hash.update(`${JSON.stringify(path)}\0`);
 
-        for (const chunk of chunks(join(directory, ...path.split("/")), (bytes) =>
-            hash.update(bytes),
-        )) {
-            if (CODE.has(extname(path).toLowerCase())) {
-                checkNames(path, chunk.text, covered, name, chunk);
-            }
-        }
+        hashFile(directory, path, covered, name, (bytes) => hash.update(bytes));
 
         hash.update("\0");
     }
@@ -118,107 +112,150 @@ export function counts(name: string): boolean {
     return (CODE.has(type) || WEB_FILE_TYPES[type] !== undefined) && name !== TYPES;
 }
 
-interface Edges {
-    before: string;
-    after: string;
-}
-
-/** Read a file piece by piece: every byte goes to `take` once, and its text comes back with the pieces overlapping. */
-function* chunks(path: string, take: (bytes: Uint8Array) => void) {
-    const fd = openNoFollowSync(path);
+/** Hash exactly what is checked, without reopening a path or reading past its initial size. */
+function hashFile(
+    directory: string,
+    path: string,
+    covered: ReadonlySet<string>,
+    name: string,
+    take: (bytes: Uint8Array) => void,
+) {
+    const fd = openNoFollowSync(join(directory, ...path.split("/")));
 
     try {
-        // What the file was at the start: one that grows while it is read ends here, and differs at the next look.
         let left = fstatSync(fd).size;
-        const buffer = Buffer.alloc(CHUNK);
-        let text = "";
-        let before = "";
+        const code = CODE.has(extname(path).toLowerCase());
+        // Only a whole script can be parsed. Keep the streaming check for unbounded local files
+        // above the browser/staging limit, and for server sources, including type-only syntax.
+        const script = /\.m?js$/i.test(path) && left <= MAX_FILE_BYTES;
+        const buffer = Buffer.alloc(script ? left : Math.min(CHUNK, left));
+        let offset = 0;
+        let tail = "";
 
         while (left > 0) {
-            const read = readSync(fd, buffer, 0, Math.min(CHUNK, left), null);
+            const read = readSync(fd, buffer, offset, Math.min(CHUNK, left), null);
 
             if (read === 0) {
-                break;
+                throw refuse(`${path} changed while it was read: try again.`);
             }
 
             left -= read;
-            take(buffer.subarray(0, read));
+            const bytes = buffer.subarray(offset, offset + read);
 
-            // Keep the specifier windows unchanged. A JSDoc line can cross either edge, including when the
-            // next window sees the import again but not its opener. Use the same reads for bounded context.
-            if (text) {
-                yield {
-                    text,
-                    before,
-                    after: buffer.toString("latin1", 0, Math.min(read, OVERLAP)),
-                };
-                before = (before + text.slice(-2 * OVERLAP)).slice(-2 * OVERLAP, -OVERLAP);
+            take(bytes);
+
+            if (script) {
+                offset += read;
+            } else if (code) {
+                const text = tail + bytes.toString("latin1");
+
+                checkText(path, text, covered, name);
+                tail = text.slice(-OVERLAP);
             }
-
-            text = text.slice(-OVERLAP) + buffer.toString("latin1", 0, read);
         }
 
-        if (text) {
-            yield { text, before, after: "" };
+        if (script) {
+            checkNames(path, buffer, covered, name);
         }
     } finally {
         closeSync(fd);
     }
 }
 
-/**
- * Only the documented standalone `@param` line: an imported type, optionally with an imported type argument.
- * Each # stands for one exact reference. No free text, comment end or template expression can precede it.
- * Test the line around this match only. Never remove a comment or string from what the other checks see.
- */
-function parameter(text: string, index: number, { before, after }: Edges): boolean {
-    const left = (before + text.slice(Math.max(0, index - OVERLAP), index)).slice(-OVERLAP);
-    const right = (text.slice(index, index + OVERLAP) + after).slice(0, OVERLAP);
-    const start = Math.max(left.lastIndexOf("\n"), left.lastIndexOf("\r")) + 1;
-    const end = right.search(/[\r\n]/);
-    const line = left.slice(start) + (end < 0 ? right : right.slice(0, end));
-
-    return !line.includes("#") && DOC_PARAM.test(line.replace(DOC_TYPE, "#"));
+function outside(path: string, name: string, what: string) {
+    return refuse(
+        `${path} uses ${what.slice(0, 200)}, which is not one of its own files: keep its code in ${name}.ts and ${name}/`,
+    );
 }
 
-/** Refuse code outside of the digest that a file names. `text` is its bytes as Latin-1. */
+const LOCAL = /^(?:\.{0,2}\/|file:)/i;
+
+function pathPrefix(source?: AnyNode) {
+    while (source?.type === "BinaryExpression" || source?.type === "LogicalExpression") {
+        source = source.left;
+    }
+
+    const prefix =
+        source?.type === "TemplateLiteral" ? source.quasis[0]?.value.cooked : literal(source);
+
+    return typeof prefix === "string" ? prefix : "";
+}
+
+/** Check a staged file or a complete browser script. npm can supply its already parsed script. */
 export function checkNames(
     path: string,
-    text: string,
+    bytes: Buffer,
     covered: ReadonlySet<string>,
     name: string,
-    edges: Edges = { before: "", after: "" },
+    script?: ReturnType<typeof parseCode>,
 ): void {
-    const outside = (what: string) =>
-        refuse(
-            `${path} uses ${what.slice(0, 200)}, which is not one of its own files: keep its code in ${name}.ts and ${name}/`,
-        );
+    if (!/\.m?js$/i.test(path)) {
+        checkText(path, bytes.toString("latin1"), covered, name);
 
-    // Read as Latin-1, so that a chunk ends anywhere: a name is UTF-8 on disk.
+        return;
+    }
+
+    const code = script ?? parseCode(path, bytes.toString("utf8"), 409);
+
+    for (const ref of code.references) {
+        const { kind, source } = ref;
+        const specifier = literal(source);
+
+        if (kind === "client") {
+            if (typeof specifier !== "string") {
+                // A library's client() method need not name a file. Check literal names on
+                // aliases as before, but require a name on an explicit web.client call.
+                if (!ref.web && !pathPrefix(source)) {
+                    continue;
+                }
+
+                throw outside(path, name, "a computed client name");
+            }
+
+            if (specifier !== name && !covered.has(specifier)) {
+                throw outside(path, name, specifier);
+            }
+        } else if (kind === "import" || kind === "require" || kind === "URL") {
+            if (typeof specifier !== "string") {
+                // URL also parses arbitrary data. Keep checking relative template paths and
+                // concatenations, but do not treat every new URL(input) as a dependency.
+                if (kind !== "URL" || LOCAL.test(pathPrefix(source))) {
+                    throw outside(path, name, "a computed path");
+                }
+            } else if (LOCAL.test(specifier)) {
+                const plain = specifier.replace(/[?#][\s\S]*$/, "");
+
+                if (
+                    !plain.startsWith(".") ||
+                    !covered.has(posix.join(posix.dirname(path), plain))
+                ) {
+                    throw outside(path, name, specifier);
+                }
+            }
+        }
+    }
+}
+
+/** Server text and oversized local files: read as Latin-1 so a chunk can end anywhere in a UTF-8 name. */
+function checkText(path: string, text: string, covered: ReadonlySet<string>, name: string) {
     const named = (each = "") => Buffer.from(each, "latin1").toString("utf8");
 
     for (const match of text.matchAll(SPECIFIER)) {
         const specifier = named(match[2]);
         const plain = specifier.replace(/[?#].*$/, "");
-
-        if (!plain.startsWith(".")) {
-            throw outside(specifier);
-        }
-
         const target = posix.join(posix.dirname(path), plain);
 
-        if (target === TYPES) {
-            const typesOnly = /\.m?js$/i.test(path)
-                ? parameter(text, match.index, edges)
-                : TYPES_ONLY.test(text.slice(0, match.index));
-
-            if (typesOnly) {
-                continue;
-            }
+        if (
+            plain.startsWith(".") &&
+            target === TYPES &&
+            /\.[cm]?ts$/i.test(path) &&
+            TYPES_ONLY.test(text.slice(0, match.index))
+        ) {
+            continue;
         }
 
-        if (!covered.has(target)) {
-            throw outside(specifier);
+        if (!plain.startsWith(".") || !covered.has(target)) {
+            throw outside(path, name, specifier);
         }
     }
 
@@ -226,7 +263,7 @@ export function checkNames(
         const client = named(match[2]);
 
         if (client !== name && !covered.has(client)) {
-            throw outside(client);
+            throw outside(path, name, client);
         }
     }
 }

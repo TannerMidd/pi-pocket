@@ -381,7 +381,7 @@ export function checkFiles(
 
     for (const [path, bytes] of files) {
         if (CODE.test(extname(path))) {
-            checkNames(path, bytes.toString("latin1"), covered, nameOf(file));
+            checkNames(path, bytes, covered, nameOf(file));
         }
     }
 }

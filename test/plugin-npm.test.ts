@@ -189,15 +189,47 @@ test("parse imports, re-exports and nested dynamic loads even in minified browse
 
     code(`import{ok}from'./helper.js';import('preact/hooks');const label='import("unknown")';`);
     code(`new Worker(new URL('./helper.js', import.meta.url), { type: 'module' })`);
+    code(`if (false) { require('fs') } else { import('./helper.js') }`);
+    code(`!1 && require('fs'); !0 || require('path'); const a = 0 ? require('node:fs') : 1;`);
+    code(`const b = !0 ? 1 : require('./node-only.js'); if (1) {} else require('./missing.js');`);
+
+    for (const uncertain of [
+        `if (typeof module === 'object' && module.exports) require('fs')`,
+        `typeof require === 'function' && require('node:fs')`,
+        `const flag = false; if (flag) require('fs')`,
+        `if (window.enable) require('preact')`,
+        `if (require('fs') && false) {}`,
+        `if (false) {} else require('preact')`,
+        `!0 && require('fs')`,
+        `!1 || require('fs')`,
+        `true ? require('fs') : null`,
+        `if (false) require('dead'); require('live')`,
+        `if (false) require(name)`,
+        `module['require']('fs')`,
+    ]) {
+        assert.throws(
+            () => code("\n" + uncertain),
+            /index\.js:2:\d+: browser require\(\).*Bundle.*ESM/,
+            uncertain,
+        );
+    }
 
     for (const source of [
         `import"unknown"`,
+        `System.import('https://invalid.test/plugin.js')`,
         `export*from"https://invalid.test/library.js"`,
         `import(/*build*/'node:fs')`,
         `import(\`./missing.js\`)`,
         `import('../probe/helper.js')`,
         `const nested = \`value: \${import(source)}\``,
         `require('preact')`,
+        `if (false) import('missing')`,
+        `if (false) require('prefix' + name)`,
+        `if (false) importScripts('./helper.js')`,
+        `if (false) new Worker('https://invalid.test/w.js')`,
+        `false && import(name)`,
+        `false || require('live')`,
+        `import('./helper.js'); export*from'./missing.js'`,
         `importScripts('https://example.invalid/lib.js')`,
         `new Worker('https://example.invalid/lib.js')`,
         `new Worker(new URL('./missing.js', import.meta.url))`,

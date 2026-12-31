@@ -523,12 +523,7 @@ function hookStages(): void {
             }
 
             if (sharedHelper(name)) {
-                checkNames(
-                    name,
-                    Buffer.from(source).toString("latin1"),
-                    owner.stage.covered,
-                    owner.module,
-                );
+                checkNames(name, Buffer.from(source), owner.stage.covered, owner.module);
             }
 
             if (!isModule(owner.stage, name, source)) {
