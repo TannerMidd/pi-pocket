@@ -101,6 +101,8 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     openHome: true,
     api: true,
     on: true,
+    shareRecord: true,
+    onRecords: true,
     notify: true,
     rail: true,
     menu: true,

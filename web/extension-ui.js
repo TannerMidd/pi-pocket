@@ -113,6 +113,7 @@ import {
 } from "./store.js";
 import { askPipFrom, withTyped } from "./pip.js";
 import "./pip-service.js";
+import { recordsReady, watchRecords } from "./record-live.js";
 import { HtmlPreview } from "./rich.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
@@ -217,6 +218,10 @@ const MESSAGES_MAX = 200;
 const TONES = new Set(["warn", "error", "muted"]);
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const isId = (value) => typeof value === "string" && ID.test(value);
+const RECORD_MODULE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const CAPABILITY_MODULE = /^cap:[a-z][a-z0-9-]{0,63}$/;
+const RECORD_NAME = /^[A-Za-z][a-zA-Z0-9_-]*$/;
+const RECORD_ROW_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const LEVELS = new Set(["info", "warning", "error"]);
 
 /**
@@ -1133,7 +1138,7 @@ function sync(list, known, run) {
         closePage();
     }
 
-    if (sheet?.type === "ext" && gone(sheet.module)) {
+    if ((sheet?.type === "ext" || sheet?.type === "record-share") && gone(sheet.module)) {
         closeSheet();
     }
 
@@ -2319,6 +2324,27 @@ function changedKind(kind) {
     redraw();
 }
 
+function recordTarget(member, target) {
+    const { collection, conversationId } = target ?? {};
+
+    if (
+        typeof collection !== "string" ||
+        !RECORD_NAME.test(collection) ||
+        collection.length > 4096
+    ) {
+        throw new Error(`pocket.${member}: give a valid collection name`);
+    }
+
+    if (
+        conversationId !== undefined &&
+        (!Number.isSafeInteger(conversationId) || conversationId <= 0)
+    ) {
+        throw new Error(`pocket.${member}: conversationId must be a positive integer`);
+    }
+
+    return { collection, conversationId };
+}
+
 function pocketFor(record) {
     const live = () => liveRecord(record) && !record.retiring;
     // A version that is tried keeps what it adds, too. It counts only once that version is live (`promote`).
@@ -2737,7 +2763,13 @@ function pocketFor(record) {
             // the others do, so that a loop that only calls this ends too.
             tick(record);
 
-            return later(record, "api", () => {
+            return later(record, "api", async () => {
+                const watching = !body && recordsReady(record.module);
+
+                if (watching) {
+                    await watching;
+                }
+
                 // A retired editor must not send its old action to the next version's route.
                 if (!live() || !paired(record)) {
                     return Promise.reject(new Error("This version of the module is not loaded"));
@@ -2746,8 +2778,7 @@ function pocketFor(record) {
                 // The server refuses it when another version went live as a whole since: its routes can differ.
                 const moduleLoad = /^\/x\/[^/]+\/(\d+)-/.exec(record.url)?.[1];
 
-                return (async () =>
-                    api(routeOf(record.module, path), body, { ...options, moduleLoad }))();
+                return api(routeOf(record.module, path), body, { ...options, moduleLoad });
             });
         },
         /**
@@ -2781,6 +2812,81 @@ function pocketFor(record) {
             });
         },
         onPreferences: (run) => listen("onPreferences", "pocket:preferences", run),
+        shareRecord(target) {
+            tick(record);
+            const { collection, conversationId } = recordTarget("shareRecord", target);
+            const { row } = target;
+
+            if (typeof row !== "string" || !RECORD_ROW_ID.test(row)) {
+                throw new Error("pocket.shareRecord: give a valid row id");
+            }
+
+            if (store.state.me?.role !== "owner" || !paired(record) || !change()) {
+                return false;
+            }
+
+            openSheet({
+                type: "record-share",
+                id: `${record.module}:${collection}:${row}:${conversationId ?? ""}`,
+                module: record.module,
+                moduleLoad: /^\/x\/[^/]+\/(\d+)-/.exec(record.url)?.[1],
+                title: record.title,
+                collection,
+                row,
+                conversationId,
+            });
+
+            return true;
+        },
+        onRecords(target, listener) {
+            tick(record);
+            const { collection, conversationId } = recordTarget("onRecords", target);
+            const { module = record.module } = target;
+
+            if (
+                typeof module !== "string" ||
+                (!RECORD_MODULE.test(module) && !CAPABILITY_MODULE.test(module))
+            ) {
+                throw new Error("pocket.onRecords: give a valid module or capability name");
+            }
+
+            if (typeof listener !== "function") {
+                throw new Error("pocket.onRecords: give a function");
+            }
+
+            const { signal } = record.lifetime;
+            let stopped = false;
+            let unwatch;
+
+            const stop = () => {
+                stopped = true;
+                signal.removeEventListener("abort", stop);
+                unwatch?.();
+            };
+
+            whenLive(record, () => {
+                if (stopped || signal.aborted) {
+                    return;
+                }
+
+                const spec = { consumer: record.module, module, collection, conversationId };
+
+                unwatch = watchRecords(spec, () => {
+                    if (!live() || !paired(record)) {
+                        return;
+                    }
+
+                    try {
+                        listener();
+                    } catch (error) {
+                        console.error(`${record.title}: an onRecords listener failed`, error);
+                    }
+                });
+                signal.addEventListener("abort", stop, { once: true });
+            });
+
+            return stop;
+        },
         /** Hear an event the module sends (`web.send` on the server); returns how to stop. */
         on(event, run) {
             tick(record);

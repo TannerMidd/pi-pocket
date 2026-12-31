@@ -238,8 +238,18 @@ export function applyChanges(
     reader: History,
     full: History,
     audience?: Audience,
-): void {
+): Set<string> | undefined {
     const { rows, grants } = data;
+    // A grant also rotates the row revision. Include all readers before or after this transaction,
+    // but not someone granted and revoked inside it. Newly added protected rows start private.
+    const touched = new Set<string>();
+    const affected = new Set<string>();
+
+    const readers = (id: string) => {
+        for (const user of Object.keys(grants?.[id]?.users ?? {})) {
+            affected.add(user);
+        }
+    };
 
     for (const change of changes) {
         if ("add" in change) {
@@ -258,6 +268,14 @@ export function applyChanges(
 
             rows[id] = advance(change.add, reader.versions.length, full);
             continue;
+        }
+
+        const id =
+            "grant" in change ? change.grant : "replace" in change ? change.replace : change.remove;
+
+        if (grants && !touched.has(id)) {
+            touched.add(id);
+            readers(id);
         }
 
         if ("grant" in change) {
@@ -284,7 +302,6 @@ export function applyChanges(
             continue;
         }
 
-        const id = "replace" in change ? change.replace : change.remove;
         const old = rows[id];
 
         if (grants) {
@@ -321,4 +338,14 @@ export function applyChanges(
     if (Buffer.byteLength(JSON.stringify(data)) > BYTES) {
         throw new HttpError(409, "The records do not fit in the collection.");
     }
+
+    if (!grants) {
+        return undefined;
+    }
+
+    for (const id of touched) {
+        readers(id);
+    }
+
+    return affected;
 }

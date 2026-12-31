@@ -371,6 +371,13 @@ export function onWidget(listener) {
     widgetListener = listener;
 }
 
+/** Who hears live record invalidations: `record-live.js`, which imports this module. */
+let recordsListener = null;
+
+export function onRecords(listener) {
+    recordsListener = listener;
+}
+
 /** Who hears the notifications for an embedder: `embedder.js`, which imports this module. */
 const embedderListeners = new Set();
 
@@ -585,6 +592,8 @@ const handlers = {
     customization: (data) => customizationListener?.(data),
     // An event of a widget this tab has open (`widget-live.js`).
     widget: (data) => widgetListener?.(data),
+    // A payload-free invalidation for watched extension records (`record-live.js`).
+    records: (data) => recordsListener?.(data),
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
         for (const listener of extensionListeners) {

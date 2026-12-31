@@ -66,7 +66,7 @@ Use ordinary `web.route` for an app list with no source. Use `web.conversationRo
 
 ## Share individual rows
 
-For a new collection, opt into `grants: true`. Each new row starts private to the owner. The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total, lookup by id or automatic change event.
+For a new collection, opt into `grants: true`. Each new row starts private to the owner. The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total or lookup by id. [Listen for visible changes](#keep-a-chart-live) instead of broadcasting a write.
 
 ```ts
 const fruit = web.records("fruit", {
@@ -79,7 +79,23 @@ const fruit = web.records("fruit", {
 web.conversationRoute("GET", "rows/:id", fruit.read, { conversation: "id", access: "view" });
 ```
 
-Only an **owner-only route of the declaring module** can create or share protected rows, or call `fruit.recipients(request)` to list eligible full accounts as `{ id, name }[]` (scoped to the bound conversation or the app, excluding the owner, session-invite accounts, pending invites and inaccessible users). Non-owner routes, tools and other modules cannot discover that list. In the declaring module's owner-only route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
+For a Share button in the declaring module, use [`pocket.shareRecord`](reference/pocket.md#sharerecord). The host supplies the sheet, the list of people and the save. No sharing route is needed. In the table's browser module, with `row` from the table and `conversationId` from the conversation that contains it:
+
+```js
+function Share({ row, conversationId }) {
+    if (pocket.me()?.role !== "owner" || !pocket.shareRecord) {
+        return null;
+    }
+
+    const share = () => pocket.shareRecord({ collection: "fruit", row: row.id, conversationId });
+
+    return pocket.html`<button class="button" onClick=${share}>Share</button>`;
+}
+```
+
+The owner can let someone read or edit, or remove access. If the list changed since the sheet opened, review the current permissions before choosing again. For an app collection omit `conversationId`.
+
+For a custom server workflow, only an **owner-only route of the declaring module** can create or share protected rows, or call `fruit.recipients(request)` to list eligible full accounts as `{ id, name }[]` (scoped to the bound conversation or the app, excluding the owner, session-invite accounts, pending invites and inaccessible users). Non-owner routes, tools and other modules cannot discover that list. In the declaring module's owner-only route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
 
 ```ts
 // In an owner-only POST, after validating the input. Use null instead of "edit" to revoke.
@@ -101,14 +117,35 @@ In the sample, the [table](npm/table/fruit-table.ts) declares `services: "read"`
 
 `"read"` cannot save, add rows, manage grants or list recipients. `"edit"` (named consumers only) allows an authorized save but cannot manage grants, list recipients or create protected rows. Without grants, delegated calls require an owner-only route. Keep additional application rules in the provider. `web.use` and a type or package name alone grant nothing.
 
-For example, in a browser module for the table, an owner can fetch rows and eligible recipients (`GET recipients/:id` returns `{ recipients: [{ id, name }] }`), select a row and an account, and then confirm a share. Send the revision the owner saw, not a new one:
+### Keep a chart live
+
+The chart listens to the table, but reads through **its own route**. The listener gets no rows, ids or counts. When a grant goes away, the next read leaves the row out. Clear the old result if the read fails. Subscribe before the first read and ignore late replies:
 
 ```js
-const page = await pocket.api(`share/${sessionId}`);
-const { recipients } = await pocket.api(`recipients/${sessionId}`);
-// After the owner selects row and a recipient id from recipients, then confirms:
-await pocket.api(`share/${sessionId}`, { revision: page.revision, row, user, access: "read" });
+// Within the chart component. Remount with a new key when the conversation changes.
+pocket.useEffect(() => {
+    let request = 0;
+    const refresh = async () => {
+        const current = ++request;
+        const result = await pocket.api(`chart/${conversationId}`).catch(() => null);
+
+        if (current === request) {
+            setBars(result?.bars ?? []);
+        }
+    };
+    const target = { module: "fruit-table", collection: "fruit", conversationId };
+    const stop = pocket.onRecords(target, refresh);
+
+    void refresh();
+
+    return () => {
+        request++;
+        stop();
+    };
+}, [conversationId]);
 ```
+
+For the table's own view, omit `module`. For an interchangeable provider, use the same `module: "cap:fruit-table"` as the chart's `web.use("cap:fruit-table")`. The selected provider must offer that capability and allow the chart to use its collection. A name never grants access. See [`pocket.onRecords`](reference/pocket.md#onrecords).
 
 A reader's table calls `pocket.api("rows/" + sessionId)`. The chart calls its own `chart/:id` route. If the owner shares just one of two plums, the reader sees `plum ▇` and the owner sees `plum ▇▇`. The earlier unpublished fruit example used a raw array of strings without ids. This sample starts a new managed collection. It neither reads nor changes that raw document; do not replace a live writer expecting automatic conversion.
 
