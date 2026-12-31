@@ -988,6 +988,7 @@ test("queued removal: final async revalidation runs inside per-repo lock so late
                 blockerPath: blockerTree.path,
                 victimId,
                 victimPath: victimTree.path,
+                revalidatedWhileLocked,
                 revalidatedAfterRelease,
             };
         } finally {

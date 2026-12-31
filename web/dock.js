@@ -344,7 +344,10 @@ function watch(dock) {
 
     // The box can take focus with only its first line in view after a scroll back to the bars.
     const reveal = (event) => {
-        if (pane?.hasAttribute("data-short-dock") && event.target.matches(".composer textarea")) {
+        if (
+            pane?.hasAttribute("data-short-dock") &&
+            event.target.matches(".composer :is(textarea, [data-composer-input])")
+        ) {
             pane.scrollTop = 0;
         }
     };

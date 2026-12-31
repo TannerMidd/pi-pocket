@@ -555,6 +555,10 @@ Applying this module in the conversation chooses `files` for `read` and `write` 
 
 The component gets the resolved `slot` (for example `pocket-transcript.tool/read`), `model`, `actions`, `parts`, `pocket` and `BuiltIn`. Render `BuiltIn` or the required parts, not both. Only the transcript gives those mounts. A contribution does not grant access to tool arguments or results. [Describing your own tool](tool-calls.md) still works independently.
 
+## Message editor
+
+`core:composer-editor` (`slot`, web) replaces the actual session field. See [Replace the editor](views.md#replace-the-editor) for the separate `editor` permission, local choice, editing contract and example. A `composer` layout alone cannot read drafts or submit.
+
 ## PiP
 
 PiP's panel and its voice screen are [views](views.md#pip-inside-pips-panel). These points add the controls around them:

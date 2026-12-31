@@ -959,7 +959,7 @@ test("a tab gets the queue when it changes, not with each update of a turn, and 
             "no update repeated the queue",
         );
 
-        const [paste, picture] = queue();
+        const [, picture] = queue();
 
         assert.equal(picture!.text, "look at this", "its text, not the picture");
         assert.ok(JSON.stringify(queue()).length < 2000);
