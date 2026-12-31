@@ -362,7 +362,7 @@ export async function prepare(command, root, options, dropIns) {
             updateNpm = await installNpmTrial(app, owner, npm);
         });
 
-    const run = async (app, port, sample) => {
+    const run = async (app, port, sample, pages) => {
         const checks = await import(pathToFileURL(test).href);
 
         if (typeof checks.default !== "function") {
@@ -418,7 +418,7 @@ export async function prepare(command, root, options, dropIns) {
                 console.log(`${service}: ${provider(service) ?? "no provider in this trial"}`);
             }
 
-            await checks.default({
+            const context = () => ({
                 phase,
                 request,
                 provider,
@@ -427,7 +427,19 @@ export async function prepare(command, root, options, dropIns) {
                 peer: (id) => peers.get(id),
                 declares: structuredClone(entry.declares),
             });
+
+            await checks.default(context());
             console.log(`${phase}: plugin.test.mjs passed.`);
+
+            if (phase === "current" && options.browser) {
+                const actions = checks.browser && ((ui) => checks.browser({ ...context(), ...ui }));
+
+                if (!entry.declares.client) {
+                    throw new Error("Expected a working browser module.");
+                }
+
+                await checkBrowser({ app, pages, port, name, sample, tokens, actions });
+            }
 
             return entry;
         };
@@ -452,16 +464,11 @@ export async function prepare(command, root, options, dropIns) {
             }
 
             entry = await verify(current, "current");
-
-            if (
-                options.browser &&
-                (!entry.declares.client ||
-                    !(await checkBrowser(app, port, name, sample, checks.browser)))
-            ) {
-                throw new Error("Expected a working browser module.");
-            }
         } finally {
             if (previous) {
+                // No trial tab should run the restored browser module.
+                await pages?.closeAll();
+
                 if (!npm) {
                     await stage(dropIns, previous, current);
                     await app.reloadExtension(file);

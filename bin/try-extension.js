@@ -255,11 +255,13 @@ const file = trial?.file ?? basename(module);
 const name = file.slice(0, -3);
 const [
     { PocketApp },
+    { Browsers },
     { createHandler },
     { fauxAssistantMessage, fauxProvider, fauxText },
     context,
 ] = await Promise.all([
     import("../src/server/app.ts"),
+    import("../src/server/browser.ts"),
     import("../src/server/http.ts"),
     import("@earendil-works/pi-ai/providers/faux"),
     import("@earendil-works/chord/context").then((loaded) => loaded.BACKGROUND_CONTEXT),
@@ -286,6 +288,10 @@ const app = await PocketApp.open({
     log: () => {},
     configureModels: (models) => models.registerNativeProvider(model.provider),
 });
+// The trial's tabs are not conversations. Keep them out of the shared Browser panel and its saved state.
+const pages = browser
+    ? new Browsers({ executable: browser, dataDir: root, waitForHelpers: true })
+    : undefined;
 const owner = app.config.users.find((user) => user.role === "owner");
 let server;
 let watchers = [];
@@ -295,6 +301,7 @@ async function end(code) {
         watcher.close();
     }
 
+    await pages?.closeAll({ final: true });
     server?.closeAllConnections();
     server?.close();
     await app.close().catch(() => {});
@@ -400,7 +407,7 @@ const { port } = server.address();
 
 if (trial) {
     try {
-        await trial.run(app, port, sample);
+        await trial.run(app, port, sample, pages);
         await end(0);
     } catch (error) {
         console.error(error.message);
@@ -409,11 +416,13 @@ if (trial) {
 }
 
 if (browser) {
-    const { checkBrowser } = await import("./try-extension-browser.js");
-    const passed = await checkBrowser(app, port, name, sample).catch(() => {
+    const { BrowserCheckError, checkBrowser } = await import("./try-extension-browser.js");
+    const passed = await checkBrowser({ app, pages, port, name, sample }).catch((error) => {
         // Page errors and browser logs can contain secrets. Do not print them, or any sign-in link.
         console.error(
-            "Browser check failed to start or finish. Check Chromium and try the interactive copy.",
+            error instanceof BrowserCheckError
+                ? error.message
+                : "Browser check failed to start or finish. Check Chromium and try the interactive copy.",
         );
 
         return false;
