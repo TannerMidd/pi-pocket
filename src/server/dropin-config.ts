@@ -106,6 +106,19 @@ export function writeDropInConfig(
         return;
     }
 
+    const config = {
+        compilerOptions: dropInCompilerOptions(packageModules),
+        exclude: ["node_modules", ".pocket-packages"],
+    };
+    const content = CONFIG_MARK + JSON.stringify(config, undefined, 4) + "\n";
+
+    if (content !== current) {
+        writeFileSync(file, content);
+    }
+}
+
+/** The editor and the isolated author check must resolve the same public API. */
+export function dropInCompilerOptions(packageModules: Readonly<Record<string, string>>) {
     // Match the package's self references, including when the drop-in folder has no links at all.
     const appPath = (path: string) =>
         fileURLToPath(new URL(path, import.meta.url)).replaceAll("\\", "/");
@@ -120,25 +133,18 @@ export function writeDropInConfig(
         .map((modules) => join(modules, "@types"))
         .filter((folder) => existsSync(join(folder, "node")))
         .map((folder) => folder.replaceAll("\\", "/"));
-    const config = {
-        compilerOptions: {
-            target: "esnext",
-            // Not `nodenext`: with no `package.json` of type module here, it reads each drop-in as CommonJS, where
-            // `import.meta` and top-level `await` are errors. Node runs them as ES modules.
-            module: "esnext",
-            moduleResolution: "bundler",
-            strict: true,
-            noEmit: true,
-            allowImportingTsExtensions: true,
-            skipLibCheck: true,
-            ...(typeRoots.length === 0 ? {} : { typeRoots }),
-            paths,
-        },
-        exclude: ["node_modules", ".pocket-packages"],
-    };
-    const content = CONFIG_MARK + JSON.stringify(config, undefined, 4) + "\n";
 
-    if (content !== current) {
-        writeFileSync(file, content);
-    }
+    return {
+        target: "esnext",
+        // Not `nodenext`: with no `package.json` of type module here, it reads each drop-in as CommonJS, where
+        // `import.meta` and top-level `await` are errors. Node runs them as ES modules.
+        module: "esnext",
+        moduleResolution: "bundler",
+        strict: true,
+        noEmit: true,
+        allowImportingTsExtensions: true,
+        skipLibCheck: true,
+        ...(typeRoots.length === 0 ? {} : { typeRoots }),
+        paths,
+    };
 }

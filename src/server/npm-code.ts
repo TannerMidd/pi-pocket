@@ -1,6 +1,6 @@
 /** Check the module graph in an npm release without loading it. This is not a sandbox. */
 import { type AnyNode, parse, type Program } from "acorn";
-import { stripTypeScriptTypes } from "node:module";
+import { isBuiltin, stripTypeScriptTypes } from "node:module";
 import { posix } from "node:path";
 import { HttpError } from "./errors.ts";
 import { importProblems } from "./gallery/share.ts";
@@ -44,9 +44,9 @@ function exported(node: AnyNode) {
 
 /** Bundlers often write `var a = 2; export { a as pocketApi, setup as default }`. */
 function exportsOf(program: Program, path: string, api: number) {
-    const values = new Map();
+    const values = new Map<string, unknown>();
     let hasDefault = false;
-    let version;
+    let version: string | undefined;
 
     for (const item of program.body) {
         const declaration = item.type === "ExportNamedDeclaration" ? item.declaration : item;
@@ -72,7 +72,7 @@ function exportsOf(program: Program, path: string, api: number) {
                 hasDefault ||= name === "default";
 
                 if (name === "pocketApi") {
-                    version = exported(spec.local);
+                    version = String(exported(spec.local));
                 }
             }
         }
@@ -128,13 +128,18 @@ export function checkNpmCode(
                 );
             }
 
+            if (spec.startsWith("node:") && !isBuiltin(spec)) {
+                throw bad(`${name}: unknown Node.js built-in module.`);
+            }
+
             if (browser && /^\.\.?\//.test(spec)) {
                 // A single-file client serves only that file. A folder serves its own browser files.
-                const target = posix.join(posix.dirname(name), spec);
+                const local = name.slice(module.length + 1);
+                const target = posix.join(posix.dirname(local), spec);
 
                 if (
                     !name.includes("/") ||
-                    !target.startsWith(`${module}/`) ||
+                    target.startsWith("../") ||
                     !/\.(?:m?js|json)$/i.test(target)
                 ) {
                     throw bad(`${name}: keep browser imports inside the ${module}/ client folder.`);
@@ -152,8 +157,38 @@ export function checkNpmCode(
                 (node.type === "ExportNamedDeclaration" && node.source)
             ) {
                 add(node.source!);
+            } else if (
+                browser &&
+                node.type === "NewExpression" &&
+                node.callee.type === "Identifier" &&
+                ["Worker", "SharedWorker"].includes(node.callee.name)
+            ) {
+                // A plain relative worker name resolves against the app page, not the client module.
+                const url = node.arguments[0];
+
+                if (
+                    url?.type !== "NewExpression" ||
+                    url.callee.type !== "Identifier" ||
+                    url.callee.name !== "URL" ||
+                    !String(literal(url.arguments[0])).startsWith("./") ||
+                    url.arguments[1]?.type !== "MemberExpression" ||
+                    url.arguments[1].object.type !== "MetaProperty" ||
+                    url.arguments[1].object.meta.name !== "import" ||
+                    url.arguments[1].computed ||
+                    exported(url.arguments[1].property) !== "url"
+                ) {
+                    throw bad(
+                        `${name}: use a local worker with new URL("./worker.js", import.meta.url).`,
+                    );
+                }
+
+                add(url.arguments[0]);
             } else if (node.type === "CallExpression") {
                 const { callee, arguments: args } = node;
+
+                if (browser && callee.type === "Identifier" && callee.name === "importScripts") {
+                    throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
+                }
 
                 if (callee.type === "Identifier" && callee.name === "require") {
                     add(args[0], true);

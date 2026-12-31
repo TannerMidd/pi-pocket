@@ -12,7 +12,6 @@ import { OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import { fileProblem, LIMITS, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
-import { checkNpmCode } from "./npm-code.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { checkFiles, digestsOf, type Digests } from "./staged-dropins.ts";
@@ -375,10 +374,6 @@ export async function npmPackage(
 
     const packed = await get(url, LIMITS.index);
 
-    if (`sha512-${createHash("sha512").update(packed).digest("base64")}` !== integrity) {
-        throw bad("The npm package failed its integrity check.");
-    }
-
     const { entry, files, provided } = await checkNpmArchive(packed, { name, version, integrity });
 
     files.set(`${entry.module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
@@ -393,6 +388,12 @@ export async function checkNpmArchive(
 ) {
     if (packed.length > LIMITS.index) {
         throw bad("The npm archive is too large.");
+    }
+
+    const integrity = `sha512-${createHash("sha512").update(packed).digest("base64")}`;
+
+    if (expected && expected.integrity !== integrity) {
+        throw bad("The npm package failed its integrity check.");
     }
 
     const entries = await archive(packed);
@@ -424,11 +425,16 @@ export async function checkNpmArchive(
 
     // A declared contract is a type export, not a second runtime entry point.
     const types = entries.get("contract.d.ts");
-    const exports = manifest.exports as Record<string, { types?: unknown }> | undefined;
+    const exported = (manifest.exports as Record<string, { types?: unknown }> | undefined)?.[
+        "./contract"
+    ];
 
     if (
         pocket.contract !== undefined &&
-        (!types || !textOf(types)?.trim() || exports?.["./contract"]?.types !== "./contract.d.ts")
+        (!types ||
+            !textOf(types)?.trim() ||
+            exported?.types !== "./contract.d.ts" ||
+            Object.keys(exported).length !== 1)
     ) {
         throw bad("Publish contract.d.ts as the ./contract types export for piPocket.contract.");
     }
@@ -441,18 +447,9 @@ export async function checkNpmArchive(
     for (const [path, bytes] of entries) {
         if (
             path === "package.json" ||
-            /^(?:readme|licen[sc]e|changelog|notice)(?:\.(?:md|txt))?$/i.test(path) ||
-            path === "contract.d.ts"
+            /^(?:readme|licen[sc]e|changelog|notice)(?:\.(?:md|txt))?$/i.test(path)
         ) {
             continue;
-        }
-
-        const problem = fileProblem(path, module);
-
-        if (problem || !counts(path)) {
-            throw bad(
-                `Cannot install ${path}: ${problem || "not a drop-in file"}. Check package.json files.`,
-            );
         }
 
         const text = textOf(bytes);
@@ -464,6 +461,18 @@ export async function checkNpmArchive(
             throw bad(`${path} must be plain UTF-8 without direction controls.`);
         }
 
+        if (path === "contract.d.ts") {
+            continue;
+        }
+
+        const problem = fileProblem(path, module);
+
+        if (problem || !counts(path)) {
+            throw bad(
+                `Cannot install ${path}: ${problem || "not a drop-in file"}. Check package.json files.`,
+            );
+        }
+
         files.set(path, bytes);
         total += bytes.length;
     }
@@ -473,13 +482,14 @@ export async function checkNpmArchive(
     }
 
     checkFiles(`${module}.ts`, files, {});
+    const { checkNpmCode } = await import("./npm-code.ts");
+
     checkNpmCode(module, api, files, new Set(Object.keys(pocketPackage.dependencies ?? {})));
 
     const entry: Receipt = {
         name,
         version,
-        integrity:
-            expected?.integrity ?? `sha512-${createHash("sha512").update(packed).digest("base64")}`,
+        integrity,
         api,
         module,
         ...peers,
