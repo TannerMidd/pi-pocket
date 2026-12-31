@@ -5,15 +5,18 @@ import { isDeepStrictEqual } from "node:util";
 import type { PocketApp } from "./app.ts";
 import type { ExtensionActivation, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
+import type { WebPart } from "./extension-web.ts";
 import {
     compatible,
     contract,
+    type Contract,
     npmPackage,
     packageSpec,
     type Receipt,
     type Requirement,
     receipt,
     semver,
+    serviceKey,
 } from "./npm-package.ts";
 import type { StagedClient } from "./reload.ts";
 import {
@@ -34,8 +37,21 @@ const changed = () =>
     conflict("The npm release, installed files or requirements changed. Review a new preview.");
 
 const rangeOf = (need: Requirement) => (typeof need === "string" ? need : need.version);
-const namesPeer = (item: Receipt, name: string, need: Requirement) =>
-    item.name === name || (typeof need !== "string" && need.contract.name === item.module);
+
+/** Warn for the module the consumer calls now, even if its receipt or declaration was damaged. */
+const serviceModule = (app: PocketApp, service: Contract, unique = false) =>
+    "name" in service ? service.name : app.webs.provider(serviceKey(service), { unique });
+
+function namesPeer(app: PocketApp, item: Receipt, name: string, need: Requirement) {
+    if (typeof need === "string") {
+        return item.name === name;
+    }
+
+    return (
+        serviceModule(app, need.contract) === item.module ||
+        ("name" in need.contract && item.name === name)
+    );
+}
 
 function installedAt(directory: string, module: string, strict = false) {
     let bytes: Buffer;
@@ -64,7 +80,7 @@ function source(item: Receipt) {
     const needs = Object.entries(item.requires).map(([name, need]) =>
         typeof need === "string"
             ? name + " " + need
-            : `${name} ${need.version} (service ${need.contract.name} ${need.contract.version})`,
+            : `${name} ${need.version} (service ${serviceKey(need.contract)} ${need.contract.version})`,
     );
 
     return `npm · ${item.name}@${item.version}${needs.length ? ". Requires " + needs.join(", ") : ""}`;
@@ -116,11 +132,11 @@ export function npmDetails(
     const active = new Map<string, Receipt>();
 
     for (const { file, enabled, path } of modules) {
-        if (!path || !dropIn.test(file)) {
+        if (!path) {
             continue;
         }
 
-        const item = installedAt(dirname(path), file.slice(0, -3));
+        const item = dropIn.test(file) ? installedAt(dirname(path), file.slice(0, -3)) : undefined;
 
         details.set(file, item ? { npm: source(item) } : {});
 
@@ -136,7 +152,9 @@ export function npmDetails(
 
         for (const [name, need] of Object.entries(item.requires)) {
             const provider =
-                typeof need === "string" ? active.get(name)?.module : need.contract.name;
+                typeof need === "string"
+                    ? active.get(name)?.module
+                    : serviceModule(app, need.contract);
             const detail = provider && details.get(provider + ".ts");
 
             if (detail && !detail.dependents?.includes(item.name)) {
@@ -175,14 +193,27 @@ function resolvePeer(
     need: Requirement,
 ) {
     const service = typeof need === "string" ? undefined : need.contract;
-    const named = list.get(name);
-    const module = service?.name ?? named?.module;
+    const key = service && serviceKey(service);
+    const installed = list.get(name);
+    const module = service ? serviceModule(app, service, true) : installed?.module;
+
+    if (!module && key) {
+        throw conflict(`turn on one provider of ${key} and check its service declaration.`);
+    }
 
     if (!module) {
         throw conflict("not installed. Install a compatible version first.");
     }
 
     const file = module + ".ts";
+    // Turning a capability provider off is an explicit switch, not permission to bypass a failed load.
+    const named =
+        installed &&
+        service &&
+        "capability" in service &&
+        app.config.extensionChoice(installed.module + ".ts") === false
+            ? undefined
+            : installed;
     const peer = named ?? [...list.values()].find((item) => item.module === module);
     let source: string;
     let digests;
@@ -193,15 +224,20 @@ function resolvePeer(
         }
 
         if (!compatible(name, need, peer)) {
+            const offered = peer.contract
+                ? `${serviceKey(peer.contract)} contract ${peer.contract.version}`
+                : "no contract";
+            const detail = service ? ` with ${offered} (need ${key} ${service.version})` : "";
+
             throw conflict(
-                `found ${peer.name}@${peer.version}${service ? ` with ${module} contract ${peer.contract?.version ?? "missing"} (need ${service.version})` : ""}. Install a compatible version first.`,
+                `found ${peer.name}@${peer.version}${detail}. Install a compatible version first.`,
             );
         }
 
         digests = unchanged(directory, peer);
         source =
             (peer === named ? peer.version : peer.name + "@" + peer.version) +
-            (service ? ` · ${module} contract ${peer.contract!.version}` : "");
+            (service ? ` · ${key} contract ${peer.contract!.version}` : "");
     } else {
         const files = read(directory, file);
         const bytes = files.get(module + ".contract.json");
@@ -214,24 +250,28 @@ function resolvePeer(
 
         if (!service || !bytes) {
             throw conflict(
-                `not installed. Install a compatible version or provide ${module} contract ${service?.version} locally.`,
+                `not installed. Install a compatible version or provide ${key} contract ${service?.version} locally.`,
             );
         }
 
         const offered = contract(JSON.parse(bytes.toString()), module);
 
+        if (serviceKey(offered) !== key) {
+            throw conflict(`${file} declares ${serviceKey(offered)}, not ${key}.`);
+        }
+
         if (!semver.satisfies(offered.version, service.version)) {
             throw conflict(
-                `local ${module} contract ${offered.version} does not satisfy ${service.version}.`,
+                `local ${key} contract ${offered.version} does not satisfy ${service.version}.`,
             );
         }
 
         digests = { ...digestsOf(files), ...stageHelpers(directory, files).sharedDigests };
-        source = `local ${module} contract ${offered.version}, not npm`;
+        source = `local ${key} contract ${offered.version}, not npm`;
     }
 
-    if (service && app.webs.provider(module) !== module) {
-        throw conflict(`turn on ${file} and check that it provides the ${module} service.`);
+    if (key && app.webs.provider(key) !== module) {
+        throw conflict(`turn on ${file} and check that it provides the ${key} service.`);
     }
 
     const revision = app.loader.checkPeer(file, digests, !peer);
@@ -281,10 +321,13 @@ function peers(
 
     for (const other of list.values()) {
         for (const [name, need] of Object.entries(other.requires)) {
-            if (namesPeer(item, name, need) && (remove || !compatible(name, need, item))) {
-                lines.push(
-                    `${other.name}@${other.version} needs ${name} ${rangeOf(need)} and may stop working.`,
-                );
+            if (namesPeer(app, item, name, need) && (remove || !compatible(name, need, item))) {
+                const label =
+                    typeof need !== "string" && "capability" in need.contract
+                        ? `${serviceKey(need.contract)} ${need.contract.version}`
+                        : `${name} ${rangeOf(need)}`;
+
+                lines.push(`${other.name}@${other.version} needs ${label} and may stop working.`);
             }
         }
     }
@@ -361,6 +404,9 @@ export async function prepareNpm(
     const summary = [
         `${file} · npm${old && !remove ? ` · replaces ${old.version}` : ""}`,
         ...needs.lines,
+        ...(item.contract && "capability" in item.contract
+            ? [`Provides ${serviceKey(item.contract)} contract ${item.contract.version}.`]
+            : []),
         ...(release?.provided ?? []),
         ...(!remove && !Object.keys(item.requires).length ? ["No other extensions required."] : []),
         `Files: ${Object.keys(item.files).join(", ")}`,
@@ -398,7 +444,27 @@ export async function prepareNpm(
         }
     }
 
-    return { preview, change, still, target };
+    function checkService(part: WebPart) {
+        if (
+            item.contract &&
+            "capability" in item.contract &&
+            part.capability !== serviceKey(item.contract)
+        ) {
+            throw conflict(
+                `${file} must provide its declared service ${serviceKey(item.contract)}.`,
+            );
+        }
+
+        for (const need of Object.values(item.requires)) {
+            if (typeof need !== "string" && part.capability === serviceKey(need.contract)) {
+                throw conflict(
+                    `${file} cannot also provide its required service ${part.capability}.`,
+                );
+            }
+        }
+    }
+
+    return { preview, change, still, target, checkService };
 }
 
 /** Both callers supply the exact preview the owner saw. The second resolution cannot substitute a new release. */
@@ -449,6 +515,7 @@ export async function applyNpm(
             still,
             attempt: trial?.attempt,
             release: change,
+            checkService: plan.checkService,
             ...(change.first
                 ? { first: { change, turnOn: () => turnOn(app, change, trial?.activation?.()) } }
                 : {}),

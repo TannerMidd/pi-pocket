@@ -19,7 +19,7 @@ These are example package names. Use the name from a publisher you trust. Give a
 
 ## Which extension satisfies a requirement?
 
-A string range such as `"@orchard/table": "^1.0.0"` needs that exact package, at a compatible version. For a requirement with both `version` and `contract`, the named package must satisfy **both** ranges. The author also allows another implementation: a different npm package or a local drop-in must satisfy the **contract** range, not the other publisher's package version. The preview names the provider it found. An incompatible or ambiguous installation of the named package stops the change.
+A string range such as `"@orchard/table": "^1.0.0"` needs that exact package, at a compatible version. For a requirement with both `version` and `contract`, the named package must satisfy **both** ranges. The author also allows another implementation: a different npm package or a local drop-in must satisfy the **contract** range, not the other publisher's package version. The preview names the provider it found. An incompatible or ambiguous installation of the named package stops the change. A [capability contract](#switch-providers-without-changing-the-reader) also lets you turn that package off and use a different module.
 
 For example, a locally maintained `fruit-table.ts` can provide the same typed service through `web.provide`. Put `{"name":"fruit-table","version":"1.0.0"}` in `fruit-table.contract.json` beside it. Use the actual service name and exact version you implement. The name must match the file and the `web.use("fruit-table")` lookup. Review the code and turn the drop-in on separately. Reload it after a change to the declaration. The host checks the running service, declaration and files, not the behavior of every method. The declaration does not prove who wrote the code, confer npm ownership or grant access to data.
 
@@ -116,6 +116,36 @@ The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d
 A string such as `"@orchard/table": "^1.0.0"` requires that package. Add a contract only when another provider of that service is acceptable. Neither form grants access. Look up the service on every call with `web.use<Table>("fruit-table")` and pass the original request. A provider can go away.
 
 The command packs project folders and reads supplied archives as-is. It checks each archive with the installer's rules. Supply one compatible version of each required peer, including any peers it needs. The type check uses the public export from the packed table, not a private source file. Change `table.counts(request)` to `table.counts(42)`: `pi-pocket plugin check chart table` fails before either module loads. Restore the call to run the [paired test](npm/chart/plugin.test.mjs). It checks that a guest cannot add a row. The owner adds two plums and sees `plum ▇▇`. The chart reads authorized rows through the service and stores no copy. Only the chart goes into `chart.tgz`. The examples are not public releases.
+
+### Switch providers without changing the reader
+
+Use a **capability** instead of a module name when the implementation can change. In a copy of the [table](npm/table/fruit-table.ts), declare `"contract": { "capability": "fruit-table", "version": "1.0.0" }` in `piPocket`. Give `web.provide` the same capability:
+
+```ts
+web.provide({ counts } satisfies Table, { capability: "fruit-table" });
+```
+
+In the [chart](npm/chart/fruit-chart.ts), change the contract in `piPocket.requires` and the lookup, once:
+
+```json
+{
+    "@orchard/table": {
+        "version": "^1.0.0",
+        "contract": { "capability": "fruit-table", "version": "^1.0.0" }
+    }
+}
+```
+
+```ts
+import type { Table } from "@orchard/table/contract";
+
+// Inside the route, before checking table?.counts and passing the original request:
+const table = web.use<Table>("cap:fruit-table");
+```
+
+Now `@market/sql` can ship `orchard-sql.ts` with the same capability and its own `./contract` type export. Try `pi-pocket plugin test chart table`, then `pi-pocket plugin test chart orchard-sql`. The reader and its test stay the same. The isolated type check resolves only `@orchard/table/contract` to the selected provider's packed declaration. This does not install or run an alias for the package.
+
+Turn off `fruit-table.ts` and turn on `orchard-sql.ts`. A local provider can instead put the same exact contract in `orchard-sql.contract.json` beside its code. Install and update checks for the reader need **one** live provider with a matching declaration. At runtime the [first live provider and fallback](reference/web.md#provide) still apply. Switching moves no data, grants or npm ownership. A `name` contract still needs that module, even if a capability has the same spelling.
 
 ### Try an npm update and Undo
 

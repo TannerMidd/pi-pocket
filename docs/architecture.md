@@ -69,7 +69,7 @@ You can change how Next up sorts sessions without editing Workbench. If Workbenc
 
 Each person [chooses views](extensions/views.md) in their browser. The host keeps control of sign-in, approvals, Stop and recovery. If a chosen view fails, the built-in view takes its place.
 
-[npm requirements](extensions/npm.md) are checks at install and update, not a load order or an access grant. A requirement can opt in to another provider of a named service contract. The host checks the already running module and its files again at publication. A local declaration is not an npm receipt. The service must still check each request, and the caller must handle a missing service.
+[npm requirements](extensions/npm.md) are checks at install and update, not a load order or an access grant. A requirement can opt in to another provider of a named service or to a capability independent of the module name. For the latter, install and update require one live provider; ordinary service calls keep their fallback. The host checks the already running module and its files again at publication. A local declaration is not an npm receipt. The service must still check each request, and the caller must handle a missing service.
 
 ## Uploaded attachments
 

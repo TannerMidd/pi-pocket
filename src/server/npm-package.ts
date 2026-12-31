@@ -8,7 +8,7 @@ import { gunzip } from "node:zlib";
 import { modulesWith } from "./config.ts";
 import { counts } from "./dropin-digest.ts";
 import { HttpError } from "./errors.ts";
-import { OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
+import { CAPABILITY, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import { fileProblem, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
@@ -157,9 +157,11 @@ function json(bytes?: Uint8Array) {
     }
 }
 
-export interface Contract {
-    name: string;
-    version: string;
+export type Contract = { name: string; version: string } | { capability: string; version: string };
+
+/** Exactly the lookup a consumer must make with web.use. A module never implies a capability. */
+export function serviceKey(contract: Contract): string {
+    return "capability" in contract ? `cap:${contract.capability}` : contract.name;
 }
 
 /** A string means this exact publisher only. A contract also identifies the service and its API. */
@@ -185,7 +187,8 @@ export function compatible(name: string, requirement: Requirement, provider: Rec
 
     return (
         (provider.name !== name || semver.satisfies(provider.version, requirement.version)) &&
-        provider.contract?.name === requirement.contract.name &&
+        provider.contract !== undefined &&
+        serviceKey(provider.contract) === serviceKey(requirement.contract) &&
         semver.satisfies(provider.contract.version, requirement.contract.version)
     );
 }
@@ -201,26 +204,37 @@ function range(value: unknown): value is string {
 
 function service(value: unknown, versionCheck: typeof range): Contract {
     const spec = object(value);
-    const { name, version } = spec;
+    const { name, capability, version } = spec;
 
-    if (Object.keys(spec).length !== 2 || !versionCheck(version)) {
-        throw bad("Use a service name and version in the extension contract.");
+    if (Object.keys(spec).length === 2 && versionCheck(version)) {
+        if (typeof capability === "string" && CAPABILITY.test(capability)) {
+            return { capability, version };
+        }
+
+        if (name !== undefined) {
+            return { name: moduleName(name), version };
+        }
     }
 
-    return { name: moduleName(name), version };
+    throw bad("Use one service name or capability and a valid version in the extension contract.");
 }
 
 export function contract(value: unknown, module: string): Contract {
     const offered = service(value, release);
 
-    if (offered.name !== module) {
+    if ("name" in offered && offered.name !== module) {
         throw bad("The extension contract name must match its module.");
     }
 
     return offered;
 }
 
-function requirements(value: unknown, own: string, module: string): Record<string, Requirement> {
+function requirements(
+    value: unknown,
+    own: string,
+    module: string,
+    offered?: Contract,
+): Record<string, Requirement> {
     const entries = Object.entries(object(value === undefined ? {} : value));
     const invalid = () =>
         bad("Use up to 16 other npm extension names and version ranges in piPocket.requires.");
@@ -249,7 +263,8 @@ function requirements(value: unknown, own: string, module: string): Record<strin
             if (
                 Object.keys(need).length !== 2 ||
                 !range(need.version) ||
-                required.name === module
+                serviceKey(required) === module ||
+                (offered && serviceKey(required) === serviceKey(offered))
             ) {
                 throw invalid();
             }
@@ -260,9 +275,11 @@ function requirements(value: unknown, own: string, module: string): Record<strin
 }
 
 function services(fields: Record<string, unknown>, name: string, module: string) {
+    const offered = fields.contract === undefined ? undefined : contract(fields.contract, module);
+
     return {
-        ...(fields.contract === undefined ? {} : { contract: contract(fields.contract, module) }),
-        requires: requirements(fields.requires, name, module),
+        ...(offered && { contract: offered }),
+        requires: requirements(fields.requires, name, module, offered),
     };
 }
 
