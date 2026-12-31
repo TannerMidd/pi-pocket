@@ -107,6 +107,40 @@ test("build requires a declared npm client and project-local esbuild; check neve
 });
 
 test(
+    "a linked project parent keeps canonical inputs local but cannot admit escaped sources",
+    { skip },
+    () => {
+        const base = join(root, "projects");
+        const alias = join(root, "linked");
+        const folder = join(alias, "mixed");
+        const entry = join(folder, "src/client.js");
+
+        mkdirSync(base);
+        symlinkSync(realpathSync(base), alias, "junction");
+        run(0, "new", folder, "--bundle", "--npm", "@example/mixed");
+        linkBuilder(folder);
+        const source = join(realpathSync(folder), "src/value.js");
+
+        // Force esbuild to report a canonical path even on hosts where tmpdir() has no link.
+        writeFileSync(source, "export default 42;");
+        writeFileSync(entry, `export {default} from ${JSON.stringify(source)};`);
+        run(0, "build", folder, "--lock");
+        run(0, "build", realpathSync(folder), "--locked");
+
+        const outside = join(root, "outside");
+
+        mkdirSync(outside);
+        writeFileSync(join(outside, "value.js"), "export default 99;");
+        symlinkSync(realpathSync(outside), join(folder, "src/link"), "junction");
+        writeFileSync(entry, `export {default} from './link/value.js';`);
+        assert.match(
+            run(1, "build", folder),
+            /keep source files inside the project|Bundle only project files/,
+        );
+    },
+);
+
+test(
     "real esbuild preserves host imports and packs only the last good client",
     { skip },
     async () => {

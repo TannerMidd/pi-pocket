@@ -8,11 +8,16 @@ export function buildInputs(root, manifest, { lock, locked }) {
     const inputs = new Set();
     let bytes = 0;
     const project = realpath(root);
+    const outside = (name) => isAbsolute(name) || name === ".." || name.startsWith("../");
 
     async function input(path) {
-        const name = relative(root, path).split(sep).join("/");
+        // esbuild can report the real project root while the CLI uses a linked parent.
+        // Match either root without resolving links inside node_modules out of the lock.
+        const from = (base) => relative(base, path).split(sep).join("/");
+        const local = from(root);
+        const name = outside(local) ? from(await project) : local;
 
-        if (isAbsolute(name) || name.startsWith("../")) {
+        if (outside(name)) {
             throw new Error(`Bundle only project files and local node_modules, not ${name}.`);
         }
 
