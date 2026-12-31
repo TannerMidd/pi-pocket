@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
+import { APP_ROOT } from "../src/server/config.ts";
 import {
     ADDRESS,
     FAILED,
