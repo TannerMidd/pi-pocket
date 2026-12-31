@@ -625,6 +625,7 @@ export async function checkNpmArchive(
     if (pocket.server !== undefined && pocket.server !== "bundle") {
         throw bad('Omit piPocket.server or set it to "bundle".');
     }
+
     const files = new Map<string, Buffer>();
     let total = 0;
     let scripts = 0;
@@ -636,6 +637,16 @@ export async function checkNpmArchive(
             /^(?:readme|licen[sc]e|changelog|notice)(?:\.(?:md|txt))?$/i.test(path)
         ) {
             continue;
+        }
+
+        if (
+            pocket.server === "bundle" &&
+            path === `${module}.mjs` &&
+            bytes.length > NPM_LIMITS.file
+        ) {
+            throw bad(
+                `${path}: a helper imported by the server cannot exceed ${NPM_LIMITS.file} bytes.`,
+            );
         }
 
         if (/\.(?:[cm]?[jt]s|json|css)$/i.test(path)) {
@@ -710,21 +721,19 @@ export async function checkNpmArchive(
         module,
         api,
         files,
-        new Set(
-            Object.keys(pocketPackage.dependencies ?? {}).filter(
-                (key) => !Object.hasOwn(bundled ?? {}, key),
-            ),
-        ),
+        new Set(Object.keys(pocketPackage.dependencies ?? {})),
         records,
-        { application, server: pocket.server === "bundle" },
+        { application, server: pocket.server === "bundle", bundled },
     );
 
     if (
         application &&
-        (!browser.entries.size || total - browser.applicationBytes > NPM_LIMITS.total)
+        (!browser.entries.size ||
+            total - browser.applicationBytes > NPM_LIMITS.total ||
+            files.size - browser.applicationFiles > NPM_LIMITS.files)
     ) {
         throw bad(
-            `Only web.client files not imported by the server can use the application budget. All other files must fit in ${NPM_LIMITS.total} bytes.`,
+            `Only web.client files not imported by the server can use the application budget. All other files must fit in ${NPM_LIMITS.total} bytes and ${NPM_LIMITS.files} files.`,
         );
     }
 

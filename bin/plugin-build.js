@@ -1,19 +1,31 @@
 /** Only the explicit author build loads a project's tools. Never imported by check, test or the installer. */
 import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import { basename, dirname, extname, join } from "node:path";
 import { literal, parseCode } from "../src/server/dropin-code.ts";
 import { WEB_FILE_TYPES } from "../src/server/extension-web.ts";
 import { sha256 } from "../src/server/gallery/entry.ts";
 import { exists, place, plain } from "../src/server/gallery/files.ts";
 import { BROWSER_PACKAGES } from "../src/server/gallery/share.ts";
+import { NPM_LIMITS } from "../src/server/npm-package.ts";
+import { buildInputs } from "./plugin-inputs.js";
 
 const assets = new Set([
     ...Object.keys(WEB_FILE_TYPES).filter((key) => /^(image|font)\//.test(WEB_FILE_TYPES[key])),
     ".wasm",
 ]);
 const jsx = { jsxFactory: "h", jsxFragment: "Fragment" };
-const generated = /^(?:worker\.js|(?:index|(?:chunk|asset)-[A-Z0-9]+)\.[a-z0-9]+)$/;
+const generated = /^(?:worker(?:-[a-z0-9-]+)?\.js|(?:index|(?:chunk|asset)-[A-Z0-9]+)\.[a-z0-9]+)$/;
+const common = {
+    bundle: true,
+    format: "esm",
+    preserveSymlinks: true,
+    minify: true,
+    legalComments: "inline",
+    write: false,
+    metafile: true,
+    logOverride: { "unsupported-require-call": "error", "unsupported-dynamic-import": "error" },
+};
 
 function localBuilder(root, manifest) {
     const missing =
@@ -59,7 +71,7 @@ async function assetURLs(builder, path) {
         if (
             typeof spec !== "string" ||
             /^(?:\/|[a-z]+:)/i.test(spec) ||
-            !assets.has(extname(spec.split(/[?#]/)[0])) ||
+            !(assets.has(extname(spec.split(/[?#]/)[0])) || spec.endsWith(".json")) ||
             base?.type !== "MemberExpression" ||
             base.computed ||
             base.property.name !== "url" ||
@@ -75,7 +87,9 @@ async function assetURLs(builder, path) {
             id += "_";
         }
 
-        imports.push(`import ${id} from ${JSON.stringify("./" + spec)};`);
+        const path = "./" + spec + (spec.endsWith(".json") ? "?url" : "");
+
+        imports.push(`import ${id} from ${JSON.stringify(path)};`);
         contents = contents.slice(0, source.start) + id + contents.slice(source.end);
     }
 
@@ -117,32 +131,27 @@ function checkWorker(outputs, entry) {
     }
 }
 
-async function bundle(builder, root, entryPoints, outdir) {
+async function bundle(builder, root, entryPoints, outdir, inputs, bundled = {}) {
     const result = await builder.build({
+        ...common,
         absWorkingDir: root,
         entryPoints,
-        bundle: true,
         platform: "browser",
-        format: "esm",
         target: "es2022",
         splitting: true,
-        minify: true,
-        legalComments: "inline",
         ...jsx,
         outdir,
         chunkNames: "chunk-[hash]",
         assetNames: "asset-[hash]",
         loader: Object.fromEntries([...assets].map((ext) => [ext, "file"])),
-        write: false,
-        metafile: true,
-        logOverride: { "unsupported-require-call": "error", "unsupported-dynamic-import": "error" },
         plugins: [
+            inputs.plugin,
             {
                 name: "pocket-browser",
                 setup(build) {
                     // `external: ["preact"]` also externalizes unserved subpaths such as preact/compat.
                     build.onResolve({ filter: /^[^.]/ }, ({ path, kind }) => {
-                        if (supplied(path, kind)) {
+                        if (supplied(path, kind) && !Object.hasOwn(bundled, path.split("/")[0])) {
                             if (kind.startsWith("require")) {
                                 throw new Error(
                                     `Use a browser ESM import for ${path}, not require().`,
@@ -150,6 +159,11 @@ async function bundle(builder, root, entryPoints, outdir) {
                             }
 
                             return { path, external: true };
+                        }
+                    });
+                    build.onLoad({ filter: /\.json$/ }, async ({ path, suffix }) => {
+                        if (suffix === "?url") {
+                            return { contents: await readFile(path), loader: "file" };
                         }
                     });
                     build.onLoad({ filter: /\.(?:m?[jt]s|[jt]sx)$/ }, ({ path }) =>
@@ -161,7 +175,7 @@ async function bundle(builder, root, entryPoints, outdir) {
     });
 
     for (const [path, info] of Object.entries(result.metafile.outputs)) {
-        if (basename(path) === "worker.js") {
+        if (basename(path).startsWith("worker") && path.endsWith(".js")) {
             checkWorker(result.metafile.outputs, path);
         }
 
@@ -191,6 +205,67 @@ async function bundle(builder, root, entryPoints, outdir) {
     return files;
 }
 
+/** Bundle a library, not the typed entry that registers the client, routes and data. */
+async function serverLibrary(builder, root, source, name, inputs) {
+    const file = `${name}.mjs`;
+    const outfile = join(root, file);
+
+    await plain(root, name, file);
+
+    if (await exists(outfile)) {
+        if ((await lstat(outfile)).size > NPM_LIMITS.file) {
+            throw new Error(`Move your files aside before replacing ${file}.`);
+        }
+
+        const old = await readFile(outfile);
+        const end = old.indexOf(10);
+
+        if (
+            end < 0 ||
+            old.subarray(0, end + 1).toString() !== stamp(new Map([[file, old.subarray(end + 1)]]))
+        ) {
+            throw new Error(
+                `Move your files aside before replacing ${file}. It is not an unchanged build.`,
+            );
+        }
+    }
+
+    const { outputFiles, metafile } = await builder.build({
+        ...common,
+        absWorkingDir: root,
+        entryPoints: [source],
+        platform: "node",
+        target: "node22",
+        outfile,
+        plugins: [inputs.plugin],
+    });
+
+    if (
+        outputFiles.length !== 1 ||
+        Object.values(metafile.outputs).some((output) =>
+            output.imports.some(
+                ({ path, kind }) =>
+                    !path.startsWith("node:") || !isBuiltin(path) || kind.startsWith("require"),
+            ),
+        )
+    ) {
+        throw new Error(
+            `${file}: use self-contained ESM with only node: imports. Native addons and external require() cannot be bundled.`,
+        );
+    }
+
+    const body = outputFiles[0].contents;
+    const text = stamp(new Map([[file, body]])) + Buffer.from(body).toString();
+
+    if (Buffer.byteLength(text) > NPM_LIMITS.file) {
+        throw new Error(
+            `${file}: ${Buffer.byteLength(text)} bytes exceeds the server file limit of ${NPM_LIMITS.file}.`,
+        );
+    }
+
+    return { name: file, bytes: Buffer.from(text) };
+}
+
 /** A single stamp in index.js covers the entire generated folder, including that file's body.
  * No extra metadata to publish. Never replace hand-written files or discard edits on a rebuild. */
 function stamp(files) {
@@ -214,13 +289,22 @@ async function previous(outdir) {
     }
 
     const files = new Map();
+    let room = 128 * 1024 ** 2;
 
     for (const entry of await readdir(outdir, { withFileTypes: true })) {
-        if (!entry.isFile() || !generated.test(entry.name)) {
+        if (!entry.isFile() || !generated.test(entry.name) || files.size >= 4096) {
             throw refuse();
         }
 
-        files.set(entry.name, await readFile(join(outdir, entry.name)));
+        const path = join(outdir, entry.name);
+
+        room -= (await lstat(path)).size;
+
+        if (room < 0) {
+            throw refuse();
+        }
+
+        files.set(entry.name, await readFile(path));
     }
 
     if (files.size) {
@@ -241,20 +325,22 @@ async function previous(outdir) {
     return [...files.keys()];
 }
 
-export async function buildClient(root, manifest) {
+export async function buildClient(root, manifest, options) {
     const name = manifest.piPocket.module;
-    const server = `${name}.ts`;
+    const server = name + ".ts";
     const outdir = join(root, name);
+    const library = manifest.piPocket.server === "bundle";
+    const files = Array.isArray(manifest.files) ? manifest.files : [];
 
     await plain(root, name, server);
     const code = parseCode(server, await readFile(join(root, server), "utf8"), 400);
+    const browser = code.references.some(
+        ({ kind, web, source }) => kind === "client" && web && literal(source) === name,
+    );
 
     if (
-        !Array.isArray(manifest.files) ||
-        !manifest.files.some((file) => file === name || file === `${name}/`) ||
-        !code.references.some(
-            ({ kind, web, source }) => kind === "client" && web && literal(source) === name,
-        )
+        (!browser && !library) ||
+        (browser && !files.some((file) => file === name || file === name + "/"))
     ) {
         throw new Error(
             `Declare "${name}/" in package.json files and web.client("${name}", { access: "owner" }) in ${server}.`,
@@ -267,44 +353,119 @@ export async function buildClient(root, manifest) {
             ? await readdir(src, { withFileTypes: true })
             : [];
     const clients = entries.filter(({ name }) => /^client\.(?:m?[jt]s|[jt]sx)$/.test(name));
-    const workers = entries.filter(({ name }) => /^worker\.(?:m?[jt]s|[jt]sx)$/.test(name));
+    const workers = entries.filter(({ name }) =>
+        /^worker(?:-[a-z0-9-]{1,40})?\.(?:m?[jt]s|[jt]sx)$/.test(name),
+    );
+    const servers = entries.filter(({ name }) => /^server\.m?[jt]s$/.test(name));
+    const entryPoints = {};
 
-    if (clients.length !== 1 || !clients[0].isFile()) {
-        throw new Error("Use one browser entry such as src/client.ts or src/client.js.");
-    }
-
-    if (workers.length > 1 || (workers.length && !workers[0].isFile())) {
+    if (
+        library &&
+        (servers.length !== 1 ||
+            !servers[0].isFile() ||
+            !files.includes(name + ".mjs") ||
+            !code.references.some(
+                ({ kind, node, source }) =>
+                    kind === "import" &&
+                    node.type === "ImportDeclaration" &&
+                    literal(source) === "./" + name + ".mjs",
+            ))
+    ) {
         throw new Error(
-            "Use at most one regular worker entry such as src/worker.ts or src/worker.js.",
+            `Use one src/server.ts or .js, list ${name}.mjs in files and import from "./${name}.mjs" in ${server}.`,
         );
     }
 
-    const builder = localBuilder(root, manifest);
-    const entryPoints = { index: `src/${clients[0].name}` };
+    if (browser) {
+        if (clients.length !== 1 || !clients[0].isFile()) {
+            throw new Error("Use one browser entry such as src/client.ts or src/client.js.");
+        }
 
-    if (workers.length) {
-        entryPoints.worker = `src/${workers[0].name}`;
+        entryPoints.index = "src/" + clients[0].name;
+
+        for (const worker of workers) {
+            const key = basename(worker.name, extname(worker.name));
+
+            if (workers.length > 16 || !worker.isFile() || entryPoints[key]) {
+                throw new Error(
+                    "Use at most one regular worker entry per name and up to 16 workers, such as src/worker.ts or src/worker-search.js.",
+                );
+            }
+
+            entryPoints[key] = "src/" + worker.name;
+        }
     }
 
-    const files = await bundle(builder, root, entryPoints, outdir);
-    const index = stamp(files) + Buffer.from(files.get("index.js")).toString();
-    const old = await previous(outdir);
+    const inputs = buildInputs(root, manifest, options);
+    const builder = localBuilder(root, manifest);
+    const helper =
+        library && (await serverLibrary(builder, root, "src/" + servers[0].name, name, inputs));
+    const built =
+        browser &&
+        (await bundle(builder, root, entryPoints, outdir, inputs, manifest.piPocket.bundled));
 
-    files.delete("index.js");
-    const output = [...files].map(([file, bytes]) => ({ name: `${name}/${file}`, bytes }));
-    const bytes = output.reduce((size, file) => size + file.bytes.length, Buffer.byteLength(index));
+    await inputs.verify(builder);
 
-    await place(
-        root,
-        name,
-        output,
-        { path: join(outdir, "index.js"), text: index },
-        old
-            .filter((file) => file !== "index.js" && !files.has(file))
-            .map((file) => `${name}/${file}`),
-    );
-    console.log(
-        `Built ${name}/index.js (${files.size + 1} browser file${files.size ? "s" : ""}, ${bytes} bytes).`,
-    );
+    if (built) {
+        const index = stamp(built) + Buffer.from(built.get("index.js")).toString();
+        const old = await previous(outdir);
+
+        built.delete("index.js");
+        const output = [...built].map(([file, bytes]) => ({ name: name + "/" + file, bytes }));
+        const bytes = output.reduce(
+            (size, file) => size + file.bytes.length,
+            Buffer.byteLength(index),
+        );
+        const largest = [...output].sort((a, b) => b.bytes.length - a.bytes.length)[0];
+
+        if (helper) {
+            output.push(helper);
+        }
+
+        await place(
+            root,
+            name,
+            output,
+            { path: join(outdir, "index.js"), text: index },
+            old
+                .filter((file) => file !== "index.js" && !built.has(file))
+                .map((file) => name + "/" + file),
+        );
+        console.log(
+            `Built ${name}/index.js (${built.size + 1} browser file${built.size ? "s" : ""}, ${bytes} bytes).`,
+        );
+
+        if (largest) {
+            console.log(`Largest companion: ${largest.name}, ${largest.bytes.length} bytes.`);
+        }
+
+        const tier = manifest.piPocket.browser;
+        const budget = NPM_LIMITS[tier] ?? NPM_LIMITS;
+
+        if (
+            bytes >= budget.total ||
+            built.size + 2 + Number(library) > (budget.files ?? NPM_LIMITS.files)
+        ) {
+            const advice =
+                tier === "application"
+                    ? "Reduce the application before packing."
+                    : 'Check the piPocket.browser "application" budget.';
+
+            console.warn(`Browser output already exceeds the selected package budget. ${advice}`);
+        }
+    } else {
+        await place(
+            root,
+            name,
+            [],
+            { path: join(root, helper.name), text: helper.bytes.toString() },
+            [],
+        );
+    }
+
+    if (helper) {
+        console.log(`Built ${helper.name} (server ESM, ${helper.bytes.length} bytes).`);
+    }
+
     console.log("Next, from the project: pi-pocket plugin check .");
 }

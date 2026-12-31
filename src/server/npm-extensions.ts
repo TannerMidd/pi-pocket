@@ -104,7 +104,11 @@ function onAgain(directory: string, item: Receipt) {
             files,
             new Set(Object.keys(pocketPackage.dependencies ?? {})),
             undefined,
-            { application: item.application, server: item.server === "bundle" },
+            {
+                application: item.application,
+                server: item.server === "bundle",
+                bundled: item.bundled,
+            },
         );
 
         return [...browserSummary(facts, undefined, false), ...bundledSummary(item.bundled)].join(

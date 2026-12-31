@@ -48,7 +48,7 @@ pi-pocket plugin test my-title --browser --pack my-title.tgz
 
 Use your own publisher name. This [starter](authoring.md) shows the latest session title to the owner. **Test runs your code, the supplied peers and the test file with your rights**, in a temporary app, not a sandbox. It checks the owner's route and the guest's refusal. With Chromium, `--browser` also runs the action. Only a passing test writes the exact checked archive to a new file. Review it before publishing through your usual npm process.
 
-For checks without loading the extension, run `pi-pocket plugin check my-title`. A `piPocket` object in `package.json` selects npm mode. Both commands run local `npm pack` offline with scripts disabled, apply the installer's archive and import rules, then run `tsc` on the packed TypeScript and JavaScript marked `// @ts-check`. They use Pi Pocket's public types, not a project tsconfig. They do not build, publish or install dependencies. Build generated files first.
+For checks without loading the extension, run `pi-pocket plugin check my-title`. Add `--pack my-title.tgz` to save those checked bytes **without a runtime trial**. A `piPocket` object in `package.json` selects npm mode. Both commands run local `npm pack` offline with scripts disabled, apply the installer's archive and import rules, then run `tsc` on the packed TypeScript and JavaScript marked `// @ts-check`. They use Pi Pocket's public types, not a project tsconfig. They do not build, publish or install dependencies. Build generated files first.
 
 ### What to ship
 
@@ -64,7 +64,7 @@ For checks without loading the extension, run `pi-pocket plugin check my-title`.
 
 - `module` is the [drop-in name](reference/names.md#gallery-entries), without `.ts`. `api` matches `export const pocketApi`. For a browser folder, list `my-title/` instead of `my-title.js`, include `index.js` and register `web.client("my-title", { access: "owner" })`.
 - Use regular files within the [npm limits](#bundle-a-browser-library). No links, extra entry points, `node_modules` or tar extensions. README, license, notices, changelog and `contract.d.ts` stay out of the live folder.
-- Use [public server imports](reference/types.md#server-imports). Runtime library dependencies, including optional and peer dependencies, must already be supplied by Pi Pocket. Put build tools and type-only packages in `devDependencies`.
+- Use [public server imports](reference/types.md#server-imports). Runtime library dependencies, including optional and peer dependencies, must already be supplied by Pi Pocket. [Bundled libraries](#build-an-application) ship in your files instead. Put build tools and type-only packages in `devDependencies`.
 
 ### Bundle a browser library
 
@@ -92,7 +92,7 @@ To use `build` in an existing project:
 - For images, fonts and WebAssembly, `new URL("./engine.wasm", import.meta.url)` follows the source module, including inside a dependency. With a file import like `import engine from "./engine.wasm"`, use `new URL(engine, import.meta.url)` before `fetch`. A bare relative string would resolve against the **app page**, not the versioned module. Computed paths are not bundled.
 - If the browser bundle pushes the install past 2 MiB, request the larger budget below explicitly: `"piPocket": { "module": "my-title", "api": 2, "browser": "large" }`. Build never changes the manifest. Include required licenses and notices with the release.
 
-**Add a module worker.** Put one optional `src/worker.ts` or `src/worker.js` beside the client (the same extensions work for both). `plugin build` bundles the worker as `worker.js` beside `index.js`. Use that **output** name even for a TypeScript worker. In the client:
+**Add module workers.** Put `src/worker.ts` or `src/worker.js` beside the client (the same extensions work for both). `plugin build` bundles the worker as `worker.js` beside `index.js`. For more workers, use `src/worker-search.ts`, `src/worker-print.js`, etc. Use up to 16 workers with distinct names. Use the **output** name even for a TypeScript worker. In the client:
 
 ```js
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -104,17 +104,45 @@ Start it only when needed. Handle errors and call `worker.terminate()` when fini
 
 **Try a real worker and WebAssembly.** Copy `docs/extensions/npm/color-pair/` from Pi Pocket to your development folder. It has a [manifest](npm/color-pair/package.json), [server](npm/color-pair/color-pair.ts), [client](npm/color-pair/src/client.ts), [worker](npm/color-pair/src/worker.ts), [CSS](npm/color-pair/src/style.css) and [test](npm/color-pair/plugin.test.mjs). Inside the copy, run the last 3 commands above with `../color-pair.tgz` as the output. The test opens the sheet, presses **Invert color**, and waits for Photon to turn `#336699` into `#cc9966`. Only that click starts the worker and loads the JS chunk and its `.wasm`.
 
-Already have a bundler, or need several workers or custom loaders? Keep it. Supply the same self-contained files and skip `plugin build`. A single-file client can still use `web.client("my-title.js", { access: "owner" })` but cannot use relative imports.
+### Build an application
+
+Copy [Poster](npm/poster/package.json) to a development folder. Run the following there, not in your live extensions folder:
+
+```sh
+npm install --ignore-scripts
+pi-pocket plugin build . --lock
+pi-pocket plugin test . --browser --pack ../poster.tgz
+```
+
+Press **Alt+Shift+J** in the installed app, type a headline and press **Make poster**. Only the owner sees it. The browser sends the headline to an owner-only route in the [typed entry](npm/poster/poster.ts). Its [server library](npm/poster/src/server.ts) estimates display width. The [client](npm/poster/src/client.ts) starts [an ink worker](npm/poster/src/worker-ink.ts) with a lazy Photon WebAssembly import and [a layout worker](npm/poster/src/worker-layout.ts) with a local JSON palette. In the trial, the [test](npm/poster/plugin.test.mjs) checks the guest's refusal, the rendered size and color, and removal. Other plugins can call `web.use<Measure>("cap:poster-width")` using its [public contract](npm/poster/contract.d.ts). Look it up on every call and handle absence. A different package can implement the same contract.
+
+**Keep the entry readable.** Declare `"server": "bundle"` in `piPocket`, list `poster.mjs` in `files`, and use `import { columns } from "./poster.mjs"` in `poster.ts`. Use your own module name. `build` compiles `src/server.ts` (also `.js`, `.mts`, `.mjs`) and its npm imports to one server-only ESM library beside `poster.ts`. A server-only project needs no client or browser tier. Keep `web.client`, routes and other registrations in the typed entry. The helper cannot double as a browser file. If you need a client, use the folder, not `poster.js`. Only `node:` built-ins can remain external in the helper. Do not leave `require()` or native addons in it. Pi Pocket never installs or builds a native addon for an npm extension. For a trusted, owner-managed local drop-in instead, the owner can separately provision a compatible Node package for bare imports on that machine. A real, owner-managed `extensions/node_modules` directory stays in place. **Do not install into Pocket's generated `node_modules` link**: it points at the host's packages. A local dependency is outside Pocket's receipt, integrity checks and Undo.
+
+**Compose libraries.** Put ordinary build inputs in `devDependencies`, or list a library in `dependencies` and give its exact version in `piPocket.bundled`, for example `"bundled": { "get-east-asian-width": "1.6.0" }`. Up to 32 direct libraries. This is not npm's `bundleDependencies`: never ship `node_modules`. Each declared library must be in the build graph and its version must match. Even a normally external browser library such as `marked` then gets a private bundled copy, useful in a worker without the page's import map. Keep the page's Preact instance for components that use Pocket hooks. An alternative builder must also remove every declared bare import. The owner sees the pins as the author's declaration, not evidence of their origin. Only the release bytes are verified. Use `piPocket.requires` for separately installed, replaceable services.
+
+**Repeat a build.** Commit `package-lock.json` and `pocket-build.lock` with the source. On another development machine, use `npm ci --ignore-scripts`, then `pi-pocket plugin build . --locked`. The extra lock hashes the consumed dependency files and manifests, esbuild's JS entry and npm's lock when present. Your source stays editable. A mismatch stops replacement of generated files. To change dependencies, move the old build lock aside, run `build . --lock` and review the diff. This is a reproducibility check **after** compilation, not protection against a malicious compiler or project. Use a trusted local esbuild. Build reads at most 4,096 graph inputs and 128 MiB. It reports the packages, output sizes and largest companion. Use literal `new URL("./palette.json", import.meta.url)` for a separate fetchable JSON asset; a normal JSON import inlines data.
+
+**Use your own tools.** A workspace, Rollup, another compiler or a hand-written release can produce the same files. Skip `plugin build`. Give `check` or `test` a folder to pack, or give it a prebuilt tarball with `--archive` to skip npm pack too:
+
+```sh
+pi-pocket plugin check . --archive ../poster.tgz
+pi-pocket plugin test . --archive ../poster.tgz --browser
+pi-pocket plugin test . --archive ../next.tgz --from ../poster.tgz --browser
+```
+
+The test file still comes from the folder. The runner checks the exact archive, prints its SHA-512 and exercises [update and Undo](#try-an-npm-update-and-undo) with `--from`. Export `removed({ request, provider, peer })` to test removal after the trial (after Undo with `--from`). The runner checks that the installed files, receipt and registrations are gone before it calls you. This all runs in the disposable app. It grants no approval to install on a live server. A single-file client without a server bundle can still use `web.client("my-title.js", { access: "owner" })` but cannot use relative imports.
 
 **npm size limits** count bytes, not characters:
 
 - **Standard:** 2 MiB (2,097,152 bytes) installed; 4 MiB expanded tar, including headers and padding. Browser scripts share what remains after the other installed files. For example, if the server and assets use 128 KiB, browser code can use 1,920 KiB. Splitting a bundle does not increase the budget.
 - **Large browser bundle:** set `"browser": "large"` inside `piPocket` in `package.json` for up to 8 MiB installed, 16 MiB expanded tar and 4 MiB per browser code file. Only browser code gets the extra room. All other installed files together must still fit in 2 MiB. The [Gallery](reference/limits.md#gallery) has no large tier.
-- **Both tiers:** at most 4 MiB compressed (`.tgz`), 60 files in the archive and 50 installed. Each file can use 512 KiB (524,288 bytes), except browser code: `.js` or `.mjs` in a literal `web.client` entry or its folder, or `.wasm` in that folder. Server code, including shared imports, keeps the 512 KiB limit. So do CSS, fonts, images and files that stay out of the live folder.
+- **Standard and large:** at most 4 MiB compressed (`.tgz`), 60 files in the archive and 50 installed. Each file can use 512 KiB (524,288 bytes), except browser code: `.js` or `.mjs` in a literal `web.client` entry or its folder, or `.wasm` in that folder.
+- **Application:** set `"browser": "application"` inside `piPocket` for up to 24 MiB installed, 16 MiB compressed, 32 MiB expanded, 266 files in the archive and 256 installed. Only a declared client gets the extra budget. Browser JavaScript files can use 4 MiB each and browser-only images, `.woff2`, JSON and WebAssembly 8 MiB each. CSS keeps the 512 KiB file limit. Keep the files outside the browser budget, including server imports, within 50 files and 2 MiB together. Neither Gallery nor a package without the opt-in gets these allowances.
+- **All tiers:** server code (including shared imports and the optional server bundle) and files outside the live folder keep the 512 KiB file limit.
 
 For WebAssembly, ship a valid version 1 module and fetch it with `new URL("./image.wasm", import.meta.url)` from a browser module in the same folder. Pi Pocket checks the binary without running it. The app serves it as `application/wasm` to the same users as the client. The app permits WebAssembly compilation, not JavaScript `eval`.
 
-Before you approve an npm install or update, the terminal and chat show the browser bytes, large tier if used, signs of WebAssembly or workers, and who can use the browser module and routes. Check any wider access. The preview uses the files it checked, not an author's description. A different release or different bytes need a fresh preview.
+Before you approve an npm install or update, the terminal and chat show the server bundle size if present, browser bytes, any larger tier, signs of WebAssembly or workers, and who can use the browser module and routes. Check any wider access. The preview uses the files it checked, not an author's description. A different release or different bytes need a fresh preview.
 
 Both the installer and the author check parse code without evaluating it. They check static imports, re-exports, literal dynamic imports, `require()` calls and literal `web.client` entries. Missing files, external module URLs, unknown bare imports and computed imports fail. Browser imports must be inside the served folder or in Pi Pocket's browser import map. For a worker, use `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })` in a folder. Bundle its scripts instead of calling `importScripts()`.
 

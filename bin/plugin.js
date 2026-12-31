@@ -311,16 +311,18 @@ function checkedRegistration(app, dropIns, entry) {
 
 export async function prepare(command, root, options, dropIns) {
     const building = command === "build";
-    const manifest = command !== "new" && (await npmProject(root, building));
+    const manifest = command !== "new" && !options.archive && (await npmProject(root, building));
 
     if (building && typeof manifest?.piPocket?.module !== "string") {
         throw new Error("Build needs an npm project with piPocket.module in package.json.");
     }
 
     const npm =
-        manifest && !building ? await inspectNpm(root, options, modulesForEditor()) : undefined;
+        (manifest || options.archive) && !building
+            ? await inspectNpm(root, options, modulesForEditor())
+            : undefined;
 
-    if (!npm && options.peers.length) {
+    if (!npm && (options.peers.length || (command === "check" && options.pack))) {
         throw new Error("For npm, include a piPocket object in package.json.");
     }
 
@@ -359,12 +361,21 @@ export async function prepare(command, root, options, dropIns) {
     if (building) {
         const { buildClient } = await import("./plugin-build.js");
 
-        return buildClient(root, manifest);
+        return buildClient(root, manifest, options);
     }
 
     const current = npm ?? (await inspect(root, name));
 
+    const packNpm = async () => {
+        await writeFile(resolve(options.pack), npm.bytes, { flag: "wx" });
+        console.log(`Packed ${npm.entry.name} in ${options.pack}.`);
+    };
+
     if (command === "check") {
+        if (options.pack) {
+            await packNpm();
+        }
+
         console.log(
             "Files checked. No plugin code ran. Use plugin test for registration and actions.",
         );
@@ -387,11 +398,11 @@ export async function prepare(command, root, options, dropIns) {
         await stage(dropIns, previous ?? current);
     }
 
-    let updateNpm;
+    let trialNpm;
     const install =
         npm &&
         (async (app, owner) => {
-            updateNpm = await installNpmTrial(app, owner, npm);
+            trialNpm = await installNpmTrial(app, owner, npm);
         });
 
     const run = async (app, port, sample, pages) => {
@@ -489,7 +500,7 @@ export async function prepare(command, root, options, dropIns) {
 
         try {
             if (previous && npm) {
-                await updateNpm();
+                await trialNpm.update();
                 updated = true;
             } else if (previous) {
                 await app.reloadExtension(file);
@@ -514,9 +525,27 @@ export async function prepare(command, root, options, dropIns) {
             }
         }
 
+        if (npm && typeof checks.removed === "function") {
+            await pages?.closeAll();
+            await trialNpm.remove();
+            const removed = previous ?? current;
+
+            for (const path of [...Object.keys(removed.entry.files), name + ".npm.json"]) {
+                if (await exists(join(dropIns, path))) {
+                    throw new Error(`Removal left ${path} in the trial.`);
+                }
+            }
+
+            if (app.webs.live(file)) {
+                throw new Error(`Removal left ${file} running in the trial.`);
+            }
+
+            await checks.removed({ request, provider, peer: (id) => peers.get(id) });
+            console.log("removed: files, receipt and registrations gone; plugin.test.mjs passed.");
+        }
+
         if (options.pack && npm) {
-            await writeFile(resolve(options.pack), npm.bytes, { flag: "wx" });
-            console.log(`Packed ${npm.entry.name} in ${options.pack}.`);
+            await packNpm();
         } else if (options.pack) {
             await pack(resolve(options.pack), current.files, entry);
         }

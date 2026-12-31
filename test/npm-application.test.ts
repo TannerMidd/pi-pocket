@@ -26,6 +26,11 @@ const pack = (extra = {}, options = {}) =>
 test("application budget follows declared browser assets, not server imports or unused registrations", async () => {
     const asset = Buffer.alloc(1024 * 1024);
     const assets = { "studio/f.woff2": asset };
+    const many = Object.fromEntries(
+        Array.from({ length: 52 }, (_, i) => [`studio/page${i}.ts`, "export {}"]),
+    );
+
+    await assert.rejects(checkNpmArchive(pack(many)), /application budget.*50 files/);
     const checked = await checkNpmArchive(pack(assets));
     const lines = browserSummary(checked.browser, undefined, false).join(" ");
 

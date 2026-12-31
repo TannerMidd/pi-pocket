@@ -95,7 +95,7 @@ export function checkNpmCode(
     files: ReadonlyMap<string, Buffer>,
     packages: ReadonlySet<string>,
     records?: RecordCall[],
-    options: { application?: boolean; server?: boolean } = {},
+    options: { application?: boolean; server?: boolean; bundled?: Record<string, string> } = {},
 ) {
     const application = options.application === true;
     const helper = options.server ? `${module}.mjs` : undefined;
@@ -142,6 +142,17 @@ export function checkNpmCode(
 
             if (typeof spec !== "string" || !spec) {
                 throw bad(`${name}: use literal module imports, not computed imports.`);
+            }
+
+            if (
+                options.bundled &&
+                Object.keys(options.bundled).some(
+                    (name) => spec === name || spec.startsWith(`${name}/`),
+                )
+            ) {
+                throw bad(
+                    `${name}: a library declared in piPocket.bundled must not remain an external import outside its drop-in.`,
+                );
             }
 
             if (spec.startsWith("node:") && !isBuiltin(spec)) {
@@ -285,6 +296,7 @@ export function checkNpmCode(
 
         return { name, text, imports };
     });
+
     if (helper && !imported) {
         throw bad(`Use a static import from "./${helper}" in ${module}.ts.`);
     }
@@ -303,9 +315,8 @@ export function checkNpmCode(
         }
     }
 
-    // A client folder can contain shared .js helpers. Follow literal local imports from the server
-    // entry, including re-exports and dynamic imports. The set visits each helper at most once.
     const imports = new Map(sources.map((source) => [source.name, source.imports]));
+
     // A prebuilt application's worker graph also runs without the host page's import map.
     if (application) {
         for (const file of workerFiles) {
@@ -321,6 +332,8 @@ export function checkNpmCode(
         }
     }
 
+    // A client folder can contain shared .js helpers. Follow literal local imports from the server
+    // entry, including re-exports and dynamic imports. The set visits each helper at most once.
     const server = new Set([`${module}.ts`]);
 
     for (const name of server) {
@@ -371,6 +384,7 @@ export function checkNpmCode(
     let bytes = 0;
     let bundle = 0;
     let applicationBytes = 0;
+    let applicationFiles = 0;
 
     for (const [path, data] of files) {
         const type = extname(path).toLowerCase();
@@ -381,6 +395,7 @@ export function checkNpmCode(
 
         if (browserOnly) {
             applicationBytes += data.length;
+            applicationFiles++;
         }
 
         if (WEB_FILE_TYPES[type] && !server.has(path)) {
@@ -430,6 +445,7 @@ export function checkNpmCode(
         application,
         ...(helper && { serverBytes: files.get(helper)!.length }),
         applicationBytes,
+        applicationFiles,
         bundle,
         wasm,
         workers,
@@ -437,5 +453,9 @@ export function checkNpmCode(
         entries: served,
         routes: access,
         page: [...pages].some((path) => server.has(path)),
-    } satisfies BrowserReview & { bundle: number; applicationBytes: number };
+    } satisfies BrowserReview & {
+        bundle: number;
+        applicationBytes: number;
+        applicationFiles: number;
+    };
 }
