@@ -3098,13 +3098,21 @@ document.getElementById("ask-b").addEventListener("click", () => {
             );
             await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "2" } }), sid);
 
-            const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
-            const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+            const bothRefused =
+                "ERR:Only after the person taps the page|DELAYED|ERR:Only after the person taps the page";
+            const answerBy = Date.now() + 10_000;
+            let logA = "";
+
+            // The refusal reaches the page after the command does.
+            do {
+                const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
+
+                logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+                await new Promise((r) => setTimeout(r, 20));
+            } while (!logA.includes(bothRefused) && Date.now() < answerBy);
 
             assert.ok(
-                logA.includes(
-                    "ERR:Only after the person taps the page|DELAYED|ERR:Only after the person taps the page",
-                ),
+                logA.includes(bothRefused),
                 `failed goto must invalidate both armed gestures on page A, got log: ${logA}`,
             );
 
