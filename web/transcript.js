@@ -38,6 +38,7 @@ import {
     settledFor,
 } from "./transcript-shared.js";
 import { viewRows } from "./transcript-views.js";
+import { transcriptReader } from "./transcript-reader.js";
 import { hasView, renderDefault, renderView, viewKey } from "./views.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
@@ -2185,6 +2186,14 @@ export function Transcript({ jumpSlot }) {
                 part,
                 empty: entries.length === 0 && !busy ? empty : null,
             },
+            reader:
+                custom && part === "Body"
+                    ? transcriptReader("conversation", conversationId, {
+                          entries,
+                          history,
+                          live: view.live,
+                      })
+                    : undefined,
             actions: pageActions,
             steady: pageRows.mounts(),
             parts: {
