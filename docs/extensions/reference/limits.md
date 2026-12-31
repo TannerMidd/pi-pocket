@@ -124,6 +124,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - Up to 16 distinct managed collections per drop-in file. Per collection: at most 32 tool names, and either `services: "read"` or at most 32 named service consumers (each name 1–64 ASCII letters, digits, `_` or `-`, starting with a letter or digit). At most 32 versions and 32 fields, and 4,096 bytes of compact UTF-8 JSON for each complete history including name, defaults, scope and grants mode. Set and field names start with an ASCII letter, then letters, digits, `_` or `-`. No names from `Object.prototype` or `prototype`.
 - All fields are required. Use strings up to 4,096 UTF-8 bytes, booleans or finite numbers other than negative zero. Each row's fields must fit in 4,096 bytes of compact UTF-8 JSON, not counting added fields equal to their migration defaults. Hidden fields count too.
 - Per collection per scope: up to 1,000 rows, 8 MiB of record document JSON including grants, 1 to 1,000 changes per save. Normal HTTP body limits still apply.
+- [`pocket.onRecords`](pocket.md#onrecords): up to 64 active targets per tab. Listen once per view, not once per row.
 - `adoptRecords` is one bridge instead of managed collections. It uses the same per-collection limits. The complete history includes mode and primary kind. The original list and the sidecar must each fit the document limit. The fields limit applies to the joined row, excluding its lowercase UUID v4 id.
 
 ## Events, services, and settings

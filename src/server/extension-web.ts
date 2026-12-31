@@ -22,7 +22,7 @@ import { editRefusal } from "./api/module-edits.ts";
 import type { User } from "./config.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import type { RecordRecipient, ToolCallRef } from "../../types/pocket.d.ts";
+import type { ConversationRecords, RecordRecipient, ToolCallRef } from "../../types/pocket.d.ts";
 import { declaration, SETS } from "./record-schema.ts";
 import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
 import {
@@ -30,6 +30,7 @@ import {
     type ManagedAccess,
     type RecordAccess,
     type RecordBinding,
+    type RecordChange,
 } from "./record-stores.ts";
 import { describe, HttpError } from "./errors.ts";
 import { readChecked } from "./http/io.ts";
@@ -237,6 +238,11 @@ export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess)
     }
 
     return access === "view" || (access === "steer" && user.role === "guest");
+}
+
+/** Service calls and their browser invalidations use the same policy on the actual caller. */
+export function recordServiceAccess(binding: RecordBinding, consumer: string) {
+    return binding.services === "read" ? "read" : binding.services?.[consumer];
 }
 
 /** The narrower of two audiences: whoever is in both. */
@@ -450,6 +456,8 @@ interface Options {
     recordTool?: (api: ToolCallRef, name: string, context: Context) => RecordCall;
     recordRecipient?: (id: string, source?: ConversationId) => boolean;
     recordRecipients?: (source?: ConversationId) => RecordRecipient[];
+    recordChanged?: (change: RecordChange) => void;
+    serviceChanged?: (name: string) => void;
     /** Browser modules changed: each affected tab must hear which to load. */
     changed?: (access: WebAccess[] | "all") => void;
     /** Send a browser module's event to the tabs it loads in (`to`: one person's). */
@@ -472,11 +480,12 @@ interface Options {
 export class ExtensionWebs {
     /** The web part of every module that has one, by module name. */
     readonly #parts = new Map<string, WebPart>();
-    readonly stores = new RecordStores();
+    readonly stores: RecordStores;
     readonly #raw = new Map<string, RawWrites>();
     #serviceOrder = 0;
     #groupId = 0;
     readonly #identities = new WeakMap<ExtensionWeb, WebPart>();
+    readonly #recordHandles = new WeakMap<RecordBinding, ConversationRecords>();
     readonly #recordCalls = new WeakMap<
         ToolCallRef,
         { part: WebPart; name: string; readOnly: boolean; call: RecordCall }
@@ -517,6 +526,7 @@ export class ExtensionWebs {
 
     constructor(options: Options = {}) {
         this.#options = options;
+        this.stores = new RecordStores((change) => this.#options.recordChanged?.(change));
     }
 
     /** What a module registers while `file` (in `directory`) loads, and the `web` its default export gets. */
@@ -590,9 +600,14 @@ export class ExtensionWebs {
 
                 sets.push(binding);
 
-                return this.stores.handle(part.module, binding, (input, write) =>
+                const handle = this.stores.handle(part.module, binding, (input, write) =>
                     this.#managedAccess(input, part, binding, write),
                 );
+
+                // Keep the original methods even if the module decorates its own handle.
+                this.#recordHandles.set(binding, { ...handle });
+
+                return handle;
             },
             adoptRecords: (name, token, versions) => {
                 open("adoptRecords");
@@ -977,8 +992,7 @@ export class ExtensionWebs {
         const { part: caller, source, documents, access } = this.#requests.get(request)!;
         const own = caller === part;
         const owner = user.role === "owner";
-        const serviceAccess =
-            binding.services === "read" ? "read" : binding.services?.[caller.module];
+        const serviceAccess = recordServiceAccess(binding, caller.module);
 
         if (
             (write && documents.method === "GET") ||
@@ -1060,6 +1074,38 @@ export class ExtensionWebs {
         }
 
         return source;
+    }
+
+    /** Live module, binding and declaring handle for host-managed record sharing. */
+    recordHandle(
+        module: string,
+        collection: string,
+    ): { part: WebPart; binding: RecordBinding; handle: ConversationRecords } | undefined {
+        if (this.#closed) {
+            return undefined;
+        }
+
+        const part = this.#parts.get(module);
+
+        if (!part || part.disposed) {
+            return undefined;
+        }
+
+        const binding = part.records?.find((each) => each.reader.name === collection);
+        const handle = binding && this.#recordHandles.get(binding);
+
+        return binding && handle ? { part, binding, handle } : undefined;
+    }
+
+    /** A live module that currently serves a browser module. */
+    clientPart(module: string): WebPart | undefined {
+        if (this.#closed) {
+            return undefined;
+        }
+
+        const part = this.#parts.get(module);
+
+        return part && !part.disposed && part.client !== undefined ? part : undefined;
     }
 
     /**
@@ -1540,6 +1586,8 @@ export class ExtensionWebs {
                 }
             }
         }
+
+        this.#options.serviceChanged?.(module);
     }
 
     /** The owner changed a module's settings: its version that is on hears it, and the tabs that may read them. */

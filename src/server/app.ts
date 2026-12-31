@@ -127,6 +127,7 @@ import { WidgetLayouts } from "./widget-layouts.ts";
 import { type LiveRow, type LiveWish, WidgetLive } from "./widget-live.ts";
 import { WidgetWatch } from "./widget-watch.ts";
 import { PaneWatch } from "./pane-watch.ts";
+import { RecordWatch } from "./record-watch.ts";
 import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
@@ -644,6 +645,7 @@ export class PocketApp {
     readonly widgetLayouts = new WidgetLayouts(this);
     readonly widgetWatch = new WidgetWatch(this);
     readonly paneWatch = new PaneWatch(this, MAX_PEEKS);
+    readonly recordWatch = new RecordWatch(this);
     /** What a widget may read of a person's agents, when they allow it (`pi.live`, `widget-live.ts`). */
     readonly widgetLive = new WidgetLive(this);
     /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
@@ -988,6 +990,8 @@ export class PocketApp {
                 this.config.users
                     .filter((user) => eligibleRecordRecipient(user, source))
                     .map(({ id, name }) => ({ id, name })),
+            recordChanged: (change) => this.recordWatch.recordChanged(change),
+            serviceChanged: (name) => this.recordWatch.serviceChanged(name),
             changed: (access) => this.#websChanged(access),
             deliver: (part, access, event, data, to) => {
                 for (const client of this.#clients) {
@@ -2741,6 +2745,7 @@ export class PocketApp {
         client.peeks = undefined;
         this.paneWatch.drop(client);
         this.widgetWatch.drop(client);
+        this.recordWatch.drop(client);
         this.#closePip(client);
 
         if (!this.#online(client.user.id)) {

@@ -38,6 +38,7 @@ import { browserRoutes } from "./browser-routes.ts";
 import { conversationRoutes } from "./conversation-routes.ts";
 import { createEventStreams, keptPart } from "./events.ts";
 import { extensionRoute } from "./extension-routes.ts";
+import { extensionRecordRoutes } from "./record-routes.ts";
 import { isIconColors, storeIconColors } from "../icon-store.ts";
 import {
     type ApiRequest,
@@ -1456,6 +1457,11 @@ export function createApi(options: HttpOptions, auth: Auth) {
         // Routes extension modules add, each checking who may use it (`extension-routes.ts`).
         if (first === "x" && second !== undefined) {
             return extensionRoute(route, parts.slice(1));
+        }
+
+        // Host-managed record sharing and live record watches (`record-routes.ts`).
+        if (first === "extension-records" && second !== undefined) {
+            return extensionRecordRoutes(route, parts.slice(1));
         }
 
         // Fetch the LANCET model Lancet Guard needs. Answers at once; the download goes on and shows in the guard's status.

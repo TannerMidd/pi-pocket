@@ -41,6 +41,13 @@ import {
     snapshot,
 } from "./record-rows.ts";
 
+export type RecordChange = {
+    module: string;
+    collection: string;
+    source?: ConversationId;
+    users?: ReadonlySet<string>;
+};
+
 export type RecordAccess = Pick<WebRequest, "snapshot" | "commit" | "context"> & {
     source: ConversationId;
     primary?: (value: unknown) => ReturnType<typeof primaryRows>;
@@ -245,6 +252,11 @@ function committed(binding: RecordBinding, full: History) {
 
 export class RecordStores {
     readonly #tails = new Map<string, Promise<void>>();
+    readonly #onChange?: (change: RecordChange) => void;
+
+    constructor(onChange?: (change: RecordChange) => void) {
+        this.#onChange = onChange;
+    }
 
     /** Hold through commit settlement or the synchronous activation. A cancelled waiter cannot skip its predecessor. */
     reserve(module: string) {
@@ -466,7 +478,7 @@ export class RecordStores {
                     const { commit, source } = access(request, true);
                     const edits = checkedChanges(changes, reader);
                     const { fresh, ledger, records, shared } = documents(module, binding);
-                    const { data, full } = await commit(async (tx) => {
+                    const { data, full, affected } = await commit(async (tx) => {
                         access(request, true);
                         const meta = await tx.doc(ledger);
                         const full = verify(
@@ -493,7 +505,7 @@ export class RecordStores {
                             );
                         }
 
-                        applyChanges(data, edits, reader, full, audience);
+                        const affected = applyChanges(data, edits, reader, full, audience);
 
                         if (full.versions.length > (binding.stored?.versions.length ?? 0)) {
                             meta.schema = encode(nextCatalog(binding, full));
@@ -501,10 +513,16 @@ export class RecordStores {
 
                         Object.assign(draft, data);
 
-                        return { data, full };
+                        return { data, full, affected };
                     });
 
                     committed(binding, full);
+                    this.#onChange?.({
+                        module,
+                        collection: reader.name,
+                        source: reader.scope === "app" ? undefined : source,
+                        users: affected,
+                    });
                     const { audience } = access(request, true);
 
                     return snapshot(data, reader, source, load, audience);

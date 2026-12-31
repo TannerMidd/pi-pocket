@@ -600,6 +600,31 @@ Since 0.14.0 · Stable
 
 Calls `run` with the data of each `event` that the module sends with `web.send`. It returns a function: call it to stop. The app keeps no events for a page that is closed. Thus a page that opens must first get the data that is current, and then listen. [Events](../events.md) tells you more.
 
+### `shareRecord`
+
+```ts
+shareRecord(target: { collection: string; row: string; conversationId?: number }): boolean;
+```
+
+Since 1.0.0 · Experimental
+
+Opens the host's sharing sheet for one row of a [`web.records`](web.md#records) collection with `grants: true` declared by this module. Pass the row's `id`. Give `conversationId` for a conversation collection and omit it for an app collection. Show the button only to the owner. Returns `false` if the browser cannot open the sheet. Opening it grants nothing. The host checks access, lists eligible people and saves the owner's choice of read, edit or no access. A stale save (409) requires a new choice. [Example](../records.md#share-individual-rows).
+
+### `onRecords`
+
+```ts
+onRecords(
+    target: { module?: string; collection: string; conversationId?: number },
+    listener: () => void,
+): () => void;
+```
+
+Since 1.0.0 · Experimental
+
+Tells a view to refresh when its visible records change, including a grant or revocation. The callback gets no data. Read through your own route, including on first display, and clear the view when access fails. Return the stop function from the effect that opens the view. The host also stops listening when this version of the module goes away.
+
+Omit `module` to watch your own collection. For another module, give its name or the same `cap:` name you use with [`web.use`](web.md#use). The selected provider must allow the caller through the collection's `services` policy. A change of provider also invalidates the chart. Give `conversationId` only for conversation scope. For a collection without `grants: true`, only the owner can listen. This does not watch an adoption bridge. [Live chart example](../records.md#keep-a-chart-live).
+
 ### `settings`
 
 ```ts

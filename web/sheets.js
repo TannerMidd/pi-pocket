@@ -30,6 +30,7 @@ import { ModelPicker } from "./sheets/model.js";
 import { ModelsSheet } from "./sheets/models.js";
 import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
 import { PlanSheet } from "./sheets/plan.js";
+import { RecordShareSheet } from "./sheets/record-share.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
 import { SessionSheet } from "./sheets/session.js";
@@ -165,7 +166,11 @@ store.subscribe(({ sheet, conversationId, launcher }) => {
 // A module turned off: its sheets under the one open come out of the trail, with their steps back, so back never shows
 // one of a module that is gone. Its sheet that is open closes (`extension-ui.js`), and the whole trail with it.
 onExtensionsGone((gone) => {
-    const went = trail.filter((each) => each.sheet.type === "ext" && gone(each.sheet.module));
+    const went = trail.filter(
+        (each) =>
+            (each.sheet.type === "ext" || each.sheet.type === "record-share") &&
+            gone(each.sheet.module),
+    );
 
     for (const step of went) {
         trail.splice(trail.indexOf(step), 1);
@@ -572,6 +577,13 @@ function sheetBody(sheet) {
         // A sheet an extension's browser module added (`extension-ui.js`).
         case "ext":
             body = html`<${ExtensionSheet} sheet=${sheet} />`;
+            break;
+        // Host-owned owner-only sharing sheet for one protected extension record row (`pocket.shareRecord`).
+        case "record-share":
+            body =
+                me?.role === "owner" && me.sessions === undefined
+                    ? html`<${RecordShareSheet} key=${sheet.id} sheet=${sheet} />`
+                    : null;
             break;
         case "image":
             body = html`<${ImageViewer} src=${sheet.src} alt=${sheet.alt} />`;

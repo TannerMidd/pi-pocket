@@ -9618,6 +9618,24 @@ export interface Pocket {
      */
     onPreferences(run: () => void): () => void;
     /**
+     * Opens the host-owned, owner-only sharing sheet for one protected record row of this module.
+     * Omit `conversationId` only for app-scoped collections. Returns false when the sheet cannot open.
+     * @since 1.0.0
+     * @experimental
+     */
+    shareRecord(target: { collection: string; row: string; conversationId?: number }): boolean;
+    /**
+     * Calls `listener` when visible changes occur in a managed record collection, or when a watched
+     * provider changes. Omit module for this module, or name a provider or cap:<name>. Omit conversationId
+     * for app scope. Carries no row data, ids or totals. Returns a function that stops it.
+     * @since 1.0.0
+     * @experimental
+     */
+    onRecords(
+        target: { module?: string; collection: string; conversationId?: number },
+        listener: () => void,
+    ): () => void;
+    /**
      * Shows a notice, as the app's own.
      * @since 0.14.0
      */
