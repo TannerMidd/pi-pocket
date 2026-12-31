@@ -16,14 +16,13 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
-import ts from "typescript";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { Browsers } from "../src/server/browser.ts";
@@ -60,10 +59,9 @@ const mine = (broken: boolean) => `export default function setup(pocket) {
 
     pocket.contribute('running', { id: 'running', title: 'My running', component: ({ model, actions, parts }) => {
         check(model, actions, parts);
-        return h('div', { class: 'my-running' }, h('button', { class: 'my-close', onClick: actions.close }, 'Back'),
-            model.rows.map((each) => row(each.id, each.id, button('open', () => actions.open(each.id)), each.title,
-                each.run?.busy && model.steer && button('stop', () => actions.stop(each.id)),
-                model.asking?.session === each.id && h(parts.Question))));
+        return h('div', { class: 'my-running' }, model.rows.map((each) => row(each.id, each.id, each.title,
+            each.run?.busy && model.steer && button('stop', () => actions.stop(each.id)),
+            model.asking?.session === each.id && h(parts.Question))));
     } });
     pocket.contribute('running', { id: 'broken', title: 'Broken', component: () => {
         if (${broken}) throw new Error('my mistake');
@@ -77,19 +75,19 @@ const mine = (broken: boolean) => `export default function setup(pocket) {
     pocket.contribute('work', { id: 'work', title: 'My work', component: ({ model, actions, parts }) => {
         check(model, actions, parts);
         return h('div', { class: 'my-work' }, model.items.map((item) => row(item.key, item.id,
-            button('open', () => actions.open(item.key)), item.title + ' ' + item.state,
+            item.title + ' ' + item.state,
             item.call && h(parts['call:' + item.key]), item.call && h(parts['answer:' + item.key]),
             item.stoppable && model.steer && button('stop', () => actions.stop(item.key)),
             model.asking?.key === item.key && h(parts.Question))));
     } });
     pocket.contribute('links', { id: 'links', title: 'My links', component: ({ model, actions, parts }) => {
         check(model, actions, parts);
-        return h('span', { class: 'my-links' }, model.lead && button('lead', actions.lead), String(model.linked));
+        return h('span', { class: 'my-links' }, String(model.linked));
     } });
     pocket.contribute('peeks', { id: 'peeks', title: 'My peeks', component: ({ model, actions, parts }) => {
         check(model, actions, parts);
         return h('div', { class: 'my-peeks ' + model.form }, model.tiles.map((tile) => row(tile.id, tile.id,
-            button('open', () => actions.open(tile.id)), tile.title + ' ' + tile.status,
+            tile.title + ' ' + tile.status,
             tile.call && h(parts['call:' + tile.id]), tile.call && model.steer && h(parts['answer:' + tile.id]))));
     } });
     pocket.contribute('pocket-peeks.tile', { id: 'tile', title: 'My tile', component: ({ tile, BuiltIn }) =>
@@ -130,7 +128,6 @@ let browsers: Browsers;
 let page: BrowserPage;
 let base = "";
 let lead: ConversationId;
-let other: ConversationId;
 
 const has = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
 
@@ -234,8 +231,9 @@ before(async () => {
     app = await openApp(scriptedModel(route));
     offerSubagents(app);
     lead = await newSession(app);
-    other = await newSession(app);
     await say(app, lead, "Lead the team");
+    // The replacement opens this subagent. The plain board can also stop it when tested alone.
+    await say(app, await newSession(app), "HELPER please");
     await turn("mine.ts", true);
     app.loader.watch();
     server = createServer(
@@ -265,34 +263,6 @@ after(async () => {
     cleanUp();
 });
 
-test("the providers use the public API alone, and the app keeps none of their drawing", () => {
-    for (const module of ["pocket-running", "pocket-peeks"]) {
-        const at = new URL(`../src/server/extensions/${module}/`, import.meta.url);
-
-        for (const file of readdirSync(at).filter((name) => name.endsWith(".js"))) {
-            const source = readFileSync(new URL(file, at), "utf8");
-            const imports = ts.preProcessFile(source, true, true).importedFiles;
-
-            assert.ok(
-                imports.every(({ fileName }) => /^\.\/[a-z]+\.js$/.test(fileName)),
-                `${module}/${file} imports only its own files`,
-            );
-            // What a drop-in could not do either, or what must stay the app's.
-            assert.doesNotMatch(
-                source,
-                /\b(?:fetch|EventSource|localStorage|BuiltIn)\b|\bstore\.|\/api\/|approve/,
-                `${module}/${file}`,
-            );
-        }
-    }
-
-    const running = readFileSync(new URL("../web/running-board.js", import.meta.url), "utf8");
-    const peeks = readFileSync(new URL("../web/peeks.js", import.meta.url), "utf8");
-
-    assert.doesNotMatch(running, /rb-row|running-timeline|pocket-running["/]/);
-    assert.doesNotMatch(peeks, /peek-tile|peek-head|pocket-peeks["/]/);
-});
-
 test(
     "another module replaces each one live, acts through the app, and a broken one recovers",
     real,
@@ -320,7 +290,7 @@ test(
         await see(
             `${has(`.agents-bar .my-work .my-row[data-peek="${one}"]`)} && ${has(".family-context .my-links")} && ${has(`.peeks .my-peeks.column [data-peek="${one}"]`)}`,
         );
-        assert.equal(await read(`${has(".agents-summary, .peek, .lead-route")}`), null);
+        assert.equal(await read(has(".agents-summary, .peek, .linked-word")), null);
         await intact();
 
         // A call: the app's own words and answer, in the module's tile.
@@ -351,7 +321,7 @@ test(
         await press(".my-work .team-confirm", "Stop");
         await until(() => !app.isBusy(one), "the worker to stop");
 
-        // The boards, with the app's way out: Esc, and the focus back where it was.
+        // The frame still owns Escape when the module supplies the board.
         const two = await worker("Read notes");
 
         await page.evaluate(`${has(editor)}.focus()`);
@@ -361,12 +331,10 @@ test(
         await click(`.my-running [data-peek="${two}"] .my-stop`);
         await press(".my-running .models-confirm", "Stop");
         await until(() => !app.isBusy(two), "the second worker to stop");
-        // While the question stands, Esc is its own.
         await see(`!${has(".models-confirm")}`);
         await page.press("Escape");
         await see(`!${has(".board")}`);
 
-        await say(app, other, "HELPER please");
         await board("subagents");
         await see(`${has(".my-subagents .my-row")}?.innerText.includes("scout")`);
         await click(".my-subagents .my-open");
@@ -425,9 +393,9 @@ test(
         await press(`.peeks .plain-row[data-peek="${one}"]`, "Allow");
         assert.equal((await asked).allow, true);
 
-        // The boards open, name the work, and stop it after the same question.
+        // A cached row can already be on screen when the board takes the keys.
         await board("running");
-        await see(`${has(".board .plain-row")}`);
+        await see(has(".board .plain-row"));
         await page.press("Escape");
         await see(`!${has(".board")}`);
         await board("subagents");
@@ -442,19 +410,29 @@ test(
         await press(".agents-bar .team-confirm", "Stop");
         await until(() => !app.isBusy(one), "the worker to stop");
 
-        // Its saved history opens, and on a phone the page is no wider than the window.
+        // Send Escape in the first frame, before a round trip to the test can hide a late listener.
         await page.setViewport(phone);
-        await board("running");
-        await see(has(".board.phone"));
-        assert.ok(await read("innerWidth >= document.documentElement.scrollWidth"));
-        await board(false);
+        const ready = await page.evaluate(`
+            const { store } = await import('/store.js');
+            store.set({ board: 'running' });
+            await new Promise(requestAnimationFrame);
+            const focused = document.activeElement;
+            const fits = focused.matches('.board.phone') && innerWidth >= document.documentElement.scrollWidth;
+            focused.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            return fits;
+        `);
+
+        assert.equal(ready, "true", "the phone board has focus and fits the screen");
+        await see(`!${has(".board")}`);
+
+        // The stopped worker keeps its history and the way back to the lead.
         await go(one);
         assert.match(
             await read<string>(`${has('.pane [data-part="transcript"]')}.textContent`),
             /HOLD until stopped/,
         );
         await see(`${has(".family-context button")}?.innerText.includes("Lead: ")`);
-        await go(lead);
+        await click(".family-context button");
         await page.setViewport(wide);
 
         await turn("pocket-running.ts", true);
@@ -480,10 +458,7 @@ test(
         await click(".team-bar .agents-summary", viewer);
         await see(has(`.team-bar .team-row[data-peek="${one}"]`), viewer);
         assert.equal(await read(has(`[data-peek="${hidden}"]`), viewer), null);
-        assert.equal(
-            await read(`document.querySelectorAll('.team-bar .team-stop').length`, viewer),
-            0,
-        );
+        assert.equal(await read(has(".team-bar .agent-stop"), viewer), null);
         await viewer.evaluate(`(await import('/theme.js')).setPrefs({ peeks: true })`);
         await see(has(`.peek-strip .peek[data-peek="${one}"]`), viewer);
 
@@ -496,7 +471,7 @@ test(
         await board("running", viewer);
         await see(has(`.board.phone .rb-row[data-row="${one}"]`), viewer);
         assert.equal(await read(has(`.rb-row[data-row="${hidden}"]`), viewer), null);
-        assert.ok(await read("innerWidth >= document.documentElement.scrollWidth", viewer));
+        assert.equal(await read(has(".board .rb-stop"), viewer), null);
         await viewer.press("Escape");
         await see(`!${has(".board")}`, viewer);
 

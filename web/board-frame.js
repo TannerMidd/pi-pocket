@@ -59,10 +59,10 @@ function useBoardFocus(box) {
 /** `part` is its name for themes, `box` a ref of the caller's. */
 export function BoardFrame({ part, look = "", label, phone, box, children }) {
     useBack(true, closeBoard);
-    useBoardFocus(box);
 
-    // Esc closes the board, unless something over it, or in it, takes it first: a view hears it on `document`.
-    useEffect(() => {
+    // A cached board can take focus before passive effects run. Listen for Esc as soon as it does.
+    // A view on `document` or something over the board still gets first refusal.
+    useLayoutEffect(() => {
         const keys = (event) => {
             if (!event.defaultPrevented && boardActive() && event.key === "Escape") {
                 event.preventDefault();
@@ -74,6 +74,7 @@ export function BoardFrame({ part, look = "", label, phone, box, children }) {
 
         return () => removeEventListener("keydown", keys);
     }, []);
+    useBoardFocus(box);
 
     return html`<section
         class=${`board ${look} ${phone ? "phone" : ""}`}
