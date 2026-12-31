@@ -1506,6 +1506,7 @@ stageExtension(
     context: Context,
     summary?: string,
     id?: string,
+    transformation?: string,
 ): Promise<string>;
 ```
 
@@ -1521,12 +1522,28 @@ npmExtension?(
     action: "install" | "update" | "remove",
     call: ToolCallRef,
     context: Context,
+    transformation?: string,
 ): Promise<string>;
 ```
 
 Since 1.0.0 · Experimental
 
 Ask the owner to install, update or remove an [npm extension](../npm.md). Give its npm name, optionally with an exact version. The same owner and session rules as `applyCustomization` apply. Core shows the version and requirements before asking, never installs peers, and checks the owner's answer against the exact change. Look for this member first on older hosts.
+
+### `manageExtensions`
+
+```ts
+manageExtensions?(
+    action: "list" | "disable",
+    target: { members?: readonly string[]; transformation?: string },
+    call: ToolCallRef,
+    context: Context,
+): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+List the owner's installed drop-ins with their current switches and activation keys, or [ask to turn off a set](../customize.md#turn-off-extensions). For `list` pass an empty target. For `disable` give exact files in `members` or the full `transformation` key. A short name on first activation through `applyCustomization`, `stageExtension` or `npmExtension` starts a set. Reuse its returned key to join. Check for this member on older hosts.
 
 ### `stageGroup`
 
@@ -2286,6 +2303,7 @@ type CustomizationChange = { summary: string } & (
     | {
           kind: "extension";
           file: string;
+          transformation?: string;
           id?: string;
           action?: "undo" | "original";
       }

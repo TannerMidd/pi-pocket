@@ -172,6 +172,9 @@ export function isValidWorktreeCleanupDelayHours(
     );
 }
 
+/** The exact entry turned on for a transformation, not a history of who used it. */
+export type ExtensionActivation = { transformation: string; entry: string };
+
 interface PocketConfig {
     version: 1;
     /** Printed in the login URL at every start. Keep this file private. */
@@ -188,6 +191,7 @@ interface PocketConfig {
     disabledExtensions?: string[];
     /** Extension modules enabled at profile creation or by the owner; overrides the loader's defaults. */
     enabledExtensions?: string[];
+    extensionActivations?: Record<string, ExtensionActivation>;
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -706,10 +710,26 @@ export class ConfigStore {
         this.#saveOrRestore(before);
     }
 
-    setExtensionEnabled(file: string, enabled: boolean): void {
+    get extensionActivations(): Readonly<Record<string, ExtensionActivation>> {
+        return this.#config.extensionActivations ?? {};
+    }
+
+    setExtensionEnabled(file: string, enabled: boolean, activation?: ExtensionActivation): void {
         const before = { ...this.#config };
         const disabled = new Set(this.#config.disabledExtensions ?? []);
         const turnedOn = new Set(this.#config.enabledExtensions ?? []);
+        // Save the receipt in the same write as the switch. A later manual turn-on never inherits it.
+        const { [file]: _, ...others } = this.#config.extensionActivations ?? {};
+
+        if (enabled && activation) {
+            others[file] = activation;
+        }
+
+        if (Object.keys(others).length) {
+            this.#config.extensionActivations = others;
+        } else {
+            delete this.#config.extensionActivations;
+        }
 
         if (enabled) {
             disabled.delete(file);

@@ -29,7 +29,7 @@ function ready(hint, seen) {
         return null;
     }
 
-    if (hint.kind === "layout") {
+    if (hint.kind === "layout" || hint.kind === "extension_disabled") {
         return hint;
     }
 
@@ -403,7 +403,9 @@ export async function applyCustomization(hint) {
         hint = { ...hint, kind: "extension" };
     }
 
-    if (!hint || !Object.hasOwn(latest, hint.kind) || ready(hint, false) === null) {
+    const kind = hint?.kind === "extension_disabled" ? "extension" : hint?.kind;
+
+    if (!hint || !Object.hasOwn(latest, kind) || ready(hint, false) === null) {
         receipt(hint, "not_applied");
 
         return;
@@ -420,11 +422,11 @@ export async function applyCustomization(hint) {
         return;
     }
 
-    const previous = latest[hint.kind];
+    const previous = latest[kind];
     const request = {};
-    const current = () => latest[hint.kind] === request && ownerHere(hint);
+    const current = () => latest[kind] === request && ownerHere(hint);
 
-    latest[hint.kind] = request;
+    latest[kind] = request;
 
     if (previous?.notice !== undefined) {
         dismiss(previous.notice);
@@ -457,7 +459,14 @@ export async function applyCustomization(hint) {
         }
     }
 
-    if (hint.kind === "layout") {
+    if (hint.kind === "extension_disabled") {
+        message = hint.title;
+        undo = () =>
+            api("extensions/" + encodeURIComponent(hint.file), {
+                disableUndo: hint.undo,
+                connection: store.state.streamId,
+            });
+    } else if (hint.kind === "layout") {
         undo = changeLayoutItem(hint);
         message = undo ? hint.title : "Layout unchanged.";
     } else if (hint.kind === "theme" && !error) {

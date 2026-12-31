@@ -35,6 +35,15 @@ import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
+import {
+    activation,
+    DROP_IN_FILE as FILE,
+    listDropIns,
+    reviewSwitch,
+    switchCode,
+    type SwitchTarget,
+    transformationKey,
+} from "./extension-switches.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
 import type { ApprovalRequest } from "./host.ts";
@@ -63,8 +72,6 @@ import type { Client } from "./room.ts";
 
 export const CUSTOMIZATION_TOOL = "apply_customization";
 
-/** A drop-in's file, with a name that a web part may have too. */
-const FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.ts$/;
 const MAX_SUMMARY = 120;
 const UNSEEN = new RegExp(`[${INVISIBLE_CLASS}\\p{Zl}\\p{Zp}\\s]+`, "gu");
 /** The messages whose tab is remembered: the newest, as a run that long ago has ended. */
@@ -189,6 +196,7 @@ export type CustomizationHint = {
           /** It changed a built-in module in place: Undo names this version. `first`: the installed one ran before. */
           edit?: { revision: string; first: boolean };
       }
+    | { kind: "extension_disabled"; file: string; undo: string }
     | { kind: "theme"; id: string; rev: string | null }
     | LayoutChange
 );
@@ -247,6 +255,7 @@ export type CustomizationInput =
           file: string;
           id?: string;
           action?: "undo" | "original";
+          transformation?: string;
           summary: string;
       }
     | { kind: "theme"; id: string; summary: string }
@@ -258,6 +267,14 @@ type Asked = {
     digest: string;
     ended?: string;
     npm?: NpmAction;
+    transformation?: string;
+    disable?: {
+        from: Turn;
+        target: SwitchTarget;
+        plan: ReturnType<typeof reviewSwitch>;
+        signal?: AbortSignal;
+        result?: Promise<string>;
+    };
     check?: ViewCheck;
     /** `file` is the journal key. Bind a fresh card to its owner, call and exact visit. */
     group?: {
@@ -423,6 +440,10 @@ export class Customizations {
     /** By approval id. */
     readonly #asked = new Map<string, Asked>();
     readonly #turnedOn = new Map<string, TurnedOn>();
+    readonly #disabled = new Map<
+        string,
+        { from: Turn; undo: string; changes: ReturnType<typeof reviewSwitch>["changes"] }
+    >();
     /** One tap can restore this npm update, from the exact visit that tried it. */
     readonly #updates = new Map<
         string,
@@ -1157,6 +1178,7 @@ export class Customizations {
         context: Context,
         summary?: string,
         target?: string,
+        transformation?: string,
     ): Promise<string> {
         const asked: Origin = {};
         const id = api.conversationId;
@@ -1219,7 +1241,17 @@ export class Customizations {
         return this.#withView(check, () =>
             module?.enabled === true
                 ? this.#stageEnabled(file, action, id, by, from, signal, check)
-                : this.#stageFirst(file, action, summary, api, by, from, context, check),
+                : this.#stageFirst(
+                      file,
+                      action,
+                      summary,
+                      api,
+                      by,
+                      from,
+                      context,
+                      check,
+                      transformation,
+                  ),
         );
     }
 
@@ -1424,6 +1456,7 @@ export class Customizations {
         from: Turn | undefined,
         context: Context,
         check?: ViewCheck,
+        transformation?: string,
     ): Promise<string> {
         const directory = realpathSync.native(this.#folder);
         const name = file.replace(/\.ts$/, "");
@@ -1445,8 +1478,9 @@ export class Customizations {
             ...(signal === undefined ? {} : { signal }),
             live: Promise.withResolvers(),
         };
-        const refusal = await this.#askToTurnOn(
-            { file, digest: versionOf(change), first, check },
+        const key = transformationKey(this.#app, file, transformation);
+        const refusal = await this.#askToChange(
+            { file, digest: versionOf(change), first, check, transformation: key },
             {
                 title: name,
                 line,
@@ -1467,7 +1501,7 @@ export class Customizations {
             throw new Error(live.error);
         }
 
-        return live.said;
+        return live.said + this.#receipt(file, key);
     }
 
     /** One with a browser script needs the tab that asked. Said before its server's part runs for nothing. */
@@ -1540,7 +1574,8 @@ export class Customizations {
                 attempt: trial.attempt,
                 first: {
                     change,
-                    turnOn: () => turnOn(app, { file }),
+                    turnOn: () =>
+                        turnOn(app, { file }, activation(app, file, asked.transformation!)),
                 },
             });
         } catch (error) {
@@ -2275,7 +2310,12 @@ export class Customizations {
     }
 
     async #extension(
-        { file, summary, action }: Extract<CustomizationInput, { kind: "extension" }>,
+        {
+            file,
+            summary,
+            action,
+            transformation,
+        }: Extract<CustomizationInput, { kind: "extension" }>,
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         by: string,
         context: Context,
@@ -2311,8 +2351,9 @@ export class Customizations {
             );
         }
 
-        const refusal = await this.#askToTurnOn(
-            { file, digest: dropInDigest(this.#folder, file), check },
+        const key = transformationKey(this.#app, file, transformation);
+        const refusal = await this.#askToChange(
+            { file, digest: dropInDigest(this.#folder, file), check, transformation: key },
             {
                 title: module.title,
                 line: [npmSource(this.#folder, file), summaryLine(summary)]
@@ -2325,7 +2366,63 @@ export class Customizations {
             context,
         );
 
-        return refusal ?? this.#state(file, "The owner turned it on.", context, check);
+        return (
+            refusal ??
+            (await this.#state(file, "The owner turned it on.", context, check)) +
+                this.#receipt(file, key)
+        );
+    }
+
+    #receipt(file: string, key: string): string {
+        return this.#app.config.extensionActivations[file]?.transformation === key
+            ? `\nTransformation: ${key}. Reuse this key for other members.`
+            : "";
+    }
+
+    /** List or turn off an exact set of installed drop-ins. Only the original owner tab can allow the change. */
+    async manage(
+        action: "list" | "disable",
+        target: SwitchTarget,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<string> {
+        const origin: Origin = {};
+        const by = await this.#requester(api.conversationId, context, origin);
+
+        if (action === "list") {
+            return listDropIns(this.#app);
+        }
+
+        const from = origin.stage ?? origin.from;
+        const signal = context.abortSignal;
+
+        if (action !== "disable" || !from || !this.#asker(from, signal)) {
+            throw new Error(
+                "Only the original owner tab in this session can turn off extensions. Nothing changed.",
+            );
+        }
+
+        const plan = reviewSwitch(this.#app, target);
+        const first = plan.changes[0];
+
+        if (!first) {
+            return "Nothing to turn off. " + plan.kept;
+        }
+
+        const disable: NonNullable<Asked["disable"]> = { from, target, plan, signal };
+        const refusal = await this.#askToChange(
+            { file: first.file, digest: randomUUID(), disable },
+            {
+                title: plan.title,
+                line: plan.summary,
+                reason: "For everyone. Files, settings and stored data stay.",
+            },
+            api,
+            by,
+            context,
+        );
+
+        return refusal ?? disable.result!;
     }
 
     /** Only this owner's own request can show the package card. Even an enabled update needs a fresh tap. */
@@ -2334,6 +2431,7 @@ export class Customizations {
         action: NpmAction,
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         context: Context,
+        transformation?: string,
     ): Promise<string> {
         const app = this.#app;
         const asked: Origin = {};
@@ -2347,8 +2445,12 @@ export class Customizations {
 
         still();
         this.#needsTab(change, from, signal);
-        const refused = await this.#askToTurnOn(
-            { file, digest: randomUUID() + ":" + digest, npm: action },
+        const key =
+            change.first && action !== "remove"
+                ? transformationKey(app, file, transformation)
+                : undefined;
+        const refused = await this.#askToChange(
+            { file, digest: randomUUID() + ":" + digest, npm: action, transformation: key },
             { title, line: summary, reason },
             api,
             by,
@@ -2375,6 +2477,7 @@ export class Customizations {
             this.#needsTab(plan.change, from, signal);
             result = await applyNpm(app, user, plan, digest, {
                 ...trial,
+                activation: key ? () => activation(app, file, key) : undefined,
                 published: () => {
                     revision = app.loader.runningVersion(file);
                 },
@@ -2453,6 +2556,7 @@ export class Customizations {
 
         return (
             result +
+            (key ? this.#receipt(file, key) : "") +
             (client
                 ? started === "started"
                     ? " The browser part started in the asking tab."
@@ -2461,8 +2565,8 @@ export class Customizations {
         );
     }
 
-    /** The card “Turn on …?”, for the version that `asked` names. What Pi hears when the owner declined, else none. */
-    async #askToTurnOn(
+    /** Bind the owner-only card to one proposal. What Pi hears when the owner declined, else none. */
+    async #askToChange(
         asked: Asked,
         { title, line, reason }: { title: string; line: string; reason: string },
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
@@ -2483,7 +2587,7 @@ export class Customizations {
                     callId: api.callId,
                     tool: CUSTOMIZATION_TOOL,
                     ownerOnly: true,
-                    subject: asked.npm ? title : `Turn on ${file}: ${line}`,
+                    subject: asked.npm || asked.disable ? title : `Turn on ${file}: ${line}`,
                     reason,
                     createdAt: this.#app.now(),
                     customization: {
@@ -2491,6 +2595,7 @@ export class Customizations {
                         title,
                         summary: line,
                         ...(asked.npm ? { npm: { action: asked.npm, digest: asked.digest } } : {}),
+                        ...(asked.disable ? { disable: { digest: asked.digest } } : {}),
                     },
                 },
                 context,
@@ -2501,6 +2606,10 @@ export class Customizations {
             }
 
             if (!answer.allow || answer.userId !== by) {
+                if (asked.disable) {
+                    return "The owner declined. No switches changed. Do not ask again unless they bring it up.";
+                }
+
                 if (asked.npm) {
                     return "The owner declined the npm change. Nothing changed. Do not ask again unless they bring it up.";
                 }
@@ -2675,11 +2784,13 @@ export class Customizations {
         if (
             !isDeepStrictEqual(
                 group,
-                asked.npm
-                    ? { schema: "npm", digest: asked.digest }
-                    : asked.group === undefined
-                      ? undefined
-                      : { schema: "group-2", digest: asked.digest },
+                asked.disable
+                    ? { schema: "disable", digest: asked.digest }
+                    : asked.npm
+                      ? { schema: "npm", digest: asked.digest }
+                      : asked.group === undefined
+                        ? undefined
+                        : { schema: "group-2", digest: asked.digest },
             )
         ) {
             throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
@@ -2694,6 +2805,17 @@ export class Customizations {
             throw new HttpError(
                 409,
                 "Only the tab that asked for this can allow it. Return to this session in that tab, or decline here.",
+            );
+        }
+
+        if (
+            asked.disable &&
+            (typeof connection !== "string" ||
+                this.#asker(asked.disable.from, asked.disable.signal)?.connection !== connection)
+        ) {
+            throw new HttpError(
+                409,
+                "Only the original tab can turn these off. Decline here if it closed.",
             );
         }
 
@@ -2733,6 +2855,31 @@ export class Customizations {
             return new HttpError(409, why);
         };
 
+        if (asked.disable) {
+            const { plan, target } = asked.disable;
+            let current;
+
+            try {
+                current = reviewSwitch(app, target);
+            } catch {
+                // A missing file or a newly protected extension is also a change.
+            }
+
+            if (!isDeepStrictEqual(current, plan)) {
+                throw end(
+                    "The extensions or their dependents changed. No switches changed. Review the current set first.",
+                );
+            }
+
+            // Claim the card in the same step as the switches. A late Decline cannot mask a committed change.
+            const work = this.#turnOff(user, asked.disable);
+
+            asked.disable.result = work.then(({ result }) => result);
+            await app.answerApproval(id, true, user, undefined, true);
+
+            return (await work).hint;
+        }
+
         const same = () => {
             try {
                 return dropInDigest(this.#folder, file) === asked.digest;
@@ -2754,7 +2901,13 @@ export class Customizations {
         let error: string | undefined;
 
         try {
-            await app.setExtensionEnabled(user, file, true, "customization");
+            await app.setExtensionEnabled(
+                user,
+                file,
+                true,
+                "customization",
+                activation(app, file, asked.transformation!),
+            );
         } catch (failure) {
             error = describe(failure);
         }
@@ -3182,6 +3335,189 @@ export class Customizations {
         this.#turnedOn.delete(file);
         this.#turnedOnFor.delete(file);
         this.#updates.delete(file);
+
+        for (const [key, kept] of this.#disabled) {
+            if (kept.changes.some((change) => change.file === file)) {
+                this.#disabled.delete(key);
+            }
+        }
+    }
+
+    async #turnOff(
+        user: User,
+        disable: NonNullable<Asked["disable"]>,
+    ): Promise<{ result: string; hint?: CustomizationHint }> {
+        const app = this.#app;
+        const { from, plan } = disable;
+        const changes = [];
+        const work = [];
+
+        // Each normal switch saves the choice and uninstalls synchronously before awaiting client refresh.
+        // A write failure stops the batch. Record only committed switches, before any other tap can arrive.
+        for (const change of plan.changes) {
+            work.push(app.setExtensionEnabled(user, change.file, false, "customization"));
+
+            if (app.config.extensionChoice(change.file) !== false) {
+                break;
+            }
+
+            changes.push(change);
+        }
+
+        const file = changes[0]?.file;
+        const undo = randomUUID();
+
+        if (file) {
+            this.#disabled.set(file, { from, undo, changes });
+        }
+
+        const results = await Promise.allSettled(work);
+        const off = plan.changes.filter((item) => app.config.extensionChoice(item.file) === false);
+        const on = plan.changes.filter((item) => !off.includes(item));
+        const errors = results.flatMap((result, index) =>
+            result.status === "rejected" ? [plan.changes[index]!.file] : [],
+        );
+        const title =
+            off.length === 1 ? off[0]!.file + " is off." : off.length + " extensions are off.";
+
+        const result = [
+            off.length && "Off: " + off.map((item) => item.file).join(", ") + ".",
+            on.length && "Still on: " + on.map((item) => item.file).join(", ") + ".",
+            errors.length &&
+                "Switch or cleanup failed: " + errors.join(", ") + ". Check Installed.",
+            plan.kept,
+        ]
+            .filter(Boolean)
+            .join(" ");
+
+        if (!file || this.#disabled.get(file)?.undo !== undo) {
+            return { result };
+        }
+
+        return {
+            result,
+            hint: {
+                kind: "extension_disabled",
+                personId: from.by,
+                conversationId: Number(from.conversationId),
+                file,
+                undo,
+                title: errors.length ? result : title,
+            },
+        };
+    }
+
+    /** One tap can restore only these switches, with the same code, in the original tab. Never select views. */
+    async undoDisable(
+        user: User,
+        file: string,
+        token: unknown,
+        connection: unknown,
+    ): Promise<void> {
+        const app = this.#app;
+        const kept = this.#disabled.get(file);
+        const stale = () =>
+            new HttpError(409, "A switch, the files or the original tab changed. Keep newer work.");
+
+        if (
+            !kept ||
+            kept.undo !== token ||
+            kept.from.by !== user.id ||
+            user.role !== "owner" ||
+            user.sessions ||
+            typeof connection !== "string" ||
+            this.#asker(kept.from)?.connection !== connection
+        ) {
+            throw stale();
+        }
+
+        // As in Installed, a revoked gallery release must not come back on. Recheck the tab after the lookup.
+        const gallery = kept.changes.filter((item) => fromGallery(this.#folder, item.file));
+
+        if (gallery.length) {
+            const { items, error } = await app.gallery.installed();
+
+            if (
+                error ||
+                gallery.some(
+                    ({ file }) => items.find((item) => item.file === file)?.revoked !== null,
+                )
+            ) {
+                throw new HttpError(
+                    409,
+                    "A gallery release is revoked or could not be checked. Nothing was turned on.",
+                );
+            }
+
+            if (
+                this.#disabled.get(file) !== kept ||
+                this.#asker(kept.from)?.connection !== connection
+            ) {
+                throw stale();
+            }
+        }
+
+        const modules = app.loader.list();
+
+        const same = (change: (typeof kept.changes)[number]) => {
+            try {
+                return isDeepStrictEqual(change.code, switchCode(app, change.file));
+            } catch {
+                return false;
+            }
+        };
+
+        for (const change of kept.changes) {
+            const module = modules.find((item) => item.file === change.file);
+
+            if (
+                !module ||
+                module.source !== "drop-in" ||
+                module.enabled ||
+                module.required ||
+                !same(change)
+            ) {
+                throw stale();
+            }
+        }
+
+        this.#disabled.delete(file);
+        const results = await Promise.allSettled(
+            kept.changes.map(async (change) => {
+                const { file, activation } = change;
+                const loading = app.setExtensionEnabled(
+                    user,
+                    file,
+                    true,
+                    "customization",
+                    activation,
+                );
+                const generation = app.loader.loadGeneration(file);
+
+                try {
+                    await loading;
+                } finally {
+                    if (app.loader.loadGeneration(file) === generation && !same(change)) {
+                        await app.setExtensionEnabled(user, file, false);
+                    }
+                }
+            }),
+        );
+        const failures = results.flatMap((result, index) => {
+            const name = kept.changes[index]!.file;
+            const on = app.loader.enabled(name);
+
+            return result.status === "fulfilled" && on
+                ? []
+                : [name + (on ? " (on, load or refresh failed)" : " (off)")];
+        });
+
+        if (failures.length) {
+            throw new HttpError(
+                409,
+                "Undo incomplete: " + failures.join(", ") + ". Check Installed.",
+            );
+        }
     }
 
     /** Undo the exact npm update the owner saw, not whatever the last staged change happens to be now. */

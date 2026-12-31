@@ -18,15 +18,19 @@ export default function createCustomization(host: Host) {
     // Only a server that keeps such a change whole has it. One without it must not take its helper for an extension.
     const groups = stages && typeof host.stageGroup === "function";
     const npm = typeof host.npmExtension === "function";
+    const switches = typeof host.manageExtensions === "function";
     const changes = ["extension", "theme", "layout"] as const;
     const kinds = [
         ...(stages ? (["extension_staged"] as const) : []),
         ...changes,
+        ...(switches ? (["extensions"] as const) : []),
         ...(npm ? (["npm"] as const) : []),
         ...(checks ? (["extension_check"] as const) : []),
         ...(groups ? (["extension_group"] as const) : []),
     ];
     const about = [
+        switches &&
+            "extensions: list installed drop-ins, or disable by file, members or exact transformation key (one owner tap)",
         npm &&
             "npm: install, update or remove a Pi Pocket extension by package name. The owner reviews each change",
         stages &&
@@ -47,10 +51,20 @@ export default function createCustomization(host: Host) {
         parameters: obj(
             {
                 kind: about === "" ? StringEnum(kinds) : StringEnum(kinds, { description: about }),
+                ...(switches
+                    ? {
+                          transformation: opt(
+                              str({
+                                  description:
+                                      "On first turn-on: new short name. Reuse the returned name#key for the same app.",
+                              }),
+                          ),
+                      }
+                    : {}),
+                ...(groups || switches ? { members: opt(arr(str())) } : {}),
                 ...(groups
                     ? {
                           schema: opt(StringEnum(["group-2"] as const)),
-                          members: opt(arr(str())),
                           helpers: opt(arr(str())),
                       }
                     : {}),
@@ -84,6 +98,7 @@ export default function createCustomization(host: Host) {
                     StringEnum(
                         [
                             ...actions,
+                            ...(switches ? (["list", "disable"] as const) : []),
                             ...(stages ? (["begin", "apply"] as const) : []),
                             ...(npm ? (["install", "update", "remove"] as const) : []),
                         ] as const,
@@ -107,7 +122,64 @@ export default function createCustomization(host: Host) {
         // After a restart, a card that waited shows again, for the files as they are then.
         replay: "safe",
         execute: async (args, api, context) => {
-            const { kind, file, id, slot, action, summary, schema, members, helpers } = args;
+            const {
+                kind,
+                file,
+                id,
+                slot,
+                action,
+                summary,
+                schema,
+                members,
+                helpers,
+                transformation,
+            } = args;
+
+            const paths = (value: unknown): value is string[] =>
+                Array.isArray(value) && value.every((path) => typeof path === "string");
+
+            if (kind === "extensions") {
+                if (
+                    !host.manageExtensions ||
+                    (action !== "list" && action !== "disable") ||
+                    (file !== undefined && typeof file !== "string") ||
+                    (members !== undefined && !paths(members)) ||
+                    (transformation !== undefined && typeof transformation !== "string") ||
+                    Object.keys(args).some(
+                        (key) =>
+                            !["kind", "action", "file", "members", "transformation"].includes(key),
+                    ) ||
+                    [file, members, transformation].filter((item) => item !== undefined).length !==
+                        (action === "list" ? 0 : 1)
+                ) {
+                    throw new Error(
+                        "Use extensions list alone, or disable with file, members or transformation.",
+                    );
+                }
+
+                const target = { members: file === undefined ? members : [file], transformation };
+                const text = await host.manageExtensions(action, target, api, context);
+
+                return { output: [{ type: "text" as const, text }] };
+            }
+
+            if (action === "disable" || action === "list") {
+                throw new Error("Use kind extensions to list or disable installed drop-ins.");
+            }
+
+            if (
+                transformation !== undefined &&
+                (!switches ||
+                    typeof transformation !== "string" ||
+                    !(
+                        (kind === "extension" && action === undefined) ||
+                        (kind === "extension_staged" && action === "apply") ||
+                        (kind === "npm" && (action === "install" || action === "update"))
+                    ))
+            ) {
+                throw new Error("Give transformation only on activation.");
+            }
+
             const explicit = schema !== undefined || members !== undefined || helpers !== undefined;
 
             if (explicit && kind !== "extension_group") {
@@ -119,12 +191,20 @@ export default function createCustomization(host: Host) {
                     !host.npmExtension ||
                     typeof args.package !== "string" ||
                     (action !== "install" && action !== "update" && action !== "remove") ||
-                    Object.keys(args).some((key) => !["kind", "package", "action"].includes(key))
+                    Object.keys(args).some(
+                        (key) => !["kind", "package", "action", "transformation"].includes(key),
+                    )
                 ) {
                     throw new Error("npm takes package and action install, update or remove.");
                 }
 
-                const text = await host.npmExtension(args.package, action, api, context);
+                const text = await host.npmExtension(
+                    args.package,
+                    action,
+                    api,
+                    context,
+                    transformation,
+                );
 
                 return { output: [{ type: "text" as const, text }] };
             }
@@ -179,6 +259,7 @@ export default function createCustomization(host: Host) {
                     context,
                     typeof summary === "string" ? summary : undefined,
                     id,
+                    transformation,
                 );
 
                 return { output: [{ type: "text" as const, text }] };
@@ -189,8 +270,6 @@ export default function createCustomization(host: Host) {
                     throw new Error("This Pi Pocket cannot change a shared helper as one.");
                 }
 
-                const paths = (value: unknown): value is string[] =>
-                    Array.isArray(value) && value.every((path) => typeof path === "string");
                 const target = !explicit
                     ? file
                     : file === undefined && schema === "group-2" && paths(members) && paths(helpers)
@@ -266,6 +345,7 @@ export default function createCustomization(host: Host) {
                         : {
                               kind,
                               file: file ?? "",
+                              ...(transformation === undefined ? {} : { transformation }),
                               ...(id?.startsWith("view:") ? { id } : {}),
                               ...(action === "undo" || action === "original" ? { action } : {}),
                               summary,

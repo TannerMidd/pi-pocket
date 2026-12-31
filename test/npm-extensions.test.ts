@@ -2,6 +2,7 @@
 import {
     type App,
     cleanUp,
+    fakeTab,
     lastText,
     modelTexts,
     newSession,
@@ -393,6 +394,84 @@ test("CLI and conversation share verified releases, consent and the live table/c
     writeFileSync(file("fruit-chart.ts"), "// owner's own drop-in");
     assert.equal((await npm("install", terrace)).status, 409);
     assert.equal(readFileSync(file("fruit-chart.ts"), "utf8"), "// owner's own drop-in");
+});
+
+test("a named switch keeps a shared npm provider; an explicit switch warns and rechecks its dependents", async () => {
+    const id = await newSession(app);
+    const { client } = fakeTab(id, owner(app));
+    const provider = "@peers/shared";
+    const requires = { [provider]: "^1" };
+    const done = () => until(() => !app.isBusy(id), "the switch reply");
+
+    const review = async (args: object) => {
+        await good(
+            request(`c/${id}/submit`, {
+                text: `npm ${JSON.stringify(args)}`,
+                requestId: crypto.randomUUID(),
+                tab: client.id,
+                connection: client.connection,
+            }),
+        );
+        await until(
+            () => !!app.approvals.forConversation(id)[0] || !app.isBusy(id),
+            "the owner card",
+        );
+        const card = app.approvals.forConversation(id)[0];
+        const change = card?.customization;
+
+        assert.ok(card && change, JSON.stringify(await modelTexts(app, id)));
+
+        return {
+            summary: change.summary,
+            tap: () =>
+                request(`approvals/${encodeURIComponent(card.id)}`, {
+                    source: "app",
+                    customization: true,
+                    allow: true,
+                    connection: client.connection,
+                    group: change.disable
+                        ? { schema: "disable", digest: change.disable.digest }
+                        : { schema: "npm", digest: change.npm!.digest },
+                }),
+        };
+    };
+
+    await app.attach(client);
+    publishPeer(provider, "shared");
+    publishPeer("@peers/desk", "deskpeer", { requires });
+    publishPeer("@peers/other", "otherpeer", { requires });
+    await good(
+        (await review({ action: "install", package: provider, transformation: "desk" })).tap(),
+    );
+    await done();
+    const transformation = app.config.extensionActivations["shared.ts"]!.transformation;
+
+    await good((await review({ action: "install", package: "@peers/desk", transformation })).tap());
+    await done();
+    const disable = { kind: "extensions", action: "disable" };
+    const stale = await review({ ...disable, transformation });
+
+    assert.match(stale.summary, /shared.ts · npm/);
+    const install = await good(npm("install", "@peers/other"));
+
+    await good(npm("install", "@peers/other", install.digest));
+    assert.equal((await stale.tap()).status, 409);
+    await done();
+    assert.ok(app.loader.enabled("shared.ts") && app.loader.enabled("deskpeer.ts"));
+    const named = await review({ ...disable, transformation });
+
+    assert.match(named.summary, /shared.ts stays on for @peers\/other/);
+    await good(named.tap());
+    await done();
+    assert.ok(!app.loader.enabled("deskpeer.ts") && app.loader.enabled("shared.ts"));
+    const explicit = await review({ ...disable, file: "shared.ts" });
+
+    assert.match(explicit.summary, /may stop working: @peers\/other/);
+    await good(explicit.tap());
+    await done();
+    assert.ok(!app.loader.enabled("shared.ts") && app.loader.enabled("otherpeer.ts"));
+    assert.ok(existsSync(file("shared.npm.json")));
+    app.detach(client);
 });
 
 test("a local contract needs explicit consent, exact live identity and a compatible version, never npm provenance", async () => {

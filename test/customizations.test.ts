@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { User } from "../src/server/config.ts";
+import { ConfigStore, type User } from "../src/server/config.ts";
 import type {
     CustomizationHint,
     ExtensionCandidateHint,
@@ -1343,6 +1343,252 @@ test("a layout request goes only to the submitting owner tab and makes no claim 
     assert.equal(waiting(id), undefined);
     app.detach(tab.client);
     app.detach(other.client);
+});
+
+async function switchSession() {
+    const id = await newSession(app);
+    const tab = (await open(id)).client;
+
+    const done = async () => {
+        await until(() => !app.isBusy(id), "the switch reply");
+
+        return (await modelTexts(app, id)).at(-1)!;
+    };
+
+    const send = async (args: object, token?: string) => {
+        const sent = await post(
+            `c/${id}/submit`,
+            {
+                text: `apply ${JSON.stringify({ kind: "extensions", ...args })}`,
+                requestId: crypto.randomUUID(),
+                tab: tab.id,
+                connection: tab.connection,
+            },
+            token,
+        );
+
+        assert.equal(sent.status, 200);
+    };
+
+    const review = async (args: object) => {
+        await send({ action: "disable", ...args });
+        await until(() => !!waiting(id) || !app.isBusy(id), "the Turn off card");
+        const request = waiting(id);
+
+        assert.ok(
+            request?.ownerOnly && request.customization?.disable,
+            JSON.stringify(await modelTexts(app, id)),
+        );
+        const path = `approvals/${encodeURIComponent(request.id)}`;
+        const answer = {
+            source: "app",
+            allow: true,
+            customization: true,
+            connection: tab.connection,
+            group: { schema: "disable", digest: request.customization.disable.digest },
+        };
+
+        return {
+            summary: request.customization.summary,
+            tap: (override: object = {}, token?: string) =>
+                post(path, { ...answer, ...override }, token),
+        };
+    };
+
+    const undo = (hint: { file: string; undo?: string }, token?: string) =>
+        post(
+            `extensions/${hint.file}`,
+            { disableUndo: hint.undo, connection: tab.connection },
+            token,
+        );
+
+    return { id, tab, done, send, review, undo };
+}
+
+test("only actual activations join a saved set across calls, including staged turn-on; one Undo restores just those", async () => {
+    const { id, tab, done, send, review, undo } = await switchSession();
+
+    const enable = async (file: string, transformation: string, staged = false) => {
+        await send({
+            kind: staged ? "extension_staged" : "extension",
+            ...(staged ? { action: "apply" } : {}),
+            file,
+            summary: "New desk",
+            transformation,
+        });
+        await until(() => !!waiting(id), "the turn-on question");
+        assert.equal((await allow(waiting(id)!.id)).status, 200);
+        const said = await done();
+        const key = app.config.extensionActivations[file]?.transformation;
+
+        assert.ok(key && said.includes(key), said);
+
+        return key;
+    };
+
+    write("pinned");
+    write("sidepanel");
+    write("otherdesk");
+    await app.setExtensionEnabled(owner(app), "pinned.ts", true);
+    const transformation = await enable("sidepanel.ts", "desk");
+    const other = await enable("otherdesk.ts", "desk");
+
+    assert.notEqual(other, transformation, "a label is not an identity");
+    await send({ kind: "extension", file: "pinned.ts", summary: "Already on", transformation });
+    await done();
+    assert.equal(app.config.extensionActivations["pinned.ts"], undefined);
+    await send({ kind: "extension_staged", action: "begin", file: "panelkeys.ts" });
+    await done();
+    const source = "export default () => [];";
+
+    writeFileSync(join(dropIns, ".staged", "panelkeys", "files", "panelkeys.ts"), source);
+    assert.equal(await enable("panelkeys.ts", transformation, true), transformation);
+    assert.deepEqual(new ConfigStore(data).extensionActivations, app.config.extensionActivations);
+    await send({ action: "list" });
+    const list = await done();
+
+    assert.ok(list.includes(transformation) && list.includes(other), list);
+    assert.match(JSON.parse(list)[0].text, /"file":"pinned.ts","enabled":true/);
+    const card = await review({ transformation });
+
+    assert.deepEqual(card.summary.split("\n").sort(), ["panelkeys.ts", "sidepanel.ts"]);
+    const { status, body } = await card.tap();
+
+    assert.equal(status, 200, body.error ?? "");
+    assert.match(await done(), /Off: .*sidepanel.ts/);
+    assert.ok(enabled("pinned") && enabled("otherdesk"));
+    assert.ok(!enabled("panelkeys") && !enabled("sidepanel"));
+    assert.equal(readFileSync(join(dropIns, "panelkeys.ts"), "utf8"), source);
+    assert.equal((await undo(body.customization!)).status, 200);
+    assert.equal((await undo(body.customization!)).status, 409);
+    assert.ok(enabled("panelkeys") && enabled("sidepanel"));
+    assert.equal(app.config.extensionActivations["panelkeys.ts"]?.transformation, transformation);
+    // Even identical bytes in a replacement entry need an explicit review.
+    writeFileSync(join(dropIns, ".next"), source);
+    renameSync(join(dropIns, ".next"), join(dropIns, "panelkeys.ts"));
+    await send({ action: "disable", transformation });
+    assert.match(await done(), /was replaced/);
+    assert.ok(enabled("panelkeys") && enabled("sidepanel"));
+    app.detach(tab);
+});
+
+test("installed drop-ins: owner, tab, stale switch, code, cancellation, already off and guarded restore", async (t) => {
+    const { id, tab, done, send, review, undo } = await switchSession();
+    const guest = app.config.addUser("Switch guest", "guest");
+    const other = (await open(id)).client;
+    const file = "older.ts";
+    const members = [file, "galleryitem.ts", "neverenabled.ts"];
+
+    write("older");
+    write("galleryitem");
+    write("neverenabled");
+    writeFileSync(join(dropIns, "galleryitem.gallery.json"), "{}");
+    await app.setExtensionEnabled(owner(app), file, true);
+    await app.setExtensionEnabled(owner(app), "galleryitem.ts", true);
+    await send({ action: "disable", members }, guest.token);
+    assert.match(await done(), /Only the owner/);
+    await send({ action: "disable", members: [file, "prompt.ts"] });
+    assert.match(await done(), /not an available drop-in/);
+    const single = await review({ file });
+
+    assert.equal(single.summary, file);
+    assert.equal((await single.tap({}, guest.token)).status, 403);
+    assert.equal((await single.tap({ connection: other.connection })).status, 409);
+    assert.equal((await single.tap({ group: undefined })).status, 409);
+    assert.equal((await single.tap({ allow: false })).status, 200);
+    assert.match(await done(), /declined/);
+    assert.ok(enabled("older"));
+    const stale = await review({ members });
+
+    await app.setExtensionEnabled(owner(app), file, false);
+    await app.setExtensionEnabled(owner(app), file, true);
+    assert.equal((await stale.tap()).status, 409);
+    await done();
+    const changed = await review({ members });
+
+    write("older", "new");
+    assert.equal((await changed.tap()).status, 409);
+    await done();
+    assert.ok(enabled("older") && enabled("galleryitem"));
+    const group = await review({ members });
+
+    assert.match(group.summary, /neverenabled.ts is already off/);
+    const off = await group.tap();
+
+    assert.equal(off.status, 200, off.body.error ?? "");
+    await done();
+    assert.ok(!enabled("older") && !enabled("galleryitem"));
+    assert.equal((await undo(off.body.customization!, guest.token)).status, 403);
+    let revoked: string | null = "Do not load";
+
+    t.mock.method(app.gallery, "installed", async () => ({
+        items: [{ file: "galleryitem.ts", revoked }],
+    }));
+    assert.match((await undo(off.body.customization!)).body.error!, /revoked/);
+    assert.ok(!enabled("older") && !enabled("galleryitem"));
+    revoked = null;
+    write("older", "changed while off");
+    assert.equal((await undo(off.body.customization!)).status, 409);
+    assert.ok(!enabled("galleryitem") && !enabled("neverenabled"));
+    await send({ action: "disable", members });
+    assert.match(await done(), /Nothing to turn off/);
+    await app.setExtensionEnabled(owner(app), "galleryitem.ts", true);
+    const restored = await (await review({ members })).tap();
+
+    await done();
+    assert.equal((await undo(restored.body.customization!)).status, 200);
+    assert.ok(enabled("galleryitem") && !enabled("neverenabled") && !enabled("older"));
+    await app.setExtensionEnabled(owner(app), file, true);
+    const again = await review({ file });
+    const result = await again.tap();
+
+    await done();
+    assert.ok(!enabled("older"));
+    await app.setExtensionEnabled(owner(app), file, true);
+    await app.setExtensionEnabled(owner(app), file, false);
+    assert.equal((await undo(result.body.customization!)).status, 409);
+    await app.setExtensionEnabled(owner(app), file, true);
+    const lost = await review({ file });
+
+    app.detach(tab);
+    assert.equal((await lost.tap()).status, 409);
+    await lost.tap({ allow: false });
+    await done();
+    assert.ok(enabled("older"));
+    app.detach(other);
+});
+
+test("a partial switch reports the committed subset; Undo does not touch the rest", async (t) => {
+    const { tab, review, done, undo } = await switchSession();
+    const members = ["firstswitch.ts", "secondswitch.ts", "thirdswitch.ts"];
+
+    for (const file of members) {
+        write(file.slice(0, -3));
+        await app.setExtensionEnabled(owner(app), file, true);
+    }
+
+    const card = await review({ members });
+    const save = app.config.save.bind(app.config);
+    const revision = app.loader.runningVersion("thirdswitch.ts");
+
+    t.mock.method(app.config, "save", () => {
+        if (!enabled("secondswitch")) {
+            throw new Error("cannot save");
+        }
+
+        save();
+    });
+    const off = await card.tap();
+
+    assert.match(
+        await done(),
+        /Off: firstswitch.ts.*Still on: secondswitch.ts, thirdswitch.ts.*failed/,
+    );
+    assert.ok(!enabled("firstswitch") && enabled("secondswitch") && enabled("thirdswitch"));
+    assert.equal((await undo(off.body.customization!)).status, 200);
+    assert.ok(enabled("firstswitch"));
+    assert.equal(app.loader.runningVersion("thirdswitch.ts"), revision);
+    app.detach(tab);
 });
 
 test("the tool goes when its module is off, and a gallery drop-in is not its to turn on", async () => {

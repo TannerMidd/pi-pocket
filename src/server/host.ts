@@ -351,7 +351,7 @@ export interface ApprovalRequest {
     ownerOnly?: boolean;
     /** A finite owner-only decision. Core gives each presentation its own id, even after a restart. */
     choice?: ApprovalChoice & { id: string };
-    /** Turning on a new drop-in that Pi made: only its own card allows it (`customizations.ts`). Always `ownerOnly`. */
+    /** Only the owner can approve the exact change shown on this card (`customizations.ts`). */
     customization?: {
         file: string;
         title: string;
@@ -360,6 +360,7 @@ export interface ApprovalRequest {
         pending?: true;
         /** The exact npm action, package, release and requirements displayed to the owner. */
         npm?: { action: "install" | "update" | "remove"; digest: string };
+        disable?: { digest: string };
         /** It changes a built-in module in place (`module-edits.ts`): the files that change. */
         edit?: { files: string[] };
         /** One approval for these drop-ins and exactly these helper operations. */
@@ -1037,11 +1038,24 @@ export interface PocketHost {
         context: Context,
         summary?: string,
         id?: string,
+        transformation?: string,
     ): Promise<string>;
     /** Review one npm extension with the owner before installing, updating or removing it. */
     npmExtension?(
         spec: string,
         action: "install" | "update" | "remove",
+        call: ToolCallRef,
+        context: Context,
+        transformation?: string,
+    ): Promise<string>;
+    /**
+     * List installed drop-ins or ask the owner to turn off an exact set. Only actual activations join a transformation.
+     * @since 1.0.0
+     * @experimental
+     */
+    manageExtensions?(
+        action: "list" | "disable",
+        target: { members?: readonly string[]; transformation?: string },
         call: ToolCallRef,
         context: Context,
     ): Promise<string>;

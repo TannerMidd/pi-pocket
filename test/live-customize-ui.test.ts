@@ -42,6 +42,7 @@ const make = "Give me a simpler message box and a Find button by the title.";
 const use = "Use that layout now.";
 const edit = "Call the button Search instead.";
 const undo = "Undo that.";
+const disable = "Turn off that whole transformation.";
 const apply = () =>
     fauxToolCall("apply_customization", {
         kind: "extension",
@@ -80,6 +81,14 @@ const model = scriptedModel((request) => {
                 fauxToolCall("edit", {
                     path,
                     edits: [{ oldText: '"Find"', newText: '"Search"' }],
+                }),
+            ];
+        } else if (text.endsWith(disable)) {
+            pending = [
+                fauxToolCall("apply_customization", {
+                    kind: "extensions",
+                    action: "disable",
+                    members: ["desk.ts", "loose.ts"],
                 }),
             ];
         } else if (text.endsWith(undo) && saved) {
@@ -324,6 +333,41 @@ test("the owner can change this browser in the open conversation, undo, and edit
         assert.deepEqual(await choices(on), {});
         assert.equal(await on.evaluate(`document.querySelector('.desk-find') === null`), "true");
     }
+
+    // Older installs can be reviewed together without switching to Installed or changing view choices.
+    await page.setViewport(VIEWPORTS.mobile);
+    await app.setExtensionEnabled(owner(app), "loose.ts", true);
+    const before = await choices(page);
+
+    await send(disable);
+    await see(
+        page,
+        `document.querySelector('.approval')?.innerText.includes('Turn off 2 extensions?')`,
+    );
+    await see(
+        page,
+        `document.querySelector('.approval .cmd')?.innerText.includes('desk.ts') && document.querySelector('.approval .cmd').innerText.includes('loose.ts')`,
+    );
+    await see(
+        page,
+        `document.documentElement.scrollWidth <= innerWidth && document.querySelectorAll('.approval .primary').length === 1`,
+    );
+    await shot(page, "turn-off");
+    await answer("Turn off");
+    await see(page, `!document.querySelector('.desk-find')`);
+    assert.ok(!app.loader.enabled("desk.ts") && !app.loader.enabled("loose.ts"));
+    await see(
+        page,
+        `document.querySelector('${notice}')?.innerText.includes('2 extensions are off')`,
+    );
+    await undoNotice("turn-off-undo");
+    await shows("Find");
+    assert.ok(app.loader.enabled("desk.ts") && app.loader.enabled("loose.ts"));
+    assert.deepEqual(await choices(page), before);
+    assert.equal(await page.evaluate("window.reviews.size"), "4");
+    assert.equal(await visitor.evaluate("window.reviews.size"), "0");
+    assert.equal(await draft(other), "Another device's draft");
+    assert.equal(await draft(visitor), "Alex's draft");
 
     for (const on of [page, other, visitor]) {
         assert.equal(
