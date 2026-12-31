@@ -693,6 +693,8 @@ export class KnotService {
                 role: decision.role,
                 capabilities,
                 knot: envelope,
+                updateSummary: (summary) =>
+                    this.updateSummary(principal, entry, row.id, summary, spec.capability),
             },
             input,
         );
@@ -1181,6 +1183,7 @@ export class KnotService {
         entry: KnotTypeEntry,
         id: string,
         summary: unknown,
+        capability?: string,
     ): Promise<KnotEnvelope> {
         if (this.types.live(entry.id) !== entry) {
             throw new HttpError(503, `Knot type "${entry.id}" is currently disabled`);
@@ -1190,10 +1193,22 @@ export class KnotService {
         const row = await this.#change(
             principal,
             id,
-            () => "participant",
-            (each) => {
+            // From an action: the capability that admitted the action, read again in this commit, is enough.
+            () => (capability === undefined ? "participant" : "viewer"),
+            (each, graph) => {
                 if (each.type !== entry.id) {
                     throw hidden();
+                }
+
+                if (
+                    capability !== undefined &&
+                    !grantedCapabilities(
+                        entry.spec,
+                        this.role(principal, each, graph).role,
+                        KnotService.kindOf(principal),
+                    ).has(capability)
+                ) {
+                    throw new HttpError(403, "Your role on this knot does not allow that.");
                 }
 
                 each.summary = { ...each.summary, ...checked };

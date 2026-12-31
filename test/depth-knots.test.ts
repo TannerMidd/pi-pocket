@@ -23,7 +23,7 @@ const DOCS = `export default (_host: any, web: any) => {
         requiredCapabilities: ["read", "edit"],
         requiredActions: ["read", "edit"],
     });
-    const handle = web.defineKnotType({
+    web.defineKnotType({
         name: "document",
         schemaVersion: 1,
         title: "Document",
@@ -42,19 +42,8 @@ const DOCS = `export default (_host: any, web: any) => {
             edit: {
                 capability: "edit",
                 handler: async (ctx: any, input: any) => {
-                    // An action called by /api/knots has no request (api/knots.ts), so the handle cannot take it.
-                    // ctx.updateSummary is what Track 6 asks Track 5 for.
-                    const update =
-                        ctx.updateSummary ??
-                        (ctx.request === undefined
-                            ? undefined
-                            : (summary: any) => handle.updateSummary(ctx.request, ctx.knot.id, summary));
-
-                    if (update === undefined) {
-                        return { updated: false };
-                    }
-
-                    await update({ words: input.words });
+                    // An action called by /api/knots has no request: it changes the summary through its context.
+                    await ctx.updateSummary({ words: input.words });
                     return { updated: true };
                 },
             },
@@ -252,17 +241,9 @@ test("knot roles follow live Place roles, capped downward, for people, agents an
         const edited = await act(world, doc2, "edit", "Alice", { words: 2 });
 
         assert.equal(edited.status, 200, edited.text);
-        await t.test("the edit through /api/knots changes the summary", async (part) => {
-            if ((edited.body as { output: { updated: boolean } }).output.updated === false) {
-                part.skip(
-                    "Track 5: KnotActionContext has no updateSummary, and ctx.request is absent on /api/knots",
-                );
-
-                return;
-            }
-
-            assert.equal((await get(world, doc2, "owner")).body.summary.words, 2);
-        });
+        // The action changes the summary through its context (`KnotActionContext.updateSummary`).
+        assert.deepEqual((edited.body as { output: unknown }).output, { updated: true });
+        assert.equal((await get(world, doc2, "owner")).body.summary.words, 2);
 
         // (c) Bob was never invited: both knots are as if they did not exist.
         for (const id of [doc1, doc2]) {

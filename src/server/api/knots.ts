@@ -62,6 +62,11 @@ export interface KnotActionContext {
     readonly role: KnotRole;
     readonly capabilities: ReadonlySet<string>;
     readonly knot: KnotEnvelope;
+    /**
+     * Changes this knot's summary as the caller of the action, in its own commit. The capability that admitted the
+     * action must still hold then. Only declared summary fields.
+     */
+    updateSummary(summary: Partial<KnotSummary>): Promise<KnotEnvelope>;
 }
 
 export interface KnotActionSpec<I = unknown, O = unknown> {
