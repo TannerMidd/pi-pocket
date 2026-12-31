@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { readStatus } from "./discover-status.mjs";
 import { CORE_POINTS } from "../../web/points.js";
 import { DEFAULTS } from "../../web/shipped-points.js";
+import { flowFor, REVIEW } from "../../web/protected-layout.js";
 import { CORE_SCREENS, PROTECTED_SHEETS, screenInfo, screenTarget } from "../../web/screens.js";
 
 const { shippedPlugins } = await import("../../src/server/plugin-metadata.ts");
@@ -46,7 +47,24 @@ function inspect(owner, path) {
     for (const match of js.matchAll(definition)) {
         const [, id, mode, title] = match;
 
-        points.push({ target: `${owner}.${id}`, owner, mode, title, source: at(match) });
+        const target = `${owner}.${id}`;
+
+        points.push({
+            target,
+            owner,
+            mode,
+            title,
+            source: at(match),
+            ...(target === "pocket-files.picker" && {
+                type: `PointMap["${target}"]`,
+                client: { screens: true },
+                selectable: true,
+                model: ["items", "depth", "query", "conversationId"],
+                actions: ["choose"],
+                parts: ["children:<id>"],
+                protected: ["access", "path resolution", "file contents"],
+            }),
+        });
     }
 
     const registration =
@@ -223,7 +241,9 @@ for (const match of source.matchAll(/^ +case "([\w-]+)":/gm)) {
     const id = match[1];
     const body = source.slice(match.index).split("break;", 1)[0];
     const component = /<\$\{(\w+)\}/.exec(body)?.[1];
+    const flow = flowFor(id);
     const entry = {
+        ...(flow && { presentation: { target: REVIEW, flow } }),
         owner: "core",
         kind: "sheet",
         id,
@@ -252,6 +272,18 @@ for (const spec of Object.values(CORE_SCREENS)) {
             source: "web/screens.js",
             ...spec,
         });
+    }
+}
+
+for (const screen of screens) {
+    if (screen.replacement) {
+        screen.replacement = {
+            ...screen.replacement,
+            type: `ScreenReplacements["${screen.id}"]`,
+            client: { screens: true },
+        };
+    } else if (screen.target === REVIEW) {
+        screen.navigator = { client: { screens: true }, type: `PointMap["${REVIEW}"]` };
     }
 }
 
@@ -286,6 +318,10 @@ console.log(
             points: "Contribute to the smallest matching point. Read its props, choice and required parts first.",
             screens:
                 "Contribute only if registered. Required BuiltIn means wrap only. Use only delegated actions.",
+            replacement:
+                "For a full body use the same target, contract: 2, web.client screens: true and a local choice. Keep the original version for layers. See docs/extensions/ui-points.md#replace-the-controls.",
+            presentation:
+                "A data.layout rule changes a host review. Optional navigator components require screens: true and local choice. Never request a decision or credential.",
             liveState:
                 "Optional --status < extensions/.status.json: last loads only. Off is not active. Check held or failed edits before drafting. No load proves a view registered, was chosen or drew.",
             contribution:

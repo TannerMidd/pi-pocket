@@ -41,6 +41,22 @@ test("a public command palette, version table and independent host reviews on ph
     );
     writeFileSync(join(folder, "pending.js"), `export default function setup() {}`);
     writeFileSync(
+        join(folder, "ordinary.ts"),
+        `export default (_, web) => { web.client("ordinary.js", { access: "owner" }); };`,
+    );
+    writeFileSync(
+        join(folder, "ordinary.js"),
+        `export const pocketApi = 2;
+        export default function setup({ contribute }) {
+            for (const point of ["${review}", "pocket-files.picker", "${launcher}"]) {
+                contribute(point, { id: point === "${launcher}" ? "launcher" : point === "${review}" ? "review" : "picker",
+                    ...(point === "${launcher}" && { contract: 2 }), title: "Without scope",
+                    component() { window.unreviewed = true; return "unreviewed"; } });
+            }
+            window.registeredOrdinary = true;
+        }`,
+    );
+    writeFileSync(
         join(folder, "probe.ts"),
         `export default (_, web) => { web.client("probe.js", { access: "owner", screens: true }); };`,
     );
@@ -55,8 +71,12 @@ test("a public command palette, version table and independent host reviews on ph
                 return h("button", { id: "pretend", onClick: () => actions.visit("approve") }, "Try");
             } });
             contribute("${review}", { id: "bad", title: "Invalid layout", data: { layout: { approval: { hide: "warnings" } } } });
-            contribute("pocket-files.picker", { id: "files", title: "File list", component({ model, actions }) {
-                return model.items.map(item => h("button", { class: "probe-file", onClick: () => actions.choose(item.id) }, item.name));
+            contribute("pocket-files.picker", { id: "files", title: "File list", component({ model, actions, parts }) {
+                return model.items.map(item => {
+                    const Child = parts["children:" + item.id];
+                    return h("div", { key: item.id }, h("button", { class: "probe-file", "data-name": item.name,
+                        onClick: () => actions.choose(item.id) }, item.name), Child && h(Child));
+                });
             }});
             contribute("screen:core:sheet:model", { id: "models", title: "Model list", contract: 2,
                 component({ model, actions }) {
@@ -92,8 +112,9 @@ test("a public command palette, version table and independent host reviews on ph
 
     mkdirSync(join(work, "example"), { recursive: true });
     writeFileSync(join(work, "alpha.txt"), "Open in Files");
+    writeFileSync(join(work, "example", "nested.txt"), "Inside a subfolder");
 
-    for (const name of ["artifacts", "control-room", "probe", "pocket-files"]) {
+    for (const name of ["artifacts", "control-room", "probe", "pocket-files", "ordinary"]) {
         await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
     }
 
@@ -139,7 +160,15 @@ test("a public command palette, version table and independent host reviews on ph
         await close();
     };
 
-    await see(`window.reviews && ${host}.viewSynced(${id})`);
+    await see(`window.reviews && window.registeredOrdinary && ${host}.viewSynced(${id})`);
+    for (const target of [launcher, review, "pocket-files.picker"]) {
+        assert.equal(
+            await page.evaluate(
+                `(await import('/views.js')).viewOptions('${target}').some(row => row.module === 'ordinary')`,
+            ),
+            "false",
+        );
+    }
     await page.evaluate(`(await import('/theme.js')).setPrefs({motion:'reduced'})`);
     await pick(choices);
     assert.equal(
@@ -182,11 +211,25 @@ test("a public command palette, version table and independent host reviews on ph
 
     await page.evaluate(`${files}.show('files')`);
     await see(`document.querySelector('.ft-tree .probe-file')`);
+    await press('.probe-file[data-name="example"]');
+    await see(`document.querySelector('.probe-file[data-name="nested.txt"]')`);
     await type(".ft-filter", "alpha");
     await see(`document.querySelector('.probe-file')?.textContent === 'alpha.txt'`);
     await press(".probe-file");
     await see(`document.querySelector('.ft-view')?.innerText.includes('Open in Files')`);
     await page.evaluate(`${files}.hide()`);
+    await page.evaluate(
+        `${host}.openSheet({ type: 'record-share', module: '@pocket', id: 'spaces' })`,
+    );
+    await see(
+        `document.querySelector('[data-review="sharing"] ${index}')?.textContent.includes('Session access')`,
+    );
+    await page.evaluate(
+        `[...document.querySelectorAll('${index} button')].find(node => node.textContent.includes('Session access')).focus()`,
+    );
+    await page.press("Enter");
+    await see(`document.querySelector('details[data-review-section="sessions"][open]')`);
+    await close();
     await show("extensions");
     await see(`document.querySelector('[data-review-frame="inset"] ${index} button')`);
     await press(`${index} button`);

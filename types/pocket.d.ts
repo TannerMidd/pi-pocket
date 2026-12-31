@@ -7872,6 +7872,44 @@ export interface ScreenReplacements {
         CoreScreens["workspace-start"],
         NamedRows<CoreScreens["workspace-start"], "folders">
     >;
+    places: BodyWith<
+        CoreScreens["places"],
+        { places: readonly CoreScreenRow<{ label: string }>[] },
+        { menu(): void }
+    >;
+    share: BodyWith<
+        CoreScreens["share"],
+        {
+            recent: readonly CoreScreenRow<{ label: string }>[];
+            loading: boolean;
+            canStart: boolean;
+        },
+        { start(): void; visit(id: string): void },
+        never,
+        "Content" | "Note"
+    >;
+    models: BodyWith<
+        CoreScreens["models"],
+        {
+            engines: readonly CoreScreenRow<{ label: string; ready: boolean; current: boolean }>[];
+        },
+        { details(id: string): void },
+        never,
+        "Models"
+    >;
+    "pi-session": BodyWith<
+        CoreScreens["pi-session"],
+        {
+            label: string;
+            folder: string;
+            messages: number;
+            available: boolean;
+            continued: boolean;
+        },
+        { open(): void },
+        never,
+        "Status" | "Model" | "Continue"
+    >;
     menu: BodyWith<
         CoreScreens["menu"],
         {

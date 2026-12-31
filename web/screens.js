@@ -198,7 +198,14 @@ const SHEETS = {
             protected: ["theme files", "defaults", "reset all"],
         },
     },
-    places: sectioned("Places", ["<place>", "Menu"], ["names", "access"]),
+    places: {
+        ...sectioned("Places", ["<place>", "Menu"], ["names", "access"]),
+        replacement: {
+            model: { places: rows({ label: text }) },
+            actions: ["menu"],
+            protected: ["destination", "access"],
+        },
+    },
     image: {
         title: "Image viewer",
         actions: ["open"],
@@ -426,17 +433,33 @@ const SHEETS = {
             protected: ["access", "administration", "sign out", "restart"],
         },
     },
-    share: sectioned("Share to Pi", ["Content", "Note", "New", "Recent"], ["text", "names"]),
+    share: {
+        ...sectioned("Share to Pi", ["Content", "Note", "New", "Recent"], ["text", "names"]),
+        replacement: {
+            model: { recent: rows({ label: text }), loading: flag, canStart: flag },
+            actions: ["visit", "start"],
+            omit: ["Content", "Note"],
+            protected: ["shared content", "access", "draft", "send"],
+        },
+    },
     worktree: sectioned(
         "Worktree",
         ["Current", "Released", "None", "Settings"],
         ["branch", "path", "access", "lost changes"],
     ),
-    models: sectioned(
-        "Pocket Models",
-        ["Assistant", "Heading", "Models"],
-        ["downloads", "access", "Lancet Guard"],
-    ),
+    models: {
+        ...sectioned(
+            "Pocket Models",
+            ["Assistant", "Heading", "Models"],
+            ["downloads", "access", "Lancet Guard"],
+        ),
+        replacement: {
+            model: { engines: rows({ label: text, ready: flag, current: flag }) },
+            actions: ["details"],
+            omit: ["Models"],
+            protected: ["setup", "removal", "access", "Lancet Guard"],
+        },
+    },
     "pi-sessions": {
         ...sectioned(
             "Continue a Pi session",
@@ -458,11 +481,25 @@ const SHEETS = {
             protected: ["access", "history", "continuation"],
         },
     },
-    "pi-session": sectioned(
-        "Pi session",
-        ["Title", "Facts", "Status", "Model", "Continued", "Messages", "Continue"],
-        ["paths", "messages", "access"],
-    ),
+    "pi-session": {
+        ...sectioned(
+            "Pi session",
+            ["Title", "Facts", "Status", "Model", "Continued", "Messages", "Continue"],
+            ["paths", "messages", "access"],
+        ),
+        replacement: {
+            model: {
+                label: text,
+                folder: text,
+                messages: { type: "integer" },
+                available: flag,
+                continued: flag,
+            },
+            actions: ["open"],
+            omit: ["Status", "Model", "Continue"],
+            protected: ["message text", "access", "warnings", "continuation"],
+        },
+    },
     // Between people: a view can frame it, never take its place.
     chat: { title: "People", protected: ["messages", "people", "roles", "turns"] },
     "widget-edit": sectioned(

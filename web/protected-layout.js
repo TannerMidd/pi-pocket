@@ -16,7 +16,7 @@ export const FLOWS = Object.freeze({
         "gallery-source",
         "gallery-update",
     ],
-    destructive: ["widget-delete", "reset"],
+    destructive: ["widget-delete", "reset", "worktree"],
 });
 
 export const flowFor = (type) => Object.keys(FLOWS).find((flow) => FLOWS[flow].includes(type));

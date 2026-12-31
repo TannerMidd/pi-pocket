@@ -1,7 +1,7 @@
 // Pi's sessions from the terminal, which the owner can continue here: the list, by folder, and one of them before it
 // continues, as a short conversation.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { screenRows, sectionsBody, useOpenSheet, useScreenIds } from "../screen-view.js";
+import { replaces, screenRows, sectionsBody, useOpenSheet, useScreenIds } from "../screen-view.js";
 import { actions, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
 import { DESKTOP, html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
 
@@ -273,8 +273,32 @@ function PiPreview({ path, sheet = false }) {
         });
     };
 
+    const custom = sheet && replaces("pi-session");
+    const replace = () => ({
+        model: {
+            label: info?.title ?? "",
+            folder: info ? shortPath(info.cwd, home) : "",
+            messages: info?.messages ?? 0,
+            available: Boolean(info?.cwdExists),
+            continued: Boolean(info?.pocket),
+        },
+        actions: {
+            open: () => info?.pocket && piSessionsAvailable() && open(info.pocket.id),
+        },
+    });
     const draw = (sections) =>
-        sectionsBody(sheet ? opened : null, "Pi session", closeSheet, sections);
+        sectionsBody(
+            sheet ? opened : null,
+            "Pi session",
+            closeSheet,
+            custom
+                ? sections.map(([id, node]) => [
+                      ["Status", "Model", "Continue"].includes(id) ? null : id,
+                      node,
+                  ])
+                : sections,
+            replace,
+        );
 
     if (info === null) {
         return draw([

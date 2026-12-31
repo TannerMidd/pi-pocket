@@ -10,6 +10,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
+import { reviewIndex } from "../review.js";
 import { delegationOn } from "../delegation.js";
 import { motionLevel } from "../theme.js";
 import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
@@ -731,6 +732,7 @@ export function ProviderList({ providers, loadError, load, children }) {
 
 export function ProvidersSheet() {
     const [split, setSplit] = useState(SPLIT.matches);
+    const root = useRef(null);
     const listed = useProviders();
     const { providers } = listed;
     const owner = store.state.me?.role === "owner";
@@ -770,19 +772,36 @@ export function ProvidersSheet() {
 
     return html`<${Sheet}
         title="Providers"
+        bodyRef=${root}
         size=${side ? "wide" : "list"}
         onClose=${closeSheet}
         className=${`providers-sheet ${side ? "with-side" : ""}`}
     >
+        ${
+            !store.state.auth &&
+            reviewIndex(
+                "signin",
+                [
+                    ["providers", "Providers"],
+                    ...(below ? settings.map(([id, label]) => [id, label]) : []),
+                    ...(side && split ? [["subagents", "Subagent models"]] : []),
+                    ...(split && defaults.length && DESKTOP.matches
+                        ? [["defaults", "Defaults"]]
+                        : []),
+                ],
+                root,
+                closeSheet,
+            )
+        }
         <div class="providers-layout">
             ${
                 side &&
                 split &&
-                html`<aside class="providers-side" aria-label="Subagent models">
+                html`<aside class="providers-side" aria-label="Subagent models" data-review-section="subagents">
                     <${SubagentModels} names=${names} />
                 </aside>`
             }
-            <div class="providers-main">
+            <div class="providers-main" data-review-section="providers">
                 ${
                     below &&
                     html`<nav class="providers-jumps" aria-label="Provider settings">
@@ -804,7 +823,7 @@ export function ProvidersSheet() {
                         split &&
                         defaults.length > 0 &&
                         (DESKTOP.matches
-                            ? html`<details class="provider-defaults">
+                            ? html`<details class="provider-defaults" data-review-section="defaults">
                                   <summary>${defaults.map(([, label]) => label).join(" · ")}</summary>
                                   ${defaults.map(([, , body]) => body)}
                               </details>`
@@ -818,6 +837,7 @@ export function ProvidersSheet() {
                     ${settings.map(
                         ([id, label, body]) => html`<div
                             class="providers-setting"
+                            data-review-section=${id}
                             id=${id}
                             key=${id}
                             tabindex="-1"

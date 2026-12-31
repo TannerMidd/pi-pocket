@@ -1,5 +1,6 @@
 // Full accounts can inspect their own places. Management controls come from the server, never from a module.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
 
@@ -42,6 +43,14 @@ function SharingControls({ view, save, rowSave, busy }) {
         : recipients.filter((p) => candidates.includes(p.id) && p.id !== store.state.me.id);
     const rule = sessions?.find((item) => item.id === session);
     const canCreate = owner || controls;
+    const root = useRef(null);
+    const sections = [
+        record && ["location", "Record location"],
+        (items.length || owner) && ["groups", "Workspaces and groups"],
+        controls && ["roles", "Direct roles"],
+        canCreate && !current?.members && ["create", "Create"],
+        sessions && ["sessions", "Session access"],
+    ].filter(Boolean);
 
     const saved = async () => {
         const updated = await save({ create: kind, name, ...(controls ? { parent: chosen } : {}) });
@@ -93,11 +102,12 @@ function SharingControls({ view, save, rowSave, busy }) {
         </div>`;
     };
 
-    return html`<div class="widget-form">
+    return html`<div class="widget-form" ref=${root}>
+        ${reviewIndex("sharing", sections, root, closeSheet)}
         ${
             record &&
             html`
-            <label>
+            <label data-review-section="location">
                 Record location
                 <select
                     aria-label="Record location"
@@ -115,7 +125,7 @@ function SharingControls({ view, save, rowSave, busy }) {
         }
         ${
             items.length || owner
-                ? html`<label>
+                ? html`<label data-review-section="groups">
             Workspaces, projects & groups
             <select
                 aria-label="Workspaces, projects & groups"
@@ -212,7 +222,7 @@ function SharingControls({ view, save, rowSave, busy }) {
             ${
                 controls &&
                 html`
-                <strong>Direct roles</strong>
+                <strong data-review-section="roles">Direct roles</strong>
                 ${people.map((p) => grant(p, "user", controls.users, false, owner))}
                 ${groups.filter((g) => (owner && !g.parent) || g.parent === chosen).map((g) => grant(g, "group", controls.groups, false, owner && !g.parent))}
                 <${AccessReport} view=${view} entries=${controls.effective} />
@@ -232,7 +242,7 @@ function SharingControls({ view, save, rowSave, busy }) {
         ${
             canCreate &&
             !current?.members &&
-            html`<div class="widget-form">
+            html`<div class="widget-form" data-review-section="create">
             <label>
                 ${current ? `Create in ${current.name}` : "Create at top level"}
                 <select
@@ -264,7 +274,7 @@ function SharingControls({ view, save, rowSave, busy }) {
         }
         ${
             sessions &&
-            html`<details>
+            html`<details data-review-section="sessions">
             <summary>Session access</summary>
             <div class="widget-form">
                 <label>

@@ -27,7 +27,7 @@ import {
     worktreeReleasedOf,
 } from "../store.js";
 import { describeSections, screenRows } from "../screen-view.js";
-import { defineItem, slotItems } from "../slots.js";
+import { defineItem, layoutItems, slotItems } from "../slots.js";
 import { appPreferences, plainAppPreferences } from "../pip-settings.js";
 import { settingsRows } from "../settings-rows.js";
 import { isPinned, lookLabel, togglePin } from "../theme.js";
@@ -154,17 +154,33 @@ function PlacesGrid({ common }) {
  */
 export function PlacesSheet() {
     const conversation = store.state.view.conversation;
-    const menu = item("Session menu", () => openSheet({ type: "menu", fromPlaces: true }));
+    const showMenu = () => openSheet({ type: "menu", fromPlaces: true });
+    const menu = item("Session menu", showMenu);
+
+    const describe = () => {
+        const shown = conversation ? slotItems("places") : [];
+
+        return {
+            ...describeSections([...shown.map(({ id, node }) => [id, node]), ["Menu", menu]]),
+            replace() {
+                const names = new Map(
+                    layoutItems("places").map(({ item }) => [item.id, item.label]),
+                );
+                const places = screenRows("place", shown, ({ id }) => ({
+                    id,
+                    label: names.get(id) ?? id,
+                }));
+
+                return { model: { places: places.list }, actions: { menu: showMenu } };
+            },
+        };
+    };
 
     return html`<${Sheet}
         title=${conversation?.title ?? "Open"}
         onClose=${closeSheet}
         className="places-sheet"
-        describe=${() =>
-            describeSections([
-                ...(conversation ? slotItems("places") : []).map(({ id, node }) => [id, node]),
-                ["Menu", menu],
-            ])}
+        describe=${describe}
     >
         <${Places} />
         ${menu}

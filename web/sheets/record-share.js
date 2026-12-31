@@ -116,6 +116,7 @@ function RowShareSheet({ sheet }) {
     const sections = [
         granted.length && ["grants", "Access"],
         available.length && ["add", "Share"],
+        ["groups", "Groups & inherited access"],
     ].filter(Boolean);
 
     return html`<${Sheet} title="Share record" onClose=${closeSheet} size="form">
@@ -222,6 +223,7 @@ function RowShareSheet({ sheet }) {
                     <button
                         class="button"
                         aria-expanded=${more}
+                        data-review-section="groups"
                         onClick=${() => setMore(!more)}
                     >
                         Groups & inherited access
