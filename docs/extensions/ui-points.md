@@ -73,6 +73,7 @@ A `core:` point belongs to the app. A `<module>.<point>` needs that module and a
 
 | Target                         | Contract                                                       | Offer   |
 | ------------------------------ | -------------------------------------------------------------- | ------- |
+| `core:composer-editor`         | [Message editor](views.md#replace-the-editor)                  | `slot`  |
 | `pocket-composer.model`        | [Model button](views.md#composer-the-message-box)              | `slot`  |
 | `pocket-transcript.text`       | [Words of a message](views.md#message-what-a-person-wrote)     | `slot`  |
 | `core:message`                 | [A message's menu](points.md#a-messages-menu)                  | `list`  |
