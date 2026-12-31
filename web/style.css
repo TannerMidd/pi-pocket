@@ -28187,7 +28187,7 @@ pre.gallery-code {
     font-size: 12px;
 }
 
-.composer.quoting textarea {
+.composer.quoting textarea:not([data-composer-input]) {
     position: relative;
     z-index: 1;
     color: transparent;
