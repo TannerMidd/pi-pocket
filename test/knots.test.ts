@@ -12,6 +12,7 @@ import {
     say,
     scriptedModel,
     type App,
+    until,
     work,
 } from "./helpers.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -293,10 +294,13 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
 
     const overlays = async () => Object.keys(await app.depth.knots!.overlays());
 
-    // Revoked on the app's own sheet, which leaves the overlay on disk: inert at once.
+    // Revoked on the app's own sheet: inert at once, and the sharing change prunes it from disk after the commit.
     await share(me, { grant: engineering, user: alice.user.id, access: null }, true);
     assert.equal(await role(alice.token, doc1), 404);
-    assert.equal((await overlays()).length, 2);
+    await until(
+        async () => (await overlays()).length === 1,
+        "the sheet's revocation to prune the overlay",
+    );
     // Granted read again: a new edge stamp, so the old overlay does not come back.
     await share(me, { grant: engineering, user: alice.user.id, access: "read" }, true);
     assert.equal(await role(alice.token, doc1), "viewer");
