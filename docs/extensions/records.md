@@ -2,7 +2,7 @@
 
 Since 1.0.0 · Experimental
 
-A drop-in can keep several small lists per conversation or across the app. The host checks the schema before the module goes live, supplies defaults to earlier data and keeps later fields when compatible older code writes. Start a list with `web.records`, or [keep an existing list](#keep-an-existing-list) with `web.adoptRecords`. Neither converts an existing document or lets a module change Pi Pocket's data.
+A drop-in can keep related tables per conversation or across the app. [Query a table](#query-a-table) for typed rows, live dashboards, joins, pagination and larger collections. The host checks the schema before the module goes live, supplies defaults to earlier data and keeps later fields when compatible older code writes. Start a list with `web.records`, or [keep an existing list](#keep-an-existing-list) with `web.adoptRecords`. Neither converts an existing document or lets a module change Pi Pocket's data.
 
 **Multiple lists, app scope, grants, services and tools need Pi Pocket 1.0.0-beta.3 or later.** The options object below fails to load on an earlier host instead of silently losing its restrictions. Do not fall back to the array form when you need them.
 
@@ -130,9 +130,58 @@ The answer has the same `projects` and `tasks` keys as the GET. The task's `proj
 
 See [RecordField](reference/web.md#recordfield), [RecordBatch](reference/web.md#recordbatch) and [limits](reference/limits.md#versioned-records).
 
+## Query a table
+
+With `typed: true`, a literal history gives `.read`, `.save` and `.query` the last version's field names and types, including enum choices and optional fields. `large: true` raises the [collection budgets](reference/limits.md#versioned-records) to 100,000 rows or 32 MiB, whichever comes first. Add it to a **version**, not a route. Without it the original limits apply.
+
+```ts
+const jobs = web.records("jobs", {
+    typed: true,
+    versions: [
+        {
+            version: 1,
+            large: true,
+            fields: { project: { ref: "projects" }, hours: "number", done: "boolean" },
+            indexes: { board: ["done", "hours"], projectWork: ["done", "project"] },
+        },
+    ],
+});
+
+const page = await jobs.query(request, {
+    where: { done: false, hours: { gte: 2, lt: 8 } },
+    orderBy: ["hours"],
+    direction: "desc",
+    join: { via: "project" },
+    limit: 25,
+    after: cursor, // undefined for the first page; then use page.next
+});
+
+const summary = await jobs.query(request, {
+    where: { done: false },
+    orderBy: ["project"],
+    join: { via: "project" },
+    groupBy: "project",
+    aggregate: { work: { op: "sum", field: "hours" } },
+});
+```
+
+`page.rows` includes `linked` project rows. `summary.groups` gives each matching project's key, linked row, count and `aggregate.work`. Pass `{ id }` to look up a row. A missing or hidden id gives the same empty result. Both collections are authorized **before** matching, ordering, joining, counting or paging. The cursor is for the same options and visible revisions only. On 409 start again. Use the revision of the page a person edited for a write, never a cursor. See [RecordQuery](reference/web.md#recordquery) for predicates and the plan.
+
+For an ordered page, put equality columns first in the index, then the range and remaining sort columns, in order. A row id breaks ties. For the first example `board` seeks both bounds, then walks only the requested window plus a lookahead. The next page resumes there. A join looks up each partner by id. Counting, grouping and measures must visit the matches; unmatched orders, including sorts on partners, sort the matches in memory. Do not ask for totals on each page unless you need them.
+
+The first query reads and verifies the full collection, builds an authorized projection and builds the chosen order. Repeated queries on unchanged data reuse these indexes. The host rechecks access each time. A write drops the module's projections before notifying readers. Reload and restart start cold. The cache evicts old projections after 64 entries or 96 MiB of estimated weight; larger entries work without caching. Writes, recovery, and the original `read` still handle full snapshots. Keep responses small: query pages rather than returning an entire large save result. To change or remove indexes append a version with the same fields, `migrate: {}`, `earlier: "project"` and the **complete** new index map. Never change an existing version.
+
+### Try a live dashboard
+
+Copy [project-data.ts](../examples/project-data.ts), [project-data.js](../examples/project-data.js), [project-dashboard.ts](../examples/project-dashboard.ts) and [project-dashboard.js](../examples/project-dashboard.js) together. Turn both modules on. In **Projects**, add a project and a first task. Open **Workload** in another tab. Finish a task and watch its project total change. To let another person follow, share the project first and its task second. Revoke the task first. The editor shows only the first 50 tasks; the dashboard totals all open work, not just this page.
+
+`pocket.useRecordQuery("summary", targets)` watches both collections, then GETs the dashboard's own route. It drops obsolete answers when inputs, access or data change. Give one [watch target](reference/pocket.md#onrecords) per dependency, including the source conversation id for a conversation collection. A route resolves `web.use<Workload>("cap:project-workload")` **on each read** and passes the actual request. Watch the capability, not the file. The route selects the query; the browser gets no database access.
+
+For an independent replacement, also copy [project-forecast.ts](../examples/project-forecast.ts). This provider groups a flat shift table by job and converts minutes to hours. It uses the `tasks` watch name but needs neither a project table nor a join. Turn it on and turn off `project-data`. To add a shift, an owner's client can GET `shifts` on `project-forecast` and POST `{ revision, job: "Picking", minutes: 90 }` to that same route. The dashboard changes providers without code changes. With both off it reports no provider. Re-enable the first provider to recover its own view. Each owns its data and permissions; switching a service does **not** copy rows or grants. The host retains the schema ledger, transaction, authorization checks and notification delivery.
+
 ## Share individual rows
 
-For a new collection, opt into `grants: true`. Each new row starts private to the owner. The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total or lookup by id. [Listen for visible changes](#keep-a-chart-live) instead of broadcasting a write.
+For a new collection, opt into `grants: true`. Each new row starts private to the owner. The host applies the same checks to browser calls through `pocket.api`, other HTTP requests, services and tools. It filters **before** returning rows, ids or revisions. There is no unfiltered total or unfiltered lookup by id. [Listen for visible changes](#keep-a-chart-live) instead of broadcasting a write.
 
 ```ts
 const fruit = web.records("fruit", {
