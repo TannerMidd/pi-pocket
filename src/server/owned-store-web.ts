@@ -1,33 +1,614 @@
 /**
- * Track 2 seam: `web.store(...)`, an extension's own SQLite store (`api/owned-store.ts`). `extension-web.ts` calls
- * `registerOwnedStoreOnWeb` for each module version only while the `ownedStores` depth flag is on, and `app.ts` calls
- * `createOwnedStores` once at start under the same flag. Day 0 stub: owned by Track 2.
+ * `web.store(...)`, an extension's own SQLite store (Tier B, depth Track 2), and the app's service behind it.
+ * `extension-web.ts` calls `registerOwnedStoreOnWeb` for each module version only while the `ownedStores` depth flag is
+ * on, and `app.ts` calls `createOwnedStores` once at start under the same flag.
+ *
+ * Each module version that calls `web.store(spec)` gets a binding. A version loaded at once (a start, a saved drop-in)
+ * starts its binding right after its setup: its tables are served, and a version that raises a table version first
+ * gets a fenced snapshot and the eager probe. A staged version (`part.staged`) waits for the loader's
+ * `onBeforeStageActivate` hook, which binds it before its files go live and refuses the change when that fails; the
+ * snapshot id goes into the applied change (`extraDigests`), and its Undo puts the snapshot back before the old version
+ * binds. A binding that nobody started (a group change) starts on the handle's first use.
  */
+import { createHash } from "node:crypto";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import {
+    ownedStoreObject,
+    type OwnedQueryDef,
+    type OwnedStore,
+    type OwnedStoreSpec,
+    type StoreOpLedgerDoc,
+} from "./api/owned-store.ts";
 import type { PocketApp } from "./app.ts";
-import { notImplemented } from "./depth-flags.ts";
-import type { DepthWebPart } from "./extension-web.ts";
+import { describe, HttpError } from "./errors.ts";
+import type { DepthWebPart, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb } from "./host.ts";
+import type { LoaderHook, StageEvent } from "./loader-hooks.ts";
+import { npmHooks } from "./npm-hooks.ts";
+import { STORE_PART_KEY, storeReviewHook } from "./npm-store-review.ts";
+import { checkStoreSpec, ownedStoreHandle, type StoreBindingLike } from "./owned-store.ts";
+import { storedVersions } from "./owned-store-disclosure.ts";
+import { storeMirrorDoc, storeOpLedgerDoc } from "./owned-store-docs.ts";
+import {
+    DurableBarrier,
+    IntentOps,
+    type DurableSide,
+    type JournalPause,
+    type StorePause,
+} from "./owned-store-intents.ts";
+import { storeFile, storeFolder, storesFolder } from "./owned-store-paths.ts";
+import { HARD_CAP_MIB, quotaBytesOf } from "./owned-store-quota.ts";
+import { OwnedStoreRecovery } from "./owned-store-recovery.ts";
+import {
+    OwnedStoreRegistry,
+    type CheckedStoreSpec,
+    type StoreEntry,
+} from "./owned-store-registry.ts";
+import { OwnedStoreSnapshots, sealKey } from "./owned-store-snapshot.ts";
 
-/** The app's owned stores (`app.depth.ownedStores`). Track 2 adds members. */
+/** The name of this track's loader and npm hooks. */
+const HOOK = "owned-stores";
+
+/** One module version's store. */
+export class StoreBinding implements StoreBindingLike {
+    readonly module: string;
+    readonly file: string;
+    readonly spec: CheckedStoreSpec;
+    readonly part: WebPart;
+    readonly disposers = new Set<() => void>();
+    disposed = false;
+    /** The pre-migration snapshot this version's bind took, if it migrated. */
+    snapshotId: string | undefined;
+    readonly #service: OwnedStoresService;
+    #ready: Promise<StoreEntry> | undefined;
+
+    constructor(service: OwnedStoresService, seam: DepthWebPart, spec: CheckedStoreSpec) {
+        this.#service = service;
+        this.module = seam.module;
+        this.file = seam.file;
+        this.part = seam.part;
+        this.spec = spec;
+    }
+
+    get started(): boolean {
+        return this.#ready !== undefined;
+    }
+
+    /** Starts the bind (once): `run`, or the service's own. */
+    start(run?: () => Promise<StoreEntry>): Promise<StoreEntry> {
+        if (this.#ready === undefined) {
+            this.#ready = run === undefined ? this.#service.bind(this) : run();
+            this.#ready.catch((error: unknown) =>
+                this.#service.log(`The store of ${this.module} was not opened: ${describe(error)}`),
+            );
+        }
+
+        return this.#ready;
+    }
+
+    ready(): Promise<StoreEntry> {
+        return this.start();
+    }
+
+    quotaBytes(): number {
+        return quotaBytesOf(this.spec.quotaMiB, this.#service.ownerQuotaMiB(this.module));
+    }
+
+    dispose(): void {
+        this.disposed = true;
+
+        for (const dispose of [...this.disposers]) {
+            dispose();
+        }
+    }
+}
+
+/** `OwnedStores.state`. */
+export interface OwnedStoreState {
+    readonly ledger: StoreOpLedgerDoc;
+    /** The namespaces of `pocket.store-mirror.<module>` (`kv.patch`). */
+    readonly mirror: Readonly<Record<string, JsonValue>>;
+    readonly pendingIntents: readonly { readonly op: string; readonly opSeq: number }[];
+    readonly quarantinedIntents: readonly {
+        readonly op: string;
+        readonly opSeq: number;
+        readonly reason: string;
+    }[];
+    /** Ops of `_pocket_applied_ops`, by `opSeq`. */
+    readonly appliedOps: readonly string[];
+    readonly tableVersions: Readonly<Record<string, number>>;
+}
+
+/** The app's owned stores (`app.depth.ownedStores`). */
 export interface OwnedStores {
+    readonly registry: OwnedStoreRegistry;
+    readonly snapshots: OwnedStoreSnapshots;
+    readonly recovery: OwnedStoreRecovery;
+    /** The executors of `withDurable` ops: the knots and records tracks register theirs here. */
+    readonly ops: IntentOps;
+    /** The binding of the module's live version, if it has a store. */
+    liveBinding(module: string): StoreBinding | undefined;
+    ownerQuotaMiB(module: string): number | undefined;
+    setOwnerQuota(module: string, quotaMiB: number | undefined): Promise<void>;
+    /** What a module's store holds, read by the host only (also while the module is off). For the owner and tests. */
+    state(module: string): Promise<OwnedStoreState>;
+    /** Holds the protocol of `module` at `point` until `pause` settles. Returns how to take it out. For tests. */
+    pauseAt(
+        module: string,
+        point: JournalPause,
+        pause: (at: StorePause) => Promise<void> | void,
+    ): () => void;
+    /** Drops the ledger pins of a snapshot: it then counts as a backup from elsewhere. For tests. */
+    forgetPins(module: string, snapshotId: string): Promise<void>;
+    /** Resolves once the start's reconcile of stores with leftover intents is done. */
+    readonly swept: Promise<void>;
     /** The server stops: close every store. */
     close(): Promise<void>;
 }
 
-/** Once, when the app opens, with `ownedStores` on. Register loader and npm hooks here (`loader-hooks.ts`, `npm-hooks.ts`). */
-export function createOwnedStores(_app: PocketApp): OwnedStores {
-    return { close: async () => {} };
+class OwnedStoresService implements OwnedStores {
+    readonly registry: OwnedStoreRegistry;
+    readonly snapshots: OwnedStoreSnapshots;
+    readonly recovery: OwnedStoreRecovery;
+    readonly ops = new IntentOps();
+    readonly #app: PocketApp;
+    readonly #barrier: DurableBarrier;
+    readonly #unhook: (() => void)[] = [];
+    readonly #bindings = new Map<string, Set<StoreBinding>>();
+    /** Staged versions that wait for `onBeforeStageActivate`, by module. */
+    readonly #staged = new Map<string, StoreBinding>();
+    /** The staged version whose change goes live now, by module: `extraDigests` keeps its snapshot. */
+    readonly #activating = new Map<string, StoreBinding>();
+    readonly #pauses = new Map<string, Set<(at: StorePause) => Promise<void> | void>>();
+    readonly #durable: DurableSide;
+    readonly swept: Promise<void>;
+    #closed = false;
+
+    constructor(app: PocketApp) {
+        this.#app = app;
+
+        const log = (line: string) => this.log(line);
+        const durable: DurableSide = {
+            harness: () =>
+                new Promise((resolve, reject) => {
+                    const look = () => {
+                        // Set once `Harness.open` resolved; modules load before that.
+                        const harness = (app as { harness?: PocketApp["harness"] }).harness;
+
+                        if (harness !== undefined) {
+                            resolve(harness);
+                        } else if (this.#closed) {
+                            reject(new HttpError(503, "Pi Pocket is stopping."));
+                        } else {
+                            setTimeout(look, 100).unref?.();
+                        }
+                    };
+
+                    look();
+                }),
+        };
+
+        const pause = async (point: JournalPause, at: StorePause) => {
+            for (const each of [...(this.#pauses.get(`${at.module}\n${point}`) ?? [])]) {
+                await each(at);
+            }
+        };
+
+        this.#durable = durable;
+        this.#barrier = new DurableBarrier(() => app.sqliteDatabase()?.db, { log });
+        this.registry = new OwnedStoreRegistry({
+            dataDir: app.dataDir,
+            durable,
+            barrier: this.#barrier,
+            ops: this.ops,
+            log,
+            ownerQuotaMiB: (module) => this.ownerQuotaMiB(module),
+            pause,
+        });
+        this.snapshots = new OwnedStoreSnapshots({
+            dataDir: app.dataDir,
+            key: sealKey(app.dataDir),
+            barrier: this.#barrier,
+            log,
+            digest: (module) => specDigest(this.liveBinding(module)?.spec),
+            pause,
+        });
+        this.recovery = new OwnedStoreRecovery(
+            this.registry,
+            this.snapshots,
+            (module) => this.liveBinding(module)?.spec,
+        );
+        this.#unhook.push(
+            app.loaderHooks.register(HOOK, this.#hooks()),
+            npmHooks.register(HOOK, storeReviewHook(app.dataDir)),
+        );
+        this.swept = this.#sweep().catch((error: unknown) =>
+            this.log(`Owned stores with leftover intents were not reconciled: ${describe(error)}`),
+        );
+    }
+
+    /**
+     * At start, once Durable is open: each store that holds intents is opened with the host's own object and reconciled,
+     * also when its module is off (no module code runs). A store whose module is off closes again.
+     */
+    async #sweep(): Promise<void> {
+        await this.#durable.harness();
+
+        let modules: string[];
+
+        try {
+            modules = readdirSync(storesFolder(this.#app.dataDir));
+        } catch {
+            return;
+        }
+
+        for (const module of modules) {
+            const rows = this.#readStore(module, (db, table) =>
+                db.prepare(`SELECT count(*) AS n FROM ${table("_pocket_intents")}`).get(),
+            ) as { n: number } | undefined;
+
+            if (this.#closed || rows === undefined || rows.n === 0) {
+                continue;
+            }
+
+            const entry = this.registry.entry(module);
+
+            await entry.gate.exclusive(async () => {
+                await entry.openFiles();
+
+                if (entry.spec === undefined && !this.#bound(module)) {
+                    await entry.close();
+                }
+            });
+        }
+    }
+
+    /** Whether a version of `module` declared a store in this process. */
+    #bound(module: string): boolean {
+        return [...(this.#bindings.get(module) ?? [])].some((binding) => !binding.disposed);
+    }
+
+    /** Runs `read` on a read-only connection to the module's store file; undefined without one. */
+    #readStore<T>(
+        module: string,
+        read: (db: DatabaseSync, table: (name: string) => string) => T,
+    ): T | undefined {
+        let path: string;
+
+        try {
+            path = storeFile(this.#app.dataDir, module);
+        } catch {
+            return undefined;
+        }
+
+        if (!existsSync(path)) {
+            return undefined;
+        }
+
+        const db = new DatabaseSync(path, { readOnly: true, timeout: 2000 });
+        const table = (name: string) =>
+            `"${`${ownedStoreObject(module)}:${name}`.replaceAll('"', '""')}"`;
+
+        try {
+            return read(db, table);
+        } catch {
+            return undefined;
+        } finally {
+            db.close();
+        }
+    }
+
+    async state(module: string): Promise<OwnedStoreState> {
+        await this.swept;
+
+        const harness = await this.#durable.harness();
+        const ledger = (await harness.snapshot(storeOpLedgerDoc(module), BACKGROUND_CONTEXT)) ?? {
+            lastOpSeq: 0,
+            lastDurableSeq: 0,
+            recent: [],
+            evictedThroughOpSeq: 0,
+            pinned: {},
+            awaitingPin: {},
+        };
+        const mirror = await harness.snapshot(storeMirrorDoc(module), BACKGROUND_CONTEXT);
+        const rows = <T>(sql: (table: (name: string) => string) => string) =>
+            this.#readStore(module, (db, table) => db.prepare(sql(table)).all() as T[]) ?? [];
+
+        return {
+            ledger,
+            mirror: mirror?.namespaces ?? {},
+            pendingIntents: rows<{ op: string; opSeq: number }>(
+                (table) => `SELECT op, opSeq FROM ${table("_pocket_intents")} ORDER BY opSeq, op`,
+            ).map(({ op, opSeq }) => ({ op, opSeq: Number(opSeq) })),
+            quarantinedIntents: rows<{ op: string; opSeq: number; reason: string }>(
+                (table) =>
+                    `SELECT op, opSeq, reason FROM ${table("_pocket_quarantined_intents")} ORDER BY opSeq, op`,
+            ).map(({ op, opSeq, reason }) => ({ op, opSeq: Number(opSeq), reason })),
+            appliedOps: rows<{ op: string }>(
+                (table) => `SELECT op FROM ${table("_pocket_applied_ops")} ORDER BY opSeq, op`,
+            ).map(({ op }) => op),
+            tableVersions: storedVersions(this.#app.dataDir, module),
+        };
+    }
+
+    pauseAt(
+        module: string,
+        point: JournalPause,
+        pause: (at: StorePause) => Promise<void> | void,
+    ): () => void {
+        const key = `${module}\n${point}`;
+        const set = this.#pauses.get(key) ?? new Set();
+
+        set.add(pause);
+        this.#pauses.set(key, set);
+
+        return () => {
+            set.delete(pause);
+        };
+    }
+
+    async forgetPins(module: string, snapshotId: string): Promise<void> {
+        await this.registry.entry(module).journal.dropSnapshotPins([snapshotId]);
+    }
+
+    log(line: string): void {
+        this.#app.log(line);
+    }
+
+    declare(seam: DepthWebPart, spec: CheckedStoreSpec): StoreBinding {
+        const binding = new StoreBinding(this, seam, spec);
+        const all = this.#bindings.get(binding.module) ?? new Set();
+
+        all.add(binding);
+        this.#bindings.set(binding.module, all);
+        seam.part.depth.set(STORE_PART_KEY, binding);
+
+        if (seam.part.staged === undefined) {
+            void binding.start().catch(() => {});
+        } else {
+            this.#staged.set(binding.module, binding);
+        }
+
+        return binding;
+    }
+
+    disposed(binding: StoreBinding): void {
+        binding.dispose();
+        this.#bindings.get(binding.module)?.delete(binding);
+
+        if (this.#staged.get(binding.module) === binding) {
+            this.#staged.delete(binding.module);
+        }
+    }
+
+    liveBinding(module: string): StoreBinding | undefined {
+        for (const binding of this.#bindings.get(module) ?? []) {
+            if (!binding.disposed && this.#app.webs.live(binding.file) === binding.part) {
+                return binding;
+            }
+        }
+
+        return undefined;
+    }
+
+    /** Serves `binding`'s spec, in the store's exclusive turn. */
+    async bind(binding: StoreBinding): Promise<StoreEntry> {
+        if (this.#closed) {
+            throw new HttpError(503, "Pi Pocket is stopping.");
+        }
+
+        const entry = this.registry.entry(binding.module);
+
+        await entry.gate.exclusive(async () => {
+            const { snapshotId } = await entry.bind(binding.spec, () => this.snapshots.take(entry));
+
+            binding.snapshotId = snapshotId;
+        });
+
+        return entry;
+    }
+
+    ownerQuotaMiB(module: string): number | undefined {
+        try {
+            const value = JSON.parse(
+                readFileSync(join(storeFolder(this.#app.dataDir, module), "owner.json"), "utf8"),
+            ) as { quotaMiB?: unknown };
+
+            return typeof value.quotaMiB === "number" ? value.quotaMiB : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    async setOwnerQuota(module: string, quotaMiB: number | undefined): Promise<void> {
+        if (
+            quotaMiB !== undefined &&
+            (!Number.isInteger(quotaMiB) || quotaMiB < 1 || quotaMiB > HARD_CAP_MIB)
+        ) {
+            throw new HttpError(400, `A quota is a whole number of MiB from 1 to ${HARD_CAP_MIB}.`);
+        }
+
+        const folder = storeFolder(this.#app.dataDir, module);
+        const path = join(folder, "owner.json");
+
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        writeFileSync(`${path}.tmp`, JSON.stringify(quotaMiB === undefined ? {} : { quotaMiB }), {
+            mode: 0o600,
+        });
+        renameSync(`${path}.tmp`, path);
+
+        const entry = this.registry.get(module);
+
+        if (entry?.open) {
+            await entry.gate.exclusive(() => entry.setQuota());
+        }
+    }
+
+    async close(): Promise<void> {
+        this.#closed = true;
+
+        for (const unhook of this.#unhook.splice(0)) {
+            unhook();
+        }
+
+        await this.#barrier.close();
+        await this.registry.closeAll();
+    }
+
+    #hooks(): LoaderHook {
+        return {
+            onBeforeStageActivate: (stage) => this.#beforeActivate(stage),
+            extraDigests: (stage) => {
+                const binding = this.#activating.get(stage.module);
+
+                this.#activating.delete(stage.module);
+
+                if (binding?.snapshotId === undefined) {
+                    return undefined;
+                }
+
+                // Its Undo needs the snapshot: retention keeps it until another change takes its place.
+                this.snapshots.protect(stage.module, binding.snapshotId);
+
+                return { snapshotId: binding.snapshotId };
+            },
+            onModuleDispose: async ({ module, reason }) => {
+                if (reason !== "off" || this.liveBinding(module) !== undefined) {
+                    return;
+                }
+
+                // Turned off: the file is free again (for the owner's export, restore or removal).
+                const entry = this.registry.get(module);
+
+                if (entry !== undefined) {
+                    await entry.gate.exclusive(() => entry.close());
+                }
+            },
+        };
+    }
+
+    async #beforeActivate(stage: StageEvent): Promise<(() => Promise<void>) | undefined> {
+        const binding = this.#staged.get(stage.module);
+
+        this.#staged.delete(stage.module);
+
+        if (binding === undefined || binding.disposed) {
+            return undefined;
+        }
+
+        this.#activating.set(stage.module, binding);
+
+        const before = this.liveBinding(stage.module)?.spec;
+        const recorded = stage.change.recorded?.[HOOK]?.snapshotId;
+        const entry = this.registry.entry(stage.module);
+
+        if (stage.change.undo && typeof recorded === "string" && !binding.started) {
+            // Undo of a change that migrated: the store goes back to the snapshot before it, then the old version binds.
+            let previous: { file: string } | undefined;
+
+            await binding.start(() =>
+                entry.gate.exclusive(async () => {
+                    const { file } = await this.snapshots.verified(stage.module, recorded);
+
+                    await entry.openFiles();
+                    previous = await this.snapshots.take(entry);
+
+                    try {
+                        await entry.swapIn(file, binding.spec);
+                    } catch (error) {
+                        await entry.swapIn(previous.file, before).catch((back: unknown) => {
+                            this.log(
+                                `The store of ${stage.module} stays as Undo left it: ${describe(back)}`,
+                            );
+                        });
+
+                        throw error;
+                    }
+
+                    return entry;
+                }),
+            );
+            this.snapshots.protect(stage.module, undefined);
+
+            return async () => {
+                if (previous !== undefined) {
+                    const back = previous.file;
+
+                    await entry.gate.exclusive(() => entry.swapIn(back, before));
+                }
+            };
+        }
+
+        await binding.ready();
+
+        const snapshotId = binding.snapshotId;
+
+        if (snapshotId === undefined) {
+            return undefined;
+        }
+
+        return async () => {
+            const { file } = await this.snapshots.verified(stage.module, snapshotId);
+
+            await entry.gate.exclusive(() => entry.swapIn(file, before));
+        };
+    }
+}
+
+/** A digest of what a store spec declares (`manifest.moduleDigest`). */
+function specDigest(spec: CheckedStoreSpec | undefined): string {
+    if (spec === undefined) {
+        return "";
+    }
+
+    return createHash("sha256")
+        .update(
+            JSON.stringify({
+                purpose: spec.purpose,
+                tables: spec.tables.map((table) => [table.name, table.version]),
+                queries: Object.keys(spec.queries).sort(),
+                quotaMiB: spec.quotaMiB ?? null,
+                durableIntents: spec.durableIntents,
+            }),
+        )
+        .digest("hex");
+}
+
+/** Once, when the app opens, with `ownedStores` on. Registers the loader and npm hooks. */
+export function createOwnedStores(app: PocketApp): OwnedStores {
+    return new OwnedStoresService(app);
 }
 
 /** Adds `web.store` to one module version while it loads. */
 export function registerOwnedStoreOnWeb(
     web: ExtensionWeb,
     seam: DepthWebPart,
-    _stores: OwnedStores,
+    stores: OwnedStores,
 ): void {
-    web.store = () => {
+    const service = stores as OwnedStoresService;
+
+    web.store = <Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>) => {
         seam.open("store");
 
-        throw notImplemented("web.store");
+        if (seam.part.depth.has(STORE_PART_KEY)) {
+            throw new HttpError(400, "web.store: a module declares one store.");
+        }
+
+        const binding = service.declare(seam, checkStoreSpec(seam.module, spec));
+
+        web.onDispose(() => service.disposed(binding));
+
+        return ownedStoreHandle<Q>(binding, (line) => service.log(line)) as OwnedStore<Q>;
     };
 }

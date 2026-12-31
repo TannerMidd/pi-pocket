@@ -1,0 +1,866 @@
+/**
+ * The intent journal of owned stores (Tier B): one operation that changes both a module's store (`store.sqlite`) and
+ * Pi Durable (`pocket.sqlite`), two SQLite files with no shared commit (spike item 4). The module declares the Durable
+ * change as a closed, host-declared op (`DurableIntentOp`), never as code: recovery runs no module code at all.
+ *
+ * `withDurable`, serialized per store by a FIFO queue from step 1 through step 2:
+ * 1. One Chord transaction: the module's rows and the intent row `{ op, opSeq, payload }` (`_pocket_intents`).
+ * 2. One Durable commit, idempotent by op: the op is applied once and recorded in `pocket.store-op-ledger.<module>`.
+ *    2.5. The barrier (`DurableBarrier`): Pocket's Durable connection runs `synchronous = NORMAL`, so a commit is not
+ *    on disk until a checkpoint. Step 3 waits until a `wal_checkpoint(PASSIVE)` that started after the commit copied
+ *    every WAL frame into the database file (`log == checkpointed`): SQLite syncs the WAL before it copies and the
+ *    database file after a complete checkpoint.
+ * 3. One Chord transaction: the intent row goes, and `_pocket_applied_ops` records the op (it travels in snapshots).
+ * 4. At open and after a restore, before anything else reaches the store: each intent left is decided by the 4-case
+ *    rule (`reconcile`) and never applied twice.
+ */
+import {
+    defineTable,
+    int,
+    json,
+    query,
+    str,
+    unknown,
+    type TableOf,
+    type Tx,
+} from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
+import type { Harness } from "@earendil-works/pi-durable";
+import type { DurableIntentOp } from "./api/owned-store.ts";
+import { describe, HttpError } from "./errors.ts";
+import {
+    dropLedgerPins,
+    ledgerEntry,
+    recordLedgerOp,
+    registerLedgerPins,
+    storeMirrorDoc,
+    storeOpLedgerDoc,
+    type StoreOpLedgerState,
+} from "./owned-store-docs.ts";
+
+const context = BACKGROUND_CONTEXT;
+
+/** Table names that only the host declares in a store. */
+export const RESERVED_TABLE_PREFIX = "_pocket_";
+
+/** The intents a store holds until Durable has them on disk. Stored data: never edit version 1. */
+export const IntentsTable = defineTable("_pocket_intents", {
+    version: 1,
+    columns: {
+        op: str(),
+        opSeq: int(),
+        at: int(),
+        opKind: str(),
+        payload: json(unknown(), { version: 1 }),
+    },
+    key: ["op"],
+    indexes: { by_seq: ["opSeq", "op"] },
+});
+
+/** The ops this store saw through step 3: written with the intent's removal, so snapshots carry them. */
+export const AppliedOpsTable = defineTable("_pocket_applied_ops", {
+    version: 1,
+    columns: { op: str(), opSeq: int(), appliedAt: int(), durableSeq: int() },
+    key: ["op"],
+    indexes: { by_seq: ["opSeq", "op"] },
+});
+
+/** Intents a restore found too old to decide: kept for the owner, never applied. */
+export const QuarantinedIntentsTable = defineTable("_pocket_quarantined_intents", {
+    version: 1,
+    columns: {
+        op: str(),
+        opSeq: int(),
+        reason: str(),
+        quarantinedAt: int(),
+        payload: json(unknown(), { version: 1 }),
+    },
+    key: ["op"],
+});
+
+export const RESERVED_TABLES = [IntentsTable, AppliedOpsTable, QuarantinedIntentsTable] as const;
+
+export interface IntentRow {
+    readonly op: string;
+    readonly opSeq: number;
+    readonly at: number;
+    readonly opKind: string;
+    readonly payload: DurableIntentOp;
+}
+
+/** The reserved tables of a store's current Chord object. */
+export interface ReservedTables {
+    readonly intents: TableOf<typeof IntentsTable>;
+    readonly applied: TableOf<typeof AppliedOpsTable>;
+    readonly quarantined: TableOf<typeof QuarantinedIntentsTable>;
+}
+
+/** What the journal needs of the store it belongs to (`OwnedStoreRegistry`). */
+export interface JournalAccess {
+    readonly module: string;
+    /** One Chord transaction over the reserved tables of the store's current object. */
+    reservedTx<T>(work: (tx: Tx, tables: ReservedTables) => Promise<T>): Promise<T>;
+    /** The reserved tables of the current object, for reads. */
+    reserved(): ReservedTables;
+}
+
+/** What the journal needs of Pi Durable. */
+export interface DurableSide {
+    /** The harness, once it is open (a store can open before it does, while modules load at start). */
+    harness(): Promise<Harness>;
+}
+
+export type DurableTx = Parameters<Parameters<Harness["commit"]>[0]>[0];
+
+/** How the host applies one kind of `DurableIntentOp`. Host code only: no module code runs here. */
+export interface DurableIntentExecutor {
+    /** A check of the op alone, before step 1. Throw an `HttpError` (400) to refuse it. */
+    check(module: string, op: DurableIntentOp): void;
+    /** A check against Durable before step 1 (inside the store's queue), as a size limit. */
+    precheck?(harness: Harness, module: string, op: DurableIntentOp): Promise<void>;
+    /** Applies the op inside the ledger's commit (step 2). It must not throw for an op that passed its checks. */
+    apply(tx: DurableTx, module: string, op: DurableIntentOp): Promise<void>;
+    /** After the commit of `apply` settled: drop caches, tell live watches. A throw is only logged. */
+    committed?(module: string, op: DurableIntentOp): void;
+}
+
+/** The executors by op kind. `kv.patch` is built in; the knots and records tracks add theirs. */
+export class IntentOps {
+    readonly #executors = new Map<string, DurableIntentExecutor>([["kv.patch", kvPatch]]);
+
+    register(kind: DurableIntentOp["kind"], executor: DurableIntentExecutor): () => void {
+        this.#executors.set(kind, executor);
+
+        return () => {
+            if (this.#executors.get(kind) === executor) {
+                this.#executors.delete(kind);
+            }
+        };
+    }
+
+    get(kind: string): DurableIntentExecutor | undefined {
+        return this.#executors.get(kind);
+    }
+
+    require(kind: string): DurableIntentExecutor {
+        const executor = this.get(kind);
+
+        if (executor === undefined) {
+            throw new HttpError(501, `Pi Pocket cannot apply ${kind} intents here yet.`);
+        }
+
+        return executor;
+    }
+}
+
+const OP_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+const NAMESPACE = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_OP_BYTES = 256 * 1024;
+const MAX_MIRROR_BYTES = 1024 * 1024;
+
+const bad = (message: string) => new HttpError(400, message);
+
+/** `kv.patch`: keys in the module's `pocket.store-mirror.<module>` document; `null` deletes a key. */
+const kvPatch: DurableIntentExecutor = {
+    check(_module, op) {
+        if (op.kind !== "kv.patch") {
+            throw bad("Not a kv.patch op.");
+        }
+
+        if (typeof op.namespace !== "string" || !NAMESPACE.test(op.namespace)) {
+            throw bad("A kv.patch namespace has 1 to 64 letters, digits, '.', '_' or '-'.");
+        }
+
+        const keys = Object.keys(op.patch ?? {});
+
+        if (typeof op.patch !== "object" || op.patch === null || keys.length > 256) {
+            throw bad("A kv.patch changes 1 to 256 keys.");
+        }
+
+        if (keys.some((key) => key.length === 0 || key.length > 200)) {
+            throw bad("A kv.patch key has 1 to 200 characters.");
+        }
+    },
+    async precheck(harness, module, op) {
+        if (op.kind !== "kv.patch") {
+            return;
+        }
+
+        const mirror = await harness.snapshot(storeMirrorDoc(module), context);
+        const next = { ...mirror?.namespaces };
+
+        next[op.namespace] = { ...next[op.namespace], ...op.patch };
+
+        if (Buffer.byteLength(JSON.stringify(next)) > MAX_MIRROR_BYTES) {
+            throw new HttpError(507, "The module's Durable mirror is full (1 MiB).");
+        }
+    },
+    async apply(tx, module, op) {
+        if (op.kind !== "kv.patch") {
+            return;
+        }
+
+        const mirror = await tx.doc(storeMirrorDoc(module));
+
+        mirror.namespaces[op.namespace] ??= {};
+
+        // The draft's own object: the one just assigned is a plain copy.
+        const keys = mirror.namespaces[op.namespace]!;
+
+        for (const [key, value] of Object.entries(op.patch)) {
+            if (value === null) {
+                delete keys[key];
+            } else {
+                keys[key] = value;
+            }
+        }
+
+        if (Object.keys(keys).length === 0) {
+            delete mirror.namespaces[op.namespace];
+        }
+    },
+};
+
+/** Checks an op id and a Durable op before step 1. */
+export function checkIntent(
+    ops: IntentOps,
+    module: string,
+    op: string,
+    durableOp: DurableIntentOp,
+): DurableIntentExecutor {
+    if (typeof op !== "string" || !OP_ID.test(op)) {
+        throw bad("An op id has 1 to 200 letters, digits, '.', '_', ':' or '-'.");
+    }
+
+    let size: number;
+
+    try {
+        size = Buffer.byteLength(JSON.stringify(durableOp) ?? "");
+    } catch {
+        throw bad("A Durable op must be JSON.");
+    }
+
+    if (size === 0 || size > MAX_OP_BYTES) {
+        throw bad("A Durable op is JSON of 256 KiB at most.");
+    }
+
+    const executor = ops.require(String((durableOp as { kind?: unknown }).kind));
+
+    executor.check(module, durableOp);
+
+    return executor;
+}
+
+type Waiter = { readonly ticket: number; readonly resolve: (reached: boolean) => void };
+
+/**
+ * Proves that Durable commits reached the disk: a coalesced `PRAGMA wal_checkpoint(PASSIVE)` on `pocket.sqlite`.
+ * `ticket()` right after a Durable commit resolved; `wait(ticket)` resolves once a checkpoint that started after it
+ * left no WAL frame behind (true), or the barrier closed (false). A checkpoint that a reader holds back proves nothing,
+ * and is tried again later: the intent waits meanwhile, which is safe.
+ */
+export class DurableBarrier {
+    readonly #db: () => SqliteExecutor | undefined;
+    readonly #delayMs: number;
+    readonly #log: (line: string) => void;
+    #committed = 0;
+    #checkpointed = 0;
+    #timer: NodeJS.Timeout | undefined;
+    #running: Promise<void> | undefined;
+    #again = false;
+    #closed = false;
+    #waiters: Waiter[] = [];
+
+    constructor(
+        db: () => SqliteExecutor | undefined,
+        options: { readonly delayMs?: number; readonly log?: (line: string) => void } = {},
+    ) {
+        this.#db = db;
+        this.#delayMs = options.delayMs ?? 1000;
+        this.#log = options.log ?? (() => {});
+    }
+
+    /** The commits that a checkpoint proved on disk, counted as `ticket` counts them. */
+    get checkpointed(): number {
+        return this.#checkpointed;
+    }
+
+    /** Call once a Durable commit resolved: the ticket to wait for. */
+    ticket(): number {
+        return ++this.#committed;
+    }
+
+    wait(ticket: number, immediate = false): Promise<boolean> {
+        if (ticket <= this.#checkpointed) {
+            return Promise.resolve(true);
+        }
+
+        if (this.#closed) {
+            return Promise.resolve(false);
+        }
+
+        const reached = new Promise<boolean>((resolve) => this.#waiters.push({ ticket, resolve }));
+
+        if (immediate) {
+            this.flush();
+        } else {
+            this.#schedule(this.#delayMs);
+        }
+
+        return reached;
+    }
+
+    /** Checkpoint now (a snapshot drains, the server stops). */
+    flush(): void {
+        clearTimeout(this.#timer);
+        this.#timer = undefined;
+
+        if (this.#running !== undefined) {
+            this.#again = true;
+
+            return;
+        }
+
+        this.#running = this.#checkpoint().finally(() => {
+            this.#running = undefined;
+
+            if (this.#again) {
+                this.#again = false;
+                this.flush();
+            }
+        });
+    }
+
+    /** One last checkpoint; waiters still unproven then resolve false. */
+    async close(): Promise<void> {
+        this.flush();
+        await this.#running;
+        this.#closed = true;
+        clearTimeout(this.#timer);
+
+        for (const waiter of this.#waiters.splice(0)) {
+            waiter.resolve(false);
+        }
+    }
+
+    #schedule(delayMs: number): void {
+        if (this.#timer === undefined && !this.#closed) {
+            this.#timer = setTimeout(() => {
+                this.#timer = undefined;
+                this.flush();
+            }, delayMs);
+            this.#timer.unref?.();
+        }
+    }
+
+    async #checkpoint(): Promise<void> {
+        const db = this.#db();
+
+        if (db === undefined || this.#waiters.length === 0) {
+            return;
+        }
+
+        // Every commit counted before this line resolved before the checkpoint is queued on the same connection.
+        const target = this.#committed;
+        let proved = false;
+
+        try {
+            const result = await db.get<{ busy: number; log: number; checkpointed: number }>(
+                "PRAGMA wal_checkpoint(PASSIVE)",
+            );
+
+            proved = result !== undefined && Number(result.log) === Number(result.checkpointed);
+        } catch (error) {
+            this.#log(`The Durable checkpoint failed: ${describe(error)}`);
+        }
+
+        if (proved) {
+            this.#checkpointed = Math.max(this.#checkpointed, target);
+        }
+
+        const waiting: Waiter[] = [];
+
+        for (const waiter of this.#waiters) {
+            if (waiter.ticket <= this.#checkpointed) {
+                waiter.resolve(true);
+            } else {
+                waiting.push(waiter);
+            }
+        }
+
+        this.#waiters = waiting;
+
+        if (waiting.length > 0) {
+            this.#schedule(this.#delayMs);
+        }
+    }
+}
+
+/** What reconciling a store's intents did (the restore report's lists). */
+export interface ReconcileReport {
+    readonly rolledForwardOps: string[];
+    readonly alreadyAppliedOps: string[];
+    readonly skippedAgedOutOps: string[];
+    /** An intent whose op kind has no executor here: it and the ones after it wait. */
+    blocked?: string;
+}
+
+/** Points where a test can hold the protocol (`OwnedStores.pauseAt`). */
+export type JournalPause = "after-step-1" | "after-step-2" | "before-step-3" | "snapshot-captured";
+
+/**
+ * What a pause sees. `durableSeq` and `checkpointedSeq` (at `before-step-3`) count Durable commits as the barrier does,
+ * in this process: the op's ticket, and the highest ticket a checkpoint proved on disk.
+ */
+export interface StorePause {
+    readonly module: string;
+    readonly op?: string;
+    readonly opSeq?: number;
+    readonly durableSeq?: number;
+    readonly checkpointedSeq?: number;
+    readonly snapshotId?: string;
+}
+
+/** Runs the pauses of a point; the protocol waits until they settle. */
+export type PauseRunner = (point: JournalPause, at: StorePause) => Promise<void>;
+
+/**
+ * The 4-case rule of a restore or an open (depth design §1(b)), for one intent left in a store: 1, Durable's ledger has
+ * the op (applied: never again); 2, the store recorded it in `_pocket_applied_ops` (step 3 ran); 3, neither, and its
+ * `opSeq` is above every op ever dropped from the ledger's window (never applied: roll forward once); 4, neither, and
+ * not above it (it may have been applied and dropped: quarantine, never apply).
+ */
+export function restoreCase(input: {
+    readonly inLedger: boolean;
+    readonly applied: boolean;
+    readonly opSeq: number;
+    readonly evictedThroughOpSeq: number;
+}): 1 | 2 | 3 | 4 {
+    if (input.inLedger) {
+        return 1;
+    }
+
+    if (input.applied) {
+        return 2;
+    }
+
+    return input.opSeq > input.evictedThroughOpSeq ? 3 : 4;
+}
+
+/** A FIFO of async turns: each starts after the one before settled. */
+class Queue {
+    #tail: Promise<unknown> = Promise.resolve();
+
+    turn<T>(work: () => Promise<T>): Promise<T> {
+        const run = this.#tail.then(work, work);
+
+        this.#tail = run.catch(() => {});
+
+        return run;
+    }
+}
+
+/** The intent journal of one store. */
+export class IntentJournal {
+    readonly #access: JournalAccess;
+    readonly #durable: DurableSide;
+    readonly #barrier: DurableBarrier;
+    readonly #ops: IntentOps;
+    readonly #log: (line: string) => void;
+    readonly #pause: PauseRunner | undefined;
+    readonly #queue = new Queue();
+    /** Ops whose step 2 committed and whose step 3 has not run: never dropped from the ledger's window. */
+    readonly #awaitingStep3 = new Map<string, number>();
+    readonly #step3Done = new Set<() => void>();
+    #nextOpSeq: number | undefined;
+    /** Snapshots between their `VACUUM INTO` and their pins' registration: the ledger keeps its whole window. */
+    inFlightSnapshots = 0;
+
+    constructor(
+        access: JournalAccess,
+        durable: DurableSide,
+        barrier: DurableBarrier,
+        ops: IntentOps,
+        options: {
+            readonly log?: (line: string) => void;
+            readonly pause?: PauseRunner;
+        } = {},
+    ) {
+        this.#access = access;
+        this.#durable = durable;
+        this.#barrier = barrier;
+        this.#ops = ops;
+        this.#log = options.log ?? (() => {});
+        this.#pause = options.pause;
+    }
+
+    get module(): string {
+        return this.#access.module;
+    }
+
+    /** Ops waiting for step 3 in this process. */
+    get awaitingStep3(): number {
+        return this.#awaitingStep3.size;
+    }
+
+    /** The store was opened again (a restore, a reopen): the next op reads its numbers afresh. */
+    reset(): void {
+        this.#nextOpSeq = undefined;
+        this.#awaitingStep3.clear();
+        this.#settleStep3();
+    }
+
+    /**
+     * Steps 1 to 3. `step1(intent)` commits the module's rows and the intent in one Chord transaction. Resolves with its
+     * value once step 2 committed; step 3 follows on its own.
+     */
+    run<T>(
+        op: string,
+        durableOp: DurableIntentOp,
+        step1: (intent: IntentRow) => Promise<T>,
+    ): Promise<T> {
+        const executor = checkIntent(this.#ops, this.module, op, durableOp);
+
+        return this.#queue.turn(async () => {
+            const harness = await this.#durable.harness();
+
+            await executor.precheck?.(harness, this.module, durableOp);
+
+            const opSeq = await this.#mint();
+            const intent: IntentRow = {
+                op,
+                opSeq,
+                at: Date.now(),
+                opKind: durableOp.kind,
+                payload: durableOp,
+            };
+            const result = await step1(intent);
+
+            this.#nextOpSeq = opSeq + 1;
+            this.#awaitingStep3.set(op, opSeq);
+            await this.#pause?.("after-step-1", { module: this.module, op, opSeq });
+
+            let durableSeq: number;
+
+            try {
+                ({ durableSeq } = await this.#step2(harness, intent));
+            } catch (error) {
+                // The rows are saved and the intent stays: the next open finishes the Durable part.
+                this.#awaitingStep3.delete(op);
+                this.#log(`${this.module}: op ${op} waits for the next start: ${describe(error)}`);
+
+                throw new HttpError(
+                    503,
+                    `The rows of ${op} are saved; Pi Pocket applies its Durable change at the next start.`,
+                );
+            }
+
+            const ticket = this.#barrier.ticket();
+
+            await this.#pause?.("after-step-2", {
+                module: this.module,
+                op,
+                opSeq,
+                durableSeq: ticket,
+            });
+            void this.#step3Later(intent, durableSeq, ticket);
+
+            return result;
+        });
+    }
+
+    /** Resolves once no op of this process waits for step 3, or after `ms`. */
+    async drain(ms: number): Promise<void> {
+        if (this.#awaitingStep3.size === 0) {
+            return;
+        }
+
+        this.#barrier.flush();
+        await new Promise<void>((resolve) => {
+            const timer = setTimeout(done, ms);
+
+            function done() {
+                clearTimeout(timer);
+                resolve();
+            }
+
+            const check = () => {
+                if (this.#awaitingStep3.size === 0) {
+                    this.#step3Done.delete(check);
+                    done();
+                }
+            };
+
+            this.#step3Done.add(check);
+        });
+    }
+
+    /**
+     * Registers the pins of a snapshot in the ledger, in a turn of the store's queue: an op Durable applied before (or
+     * while the snapshot was taken) is pinned now; one it applies later is pinned by its own commit. Resolves with the
+     * ledger's `lastDurableSeq`, the snapshot's `durableSeq`.
+     */
+    registerSnapshotPins(
+        snapshot: string,
+        pending: readonly { readonly op: string; readonly opSeq: number }[],
+    ): Promise<number> {
+        return this.#queue.turn(async () => {
+            const harness = await this.#durable.harness();
+
+            return harness.commit(async (tx) => {
+                const ledger = await tx.doc(storeOpLedgerDoc(this.module));
+
+                registerLedgerPins(ledger, snapshot, pending);
+
+                return ledger.lastDurableSeq;
+            }, context);
+        });
+    }
+
+    /** Snapshots were deleted: their pins go. */
+    dropSnapshotPins(snapshots: readonly string[]): Promise<void> {
+        if (snapshots.length === 0) {
+            return Promise.resolve();
+        }
+
+        return this.#queue.turn(async () => {
+            const harness = await this.#durable.harness();
+
+            await harness.commit(async (tx) => {
+                dropLedgerPins(await tx.doc(storeOpLedgerDoc(this.module)), snapshots);
+            }, context);
+        });
+    }
+
+    /** The module's ledger as committed. */
+    async ledger(): Promise<Readonly<StoreOpLedgerState> | undefined> {
+        const harness = await this.#durable.harness();
+
+        return harness.snapshot(storeOpLedgerDoc(this.module), context);
+    }
+
+    /**
+     * Step 4: decides every intent left in the store, oldest op first, with no module code (depth design §1(b)):
+     * 1. Durable's ledger has the op (window or a pin): applied already. Record it, remove the intent.
+     * 2. The store's `_pocket_applied_ops` has it: step 3 ran. Remove the intent.
+     * 3. Neither, and `opSeq` above the highest op ever dropped from the window: never applied. Steps 2, 2.5, 3 once.
+     * 4. Neither, and `opSeq` not above it: it may have been applied and dropped. Quarantine it, never apply it.
+     */
+    reconcile(): Promise<ReconcileReport> {
+        return this.#queue.turn(async () => {
+            const report: ReconcileReport = {
+                rolledForwardOps: [],
+                alreadyAppliedOps: [],
+                skippedAgedOutOps: [],
+            };
+            const intents = await this.#intents();
+
+            if (intents.length === 0) {
+                return report;
+            }
+
+            const harness = await this.#durable.harness();
+            const { applied } = this.#access.reserved();
+
+            for (const intent of intents) {
+                const ledger =
+                    (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
+                const entry = ledger && ledgerEntry(ledger, intent.op);
+                const decided = restoreCase({
+                    inLedger: entry !== undefined,
+                    applied:
+                        entry === undefined &&
+                        (await applied.get({ op: intent.op }, context)) !== undefined,
+                    opSeq: intent.opSeq,
+                    evictedThroughOpSeq: ledger?.evictedThroughOpSeq ?? 0,
+                });
+
+                if (decided === 1) {
+                    await this.#finish(intent, entry!.durableSeq);
+                    report.alreadyAppliedOps.push(intent.op);
+                    continue;
+                }
+
+                if (decided === 2) {
+                    await this.#access.reservedTx(async (tx, tables) => {
+                        tx.delete(tables.intents, { op: intent.op });
+                    });
+                    report.alreadyAppliedOps.push(intent.op);
+                    continue;
+                }
+
+                if (decided === 3) {
+                    if (this.#ops.get(intent.opKind) === undefined) {
+                        report.blocked = `${intent.op} needs ${intent.opKind}, which Pi Pocket cannot apply here yet`;
+                        break;
+                    }
+
+                    this.#awaitingStep3.set(intent.op, intent.opSeq);
+
+                    const { applied: now, durableSeq } = await this.#step2(harness, intent);
+
+                    await this.#barrier.wait(this.#barrier.ticket(), true);
+                    await this.#finish(intent, durableSeq);
+                    (now ? report.rolledForwardOps : report.alreadyAppliedOps).push(intent.op);
+                    continue;
+                }
+
+                await this.#access.reservedTx(async (tx, tables) => {
+                    tx.put(tables.quarantined, {
+                        op: intent.op,
+                        opSeq: intent.opSeq,
+                        reason: "aged_out",
+                        quarantinedAt: Date.now(),
+                        payload: intent.payload as JsonValue,
+                    });
+                    tx.delete(tables.intents, { op: intent.op });
+                });
+                report.skippedAgedOutOps.push(intent.op);
+            }
+
+            if (report.skippedAgedOutOps.length > 0) {
+                this.#log(
+                    `${this.module}: quarantined intents too old to decide: ${report.skippedAgedOutOps.join(", ")}`,
+                );
+            }
+
+            return report;
+        });
+    }
+
+    /** Every intent in the store, oldest op first. */
+    async #intents(): Promise<IntentRow[]> {
+        const { intents } = this.#access.reserved();
+        const rows: IntentRow[] = [];
+
+        for await (const row of intents.rows(
+            query(IntentsTable).orderBy((intent) => intent.opSeq, "asc"),
+            context,
+        )) {
+            rows.push(row as unknown as IntentRow);
+        }
+
+        return rows;
+    }
+
+    /** The next `opSeq`: above every op the ledger or the store has seen. */
+    async #mint(): Promise<number> {
+        if (this.#nextOpSeq !== undefined) {
+            return this.#nextOpSeq;
+        }
+
+        const ledger = await this.ledger();
+        const { intents, applied } = this.#access.reserved();
+        const pending = await intents.page(
+            query(IntentsTable).orderBy((row) => row.opSeq, "desc"),
+            1,
+            context,
+        );
+        const done = await applied.page(
+            query(AppliedOpsTable).orderBy((row) => row.opSeq, "desc"),
+            1,
+            context,
+        );
+
+        this.#nextOpSeq =
+            Math.max(
+                ledger?.lastOpSeq ?? 0,
+                pending.items[0]?.opSeq ?? 0,
+                done.items[0]?.opSeq ?? 0,
+            ) + 1;
+
+        return this.#nextOpSeq;
+    }
+
+    /** Step 2: the op and its ledger entry in one Durable commit; a repeat changes nothing. */
+    async #step2(
+        harness: Harness,
+        intent: IntentRow,
+    ): Promise<{ applied: boolean; durableSeq: number }> {
+        const executor = this.#ops.require(intent.opKind);
+
+        const result = await harness.commit(async (tx) => {
+            const ledger = await tx.doc(storeOpLedgerDoc(this.module));
+            const found = ledgerEntry(ledger, intent.op);
+
+            if (found !== undefined) {
+                return { applied: false, durableSeq: found.durableSeq };
+            }
+
+            await executor.apply(tx, this.module, intent.payload);
+
+            const entry = recordLedgerOp(ledger, intent, {
+                deferTrim: this.inFlightSnapshots > 0,
+                keep: new Set(this.#awaitingStep3.keys()),
+            });
+
+            return { applied: true, durableSeq: entry.durableSeq };
+        }, context);
+
+        if (result.applied) {
+            try {
+                executor.committed?.(this.module, intent.payload);
+            } catch (error) {
+                this.#log(`${this.module}: after op ${intent.op}: ${describe(error)}`);
+            }
+        }
+
+        return result;
+    }
+
+    /** Steps 2.5 and 3, after the caller has its answer. A failure leaves the intent for the next open. */
+    async #step3Later(intent: IntentRow, durableSeq: number, ticket: number): Promise<void> {
+        try {
+            if (!(await this.#barrier.wait(ticket))) {
+                return;
+            }
+
+            await this.#pause?.("before-step-3", {
+                module: this.module,
+                op: intent.op,
+                opSeq: intent.opSeq,
+                durableSeq: ticket,
+                checkpointedSeq: this.#barrier.checkpointed,
+            });
+            await this.#finish(intent, durableSeq);
+        } catch (error) {
+            this.#log(`${this.module}: op ${intent.op} keeps its intent: ${describe(error)}`);
+        } finally {
+            if (this.#awaitingStep3.get(intent.op) === intent.opSeq) {
+                this.#awaitingStep3.delete(intent.op);
+            }
+
+            this.#settleStep3();
+        }
+    }
+
+    /** Step 3: the intent goes (if it is still this op's) and the store records the op as applied. */
+    async #finish(intent: IntentRow, durableSeq: number): Promise<void> {
+        await this.#access.reservedTx(async (tx, tables) => {
+            const row = await tx.get(tables.intents, { op: intent.op });
+
+            if (row !== undefined && row.opSeq === intent.opSeq) {
+                tx.delete(tables.intents, { op: intent.op });
+            }
+
+            tx.put(tables.applied, {
+                op: intent.op,
+                opSeq: intent.opSeq,
+                appliedAt: Date.now(),
+                durableSeq,
+            });
+        });
+
+        if (this.#awaitingStep3.get(intent.op) === intent.opSeq) {
+            this.#awaitingStep3.delete(intent.op);
+        }
+    }
+
+    #settleStep3(): void {
+        for (const check of [...this.#step3Done]) {
+            check();
+        }
+    }
+}
