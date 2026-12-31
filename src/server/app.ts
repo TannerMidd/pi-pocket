@@ -115,6 +115,7 @@ import {
 import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
 import type { GroupStore } from "./group-activation.ts";
 import { createGroupRegistry } from "./group-registry.ts";
+import { useRecordsV2 } from "./record-fields.ts";
 import * as stagedGroups from "./staged-groups.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
@@ -555,11 +556,11 @@ export interface DepthServices {
 }
 
 /** Each service of a flag that is on. With every flag off, none: the app is 1.0.0-beta.3. */
-function openDepth(app: PocketApp, flags: DepthFlags): DepthServices {
+function openDepth(app: PocketApp, flags: DepthFlags, registry: Registry): DepthServices {
     return Object.freeze({
         flags,
         ...(flags.ownedStores && { ownedStores: createOwnedStores(app) }),
-        ...(flags.agentFacets && { agentFacets: createAgentFacets(app) }),
+        ...(flags.agentFacets && { agentFacets: createAgentFacets(app, registry) }),
         ...(flags.depBuilder && { depBuilder: createDepBuilder(app) }),
         ...(flags.universalKnots && { knots: createKnots(app) }),
     });
@@ -1284,8 +1285,9 @@ export class PocketApp {
                 ],
             }),
         );
-        this.depth = openDepth(this, readDepthFlags(this.dataDir));
+        this.depth = openDepth(this, readDepthFlags(this.dataDir), registry);
         this.webs.depth = this.depth;
+        useRecordsV2(this.depth.flags.recordsV2);
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,

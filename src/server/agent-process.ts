@@ -32,6 +32,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { agentEnvChanges } from "./agent-env.ts";
 import {
     type Ask,
+    type FacetAsk,
     type FileTool,
     frame,
     frames,
@@ -64,21 +65,32 @@ const HELD =
     "The process of another agent was changing this file and was ended, but the system has not ended it yet, so it may still write. This file was not changed now. Try again later, or tell the person.";
 
 /** The process ended before it could say how a call went. */
-class CallLost extends Error {
+export class CallLost extends Error {
     constructor() {
         super(UNKNOWN);
     }
 }
 
 /** The call was stopped, and its process did not say in time how it ended. */
-class CallStopped extends Error {
+export class CallStopped extends Error {
     constructor() {
         super("Operation aborted");
     }
 }
 
 type Done = Extract<Say, { kind: "done" }>;
-type Work = Extract<Ask, { id: number; cwd: string }>;
+type Work = Extract<Ask, { id: number; cwd: string }> | Extract<Ask, { kind: "facet" }>;
+
+/** What a process says of its agent facets, for `AgentProcesses.facets`. */
+export type FacetSay = Extract<Say, { kind: "rpc" | "rpc-stop" | "facet-log" | "facet-fault" }>;
+
+/** What the agent facets (`agent-facet-host.ts`) add to the processes, while the depth feature `agentFacets` is on. */
+export interface FacetHooks {
+    /** The whole environment of a new process. */
+    env(): NodeJS.ProcessEnv;
+    /** What a process says of its facets. */
+    said(process: AgentProcess, said: FacetSay): void;
+}
 type Hooks = {
     began?: () => void;
     output?: (text: string, info: ShellOutputInfo) => void;
@@ -129,7 +141,7 @@ export async function killLeft(pid: number, heardAt: number): Promise<void> {
 }
 
 /** One agent's process. */
-class AgentProcess {
+export class AgentProcess {
     readonly #child: ChildProcess;
     readonly #all: AgentProcesses;
     readonly #calls = new Map<number, Call>();
@@ -145,6 +157,8 @@ class AgentProcess {
     #unborn: Error | undefined;
     /** When it last said something. */
     #heard = 0;
+    /** Why it ended, when the server ended it; "itself" when it ended by itself. */
+    #why: string | undefined;
     /** Resolves once the process is gone, or after `exitMs`. */
     readonly gone: Promise<void>;
     readonly name: string;
@@ -152,8 +166,11 @@ class AgentProcess {
     constructor(all: AgentProcesses, name: string, dataDir: string) {
         this.#all = all;
         this.name = name;
+        const facets = all.facets;
+
         this.#child = startOwnProcess(new URL("./agent-worker.ts", import.meta.url), [dataDir], {
             stdio: ["pipe", "pipe", "inherit"],
+            ...(facets === undefined ? {} : { env: facets.env() }),
         });
         // Without a file handle to spare, a child has no pipes, only its error.
         this.#child.stdin?.on("error", () => {});
@@ -197,6 +214,16 @@ class AgentProcess {
 
     get pid(): number | undefined {
         return this.#child.pid;
+    }
+
+    /** Why it ended: undefined while it runs, "itself" when it crashed or exited by itself. */
+    get ended(): string | undefined {
+        return this.#ended ? (this.#why ?? "itself") : undefined;
+    }
+
+    /** The answer to a facet's call of the server (`rpc`). */
+    answerRpc(id: number, result: Sent): void {
+        this.#send({ kind: "rpc-done", id, result });
     }
 
     /** Whether it takes calls. */
@@ -298,6 +325,14 @@ class AgentProcess {
 
         switch (said.kind) {
             case "alive":
+                return;
+
+            case "rpc":
+            case "rpc-stop":
+            case "facet-log":
+            case "facet-fault":
+                this.#all.facets?.said(this, said);
+
                 return;
 
             case "command":
@@ -439,6 +474,7 @@ class AgentProcess {
             this.#all.log(`the process of agent ${this.name} was ended: ${why}`);
         }
 
+        this.#why = why ?? "ended";
         this.#ended = true;
         clearTimeout(this.#idle);
 
@@ -523,6 +559,8 @@ export class AgentProcesses {
     readonly log: (line: string) => void;
     /** Hears of each command of an agent that starts or ends. */
     onCommand: ((agent: string, pid: number, on: boolean) => void) | undefined;
+    /** Set by the agent facets (`agent-facet-host.ts`) while their depth feature is on: none in 1.0.0-beta.3. */
+    facets: FacetHooks | undefined;
     /** The process of each agent that has one that takes calls. */
     readonly #open = new Map<AgentId, AgentProcess>();
     /** All that are not gone yet. */
@@ -605,6 +643,44 @@ export class AgentProcesses {
         const at = process ?? this.#processOf(id, signal);
 
         return { done: await at.run(ask, hooks, signal), process: at };
+    }
+
+    /**
+     * One step of an agent facet in the process of agent `id`, or in `process`: its value, or its error. Throws a stop
+     * when `signal` ends it, and that nobody knows how far it came when the process ends.
+     */
+    async facet(
+        id: AgentId,
+        ask: FacetAsk,
+        signal: AbortSignal | undefined,
+        options: {
+            process?: AgentProcess;
+            /** The step's number, before it goes: the facet's calls of the server name it. */
+            begun?: (step: number) => void;
+        } = {},
+    ): Promise<unknown> {
+        const step = ++ids;
+
+        options.begun?.(step);
+
+        const { done } = await this.call(
+            id,
+            { kind: "facet", id: step, ask },
+            {},
+            signal,
+            options.process,
+        );
+
+        if (!done.result.ok) {
+            throw errorOf(done.result.error);
+        }
+
+        return done.result.value;
+    }
+
+    /** The process of agent `id` that takes calls: a new one when it has none. */
+    processOf(id: AgentId): AgentProcess {
+        return this.#processOf(id, undefined);
     }
 
     #processOf(id: AgentId, signal: AbortSignal | undefined): AgentProcess {

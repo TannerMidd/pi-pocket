@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { RecordBatch } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
-import { exact, plain, validName } from "./record-fields.ts";
+import { exact, plain, recordLimits, validName } from "./record-fields.ts";
 import { type Aliases, checkedChanges, maxChanges } from "./record-rows.ts";
 import { checkedRewrite, requireManager } from "./record-rewrite.ts";
 import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
@@ -15,8 +15,10 @@ export function prepareBatch(
     access: Access,
     single: boolean,
 ) {
-    if (!plain(batch) || !Object.keys(batch).length || Object.keys(batch).length > 4) {
-        throw new HttpError(400, "Give 1 to 4 named collections.");
+    const most = recordLimits().batch;
+
+    if (!plain(batch) || !Object.keys(batch).length || Object.keys(batch).length > most) {
+        throw new HttpError(400, `Give 1 to ${most} named collections.`);
     }
 
     const aliases: Aliases | undefined = single ? undefined : new Map();

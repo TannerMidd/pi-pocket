@@ -1,0 +1,96 @@
+# Knots in a drop-in
+
+Unreleased · Experimental
+
+A **knot** is a typed object that people share: a document, a board, a poll. It has a name, an owner, a place in the app's sharing tree, roles, and a small summary. A **knot type** says what one kind of knot can do. Pi Pocket keeps the knot's envelope and decides who may do what; your module keeps the payload and runs the actions.
+
+Knots are there only while the owner turns on the depth feature `universalKnots`. Check for each member first:
+
+```ts
+if (typeof web.defineKnotType !== "function" || web.knots === undefined) {
+    return; // Knots are off on this server.
+}
+```
+
+## Declare a knot type
+
+In `acme-docs.ts`, inside the default export:
+
+```ts
+const documents = web.defineKnotType({
+    name: "document", // the type is acme-docs.document
+    schemaVersion: 1,
+    title: "Document",
+    description: "A text document.",
+    category: "content",
+    interfaces: ["cap:text-document"],
+    summaryFields: { words: "number" },
+    capabilities: {
+        read: { label: "Read", atLeast: "viewer" },
+        comment: { label: "Comment", atLeast: "participant", implies: ["read"] },
+        edit: { label: "Edit", atLeast: "editor", implies: ["comment"] },
+    },
+    actions: {
+        read: { capability: "read", handler: async ({ knot }) => loadText(knot.id) },
+        comment: {
+            capability: "comment",
+            replay: "unsafe",
+            handler: async (ctx, input) => addComment(ctx, input),
+        },
+    },
+    storage: { mode: "envelope" },
+});
+```
+
+A module declares only its own types, `<module>.<name>`; `pocket.*` is the app's. Declare each type once, while the module loads. When the module goes off, its knots stay, with `available: false`: they show in a generic card, and their actions answer 503 until the module comes back.
+
+The host runs an action only when the caller's role gives its capability. Your handler never decides who may call it. `ctx.principal` says whether a person or an agent acts, and `ctx.request` is the request or tool call, when there is one.
+
+## Roles
+
+| Role          | From the sharing tree                           | Can, by default                          |
+| ------------- | ----------------------------------------------- | ---------------------------------------- |
+| `viewer`      | `read`                                          | Read the knot and its live stream        |
+| `participant` | `participate` (an overlay on a `read` edge)     | Comment, vote, change shared state       |
+| `editor`      | `edit`                                          | Edit, make knots in the place, move them |
+| `admin`       | `manage`, the knot's owner, or the server owner | Share, archive, delete                   |
+
+A knot's place passes its roles to the places below it. Opened through a place below its own, a knot gives at most `participant` there. Someone with no role gets 404, never 403.
+
+An agent acts with **the lowest role** of the person who asked and of everyone else who sees the session. A capability with `for: "people"` is never an agent's.
+
+## Use knots
+
+`web.knots` takes the request of your own route, or a running tool call. Each call checks the live role:
+
+```ts
+web.route("GET", "/read/:id", (request) => web.knots.invoke(request, request.params.id, "read"), {
+    access: "view",
+});
+```
+
+`query` lists the knots the caller can read (by type, interface, place, summary, or text). `create`, `move`, `archive`, `remove`, and `setGrant` change one. `link`, `links`, and `unlink` connect knots with a kebab-case `rel`, such as `blocks`: a caller sees a link only when it can read both ends.
+
+## Keep the payload in your own store
+
+With `storage: { mode: "store" }` and [`web.store`](reference/web.md#store), write your rows and the knot's summary in one step. After a crash, the host finishes the summary itself, with no module code:
+
+```ts
+await documents.updateWithStore(request, id, store, "save-text", async (tx) => tx.put(texts, row), {
+    words,
+});
+```
+
+`removeWithStore` deletes the rows and the knot the same way. Without a store, `lifecycle.onDelete` cleans up after a delete; the host runs it again until it succeeds.
+
+## Live knots
+
+With `liveHub: true`, people can open `/api/knots/:id/stream`: they get `ready`, everyone's `presence`, the knot again when it changes (`knot`), and your events. Send one with `documents.publish(id, "moved", { card: 3 })`. A person who loses the knot gets `closed` at once.
+
+## Show knots
+
+The app's Mesh points are `pocket.knot.view`, `pocket.knot.card`, `pocket.knot.make`, `pocket.knot.actions`, and `pocket.place.view`. Contribute with the knot type or an interface as the `key`. When no module draws a knot, or a view fails, the app shows its generic inspector.
+
+## Widgets
+
+Saved widgets are knots of the type `pocket.html-widget`, with their `thg_` ids. They keep their own sharing and `/api/things` in this release.

@@ -1,7 +1,13 @@
 /** Versioned drop-in records. Only a live route or checked tool can write, never registration or activation. */
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { defineDoc, type ConversationId, type Storage } from "@earendil-works/pi-durable";
+import {
+    defineDoc,
+    type ConversationId,
+    type DocumentReader,
+    type Storage,
+    type Tx,
+} from "@earendil-works/pi-durable";
 import type {
     AdoptedRecords,
     ConversationRecords,
@@ -23,9 +29,10 @@ import {
     writeSharing,
     type SharingContext,
 } from "./record-sharing.ts";
-import { rowId } from "./record-fields.ts";
+import { recordLimits, reference, rowId, validName } from "./record-fields.ts";
 import { nativeTree } from "./sharing-docs.ts";
-import { RecordIndexes } from "./record-index.ts";
+import { type BaseRead, BaseTables, RecordIndexes } from "./record-index.ts";
+import type { RecordChange as RecordEdit, RecordChangeSet } from "./api/records-v2.ts";
 import { prepareQuery } from "./record-query.ts";
 import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
 import {
@@ -53,13 +60,13 @@ import {
     exact,
     history,
     type History,
-    HISTORY_BYTES,
     type RecordPolicy,
     SETS,
 } from "./record-schema.ts";
 import {
     applyChanges,
     type Audience,
+    changeSet,
     checkedChanges,
     digest,
     openRows,
@@ -74,6 +81,18 @@ export type RecordChange = {
     source?: ConversationId;
     users?: ReadonlySet<string>;
     sharing?: boolean;
+    /** `recordsV2`: the row ids the save changed. */
+    changes?: RecordChangeSet;
+};
+
+/** What a committed save wrote to one collection: a base table splices it (`recordsV2`). */
+type Written = {
+    binding: RecordBinding;
+    data: SavedRows;
+    full: History;
+    /** The stored revision the save read, or undefined for a new document. */
+    before: string | undefined;
+    changes: RecordChangeSet;
 };
 
 export type RecordAccess = Pick<WebRequest, "snapshot" | "commit" | "context"> & {
@@ -118,7 +137,7 @@ export function decode(doc: unknown, module: string): History[] {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
-        Buffer.byteLength(doc.schema) > (HISTORY_BYTES + 1) * SETS + 1
+        Buffer.byteLength(doc.schema) > (recordLimits().historyBytes + 1) * SETS + 1
     ) {
         unavailable();
     }
@@ -370,9 +389,32 @@ async function readPage(
     };
 }
 
+/** The physical rows of a collection and the audience of the request (`recordsV2` base tables). */
+async function readBase(
+    module: string,
+    binding: RecordBinding,
+    access: () => ManagedAccess,
+): Promise<BaseRead> {
+    const { snapshot: read, source, context, authorize } = access();
+
+    await authorize?.();
+    const { ledger, records, shared } = documents(module, binding);
+    const full = verify(binding, await read(ledger, context), module);
+
+    access();
+    const saved =
+        binding.reader.scope === "app"
+            ? await read(shared, context)
+            : await read(records, source!, context);
+    const audience = await readAudience(module, binding, access);
+
+    return { data: openRows(saved, binding.stored, full), full, audience };
+}
+
 export class RecordStores {
     readonly #tails = new Map<string, Promise<void>>();
     readonly #indexes = new RecordIndexes();
+    readonly #tables = new BaseTables();
     readonly #onChange?: (change: RecordChange) => void;
     readonly #bindings: (module: string) => RecordBinding[];
 
@@ -384,9 +426,31 @@ export class RecordStores {
         this.#bindings = bindings;
     }
 
-    /** Under the module fence, drop affected projections before notifying any listener. */
-    publish(change: RecordChange) {
+    /** Drop what a write outside a save can change, with no event (`recordApplyChangesExecutor`). */
+    dropCached(change: RecordChange) {
         this.#indexes.invalidate(change.module, change);
+        this.#tables.invalidate(change.module, change);
+    }
+
+    /**
+     * Under the module fence, drop affected projections before notifying any listener. With `written` (`recordsV2`),
+     * splice the save into its cached base table instead of dropping it.
+     */
+    publish(change: RecordChange, written?: Written) {
+        this.#indexes.invalidate(change.module, change);
+
+        if (written) {
+            this.#tables.apply(
+                change.module,
+                written.binding,
+                change.source,
+                written,
+                written.changes,
+            );
+        } else {
+            this.#tables.invalidate(change.module, change);
+        }
+
         this.#onChange?.(change);
     }
 
@@ -665,6 +729,7 @@ export class RecordStores {
                         const sets = name === module ? bindings : this.#bindings(name);
 
                         this.#indexes.invalidate(name);
+                        this.#tables.invalidate(name);
                         affected.forEach((id) => notify.add(id));
 
                         for (const { reader } of sets) {
@@ -824,9 +889,30 @@ export class RecordStores {
                         startRewrite(data, full, edits);
                     }
 
-                    const affected = applyChanges(data, edits, binding.reader, full, audience);
+                    const changes = recordLimits().v2 ? changeSet() : undefined;
+                    const affected = applyChanges(
+                        data,
+                        edits,
+                        binding.reader,
+                        full,
+                        audience,
+                        changes,
+                    );
 
-                    return { binding, full, name, data, affected, audience, edits };
+                    const prior = originals.get(name)?.revision;
+
+                    return {
+                        binding,
+                        full,
+                        name,
+                        data,
+                        affected,
+                        audience,
+                        edits,
+                        changes,
+                        rewrite,
+                        prior,
+                    };
                 });
 
                 checkReferences(after, rows, results);
@@ -873,8 +959,28 @@ export class RecordStores {
                 binding.stored = full;
             }
 
-            for (const { name, affected } of saved) {
-                this.publish({ module, collection: name, source: scope, users: affected });
+            for (const { binding, name, data, full, affected, changes, rewrite, prior } of saved) {
+                const written =
+                    changes && !rewrite
+                        ? {
+                              binding,
+                              data,
+                              full,
+                              before: prior,
+                              changes,
+                          }
+                        : undefined;
+
+                this.publish(
+                    {
+                        module,
+                        collection: name,
+                        source: scope,
+                        users: affected,
+                        ...(changes ? { changes } : {}),
+                    },
+                    written,
+                );
             }
 
             return Object.fromEntries(
@@ -933,27 +1039,57 @@ export class RecordStores {
             query: (request, input) =>
                 this.#run(module, async () => {
                     access(request, false);
-                    const { target, execute } = prepareQuery(binding, input);
+                    const prepared = prepareQuery(binding, input);
+                    const { target, execute } = prepared;
+                    const v2 = recordLimits().v2;
 
                     const open = (set: RecordBinding) => {
                         const check = () => authorizeRequest(request, set, false);
 
-                        return this.#indexes.open(
-                            module,
-                            set,
-                            check,
-                            async () => (await readPage(module, set, check)).page,
-                        );
+                        return v2
+                            ? this.#tables.open(
+                                  module,
+                                  set,
+                                  check,
+                                  () => readBase(module, set, check),
+                                  () => readAudience(module, set, check),
+                              )
+                            : this.#indexes.open(
+                                  module,
+                                  set,
+                                  check,
+                                  async () => (await readPage(module, set, check)).page,
+                              );
                     };
 
                     const root = await open(binding);
                     const linked = target && (target === binding ? root : await open(target));
+                    const opened = new Map([[binding, root]]);
 
-                    // Request rights or the live tool audience can change during the second read.
-                    root.recheck();
-                    linked?.recheck();
+                    if (linked) {
+                        opened.set(target!, linked);
+                    }
 
-                    return execute(root.index, linked?.index);
+                    for (const set of prepared.bindings) {
+                        if (!opened.has(set)) {
+                            opened.set(set, await open(set));
+                        }
+                    }
+
+                    if (prepared.index && "ensure" in root.index) {
+                        await root.index.ensure(prepared.index.name, prepared.index.keys);
+                    }
+
+                    // Request rights or the live tool audience can change during the later reads.
+                    for (const each of opened.values()) {
+                        each.recheck();
+                    }
+
+                    return execute(
+                        root.index,
+                        linked?.index,
+                        new Map([...opened].map(([set, each]) => [set, each.index])),
+                    );
                 }),
             prior: (request) =>
                 this.#run(module, async () => {
@@ -1055,4 +1191,147 @@ export class RecordStores {
             },
         };
     }
+}
+
+/** The host-declared Durable op that applies record changes (Track 2's `DurableIntentOp`). */
+export type RecordIntent = {
+    readonly kind: "record.applyChanges";
+    readonly collection: string;
+    readonly conversationId?: number;
+    readonly changes: readonly RecordEdit[];
+};
+
+/** Track 2's `DurableIntentExecutor` (`owned-store-intents.ts`), by shape, with `committed` added. */
+export interface RecordIntentExecutor {
+    check(module: string, op: { readonly kind: string }): void;
+    precheck(
+        harness: Pick<DocumentReader, "snapshot">,
+        module: string,
+        op: { readonly kind: string },
+    ): Promise<void>;
+    apply(tx: Tx, module: string, op: { readonly kind: string }): Promise<void>;
+    /** After the commit of `apply` settled: drop cached views and tell live watches. */
+    committed(module: string, op: { readonly kind: string }): void;
+}
+
+const intentRefused = (message: string) => new HttpError(409, `record.applyChanges: ${message}`);
+
+/**
+ * The stored history of the op's collection, and refusals of what a host op cannot decide alone: a protected collection
+ * needs an actor for its sharing, and a link needs the rows of another collection, which a transaction cannot read
+ * without making the document.
+ */
+function intentSet(sets: History[], op: RecordIntent) {
+    const set = sets.find((entry) => entry.name === op.collection);
+
+    if (!set || set.mode === "adopt") {
+        throw intentRefused("the collection has no stored records history.");
+    }
+
+    if ((set.scope === "app") !== (op.conversationId === undefined)) {
+        throw intentRefused("give a conversationId only for a conversation collection.");
+    }
+
+    if (set.grants) {
+        throw intentRefused("a collection with item grants needs a person's request.");
+    }
+
+    const linked = (entry: History) =>
+        entry.versions.flatMap((step) => Object.values(step.fields).map(reference));
+
+    if (
+        linked(set).some(Boolean) ||
+        sets.some((entry) => entry !== set && linked(entry).includes(set.name))
+    ) {
+        throw intentRefused("a collection with links needs a person's request.");
+    }
+
+    return set;
+}
+
+function intentEdits(set: History, op: RecordIntent) {
+    const edits = checkedChanges(op.changes, set);
+
+    if (edits.some((edit) => !("add" in edit || "replace" in edit || "remove" in edit))) {
+        throw intentRefused("only add, replace and remove changes.");
+    }
+
+    return edits;
+}
+
+function asIntent(op: { readonly kind: string }): RecordIntent {
+    const intent = op as RecordIntent;
+
+    if (
+        intent.kind !== "record.applyChanges" ||
+        !validName(intent.collection) ||
+        (intent.conversationId !== undefined &&
+            (!Number.isSafeInteger(intent.conversationId) || intent.conversationId <= 0)) ||
+        !Array.isArray(intent.changes)
+    ) {
+        throw new HttpError(400, "Check the record.applyChanges op.");
+    }
+
+    return intent;
+}
+
+/**
+ * The host executor of `record.applyChanges` (`ops.register("record.applyChanges", recordApplyChangesExecutor(stores))`).
+ * It applies add, replace and remove changes of one plain collection in the ledger's Durable transaction, against the
+ * stored history only: no module code runs, and the module may be off (recovery).
+ */
+export function recordApplyChangesExecutor(stores: RecordStores): RecordIntentExecutor {
+    const change = (module: string, op: RecordIntent): RecordChange => ({
+        module,
+        collection: op.collection,
+        ...(op.conversationId === undefined
+            ? {}
+            : { source: op.conversationId as unknown as ConversationId }),
+    });
+
+    return {
+        check(_module, op) {
+            asIntent(op);
+        },
+        async precheck(harness, module, op) {
+            const intent = asIntent(op);
+            const { ledger } = ledgerDocument(module);
+            const doc = await harness.snapshot(ledger, context);
+
+            if (doc === undefined) {
+                throw intentRefused("the module has no stored records.");
+            }
+
+            intentEdits(intentSet(decode(doc, module), intent), intent);
+        },
+        async apply(tx, module, op) {
+            const intent = asIntent(op);
+            const { fresh, ledger } = ledgerDocument(module);
+            const meta = await tx.doc(ledger);
+
+            if (meta.schema === fresh) {
+                throw intentRefused("the module has no stored records.");
+            }
+
+            const sets = decode(meta, module);
+            const set = intentSet(sets, intent);
+            const edits = intentEdits(set, intent);
+            const docs = documents(module, { reader: set, catalog: sets });
+            const draft =
+                intent.conversationId === undefined
+                    ? await tx.doc(docs.shared)
+                    : await tx.doc(
+                          docs.records,
+                          intent.conversationId as unknown as ConversationId,
+                      );
+            const data = openRows(draft.schema === docs.fresh ? undefined : draft, set, set);
+
+            applyChanges(data, edits, set, set);
+            Object.assign(draft, data);
+            stores.dropCached(change(module, intent));
+        },
+        committed(module, op) {
+            stores.publish(change(module, asIntent(op)));
+        },
+    };
 }

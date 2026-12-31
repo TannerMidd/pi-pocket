@@ -1,7 +1,8 @@
 /**
- * Track 3 contract: per-session agent facets. A module's facet runs in each session's agent worker process, as
- * owner-approved trusted code (not a security sandbox). Types only. Owned by Track 3 after Day 0. Nothing here runs while
- * the `agentFacets` depth flag is off (`depth-flags.ts`).
+ * Per-session agent facets (`web.agentFacet`): a module's facet, a file in the module's own folder such as
+ * `<module>/agent.ts`, runs in each session's agent process. It is owner-approved trusted code, as a server module is.
+ * Its process contains its faults, hangs, and memory, and holds no reference to the server's objects; it is not a
+ * sandbox. Types only. Nothing here runs while the `agentFacets` depth flag is off (`depth-flags.ts`).
  */
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -23,26 +24,35 @@ export interface AgentFacetOptions {
     readonly services?: readonly string[];
     /** This module's record collections, or `"store"`, the facet may reach over RPC. */
     readonly dataAccess?: readonly string[];
-    /** Per-call timeout in ms (default 30,000, at most 300,000). */
+    /** Per-call timeout in ms of a tool and of a server call (default 30,000, at most 300,000). */
     readonly timeoutMs?: number;
 }
 
-/** A handler of `web.agentRpc`, in the server. */
+/**
+ * A handler of `web.agentRpc`, in the server. It runs only while one of the facet's steps runs in that session. Its
+ * value must be JSON; the session's hidden values are replaced in it.
+ */
 export type AgentRpcHandler = (
     payload: unknown,
     ctx: {
         readonly conversationId: ConversationId;
+        /** The person who asked for the turn, while they may still steer the session. */
         readonly requesterId: string;
+        /** The role the agent acts with: the lowest of the requester's and of everyone who can see the session. */
         readonly requesterRole: Role;
+        /** The tool call. For a section or a hook, `callId` is empty (and `taskId` 0 for a section). */
         readonly request: ToolCallRef;
+        /** Ends with the step, at Stop, or at `timeoutMs`. */
         readonly signal: AbortSignal;
     },
 ) => unknown;
 
+/** The session that a facet runs for. The first load, which reads its tools, has none: `conversationId` is 0. */
 export interface AgentFacetSessionInfo {
     readonly conversationId: number;
     readonly cwd: string;
     readonly isSubagent: boolean;
+    /** The role the agent acts with, when the facet loaded. */
     readonly requesterRole: Role;
     readonly model: { readonly provider: string; readonly id: string };
 }
@@ -54,7 +64,10 @@ export interface AgentFacetContext {
     readonly session: AgentFacetSessionInfo;
     /** This module's non-secret settings now. */
     settings(): Readonly<Record<string, SettingValue>>;
-    /** Calls this module's `web.agentRpc` handler (also how a facet reaches its store). */
+    /**
+     * Calls this module's `web.agentRpc` handler (also how a facet reaches its store). Only while one of the facet's own
+     * steps runs: a tool call, a section, or a hook.
+     */
     serverCall<T = unknown>(method: string, payload?: unknown, signal?: AbortSignal): Promise<T>;
     /** Calls an allowed Mesh service (`options.services`). */
     serviceCall<T = unknown>(
@@ -63,7 +76,7 @@ export interface AgentFacetContext {
         payload?: unknown,
         signal?: AbortSignal,
     ): Promise<T>;
-    /** This module's records, checked by the host against the live requester and audience. */
+    /** This module's records, checked by the host against the live requester and audience. Not there yet: fails (501). */
     records(collection: string): {
         query(query?: RecordQueryV2, signal?: AbortSignal): Promise<RecordQueryResultV2>;
         save(
@@ -72,8 +85,9 @@ export interface AgentFacetContext {
             signal?: AbortSignal,
         ): Promise<RecordSnapshot>;
     };
+    /** Knots. Not there yet: each call fails (501). */
     readonly knots: Pick<KnotsApi, "query" | "get" | "invoke">;
-    /** The session's own execution environment. */
+    /** The session's own execution environment, in its folder. */
     readonly env: ExecutionEnv;
     /** A line in the server log, never shown to guests. */
     log(message: string): void;
@@ -86,14 +100,16 @@ export interface AgentFacetToolResult {
 }
 
 export interface AgentFacetTool {
-    /** Becomes `<module>__<name>`. */
+    /** 1 to 48 letters, digits, `_` or `-`, first a letter. Becomes `<module>__<name>`, 64 characters at most. */
     readonly name: string;
     readonly description: string;
     readonly parameters: Record<string, unknown>;
     readonly structuredOutputSchema?: Record<string, unknown>;
     /** Default `"unsafe"`. */
     readonly replay?: "safe" | "unsafe";
+    /** Not used yet: code mode treats a facet's tools as any other. */
     readonly direct?: boolean;
+    /** `"main"`: not in subagents, also when the facet loads there. Default `"all"`. */
     readonly scope?: "main" | "all";
     execute(
         args: Record<string, unknown>,
@@ -112,7 +128,7 @@ export interface AgentFacetSection {
 
 export interface AgentFacetHarness {
     readonly sections?: readonly AgentFacetSection[];
-    /** Names of tools to hide for the next turn. Narrowing only. */
+    /** Names of tools to hide for the next request. Narrowing only: a name that the host does not offer does nothing. */
     hideTools?(input: {
         readonly tools: readonly { name: string; description: string }[];
         readonly turnIndex: number;

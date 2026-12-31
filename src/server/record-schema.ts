@@ -12,6 +12,7 @@ import {
     optional,
     scalar,
     reference,
+    recordLimits,
 } from "./record-fields.ts";
 
 export type Fields = Record<string, string | boolean | number>;
@@ -25,7 +26,6 @@ export type History = {
 };
 
 export const SETS = 16;
-export const HISTORY_BYTES = 64 * 1024;
 
 /** An opt-in at any version covers later writers, including older code using a compatible projection. */
 export function large(set: History, through = set.versions.length) {
@@ -34,8 +34,10 @@ export function large(set: History, through = set.versions.length) {
 
 /** Index contents are derived. Only their complete ordered column definitions belong in the history. */
 function indexDefinitions(value: unknown, fields: RecordVersion["fields"]) {
-    if (!plain(value) || Object.keys(value).length > 16) {
-        invalid("declare up to 16 named indexes");
+    const { indexes: most, width } = recordLimits();
+
+    if (!plain(value) || Object.keys(value).length > most) {
+        invalid(`declare up to ${most} named indexes`);
     }
 
     const indexes: Record<string, string[]> = {};
@@ -45,7 +47,7 @@ function indexDefinitions(value: unknown, fields: RecordVersion["fields"]) {
 
         if (
             !validName(name) ||
-            !plainArray(columns) ||
+            !plainArray(columns, width) ||
             !columns.length ||
             new Set(columns).size !== columns.length ||
             !columns.every((key): key is string => validName(key) && Object.hasOwn(fields, key))
@@ -63,7 +65,8 @@ export type RecordPolicy = Pick<RecordOptions, "services" | "tools">;
 
 export { exact, plain, SIZE } from "./record-fields.ts";
 
-const WIDTH = 32;
+/** The most service consumers or tools of one declaration: the beta 3 bound, not a schema width. */
+const PERMISSIONS = 32;
 
 function invalid(problem: string, mode?: History["mode"]): never {
     const method = mode === "adopt" ? "web.adoptRecords" : "web.records";
@@ -78,16 +81,18 @@ export function history(
     adoption?: { module: string; kind: unknown },
     options?: Pick<RecordOptions, "scope" | "grants">,
 ): History {
+    const { width, historyBytes } = recordLimits();
+
     if (
         !validName(name) ||
         !Array.isArray(versions) ||
         !versions.length ||
-        versions.length > WIDTH
+        versions.length > width
     ) {
-        invalid("give one stable name and up to 32 versions starting at 1");
+        invalid(`give one stable name and up to ${width} versions starting at 1`);
     }
 
-    if (!plainArray(versions)) {
+    if (!plainArray(versions, width)) {
         invalid("give an array of versions without other properties");
     }
 
@@ -131,8 +136,8 @@ export function history(
 
         const names = Object.keys(fields).sort();
 
-        if (names.length > WIDTH) {
-            invalid(`version ${version} exceeds ${WIDTH} fields`);
+        if (names.length > width) {
+            invalid(`version ${version} exceeds ${width} fields`);
         }
 
         const next: Record<string, RecordVersion["fields"][string]> = {};
@@ -170,7 +175,7 @@ export function history(
             ordered.push({
                 version,
                 fields: next,
-                ops: checkOps(step.ops, prior, next, earlier),
+                ops: checkOps(step.ops, prior, next, earlier, width),
                 earlier,
                 ...options,
             });
@@ -245,7 +250,7 @@ export function history(
         checked.grants = true;
     }
 
-    const budget = adoption ? SIZE : HISTORY_BYTES;
+    const budget = adoption ? SIZE : historyBytes;
 
     if (Buffer.byteLength(JSON.stringify(checked)) > budget) {
         invalid(`the history exceeds ${budget} bytes of JSON`);
@@ -281,7 +286,7 @@ export function declaration(name: string, input: readonly RecordVersion[] | Reco
         const result: Record<string, "read" | "edit"> = Object.create(null);
 
         if (value !== undefined) {
-            if (!plain(value) || Object.keys(value).length > WIDTH) {
+            if (!plain(value) || Object.keys(value).length > PERMISSIONS) {
                 invalid(
                     kind === "service"
                         ? 'give "read" or up to 32 service consumers'
