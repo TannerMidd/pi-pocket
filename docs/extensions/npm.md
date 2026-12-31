@@ -77,9 +77,13 @@ List `my-title.js` in `files` and call `web.client("my-title.js", { access: "own
 
 **npm size limits** count bytes, not characters:
 
-- The installed drop-in can contain **50 files totaling 2 MiB (2,097,152 bytes)**. Only `.js` and `.mjs` files in a literal `web.client` entry or its served folder can exceed **512 KiB (524,288 bytes)**. Server imports, including shared helpers, keep the 512 KiB limit.
-- Browser scripts share what remains after the other installed files. For example, if the server and assets use 128 KiB, all browser scripts together can use 1,920 KiB. Splitting a bundle does not increase the budget. If needed, remove unused code, minify or use a host import.
-- The `.tgz` and the expanded tar must each fit in **4 MiB**, including tar headers and padding in the expanded size. The archive can contain 60 files including `package.json` and other files that stay out of the live folder. Each of those files can use up to 512 KiB. The [Gallery](reference/limits.md#gallery) still limits **every** file to 512 KiB.
+- **Standard:** 2 MiB (2,097,152 bytes) installed; 4 MiB expanded tar, including headers and padding. Browser scripts share what remains after the other installed files. For example, if the server and assets use 128 KiB, browser code can use 1,920 KiB. Splitting a bundle does not increase the budget.
+- **Large browser bundle:** set `"browser": "large"` inside `piPocket` in `package.json` for up to 8 MiB installed, 16 MiB expanded tar and 4 MiB per browser code file. Only browser code gets the extra room. All other installed files together must still fit in 2 MiB. The [Gallery](reference/limits.md#gallery) has no large tier.
+- **Both tiers:** at most 4 MiB compressed (`.tgz`), 60 files in the archive and 50 installed. Each file can use 512 KiB (524,288 bytes), except browser code: `.js` or `.mjs` in a literal `web.client` entry or its folder, or `.wasm` in that folder. Server code, including shared imports, keeps the 512 KiB limit. So do CSS, fonts, images and files that stay out of the live folder.
+
+For WebAssembly, ship a valid version 1 module and fetch it with `new URL("./image.wasm", import.meta.url)` from a browser module in the same folder. Pi Pocket checks the binary without running it. The app serves it as `application/wasm` to the same users as the client. The app permits WebAssembly compilation, not JavaScript `eval`.
+
+Before you approve an npm install or update, the terminal and chat show the browser bytes, large tier if used, signs of WebAssembly or workers, and who can use the browser module and routes. Check any wider access. The preview uses the files it checked, not an author's description. A different release or different bytes need a fresh preview.
 
 Both the installer and the author check parse code without evaluating it. They check static imports, re-exports, literal dynamic imports, `require()` calls and literal `web.client` entries. Missing files, external module URLs, unknown bare imports and computed imports fail. Browser imports must be inside the served folder or in Pi Pocket's browser import map. For a worker, use `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })` in a folder. Bundle its scripts instead of calling `importScripts()`.
 

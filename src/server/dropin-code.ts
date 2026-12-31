@@ -125,6 +125,19 @@ function reference(node: AnyNode, dead: boolean) {
 
             const web = callee.object.type === "Identifier" && callee.object.name === "web";
 
+            if (name === "route" || name === "conversationRoute" || name === "publicPage") {
+                return { kind: name, node, source, web } as const;
+            }
+
+            if (
+                node.type === "NewExpression" &&
+                (name === "Worker" || name === "SharedWorker") &&
+                callee.object.type === "Identifier" &&
+                ["window", "self", "globalThis"].includes(callee.object.name)
+            ) {
+                return { kind: name, node, source } as const;
+            }
+
             if (
                 name === "client" ||
                 (web && callee.property.type === "Identifier" && callee.property.name === "client")
@@ -157,8 +170,16 @@ export function parseCode(path: string, text: string, status: number) {
     }
 
     const references = [];
+    let workers = false;
+    let wasm = false;
 
     for (const { node, dead } of nodes(program, /\.m?js$/i.test(path))) {
+        // Include references that can be passed to another function or used through an alias.
+        if (node.type === "Identifier") {
+            workers ||= node.name === "Worker" || node.name === "SharedWorker";
+            wasm ||= node.name === "WebAssembly";
+        }
+
         const ref = reference(node, dead);
 
         if (ref) {
@@ -166,5 +187,5 @@ export function parseCode(path: string, text: string, status: number) {
         }
     }
 
-    return { program, references };
+    return { program, references, workers, wasm };
 }

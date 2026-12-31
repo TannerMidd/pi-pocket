@@ -528,7 +528,12 @@ export function switchQuestion(module) {
 
     if (dropIn) {
         return {
-            text: "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code.",
+            text: [
+                module.browserReview,
+                "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code.",
+            ]
+                .filter(Boolean)
+                .join(" "),
             keep: "Not now",
             go: "Turn on",
         };

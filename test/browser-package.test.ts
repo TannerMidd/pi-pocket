@@ -106,6 +106,16 @@ test("the large opt-in cannot promote server code, assets, or an unused client d
         ),
         /web.client/,
     );
+    await assert.rejects(
+        check(
+            {
+                "scope.ts": `require /* helper */ ('./scope/chunk'); ${server}`,
+                "scope/chunk.js": over,
+            },
+            large,
+        ),
+        /imported by the server/,
+    );
     const files = Object.fromEntries(
         Array.from({ length: 4 }, (_, i) => [`scope/${i}.ts`, over.slice(1)]),
     );
@@ -150,6 +160,28 @@ test("a real client folder owns its chunks, CSS, fonts, workers and WebAssembly"
         check({ ...files, "scope.ts": `import './scope/image.wasm'; ${server}` }),
         /imported by the server/,
     );
+
+    await assert.rejects(
+        check({
+            ...files,
+            "scope.ts": `new URL('./scope/image.wasm', import.meta.url); ${server}`,
+        }),
+        /imported by the server/,
+    );
+    await assert.rejects(
+        check({
+            ...files,
+            "scope.ts": `import './scope/worker.js'; ${server}`,
+        }),
+        /imported by the server/,
+    );
+    const guessed = await check({
+        "scope.ts": "export default (_,web)=>web.client('scope', { ...options });",
+        "scope/index.js": `${index} const make = globalThis.Worker, compile = WebAssembly.compile`,
+    });
+
+    assert.equal(guessed.browser.client, "unknown");
+    assert.ok(guessed.browser.workers && guessed.browser.wasm);
 
     for (const corrupt of [
         Buffer.alloc(0),

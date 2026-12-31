@@ -52,4 +52,4 @@ If the preview is not enough, let the person ask for the whole file. Call `await
 - The viewer refuses more than 25 MiB. The toolbar's **Download** still works for larger files.
 - A request can fail or be cancelled when the file or viewer changes or closes. Discard late results. Revoke any object URL you made when it is no longer in use.
 - Treat names and contents as untrusted data. Draw text with `pocket.html` substitutions, not raw HTML. Do not run file contents, fetch other paths or send data to another site. A [browser module](policies/security-model.md#s2-a-browser-module-runs-with-the-rights-of-the-person-whose-tab-loads-it) runs in the person's own page.
-- The page permits `blob:` for images and media, not for frames. It does not permit WebAssembly. A viewer does not change these rules.
+- The page permits `blob:` for images and media, not for frames. It permits WebAssembly compilation but not JavaScript `eval`. A viewer does not change these rules.

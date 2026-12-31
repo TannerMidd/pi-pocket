@@ -723,6 +723,12 @@ test(
             );
 
             if (action === "install") {
+                await see(
+                    `document.querySelector('.approval .cmd')?.innerText.includes('Browser: ${Buffer.byteLength(js)} bytes')`,
+                );
+                await see(
+                    `document.querySelector('.approval .cmd')?.innerText.includes('Browser access: owner only')`,
+                );
                 assert.ok(!existsSync(file("banner.ts")));
             }
 
