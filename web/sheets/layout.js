@@ -58,7 +58,7 @@ const areaOf = (id) =>
           : AREAS.find((each) => each.id === id || each.slot === id)?.id;
 
 /** Every part and item as the app has them. */
-const resetAll = () =>
+export const resetAll = () =>
     change(() => {
         slots.filter(slotChanged).forEach(resetSlot);
         setLayoutViews({}, true);

@@ -1,5 +1,6 @@
 // Host-owned, owner-only sharing sheet for one protected extension record row (`pocket.shareRecord`).
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
 
@@ -102,8 +103,14 @@ export function RecordShareSheet({ sheet }) {
         store.state.users.find((each) => each.id === id)?.name ??
         "Removed account";
 
+    const root = useRef(null);
+    const sections = [
+        granted.length && ["grants", "Access"],
+        available.length && ["add", "Share"],
+    ].filter(Boolean);
+
     return html`<${Sheet} title="Share record" onClose=${closeSheet} size="form">
-        <div class="widget-form">
+        <div class="widget-form" ref=${root}>
             <div>
                 ${sheet.label && html`<strong dir="auto">${sheet.label}</strong>`}
                 <div class="muted small">
@@ -124,13 +131,14 @@ export function RecordShareSheet({ sheet }) {
                 online &&
                 html`
                     ${notice && html`<div role="alert">${notice}</div>`}
+                    ${reviewIndex("sharing", sections, root, closeSheet)}
                     ${
                         granted.length > 0
                             ? granted.map(([userId, role]) => {
                                   const label = nameOf(userId);
                                   const eligible = recipientById.has(userId);
 
-                                  return html`<div class="widget-row" key=${userId}>
+                                  return html`<div class="widget-row" key=${userId} data-review-section="grants">
                                       <span class="grow">${label}</span>
                                       ${
                                           eligible
@@ -162,7 +170,7 @@ export function RecordShareSheet({ sheet }) {
                     }
                     ${
                         available.length > 0
-                            ? html`<label>
+                            ? html`<label data-review-section="add">
                                   Share with
                                   <select
                                       value=${person}

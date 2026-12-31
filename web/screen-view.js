@@ -131,13 +131,18 @@ export function screenBody(
     },
 ) {
     const { conversationId, me } = store.state;
+    const replacement = info.replacement && viewContract(info.target) === info.replacement.version;
 
     /** What one drawing gets. Each has a press of its own: no layer can act on a press in the view or in another layer. */
     const hand = (pressed, read, shown) => {
         let click;
+        let input;
         let within;
 
         return {
+            onInputCapture: (event) => {
+                input = { event, value: event.target.value };
+            },
             onClickCapture: (event) => {
                 click = event;
                 within = event.currentTarget;
@@ -150,12 +155,25 @@ export function screenBody(
                     actions[name] = (...args) => {
                         const state = store.state;
 
-                        if (pressed && !takePress(click)) {
+                        // The one exception to a click is a body's input action: only the text
+                        // actually entered here. Typing never grants a press for another action.
+                        const typing = shown === info.replacement && name === "input";
+
+                        if (typing) {
+                            if (
+                                typeof args[0] !== "string" ||
+                                args[0] !== input?.value ||
+                                !takePress(input.event)
+                            ) {
+                                return;
+                            }
+                        } else if (pressed && !takePress(click)) {
                             return;
                         }
 
                         const other =
                             pressed &&
+                            !typing &&
                             saysAnother(
                                 { target: click.target, within },
                                 rowArgs(shown, name, args),
@@ -173,6 +191,7 @@ export function screenBody(
 
                         if (
                             state.me?.id === me?.id &&
+                            state.me?.role === me?.role &&
                             state.conversationId === conversationId &&
                             current()
                         ) {
@@ -203,12 +222,39 @@ export function screenBody(
     };
 
     const asks = Boolean(info.contract) && viewContract(info.target) !== undefined;
-    const shown = asks ? info.contract : info;
+    const shown = asks ? info.contract : replacement ? info.replacement : info;
+
+    const controller = () => {
+        const data = plain();
+        const extra = data.replace?.() ?? {};
+        const model = { ...data.model, ...extra.model };
+
+        if (info.rows) {
+            model[info.rows] = Object.freeze(
+                data.model[info.rows].map((row, index) =>
+                    Object.freeze({
+                        ...row,
+                        label: row.label ?? data.name(row.id),
+                        ...extra.row?.(row, index),
+                    }),
+                ),
+            );
+        }
+
+        return {
+            ...data,
+            model,
+            actions: { ...data.actions, ...extra.actions },
+            parts: { ...data.parts, ...extra.parts },
+            required: extra.required ?? shown.required,
+        };
+    };
+
     const wants = ({ spec }) => Boolean(info.contract) && spec.contract !== undefined;
     // Limit delegated actions to 1 trusted click on this drawing. Typing in the host's search field
     // grants nothing.
-    const pressed = asks || info.actions.length > 1;
-    const view = hand(pressed, asks ? publicly : plain, shown);
+    const pressed = asks || replacement || info.actions.length > 1;
+    const view = hand(pressed, asks ? publicly : replacement ? controller : plain, shown);
     const wrap = pressed
         ? (node) =>
               h(
@@ -217,6 +263,7 @@ export function screenBody(
                       // A section takes its gap from what it is in.
                       style: { display: "contents", gap: "inherit" },
                       onClickCapture: view.onClickCapture,
+                      onInputCapture: replacement ? view.onInputCapture : undefined,
                   },
                   node,
               )
@@ -260,6 +307,12 @@ export function screenBody(
             }
         }
 
+        if (replacement && extras) {
+            for (const { id } of model[info.rows]) {
+                parts[`beside:${id}`] = () => h(ScreenRow, { id });
+            }
+        }
+
         return {
             instance,
             opening,
@@ -273,7 +326,7 @@ export function screenBody(
     };
 
     const body =
-        waiting || (asks && !open)
+        (waiting && !replacement) || (asks && !open)
             ? original()
             : renderView(info.target, original, describeView, wrap);
 
@@ -389,6 +442,13 @@ export function screenRows(name, rows, publish, draw, says) {
     };
 }
 
+/** Only a selected replacement may take over controls outside the first contract's rows. */
+export function replaces(type, kind = "sheet") {
+    const info = screenInfo("core", kind, type);
+
+    return Boolean(info?.replacement) && viewContract(info.target) === info.replacement.version;
+}
+
 /** Whether a person's own view draws the body of this host sheet now. */
 export const ownBody = (type) => {
     const info = screenInfo("core", "sheet", type);
@@ -456,10 +516,13 @@ export function useOpenSheet(type) {
  * A body made of named sections. One without a name is the app's alone: a last question before something is lost, or who
  * may do what. A person's own view neither gets it nor hides it: it shows after the view.
  */
-export function sectionsBody(sheet, title, close, sections) {
+export function sectionsBody(sheet, title, close, sections, replace) {
     const nodes = (list) => list.map(([, node]) => node);
     const draw = (list) =>
-        sheetBody(sheet, title, close, nodes(list), () => describeSections(sections));
+        sheetBody(sheet, title, close, nodes(list), () => ({
+            ...describeSections(sections),
+            replace,
+        }));
 
     return sheet && ownBody(sheet.type)
         ? [draw(sections.filter(([name]) => name)), nodes(sections.filter(([name]) => !name))]

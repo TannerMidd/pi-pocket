@@ -19,7 +19,7 @@ import {
     worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
-import { listRow, sheetBody } from "../screen-view.js";
+import { listRow, replaces, sheetBody, useScreenIds } from "../screen-view.js";
 import { rowNames } from "../screens.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
 import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
@@ -122,6 +122,7 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
             : (view.agent?.cwd ?? server?.defaultCwd ?? "~"));
     const [opening] = useState(() => store.state.sheet);
     const keys = useRef(null);
+    const placeId = useScreenIds();
     const [loading, setLoading] = useState(true);
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
@@ -895,9 +896,11 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
             </div>
         </div>
     `;
-    const original = html`<div class="fp-main">${placesPane}${entriesPane}</div>${footer}`;
+    const replacement = replaces("cwd");
+    const original = html`<div class="fp-main">${placesPane}${entriesPane}</div>${!replacement && footer}`;
 
-    // Keep every path, including the path being edited, on this side of the screen boundary.
+    // No action accepts a path. Even a body that draws its own directory tree cannot
+    // take over the host target, worktree warning, name entry or cancellation.
     const describe = () => {
         const { prefix } = keys.current;
         const byId = new Map();
@@ -962,7 +965,53 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                 canFavorite: canFavorite(),
                 starred,
             },
-            parts: { Places: () => placesPane, Entries: () => entriesPane, Footer: () => footer },
+            parts: {
+                Places: () => placesPane,
+                Entries: () => entriesPane,
+                ...(!replacement && { Footer: () => footer }),
+            },
+            replace: () => {
+                const rows = [
+                    ...places.map(({ path, name }) => [path, name, "place"]),
+                    ...favorites.map((path, index) => [path, favoriteLabels[index], "favorite"]),
+                    ...recent.map((path, index) => [path, labels[index], "recent"]),
+                ];
+                const byPlace = new Map();
+                const shortcuts = rows.map(([path, label, group], index) => {
+                    const id = placeId(`${group}:${path}`);
+
+                    byPlace.set(id, path);
+
+                    return Object.freeze({ id, label, group, position: index + 1 });
+                });
+
+                return {
+                    model: {
+                        mode: changing ? "change" : picking ? "pick" : "new",
+                        location: folder ? shortPath(folder, home) : "",
+                        loading,
+                        hidden,
+                        places: Object.freeze(shortcuts),
+                    },
+                    actions: {
+                        select(id) {
+                            if (available() && (id === null || byId.has(id))) {
+                                selectFolder(id === null ? null : byId.get(id));
+                            }
+                        },
+                        visit(id) {
+                            if (
+                                available() &&
+                                byPlace.has(id) &&
+                                store.state.folderFavorites === favorites
+                            ) {
+                                load(byPlace.get(id));
+                            }
+                        },
+                        toggleHidden: () => available() && toggleHidden(),
+                    },
+                };
+            },
             name: rowNames(dirs.map((dir, index) => [idOfDir(index), dir.name])),
             actions: {
                 enter(id) {
@@ -997,6 +1046,11 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
         className="folder-sheet"
     >
         ${toolbar}
-        ${sheetBody(opening, title, close, original, describe)}
+        ${
+            replacement && (naming || failed)
+                ? original
+                : sheetBody(opening, title, close, original, describe)
+        }
+        ${replacement && footer}
     <//>`;
 }

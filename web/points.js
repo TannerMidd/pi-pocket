@@ -451,7 +451,14 @@ export function createPoints({ records, record, added, rejected }) {
             return;
         }
 
-        const unfit = point.screen && versionProblem(point.screen, spec.contract);
+        // A web replacement is a view, never a layer or a rule. Do not promote the
+        // default/layer contract or grant it the replacement's additional data.
+        const body = point.screen?.replacement;
+        const unfit =
+            point.screen &&
+            (body && spec.contract === body.version
+                ? contractProblem(body, spec.contract)
+                : versionProblem(point.screen, spec.contract));
 
         if (unfit) {
             throw new Error(unfit);

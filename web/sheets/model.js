@@ -13,7 +13,7 @@ import {
     uid,
     worktreeReleasedOf,
 } from "../store.js";
-import { listRow, sheetBody } from "../screen-view.js";
+import { listRow, replaces, sheetBody } from "../screen-view.js";
 import { rowNames } from "../screens.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
@@ -306,7 +306,7 @@ export function ModelPicker() {
         if (
             event.isComposing ||
             event.keyCode === 229 ||
-            (event.target !== search.current && event.target !== list.current)
+            (event.target !== search.current && (replacement || event.target !== list.current))
         ) {
             return;
         }
@@ -412,8 +412,64 @@ export function ModelPicker() {
         );
     };
 
-    // Only the visible rows of the ordinary session picker. No provider, sign-in, query or
-    // account data crosses this boundary. The same host buttons still handle direct choices.
+    const replacement =
+        !forDefault && pipId === undefined && sheet === opening && replaces("model");
+    const controls = html`
+            ${
+                searchable &&
+                html`<label class="search pop-menu-search">
+                    <${Icon} name="search" size=${15} />
+                    <input
+                        ref=${search}
+                        placeholder="Search models"
+                        aria-label="Search models"
+                        autocapitalize="off"
+                        autocomplete="off"
+                        spellcheck="false"
+                        role="combobox"
+                        aria-expanded="true"
+                        aria-autocomplete="list"
+                        aria-controls="model-options"
+                        aria-activedescendant=${highlighted}
+                        aria-keyshortcuts=${scopedModels.length > 0 ? "Tab" : undefined}
+                        value=${query}
+                        onInput=${(event) => {
+                            setQuery(event.currentTarget.value);
+                            setPicked(0);
+                        }}
+                    />
+                </label>`
+            }
+            ${
+                favorites.size > 0 &&
+                models.length > 0 &&
+                html`<div class="segmented model-filters" role="group" aria-label="Filter models">
+                    <button
+                        class=${favoritesOnly ? "" : "on"}
+                        aria-pressed=${!favoritesOnly}
+                        onClick=${() => {
+                            setFavoritesOnly(false);
+                            setPicked(0);
+                        }}
+                    >
+                        All models
+                    </button>
+                    <button
+                        class=${favoritesOnly ? "on" : ""}
+                        aria-pressed=${favoritesOnly}
+                        onClick=${() => {
+                            setFavoritesOnly(true);
+                            setPicked(0);
+                        }}
+                    >
+                        <${Icon} name="star" size=${14} /> Favorites
+                    </button>
+                </div>`
+            }
+    `;
+
+    // The public model IDs belong to visible rows of this opening, never to a server command.
+    // Provider credentials and account controls do not cross this boundary.
     const describe = () => {
         const byId = new Map();
         const parts = {};
@@ -462,6 +518,45 @@ export function ModelPicker() {
 
         return {
             model: { models: Object.freeze(rows), activeId: rows[active]?.id ?? null },
+            replace: () => ({
+                model: {
+                    query,
+                    busy,
+                    favoritesOnly,
+                    all: showAll || !scopedModels.length,
+                    thinking: level ?? "off",
+                },
+                row: ({ id }, index) => {
+                    const model = shown[index];
+
+                    return {
+                        name: model.name,
+                        provider: model.provider,
+                        context: model.contextWindow ?? 0,
+                        images: Boolean(model.images),
+                        scoped: Boolean(model.scoped),
+                        usable: Boolean(allowed(id)),
+                    };
+                },
+                parts: { Search: () => controls },
+                actions: {
+                    input(value) {
+                        setQuery(value);
+                        setPicked(0);
+                    },
+                    filter(value) {
+                        if (value === "favorites" || value === "any") {
+                            setFavoritesOnly(value === "favorites");
+                        } else if (value === "all" || value === "scoped") {
+                            setShowAll(value === "all");
+                        } else {
+                            return;
+                        }
+
+                        setPicked(0);
+                    },
+                },
+            }),
             parts,
             required: Object.keys(parts),
             name: rowNames(shown.map((model) => [publicId(model), model.name, model.provider])),
@@ -547,57 +642,7 @@ export function ModelPicker() {
                 </button>
             </header>
             ${pipId === undefined && !forDefault && html`<${UsageRow} />`}
-            ${
-                searchable &&
-                html`<label class="search pop-menu-search">
-                    <${Icon} name="search" size=${15} />
-                    <input
-                        ref=${search}
-                        placeholder="Search models"
-                        aria-label="Search models"
-                        autocapitalize="off"
-                        autocomplete="off"
-                        spellcheck="false"
-                        role="combobox"
-                        aria-expanded="true"
-                        aria-autocomplete="list"
-                        aria-controls="model-options"
-                        aria-activedescendant=${highlighted}
-                        aria-keyshortcuts=${scopedModels.length > 0 ? "Tab" : undefined}
-                        value=${query}
-                        onInput=${(event) => {
-                            setQuery(event.currentTarget.value);
-                            setPicked(0);
-                        }}
-                    />
-                </label>`
-            }
-            ${
-                favorites.size > 0 &&
-                models.length > 0 &&
-                html`<div class="segmented model-filters" role="group" aria-label="Filter models">
-                    <button
-                        class=${favoritesOnly ? "" : "on"}
-                        aria-pressed=${!favoritesOnly}
-                        onClick=${() => {
-                            setFavoritesOnly(false);
-                            setPicked(0);
-                        }}
-                    >
-                        All models
-                    </button>
-                    <button
-                        class=${favoritesOnly ? "on" : ""}
-                        aria-pressed=${favoritesOnly}
-                        onClick=${() => {
-                            setFavoritesOnly(true);
-                            setPicked(0);
-                        }}
-                    >
-                        <${Icon} name="star" size=${14} /> Favorites
-                    </button>
-                </div>`
-            }
+            ${!replacement && controls}
             ${
                 locked &&
                 html`<div class="pop-menu-note muted small model-locked" role="status">
@@ -620,6 +665,7 @@ export function ModelPicker() {
                     </p>`
                 }
                 ${
+                    !replacement &&
                     models.length > 0 &&
                     shown.length === 0 &&
                     html`<div class="muted pop-menu-note model-empty">
@@ -643,7 +689,13 @@ export function ModelPicker() {
                 }
                 ${
                     !forDefault && pipId === undefined && sheet === opening
-                        ? sheetBody(sheet, "Model", closeSheet, shown.map(row), describe)
+                        ? sheetBody(
+                              sheet,
+                              "Model",
+                              closeSheet,
+                              replacement ? [controls, shown.map(row)] : shown.map(row),
+                              describe,
+                          )
                         : shown.map(row)
                 }
             </div>

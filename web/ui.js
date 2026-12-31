@@ -10,6 +10,7 @@ import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
 import { runPoint } from "./points.js";
+import { flowFor, ResetReview, reviewProps } from "./review.js";
 import { sectionsBody, sheetBody, useOpenSheet } from "./screen-view.js";
 import { screenInfo } from "./screens.js";
 import { chooseViews, screenChoicesOf } from "./view-choices.js";
@@ -2337,6 +2338,7 @@ export function Sheet({
     eyebrow = null,
     sections,
     describe,
+    replace,
 }) {
     const ref = useRef(null);
     const onBack = useContext(SheetBack);
@@ -2345,6 +2347,7 @@ export function Sheet({
 
     const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
     const hosted = info !== null && !info.standalone;
+    const flow = flowFor(info?.type);
     const tier = size && (["small", "form", "list", "wide"].includes(size) ? size : "form");
 
     useLayerViewport(ref);
@@ -2410,6 +2413,7 @@ export function Sheet({
             class=${`sheet ${wide ? "wide" : ""} ${tier ? "dialog" : ""} ${className}`}
             data-part="sheet"
             data-sheet=${info?.type ?? undefined}
+            ...${reviewProps(flow)}
             data-size=${tier || (wide ? "wide" : undefined)}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
@@ -2430,6 +2434,7 @@ export function Sheet({
                 ${eyebrow && html`<div class="sheet-eyebrow"><${Icon} name="grid" size=${13} /> ${eyebrow}</div>`}
                 <h2>${title}</h2>
                 ${hosted && open && html`<${ResetView} type=${open.type} />`}
+                ${flow && html`<${ResetReview} flow=${flow} />`}
                 ${actions}
                 <button class="icon-button" onClick=${onClose} aria-label="Close">
                     <${Icon} name="close" />
@@ -2438,7 +2443,7 @@ export function Sheet({
             <div class="sheet-body" data-part="sheet-body" ref=${bodyRef}>
                 ${
                     sections
-                        ? sectionsBody(hosted ? open : null, title, onClose, sections)
+                        ? sectionsBody(hosted ? open : null, title, onClose, sections, replace)
                         : hosted && open
                           ? sheetBody(open, title, onClose, children, describe)
                           : children

@@ -1,5 +1,6 @@
 // One text field and a button: renaming, resetting, instructions, compacting, and your name.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { replaces } from "../screen-view.js";
 import { attempt, closeSheet, store } from "../store.js";
 import { html, Sheet } from "../ui.js";
 
@@ -108,9 +109,16 @@ export function TextSheet({
         title=${title}
         onClose=${closeSheet}
         size=${size}
+        replace=${() => ({
+            model: { value, busy, canSave: !busy && !emptyBlocked, label, placeholder },
+            actions: { input: (next) => !busy && setValue(next), save },
+        })}
         sections=${[
             ["Header", header],
-            ["Hint", hint && html`<p class="muted small">${hint}</p>`],
+            [
+                replaces(store.state.sheet?.type) ? null : "Hint",
+                hint && html`<p class="muted small">${hint}</p>`,
+            ],
             ["Field", text],
             ["Buttons", buttons],
             ["Footer", footer],

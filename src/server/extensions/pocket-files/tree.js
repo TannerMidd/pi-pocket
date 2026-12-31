@@ -50,6 +50,84 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
     } = pocket;
     const { files, label, revealAsked, revealFile, useSession, useShown, useWidth } = kit;
 
+    const { Component: Picker } = pocket.definePoint("picker", {
+        mode: "slot",
+        title: "File and folder picker",
+        validate: ({ draws }) => draws || "The file picker needs a component",
+    });
+    const used = new WeakSet();
+
+    // One list at a time: the root, an expanded folder, or Go to file's current results.
+    // No caller-supplied path, event, or file contents. Only a press here opens anything.
+    function choices({ id, entries, path, depth = 0, query = "", ctx, onPick }, fallback) {
+        const person = pocket.me()?.id;
+        const rows = new Map();
+        const children = {};
+        let press;
+        const items = entries.map((entry, index) => {
+            const name = ctx ? entry.name : entry.path.replace(/\/$/, "");
+            const full = `${path}/${name}`;
+            const open = Boolean(entry.dir && ctx?.expanded.has(full));
+            const key = String(index + 1);
+
+            rows.set(key, { full, dir: entry.dir });
+
+            if (open) {
+                children[key] = () =>
+                    html`<${TreeFolder} path=${full} depth=${depth + 1} ctx=${ctx} />`;
+            }
+
+            return Object.freeze({
+                id: key,
+                name,
+                folder: Boolean(entry.dir),
+                open,
+                current: ctx?.selected === full,
+                changed: Boolean(ctx?.changed.has(full) || ctx?.changedFolders.has(full)),
+            });
+        });
+
+        const choose = (key) => {
+            const row = rows.get(key);
+
+            if (
+                !row ||
+                !press?.isTrusted ||
+                !press.eventPhase ||
+                used.has(press) ||
+                pocket.conversationId() !== id ||
+                pocket.me()?.id !== person ||
+                !pocket.isPanelOpen("files") ||
+                state.get().tab !== "files" ||
+                !kit.available()
+            ) {
+                return;
+            }
+
+            used.add(press);
+
+            if (ctx) {
+                (row.dir ? ctx.toggle : ctx.pick)(row.full);
+            } else {
+                onPick(row.full, row.dir, press.detail === 0);
+            }
+        };
+
+        return html`<div
+            style="display: contents"
+            onClickCapture=${(event) => {
+                press = event;
+            }}
+        >
+            <${Picker}
+                model=${Object.freeze({ conversationId: id, query, depth, items: Object.freeze(items) })}
+                actions=${Object.freeze({ choose })}
+                childrenOf=${Object.freeze(children)}
+                fallback=${fallback}
+            />
+        </div>`;
+    }
+
     /** Folders' entries, per session and folder, kept while the panel is open again and again. */
     const folders = new Map();
 
@@ -131,7 +209,7 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
             </div>`;
         }
 
-        return html`${folder.entries.map((entry) => {
+        const rows = html`${folder.entries.map((entry) => {
             const full = `${path}/${entry.name}`;
             const open = entry.dir && ctx.expanded.has(full);
             const change = ctx.changed.get(full);
@@ -170,7 +248,9 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
                 </button>
                 ${open && html`<${TreeFolder} path=${full} depth=${depth + 1} ctx=${ctx} />`}
             </div>`;
-        })}
+        })}`;
+
+        return html`${choices({ id: ctx.id, entries: folder.entries, path, depth, ctx }, rows)}
         ${
             folder.truncated &&
             html`<div class="ft-row muted small" style=${`--depth:${depth}`}>
@@ -194,7 +274,7 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
             return html`<p class="muted small ft-note" role="status">No matching files.</p>`;
         }
 
-        return html`<div class="ft-matches" role="listbox">
+        const matches = html`<div class="ft-matches" role="listbox">
             ${found.items.map(
                 (entry) =>
                     html`<button
@@ -226,6 +306,11 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
                     </button>`,
             )}
         </div>`;
+
+        return choices(
+            { id: pocket.conversationId(), entries: found.items, path: root, query, onPick },
+            matches,
+        );
     }
 
     /**

@@ -25,7 +25,7 @@ import {
     MIN_TEXT,
     STEP_TEXT,
 } from "../theme.js";
-import { screenRows } from "../screen-view.js";
+import { replaces, screenRows } from "../screen-view.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { keyHint } from "../keys.js";
 import {
@@ -36,7 +36,7 @@ import {
 } from "../pip-settings.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
-import { LayoutParts, SettingRow } from "./layout.js";
+import { LayoutParts, resetAll, SettingRow } from "./layout.js";
 import { settingsRows } from "../settings-rows.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
@@ -548,6 +548,49 @@ function chooseDensity(density, event) {
 }
 
 /** The sheet's parts: tabs where there is no room for two columns, all in view where there is. */
+const SETTINGS = {
+    density: ["comfortable", "compact", "tight"],
+    motion: ["auto", "full", "fluid", "reduced"],
+    width: ["comfortable", "wide", "full"],
+    sidebar: ["open", "rail"],
+    sessionsBy: ["folder", "workspace"],
+    showThinking: THINKING_MODES.map(([value]) => value),
+    tiling: [true, false],
+    sessionDetails: [true, false],
+    sessionTabs: [true, false],
+    foldActivity: [true, false],
+    quoteReply: [true, false],
+    waitForUpdates: [true, false],
+};
+
+// Keep the choices and their effects together. No writable property names come from a module.
+function preferences(p) {
+    const rows = screenRows("setting", Object.entries(SETTINGS), ([id, options]) => ({
+        id,
+        value: String(p[id]),
+        options: Object.freeze(options.map(String)),
+    }));
+
+    return {
+        model: { settings: rows.list },
+        actions: {
+            set(id, value) {
+                const option = rows.find(id)?.[1].find((each) => String(each) === value);
+
+                if (option !== undefined) {
+                    setPrefs({
+                        [id]: option,
+                        ...(id === "sessionsBy" && { group: "folder" }),
+                        ...(id === "sessionTabs" && { sidebar: option ? "rail" : "open" }),
+                        ...(id === "showThinking" &&
+                            option !== "off" && { showThinkingLast: option }),
+                    });
+                }
+            },
+        },
+    };
+}
+
 const TABS = [
     ["theme", "Theme"],
     ["layout", "Layout"],
@@ -585,6 +628,7 @@ export function AppearanceSheet() {
 
         return {
             model: { themes: themes.list, looks: looks.list, textSize: textSizeOf(p.text) },
+            replace: () => preferences(p),
             actions: {
                 chooseTheme: (id) => themes.find(id) && chooseTheme(id),
                 chooseLook: (id) => looks.find(id) && lookInfo(id)?.usable && chooseLook(id),
@@ -604,6 +648,7 @@ export function AppearanceSheet() {
         onClose=${closeSheet}
         wide=${true}
         className=${`appearance-sheet show-${tab}`}
+        actions=${replaces("appearance") && html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`}
         describe=${describe}
     >
         <div class="segmented appearance-tabs" role="group" aria-label="Show">

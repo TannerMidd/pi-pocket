@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import { jumpToEntry } from "../chat.js";
 import { matcher, STOCK_MATCH } from "../find-match.js";
-import { listRow, sheetBody, useScreenIds } from "../screen-view.js";
+import { listRow, replaces, sheetBody, useScreenIds } from "../screen-view.js";
 import { rowNames, screenTarget } from "../screens.js";
 import { fromServer } from "../seen.js";
 import { actions, closeSheet, collab, isRow, loadEarlier, openSheet, store } from "../store.js";
@@ -652,8 +652,21 @@ export function FindSheet({ initial }) {
     </button>`,
         );
 
-    // The selection and all text stay here. Opaque keys identify the same results while this
-    // sheet is open. A stale key cannot jump to an entry outside the current result set.
+    const input = (query) => {
+        ask({ query, entryId: null });
+        keys.current = [];
+    };
+
+    const toggle = (id) => {
+        const each = toggles.find((item) => item.id === id);
+
+        if (each && current()) {
+            ask({ pressed: new Map(asked.current.pressed).set(each.key, !each.on) });
+        }
+    };
+
+    // Opaque keys identify the same results while this sheet is open. Only the replacement
+    // gets the visible text. It cannot request history, or use a key outside the result set.
     const describe = () => {
         const parts = {};
         const byId = new Map();
@@ -672,6 +685,23 @@ export function FindSheet({ initial }) {
 
         return {
             instance: job,
+            replace: () => ({
+                model: {
+                    query,
+                    searching: pending,
+                    switches: Object.freeze(
+                        toggles.map(({ id, label, on }, index) =>
+                            Object.freeze({ id, label, on, position: index + 1 }),
+                        ),
+                    ),
+                },
+                row: (_, index) => ({
+                    snippet: results[index].snippet,
+                    speaker: speaker(results[index].entry),
+                }),
+                parts: { Search: () => searchField },
+                actions: { input, toggle },
+            }),
             model: { activeId: rows[active]?.id ?? null, results: Object.freeze(rows) },
             actions: {
                 clear,
@@ -704,14 +734,7 @@ export function FindSheet({ initial }) {
             Pinned
         </button>`;
 
-    return html`<${Sheet}
-        title="Find in session"
-        onClose=${closeSheet}
-        wide=${true}
-        size="list"
-        actions=${pinned}
-    >
-        <label class="search find-search">
+    const searchField = html`<label class="search find-search">
             <${Icon} name="search" size=${16} />
             <input
                 class="find-input"
@@ -728,10 +751,7 @@ export function FindSheet({ initial }) {
                 aria-activedescendant=${chosen ? `find-match-${chosen.entry.id}` : undefined}
                 placeholder="Messages, commands, file paths…"
                 value=${query}
-                onInput=${(event) => {
-                    ask({ query: event.currentTarget.value, entryId: null });
-                    keys.current = [];
-                }}
+                onInput=${(event) => input(event.currentTarget.value)}
                 onKeyDown=${onKey}
             />
             ${
@@ -769,11 +789,7 @@ export function FindSheet({ initial }) {
                             aria-checked=${each.on ? "true" : "false"}
                             class="find-switch"
                             onMouseDown=${(event) => event.preventDefault()}
-                            onClick=${() =>
-                                current() &&
-                                ask({
-                                    pressed: new Map(asked.current.pressed).set(each.key, !each.on),
-                                })}
+                            onClick=${() => toggle(each.id)}
                         >
                             <span class=${`switch ${each.on ? "on" : ""}`}><span></span></span>
                             <bdi>${each.label}</bdi>
@@ -781,6 +797,26 @@ export function FindSheet({ initial }) {
                 )}
             </div>`
         }
+    `;
+    const replacement = replaces("find");
+    const matches = (children) => html`<div
+        class="find-results"
+        id="find-results"
+        ref=${list}
+        role="listbox"
+        aria-label="Matches in this session"
+    >
+        ${children}
+    </div>`;
+
+    return html`<${Sheet}
+        title="Find in session"
+        onClose=${closeSheet}
+        wide=${true}
+        size="list"
+        actions=${pinned}
+    >
+        ${!replacement && searchField}
         ${
             loading &&
             !earlier.done &&
@@ -813,12 +849,14 @@ export function FindSheet({ initial }) {
             html`<p class="find-note muted small">The newest 100 are listed.</p>`
         }
         ${
+            !replacement &&
             needle === "" &&
             html`<div class="find-empty">
                 <p class="muted">Search messages, commands, and file paths in this session.</p>
             </div>`
         }
         ${
+            !replacement &&
             needle !== "" &&
             results.length === 0 &&
             !unfinished &&
@@ -828,14 +866,26 @@ export function FindSheet({ initial }) {
                 <p class="muted small">Try part of a word, a file path, or a command.</p>
             </div>`
         }
-        <div
-            class="find-results"
-            id="find-results"
-            ref=${list}
-            role="listbox"
-            aria-label="Matches in this session"
-        >
-            ${sheetBody(sheet, "Find in session", closeSheet, results.map(row), describe, unfinished)}
-        </div>
+        ${
+            replacement
+                ? sheetBody(
+                      sheet,
+                      "Find in session",
+                      closeSheet,
+                      [searchField, matches(results.map(row))],
+                      describe,
+                      unfinished,
+                  )
+                : matches(
+                      sheetBody(
+                          sheet,
+                          "Find in session",
+                          closeSheet,
+                          results.map(row),
+                          describe,
+                          unfinished,
+                      ),
+                  )
+        }
     <//>`;
 }

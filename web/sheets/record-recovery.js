@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "../back.js";
+import { ResetReview, reviewProps } from "../review.js";
 import { api, store } from "../store.js";
 import { html } from "../ui.js";
 
@@ -51,7 +52,12 @@ function ScopeRecovery({ module, conversationId, label }) {
         }
     };
 
-    return html`<section class="ext-inspector-section" data-recovery=${conversationId ?? "app"}>
+    return html`<section
+        class="ext-inspector-section"
+        data-recovery=${conversationId ?? "app"}
+        ...${reviewProps("recovery")}
+    >
+        <${ResetReview} flow="recovery" />
         <h4>${label}</h4>
         ${
             !result?.restored &&

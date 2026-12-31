@@ -2,6 +2,7 @@
 // name is only a potential target: its page, sheet or panel must actually be registered in this client.
 import { BINDINGS_SCHEMA, COMMAND_SCREEN, readBindings } from "./command-bindings.js";
 import { MATCH_SCHEMA, readMatch } from "./find-match.js";
+import { FLOWS, readReview, REVIEW, REVIEW_SCHEMA } from "./protected-layout.js";
 import { screenAddress, screenTarget } from "./screen-address.js";
 import { contractSchema } from "./screen-contract.js";
 import { SESSION_BEHAVIOR } from "./session-menu.js";
@@ -56,8 +57,37 @@ function descriptor(target, spec = {}) {
         ...spec.model,
     };
     const model = Object.freeze(Object.keys(properties));
+    // Only an explicitly selected web body gets the controller. Older views and every layer
+    // keep the original, smaller projection. A choice uses the same slot in either version.
+    const body = spec.replacement;
+    const list = spec.rows;
+    const extra =
+        list &&
+        body &&
+        rows({
+            ...properties[list].items.properties,
+            label: text,
+            ...body.row,
+        });
 
     return Object.freeze({
+        ...(body && {
+            replacement: descriptor(target, {
+                title: spec.title,
+                version: 2,
+                model: { ...spec.model, ...(list && { [list]: extra }), ...body.model },
+                actions: [...(spec.actions ?? []), ...(body.actions ?? [])],
+                parts: [
+                    ...(spec.parts ?? []),
+                    ...(body.parts ?? []),
+                    ...(list ? ["beside:<id>"] : []),
+                ],
+                required: body.required ?? [],
+                rows: list,
+                layers: [],
+                protected: ["reset", ...(body.protected ?? [])],
+            }),
+        }),
         target,
         ...(spec.title ? { title: spec.title } : {}),
         version: spec.version ?? 1,
@@ -131,7 +161,16 @@ const sectioned = (title, sections, hidden) => ({
     required: sections,
     protected: hidden,
 });
-const form = (title) => sectioned(title, ["Hint", "Field", "Buttons"], ["text"]);
+const form = (title, editable = false) => ({
+    ...sectioned(title, ["Hint", "Field", "Buttons"], ["text"]),
+    ...(editable && {
+        replacement: {
+            model: { value: text, busy: flag, canSave: flag, label: text, placeholder: text },
+            actions: ["input", "save"],
+            protected: ["access"],
+        },
+    }),
+});
 
 /**
  * The host sheets with a public body. A frame can show a conversation's name or a folder: `title` is a public name that
@@ -152,6 +191,11 @@ const SHEETS = {
         // Layout holds the view choices and Reset all. The others can give way to a view's own controls.
         required: ["Layout"],
         protected: ["theme files", "defaults"],
+        replacement: {
+            model: { settings: rows({ value: text, options: { type: "array", items: text } }) },
+            actions: ["set"],
+            protected: ["theme files", "defaults", "reset all"],
+        },
     },
     places: sectioned("Places", ["<place>", "Menu"], ["names", "access"]),
     image: {
@@ -222,6 +266,17 @@ const SHEETS = {
         parts: ["Places", "Entries", "Footer"],
         required: ["Places", "Entries", "Footer"],
         protected: ["path", "editing", "errors", "access", "worktree"],
+        replacement: {
+            model: {
+                mode: { enum: ["new", "change", "pick"] },
+                location: text,
+                loading: flag,
+                hidden: flag,
+                places: rows({ label: text, group: { enum: ["place", "favorite", "recent"] } }),
+            },
+            actions: ["select", "visit", "toggleHidden"],
+            protected: ["path editor", "errors", "access", "worktree", "current target"],
+        },
     },
     model: {
         title: "Model picker",
@@ -237,6 +292,20 @@ const SHEETS = {
         actions: ["choose", "toggleFavorite"],
         parts: ["model:<id>"],
         required: ["model:<id>"],
+        replacement: {
+            row: {
+                provider: text,
+                name: text,
+                context: { type: "number" },
+                images: flag,
+                usable: flag,
+                scoped: flag,
+            },
+            model: { query: text, busy: flag, favoritesOnly: flag, all: flag, thinking: text },
+            actions: ["input", "filter"],
+            parts: ["Search"],
+            protected: ["usage", "provider sign-in", "default", "pip", "access"],
+        },
         protected: [
             "search",
             "filters",
@@ -259,6 +328,13 @@ const SHEETS = {
         parts: ["result:<id>"],
         required: ["result:<id>"],
         protected: ["query", "history", "status", "keyboard", "switches"],
+        replacement: {
+            row: { snippet: text, speaker: text },
+            model: { query: text, searching: flag, switches: rows({ label: text, on: flag }) },
+            actions: ["input", "toggle"],
+            parts: ["Search"],
+            protected: ["history", "partial results", "search limits", "jump"],
+        },
         runtimes: ["web", "portable"],
         // A rule must not see the evidence of its own matches through a view.
         composition: { alongside: "data", differentModules: true },
@@ -281,6 +357,7 @@ const SHEETS = {
         parts: ["branch:<id>"],
         required: ["branch:<id>"],
         protected: ["search", "names", "errors", "keyboard", "access"],
+        replacement: { protected: ["search", "errors", "access", "working tree warnings"] },
     },
     session: {
         title: "Session actions",
@@ -293,6 +370,7 @@ const SHEETS = {
         parts: ["Draft", "item:<id>"],
         required: ["item:<id>"],
         protected: ["name", "folder", "draft text", "keyboard", "access"],
+        replacement: { protected: ["draft text", "access", "confirmation"] },
         composition: { alongside: "behavior", differentModules: false },
         behavior: SESSION_BEHAVIOR,
     },
@@ -310,15 +388,20 @@ const SHEETS = {
         parts: ["provider:<id>"],
         required: ["provider:<id>"],
         protected: ["names", "amounts", "status", "providers", "access"],
+        replacement: {
+            row: { summary: text, expanded: flag },
+            actions: ["expand"],
+            protected: ["provider credentials", "access"],
+        },
     },
     notifications: sectioned(
         "Notifications",
         ["Status", "Device", "Kinds", "Test"],
         ["subscription"],
     ),
-    rename: form("Rename a session"),
-    instructions: form("Instructions for Pi"),
-    compact: form("Compact context"),
+    rename: form("Rename a session", true),
+    instructions: form("Instructions for Pi", true),
+    compact: form("Compact context", true),
     reset: form("New context"),
     menu: sectioned("Menu", ["<group>"], ["names", "access"]),
     share: sectioned("Share to Pi", ["Content", "Note", "New", "Recent"], ["text", "names"]),
@@ -357,6 +440,7 @@ const SHEETS = {
         parts: ["item:<id>"],
         required: ["item:<id>"],
         protected: ["access"],
+        replacement: { protected: ["access"] },
     },
     workspaces: {
         title: "Workspaces",
@@ -368,6 +452,7 @@ const SHEETS = {
         parts: ["workspace:<id>"],
         required: ["workspace:<id>"],
         protected: ["names", "search", "keyboard"],
+        replacement: { protected: ["search", "keyboard"] },
     },
     "workspace-start": {
         title: "New session in a workspace",
@@ -377,6 +462,7 @@ const SHEETS = {
         parts: ["folder:<id>"],
         required: ["folder:<id>"],
         protected: ["names", "paths", "keyboard", "access"],
+        replacement: { protected: ["keyboard", "access"] },
     },
     workspace: sectioned(
         "Workspace",
@@ -397,6 +483,12 @@ const launcher = descriptor(COMMAND_SCREEN, {
         results: rows({ kind: { enum: ["session", "widget", "action", "theme"] } }),
     },
     actions: ["choose", "clear"],
+    replacement: {
+        model: { query: text, commands: rows({ label: text, detail: text }) },
+        row: { detail: text },
+        actions: ["filter", "command"],
+        protected: ["search", "history", "keyboard", "access", "reserved actions"],
+    },
     parts: ["result:<id>"],
     required: ["result:<id>"],
     protected: [
@@ -413,6 +505,28 @@ const launcher = descriptor(COMMAND_SCREEN, {
 
 export const CORE_SCREENS = Object.freeze({
     [launcher.target]: launcher,
+    [REVIEW]: descriptor(REVIEW, {
+        title: "Review navigation",
+        model: {
+            flow: { enum: Object.keys(FLOWS) },
+            entries: rows({ label: text, group: text, detail: text, current: flag }),
+        },
+        actions: ["visit"],
+        required: [],
+        layers: [],
+        composition: { alongside: "data", differentModules: false },
+        data: { layout: REVIEW_SCHEMA },
+        readData: { layout: readReview },
+        protected: [
+            "identity",
+            "credentials",
+            "approval",
+            "warnings",
+            "access",
+            "confirmation",
+            "reset",
+        ],
+    }),
     ...Object.fromEntries(
         Object.entries(SHEETS)
             .filter(([id]) => !Object.hasOwn(PROTECTED_SHEETS, id))

@@ -1,5 +1,6 @@
 // Spend: what each session and person cost, and their limits.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { reviewIndex } from "../review.js";
 import { personStorage } from "../person-storage.js";
 import { api, attempt, closeSheet, store } from "../store.js";
 import { Collapse, html, Icon, Loader, Sheet } from "../ui.js";
@@ -198,7 +199,7 @@ function SessionSpend({ data, owner, save }) {
 
     return html`${
         teams.length > 0 &&
-        html`<div class="group spend-teams">
+        html`<div class="group spend-teams" data-review-section="sessions">
             <div class="group-title">Teams</div>
             <p class="muted small">
                 Includes visible subagents. The lead's limit applies to the whole team.
@@ -218,7 +219,7 @@ function SessionSpend({ data, owner, save }) {
     }
     ${
         (single.length > 0 || teams.length === 0) &&
-        html`<div class="group">
+        html`<div class="group" data-review-section="sessions">
             <div class="group-title">${teams.length ? "Other sessions" : "Sessions"}</div>
             ${
                 single.length === 0
@@ -262,7 +263,9 @@ export function SpendSheet() {
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
-    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true} size="list">
+    const root = useRef(null);
+
+    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true} size="list" bodyRef=${root}>
         ${
             error &&
             html`<div class="error-box small">
@@ -281,7 +284,16 @@ export function SpendSheet() {
         </p>
         ${
             data &&
-            html`<div class="group">
+            html`${reviewIndex(
+                "spend",
+                [
+                    ["people", "People"],
+                    ["sessions", "Sessions"],
+                ],
+                root,
+                closeSheet,
+            )}
+            <div class="group" data-review-section="people">
                 <div class="group-title">People</div>
                 <div class="sheet-list">
                     ${data.people.map(

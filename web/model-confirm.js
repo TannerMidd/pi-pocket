@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
+import { ResetReview, reviewProps } from "./review.js";
 import { useBack } from "./back.js";
 import { focusLost, html, usePresence } from "./ui.js";
 
@@ -75,6 +76,7 @@ export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
         <div class="inline-collapse-clip">
             <div
                 class="models-confirm"
+                ...${reviewProps("destructive")}
                 role="alertdialog"
                 aria-label=${shown.title}
                 aria-describedby=${description}
@@ -92,6 +94,7 @@ export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
             >
                 <strong>${shown.title}</strong>
                 <span id=${description}>${shown.text}</span>
+                <${ResetReview} flow="destructive" />
                 <div class="models-confirm-actions">
                     <button
                         type="button"

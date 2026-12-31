@@ -1,0 +1,191 @@
+/** Unrelated API 2 drawings, independent of the host picker, artifact provider and review controls. */
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import { cleanUp, lastText, owner, root, scriptedModel } from "./helpers.ts";
+import { landing, publishDesign } from "./design-fixtures.ts";
+import { screenBrowser } from "./screen-browser.ts";
+
+const folder = join(root, "data", "extensions");
+const review = "screen:core:panel:review";
+const launcher = "screen:core:panel:launcher";
+const index = '[aria-label="Review by topic"]';
+const choices = {
+    [launcher]: "ext:control-room:jump",
+    "core:artifacts": "ext:control-room:table",
+    [review]: "ext:control-room:index",
+    "behavior:core:panel:review": "ext:control-room:reading",
+};
+
+after(cleanUp);
+
+test("a public command palette, version table and independent host reviews on phone and desktop", async (t) => {
+    if (!findBrowser()) {
+        t.skip("no Chromium-based browser on this machine");
+
+        return;
+    }
+
+    mkdirSync(folder, { recursive: true });
+
+    for (const file of ["control-room.js", "control-room.ts"]) {
+        copyFileSync(new URL(`../docs/examples/${file}`, import.meta.url), join(folder, file));
+    }
+
+    writeFileSync(
+        join(folder, "pending.ts"),
+        `export default (_, web) => { web.client("pending.js", { access: "owner" }); };`,
+    );
+    writeFileSync(join(folder, "pending.js"), `export default function setup() {}`);
+    writeFileSync(
+        join(folder, "probe.ts"),
+        `export default (_, web) => { web.client("probe.js", { access: "owner" }); };`,
+    );
+    writeFileSync(
+        join(folder, "probe.js"),
+        `export const pocketApi = 2;
+        export default function setup({ contribute, h }) {
+            window.reviews = [];
+            contribute("${review}", { id: "probe", title: "Review probe", component({ model, actions, parts }) {
+                window.reviews.push([model, Object.keys(actions), Object.keys(parts)]);
+                actions.approve?.(true);
+                return h("button", { id: "pretend", onClick: () => actions.visit("approve") }, "Try");
+            } });
+            contribute("${review}", { id: "bad", title: "Invalid layout", data: { layout: { approval: { hide: "warnings" } } } });
+            contribute("screen:core:sheet:find", { id: "find", title: "Find words", contract: 2,
+                component({model, actions}) { return h("div", null,
+                    h("input", {id: "probe-query", value: model.query, onInput: e => actions.input(e.target.value)}),
+                    model.results.map(row => h("button", {class: "probe-hit", onClick: () => actions.jump(row.id)}, row.snippet)));
+                } });
+        }`,
+    );
+    const model = scriptedModel((request) =>
+        lastText(request).role === "user"
+            ? fauxAssistantMessage(
+                  [
+                      fauxToolCall("apply_customization", {
+                          kind: "extension",
+                          file: "pending.ts",
+                          summary: "Review this layout",
+                      }),
+                  ],
+                  { stopReason: "toolUse" },
+              )
+            : fauxAssistantMessage("Ready."),
+    );
+    const { app, id, base, page, see, type } = await screenBrowser(t, model);
+
+    for (const name of ["artifacts", "control-room", "probe"]) {
+        await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
+    }
+
+    await publishDesign(app, id, { id: "landing", title: "Roast", content: landing("Fresh") });
+    await page.navigate(
+        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
+    );
+    const host = `(await import('/store.js'))`;
+
+    const pick = async (values: Record<string, string | null>) => {
+        await page.evaluate(
+            `(await import('/view-choices.js')).chooseViews(${JSON.stringify(values)})`,
+        );
+    };
+
+    const show = async (name: string) => {
+        await page.evaluate(`${host}.openSheet({type:'${name}'})`);
+    };
+
+    const close = async () => {
+        await page.evaluate(`${host}.closeSheet()`);
+        await see(`!document.querySelector('.sheet-host')`);
+    };
+
+    const press = async (selector: string) => {
+        await see(`document.querySelector('${selector}')`);
+        await page.evaluate(`document.querySelector('${selector}').focus()`);
+        await page.press("Enter");
+    };
+
+    await see(`window.reviews && ${host}.viewSynced(${id})`);
+    await page.evaluate(`(await import('/theme.js')).setPrefs({motion:'reduced'})`);
+    await pick(choices);
+    const keys =
+        (await page.evaluate("/Mac|iPhone|iPad/.test(navigator.platform)")) === "true"
+            ? "Meta+k"
+            : "Control+k";
+    const fuzzy = '[aria-label="Fuzzy destinations"]';
+
+    await page.press(keys);
+    await type(".launcher input", ">nwsess");
+    await see(`document.querySelector('${fuzzy} button')?.textContent === 'New session'`);
+    await page.evaluate(`document.querySelector('${fuzzy} button').click()`);
+    assert.equal(await page.evaluate(`!!${host}.store.state.launcher`), "true");
+    await press(`${fuzzy} button`);
+    await see(`document.querySelector('[data-sheet="cwd"]')`);
+    await close();
+    await show("artifacts");
+    await see(
+        `document.querySelector('table[aria-label="Artifact versions"] tbody button')?.innerText === 'Roast'`,
+    );
+    await press('table[aria-label="Artifact versions"] tbody button');
+    await see(`${host}.store.state.sheet?.type === 'viewer'`);
+    await close();
+
+    await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+    await show("extensions");
+    await see(`document.querySelector('[data-review-frame="inset"] ${index} button')`);
+    await press(`${index} button`);
+    await see(`${host}.store.state.sheet?.type === 'extension-detail'`);
+    await page.evaluate(`${host}.closeSheet()`);
+    await see(`!${host}.store.state.sheet || ${host}.store.state.sheet.type === 'extensions'`);
+    await close();
+    await pick({ [review]: "ext:probe:probe" });
+    await type(".composer textarea", "Compare the alternative");
+    await press(".send-button.ready");
+    await see(
+        `document.querySelector('.approval[data-review="approval"] .primary') && document.querySelector('#pretend')`,
+    );
+    await press("#pretend");
+    await page.evaluate(`document.querySelector('.approval .primary').click()`);
+    await see(
+        `${host}.store.state.view.approvals?.length === 1 && document.querySelector('.approval:not(:has(:disabled))')`,
+    );
+    const observed = JSON.parse(await page.evaluate("JSON.stringify(window.reviews)"));
+
+    assert.deepEqual(observed.at(-1).slice(1), [["close", "visit"], []]);
+    assert.doesNotMatch(JSON.stringify(observed), /pending.ts|Review this layout/);
+    await press(".approval .deny");
+    await see(`!document.querySelector('.approval')`);
+    await page.evaluate(
+        `${host}.store.set({auth: {flowId:'test',providerName:'Example', events:[],prompt:{type:'secret',id:'test',message:'Example key'}}})`,
+    );
+    await type('[data-review="signin"] input[type="password"]', "private-field-849");
+    assert.doesNotMatch(
+        await page.evaluate("JSON.stringify(window.reviews)"),
+        /private-field|Example key|signin/,
+    );
+    await page.evaluate(`${host}.store.set({auth:null})`);
+    await pick({ "screen:core:sheet:find": "ext:probe:find" });
+    await show("find");
+    await type("#probe-query", "Compare");
+    await see(`document.querySelector('.probe-hit')?.textContent.includes('alternative')`);
+    await press(".probe-hit");
+    await see(`!${host}.store.state.sheet`);
+    await pick({ "behavior:core:panel:review": "ext:probe:bad", [review]: null });
+    await show("spend");
+    await see(`document.querySelector('[data-sheet="spend"]:not([data-review])')`);
+    await close();
+    await pick(choices);
+    await page.press(keys);
+    await see(`document.querySelector('${fuzzy} button')`);
+    await app.setExtensionEnabled(owner(app), "control-room.ts", false);
+    await see(`!document.querySelector('${fuzzy}') && document.querySelector('.launcher-item')`);
+    await page.press("Escape");
+    await show("artifacts");
+    await see(
+        `document.querySelector('[data-sheet="artifacts"]')?.innerText.includes('Roast') && !document.querySelector('table[aria-label="Artifact versions"]')`,
+    );
+});
