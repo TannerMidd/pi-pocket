@@ -74,7 +74,23 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
         }),
     );
     const listen = { host: loopback, port: 0 };
-    const server = createServer(createHandler({ app, listen, restart: () => {} }));
+    const handle = createHandler({ app, listen, restart: () => {} });
+    let pingOnly = false;
+    let stops = 0;
+    const server = createServer((request, response) => {
+        if (pingOnly && request.url?.startsWith("/api/events?")) {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            response.write('event: ping\ndata: {"every":15000}\n\n');
+
+            return;
+        }
+
+        if (request.url?.endsWith("/abort")) {
+            stops++;
+        }
+
+        return handle(request, response);
+    });
     const browsers = new Browsers({
         dataDir: join(root, "editor"),
         load: async () => undefined,
@@ -162,8 +178,75 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await see(`getSelection().focusOffset === outline.model.text.length`);
     await page.press("Enter");
     await see(`${state}.text.endsWith('\\n- [ ] ')`);
+    // A new SSE stream can answer with a ping before the server checks session access.
+    // Keep this engine and its Undo, but do not accept network gestures or start a new editor.
+    const reconnect = `(await import('/store.js')).connect()`;
+    const connected = `(await import('/store.js')).store.state.connection === 'open'`;
+
+    pingOnly = true;
+    await page.evaluate(
+        `window.fieldBefore = ${edit}; window.caretBefore = outline.model.start; ${reconnect}`,
+    );
+    await see(`${connected} && !${state}.online && !${state}.canSubmit`);
+    assert.equal(
+        await read(`${edit} === fieldBefore && ${state}.start === caretBefore && ${state}.focused`),
+        true,
+    );
+    await page.press("Ctrl+Enter");
+    assert.deepEqual(sent, []);
+    pingOnly = false;
+    await page.evaluate(reconnect);
+    await see(`${state}.online && ${edit} === fieldBefore && ${state}.canSubmit`);
     await page.press("Ctrl+z");
     await see(`${state}.text === '- [ ] Review steps'`);
+    pingOnly = true;
+    await page.evaluate(reconnect);
+    await see(`${connected} && !${state}.online`);
+    await page.evaluate(`
+        const {store} = await import('/store.js');
+        window.cached = store.state.view;
+        store.set({view: {...cached, turns: {on:true, driver:'someone-else'}}});
+    `);
+    await see(`!${edit}`);
+    await page.evaluate(`(await import('/store.js')).store.set({view:cached})`);
+    await see(`${native}?.value === '- [ ] Review steps'`);
+    await page.type({ selector: stock }, "Local only");
+    assert.notEqual(await read(`${state}.text`), "Local only");
+    pingOnly = false;
+    await page.evaluate(reconnect);
+    await see(`${edit} && ${state}.online && ${state}.text === 'Local only'`);
+    await page.evaluate(`outline.actions.focus()`);
+
+    // A rich engine reports input on a line and paste on its span. A nested control owns its paste.
+    await page.evaluate(`
+        const line = document.createElement('div');
+        const span = document.createElement('span');
+        const nested = document.createElement('input');
+        span.textContent = 'Second';
+        line.append(span, nested);
+        ${edit}.replaceChildren('First', line);
+        getSelection().collapse(span.firstChild, 6);
+        line.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertText'}));
+        const data = new DataTransfer();
+        data.setData('text/plain', 'notes\\n'.repeat(24));
+        window.pasteAt = target => target.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData:data, bubbles:true, cancelable:true
+        }));
+    `);
+    await see(`${state}.text === 'First\\nSecond'`);
+    assert.equal(await read(`pasteAt(${edit}.querySelector('input'))`), true);
+    assert.equal(await read(`pasteAt(${edit}.querySelector('span'))`), false);
+    await see(`${state}.text === 'First\\nSecond[Pasted text #1 · 24 lines]'`);
+    await page.evaluate(`
+        const line = document.createElement('span');
+        line.textContent = outline.model.text;
+        ${edit}.replaceChildren(line);
+        outline.actions.select(outline.model.text.length - 3);
+        line.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType:'insertText', data:'!'
+        }));
+    `);
+    await see(`${state}.text.endsWith('24 lines]!')`);
     await input("/mo");
     await see(`${state}.option && document.querySelector('.slash-options')`);
     await page.press("Tab");
@@ -195,6 +278,17 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
         "size",
         "state",
     ]);
+    await page.evaluate(`(await import('/theme.js')).setPrefs({quoteStyle:'separate'})`);
+    await see(`!document.querySelector('.composer').dataset.quoteStyle`);
+    await page.evaluate(`(await import('/store.js')).quoteReply('Keep this strip')`);
+    await see(`${state}.strips[0]?.text === 'Keep this strip'`);
+    await page.evaluate(
+        `window.oldStrip = outline.model.strips[0]; outline.actions.removeQuote(oldStrip)`,
+    );
+    await see(`!${state}.strips.length`);
+    await page.evaluate(`(await import('/store.js')).quoteReply('Separate release note')`);
+    await see(`${state}.strips[0]?.text === 'Separate release note'`);
+    await page.evaluate(`outline.actions.removeQuote(oldStrip)`);
     const draft = await read("outline.model.text");
 
     await page.reload();
@@ -239,7 +333,30 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     assert.equal(sent.length, 1);
     assert.match(sent[0]!, /steps.md/);
     assert.match(sent[0]!, /Before release/);
-    await click(".mode-switch button:nth-of-type(2)");
+    assert.match(sent[0]!, /Separate release note/);
+    assert.doesNotMatch(sent[0]!, /Keep this strip/);
+    // The chosen provider can add controls, not impersonate a press or relabel a Stop as Queue.
+    await page.evaluate(`
+        const root = ${edit}.parentElement;
+        for (const action of ['mode', 'stop']) {
+            const button = document.createElement('button');
+            button.id = 'editor-' + action;
+            button.textContent = action;
+            button.setAttribute('data-composer-' + action, action === 'mode' ? 'followUp' : '');
+            button.onclick = event => {
+                outline.actions.stop(event);
+                outline.actions.setMode('interrupt', event);
+                outline.actions.setMode('followUp', event);
+                outline.actions.stop(event);
+            };
+            root.append(button);
+            button.click();
+        }
+    `);
+    await see(`${state}.canStop && ${state}.mode === 'steer'`);
+    assert.equal(stops, 0);
+    await click("#editor-mode");
+    await see(`${state}.mode === 'followUp'`);
     await input("Next task");
     await page.press("Enter");
     await see(`document.querySelector('.queued-mode')?.textContent.includes('Queue')`);
@@ -249,7 +366,14 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await see(
         `[...document.querySelectorAll('.queued-mode')].some(e => e.textContent.includes('Steer'))`,
     );
-    await click(".composer .stop-button");
+    await see(`${state}.queue.length === 2 && ${state}.queue.some(x => x.mode === 'steer')`);
+    assert.deepEqual(await read(`outline.model.queue.find(x => x.mode === 'followUp')`), {
+        mine: true,
+        mode: "followUp",
+    });
+    assert.equal(stops, 0);
+    await click("#editor-stop");
+    await until(() => stops === 1, "one host Stop from the editor");
     waiting.resolve();
     await see(`!${state}.busy && !${state}.sending`);
     await page.setViewport(VIEWPORTS.mobile);

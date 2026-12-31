@@ -48,11 +48,12 @@ import {
     takeInsert,
     typing,
     uid,
+    viewSynced,
     worktreeReleasedOf,
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { ComposerLayout } from "./composer-more.js";
-import { fieldOf, renderEditor } from "./composer-editor.js";
+import { fieldOf, inField, renderEditor } from "./composer-editor.js";
 import { sessionVisit } from "./store-state.js";
 import { defineItem } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
@@ -414,7 +415,7 @@ export function Composer({ focusOnOpen = true }) {
             // never when the person opened a sheet or lost the turn.
             const previous = fieldOf(box.current);
 
-            if (previous && document.activeElement === previous) {
+            if (inField(box.current, document.activeElement)) {
                 refocus = true;
                 // A moved part may mount again in the host's post-commit check, not the first render.
                 requestAnimationFrame(() => (refocus = false));
@@ -493,6 +494,9 @@ export function Composer({ focusOnOpen = true }) {
     const dock = useRef(null);
     const picker = useRef(null);
     const busy = view.live.busy;
+    const online = () => store.state.connection === "open" && viewSynced(conversationId);
+    // An already mounted engine keeps its local draft. No request based on a stale session.
+    const canRequest = () => !box.current?.field || online();
     const agent = view.agent;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
@@ -730,7 +734,7 @@ export function Composer({ focusOnOpen = true }) {
         const active = document.activeElement;
         const typingElsewhere =
             active instanceof HTMLElement &&
-            active !== fieldOf(box.current) &&
+            !inField(box.current, active) &&
             (active.isContentEditable || /^(INPUT|TEXTAREA)$/.test(active.tagName));
 
         openedByAlt = null;
@@ -897,12 +901,14 @@ export function Composer({ focusOnOpen = true }) {
             setHideCommands(false);
         }
 
-        if (value.startsWith("/")) {
-            loadTemplates();
-        }
+        if (canRequest()) {
+            if (value.startsWith("/")) {
+                loadTemplates();
+            }
 
-        // A command is not a message to Pi: no "typing to Pi" for it.
-        typing(value.trim() === "" || value.startsWith("/") ? null : "pi");
+            // A command is not a message to Pi: no "typing to Pi" for it.
+            typing(value.trim() === "" || value.startsWith("/") ? null : "pi");
+        }
     };
 
     /**
@@ -952,7 +958,7 @@ export function Composer({ focusOnOpen = true }) {
     const quoted = searching ? [] : piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
     const typed =
-        suggestions.length === 0 && !searching && !shell && !inQuote
+        suggestions.length === 0 && !searching && !shell && !inQuote && canRequest()
             ? mentionAt(text, caret)
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
@@ -1079,6 +1085,10 @@ export function Composer({ focusOnOpen = true }) {
 
     /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once unless `completeOnly`. */
     const choose = (command, event, { completeOnly = false } = {}) => {
+        if (!canRequest()) {
+            return;
+        }
+
         if (completeOnly || command.args || command.template) {
             const space = command.args || command.template ? " " : "";
 
@@ -1195,6 +1205,7 @@ export function Composer({ focusOnOpen = true }) {
     const send = async (event, other = false) => {
         if (
             !canSend ||
+            !canRequest() ||
             !writable() ||
             (box.current.field &&
                 (!event.isTrusted || box.current.composing || box.current.value !== text))
@@ -1735,6 +1746,10 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const retry = (chip) => {
+        if (!canRequest()) {
+            return;
+        }
+
         setFiles((current) =>
             current.map((each) =>
                 each.key === chip.key ? { ...each, state: "uploading", error: undefined } : each,
@@ -1744,6 +1759,12 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const addFiles = (list) => {
+        if (!canRequest()) {
+            notify("error", "Wait for this session to reconnect, then attach the files again.");
+
+            return;
+        }
+
         for (const file of list) {
             const key = uid();
             const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
@@ -2263,13 +2284,38 @@ export function Composer({ focusOnOpen = true }) {
         text,
         files,
         sending,
-        active: () =>
-            !visit.aborted &&
-            !searching &&
-            !browsing &&
-            authorized() &&
-            store.state.connection === "open",
+        active: () => !visit.aborted && !searching && !browsing && authorized(),
         writable,
+        online,
+        strips,
+        dropStrip: dropStrips,
+        // A waiting message can contain expanded prompts, paths or someone else's words.
+        // Describe only its position, class and ownership. The host queue keeps its contents.
+        queue: () =>
+            inbox.map((item) =>
+                Object.freeze({
+                    mine: item.by === me.id,
+                    mode: queuedReports(item)
+                        ? "report"
+                        : item.mode === "steer" || item.mode === "followUp"
+                          ? item.mode
+                          : "note",
+                }),
+            ),
+        setMode(mode) {
+            if (
+                busy &&
+                store.state.view.live.busy &&
+                SEND_MODES.some(([value]) => value === mode)
+            ) {
+                setSendMode(mode);
+            }
+        },
+        stop() {
+            if (busy && store.state.view.live.busy) {
+                attempt(actions.abort);
+            }
+        },
         pending: () => onTheWay.has(conversationId),
         model: {
             conversationId,
@@ -2689,7 +2735,7 @@ export function Composer({ focusOnOpen = true }) {
             />`,
         Mode: () => html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />
             <${ModePick} mode=${sendMode} onPick=${setSendMode} />`,
-        Stop: () => html`<${StopButton} allow=${writable} />`,
+        Stop: () => html`<${StopButton} allow=${() => writable() && canRequest()} />`,
         Mic: () => html`<${MicButton}
             dictation=${dictation}
             class="composer-mic"
@@ -2749,7 +2795,7 @@ export function Composer({ focusOnOpen = true }) {
                 clearTimeout(rest.current);
 
                 // Not for a button, which would move from under the tap.
-                if (event.target === fieldOf(box.current)) {
+                if (inField(box.current, event.target)) {
                     setResting(false);
                 }
             }
