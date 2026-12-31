@@ -1,34 +1,1116 @@
 /**
- * Track 5 seam: the Knots API (`api/knots.ts`) behind `web.knots` and `host.knots`. `app.ts` calls `createKnots` once at
- * start only while the `universalKnots` depth flag is on. Day 0 stub: owned by Track 5.
+ * The Knots API (`api/knots.ts`) behind `web.knots`, `host.knots`, `/api/knots/*`, and the agent's knot tools. Every call
+ * names its actor by a request or a running tool call, never by a field: the host reads the live role first, and refuses
+ * before a knot type's own code runs. A hidden knot and a missing one both answer 404. An agent acts with the lowest
+ * role of the person who asked and of everyone else who sees the session. `app.ts` calls `createKnots` once at start,
+ * only while the `universalKnots` depth flag is on.
  */
-import type { KnotsApi } from "./api/knots.ts";
+import { createHash } from "node:crypto";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ConversationId, Tx } from "@earendil-works/pi-durable";
+import type {
+    KnotCaller,
+    KnotCreate,
+    KnotEnvelope,
+    KnotId,
+    KnotQuery,
+    KnotsApi,
+    KnotSummary,
+    KnotTypeHandle,
+} from "./api/knots.ts";
 import type { PocketApp } from "./app.ts";
-import { notImplemented } from "./depth-flags.ts";
+import { runningCall } from "./app/tool-call.ts";
+import type { User } from "./config.ts";
+import { KnotRolesDoc, type KnotRoleOverlay, type KnotRow } from "./docs.ts";
+import { HttpError } from "./errors.ts";
+import type { ToolCallRef } from "pi-pocket";
+import type { ExtensionWeb, WebRequest } from "./host.ts";
+import { KnotCatalog, newKnotId, page, summaryFilter } from "./knot-catalog.ts";
+import {
+    agentRole,
+    atLeast,
+    isGrantRole,
+    isKnotRole,
+    knotRole,
+    placeRole,
+    within,
+    type KnotDecision,
+    type KnotRole,
+} from "./knot-roles.ts";
+import {
+    checkSummary,
+    grantedCapabilities,
+    KnotTypes,
+    type KnotOwner,
+    type KnotPrincipal,
+    type KnotTypeEntry,
+} from "./knot-types.ts";
+import { WIDGET_TYPE, WidgetKnots, widgetType } from "./knot-widget-adapter.ts";
+import { nameOf, type Tree } from "./record-roles.ts";
+import { rowId } from "./record-fields.ts";
+import { appGraph, nativeTree, SharingDoc } from "./sharing-docs.ts";
+import { KnotSharing } from "./knot-sharing.ts";
 
-/** The app's knots (`app.depth.knots`). Track 5 adds members. */
+const context = BACKGROUND_CONTEXT;
+const MAX_INPUT_BYTES = 256 * 1024;
+const MAX_PAGE = 200;
+const RETIRE_DELAY_MS = 1000;
+const RETIRE_SWEEP_MS = 10 * 60 * 1000;
+
+/** Who acts: a signed-in person, or an agent for the people of one session. */
+export type Principal =
+    | { readonly kind: "person"; readonly user: User; readonly request?: WebRequest }
+    | {
+          readonly kind: "agent";
+          readonly requester: User;
+          readonly viewers: readonly User[];
+          readonly conversationId: number;
+          readonly request: ToolCallRef;
+      };
+
+/** The live sharing graph that roles read: the native tree and the overlays. Detached copies. */
+type Graph = { tree: Tree; overlays: Record<string, KnotRoleOverlay> };
+
+/** The app's knots (`app.depth.knots`). */
 export interface Knots {
-    /** For `host.knots`, and the base of each module's `web.knots`. */
+    /** For `host.knots`: any module's request or running tool call. */
     readonly api: KnotsApi;
+    readonly types: KnotTypes;
+    readonly catalog: KnotCatalog;
+    readonly widgets: WidgetKnots;
+    readonly sharing: KnotSharing;
+    /** A module's `web.knots`: its own requests only. */
+    apiFor(web: ExtensionWeb): KnotsApi;
+    /** What `web.defineKnotType` gives back: it takes the module's own requests only. */
+    handle(entry: KnotTypeEntry, web: ExtensionWeb): KnotTypeHandle;
+    /** The person of a signed-in route. */
+    person(user: User): Principal;
+    /** The agent of a tool call that runs now. */
+    agent(call: ToolCallRef): Promise<Principal>;
+    readonly service: KnotService;
     /** The server stops. */
     close(): Promise<void>;
 }
 
-const missing = (what: string) => () => Promise.reject(notImplemented(`knots.${what}`));
+const isToolCall = (caller: KnotCaller): caller is ToolCallRef =>
+    typeof caller === "object" &&
+    caller !== null &&
+    !("method" in caller) &&
+    "taskId" in caller &&
+    "callId" in caller;
 
-/** Once, when the app opens, with `universalKnots` on. Register loader and npm hooks here. */
-export function createKnots(_app: PocketApp): Knots {
+const hidden = () => new HttpError(404, "No such knot.");
+
+function checkJson(value: unknown, what: string): void {
+    let text: string | undefined;
+
+    try {
+        text = JSON.stringify(value);
+    } catch {
+        text = undefined;
+    }
+
+    if (value !== undefined && (text === undefined || Buffer.byteLength(text) > MAX_INPUT_BYTES)) {
+        throw new HttpError(400, `${what} is JSON of 256 KiB at most.`);
+    }
+}
+
+function description(value: unknown): string | undefined {
+    if (value === undefined || value === "") {
+        return undefined;
+    }
+
+    if (
+        typeof value !== "string" ||
+        value.length > 500 ||
+        /[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/.test(value)
+    ) {
+        throw new HttpError(400, "Use a description of 500 characters at most.");
+    }
+
+    return value;
+}
+
+/** The knots of the catalog and of the widget adapter, as one service over principals. Routes and APIs use it. */
+export class KnotService {
+    readonly #app: PocketApp;
+    readonly types: KnotTypes;
+    readonly catalog: KnotCatalog;
+    readonly widgets: WidgetKnots;
+
+    constructor(app: PocketApp, types: KnotTypes, catalog: KnotCatalog, widgets: WidgetKnots) {
+        this.#app = app;
+        this.types = types;
+        this.catalog = catalog;
+        this.widgets = widgets;
+    }
+
+    /** The live graph, read from the committed documents. */
+    async graph(): Promise<Graph> {
+        const [sharing, roles] = await Promise.all([
+            this.#app.harness.snapshot(SharingDoc, context),
+            this.#app.harness.snapshot(KnotRolesDoc, context),
+        ]);
+
+        return {
+            tree: appGraph(nativeTree, sharing?.trees).tree,
+            overlays: structuredClone(roles?.overlays ?? {}),
+        };
+    }
+
+    /** The graph as a commit sees it: authority is read again inside the commit that acts on it. */
+    static async graphIn(tx: Tx): Promise<Graph> {
+        const sharing = await tx.doc(SharingDoc);
+        const roles = await tx.doc(KnotRolesDoc);
+
+        return {
+            tree: appGraph(nativeTree, sharing.trees).tree,
+            overlays: JSON.parse(JSON.stringify(roles.overlays)) as Graph["overlays"],
+        };
+    }
+
+    /** People are read again each time: a removed person, or a changed role, counts at once. */
+    #fresh(user: User): User {
+        const fresh = this.#app.config.userById(user.id);
+
+        if (fresh === undefined) {
+            throw new HttpError(401, "Sign in first");
+        }
+
+        return fresh;
+    }
+
+    #sees(user: User): (id: number) => boolean {
+        return (id) => {
+            const conversation = id as unknown as ConversationId;
+
+            return (
+                this.#app.sessionMeta(this.#app.rootOf(conversation)) !== undefined &&
+                this.#app.canSee(user, conversation)
+            );
+        };
+    }
+
+    #personRole(user: User, row: KnotRow, graph: Graph, through?: string): KnotDecision {
+        if (this.widgets.owns(row.id)) {
+            return this.widgets.role(row.id, user);
+        }
+
+        return knotRole({
+            person: user,
+            knot: row,
+            tree: graph.tree,
+            overlays: graph.overlays,
+            seesConversation: this.#sees(user),
+            ...(through === undefined ? {} : { through }),
+        });
+    }
+
+    /** The principal's role. An agent's is the lowest of its requester's and of every viewer's. */
+    role(principal: Principal, row: KnotRow, graph: Graph, through?: string): KnotDecision {
+        if (principal.kind === "person") {
+            return this.#personRole(this.#fresh(principal.user), row, graph, through);
+        }
+
+        const requester = this.#personRole(this.#fresh(principal.requester), row, graph, through);
+        const viewers = principal.viewers.flatMap((viewer) => {
+            const fresh = this.#app.config.userById(viewer.id);
+
+            return fresh === undefined ? [] : [this.#personRole(fresh, row, graph, through)];
+        });
+
+        return agentRole(requester, viewers);
+    }
+
+    /** The principal's role at a place of the native tree, as for creating there or moving there. */
+    #placeRole(principal: Principal, graph: Graph, placeId: string): KnotRole {
+        const at = (user: User): KnotRole => {
+            const fresh = this.#app.config.userById(user.id);
+
+            if (fresh === undefined || fresh.sessions !== undefined) {
+                return "none";
+            }
+
+            if (fresh.role === "owner") {
+                return "admin";
+            }
+
+            const { role } = placeRole(graph.tree, graph.overlays, placeId, fresh.id);
+
+            return fresh.role === "viewer" && atLeast(role, "participant") ? "viewer" : role;
+        };
+
+        if (principal.kind === "person") {
+            return at(principal.user);
+        }
+
+        return agentRole(
+            { role: at(principal.requester), via: "" },
+            principal.viewers.map((viewer) => ({ role: at(viewer), via: "" })),
+        ).role;
+    }
+
+    static kindOf(principal: Principal): KnotPrincipal {
+        return principal.kind === "person" ? "people" : "agents";
+    }
+
+    static actorOf(principal: Principal): User {
+        return principal.kind === "person" ? principal.user : principal.requester;
+    }
+
+    #spec(type: string) {
+        return type === WIDGET_TYPE ? this.#widgetEntry : this.types.live(type);
+    }
+
+    get #widgetEntry(): KnotTypeEntry | undefined {
+        return this.types.live(WIDGET_TYPE);
+    }
+
+    envelope(principal: Principal, row: KnotRow, decision: KnotDecision): KnotEnvelope {
+        const entry = this.#spec(row.type);
+        const capabilities = grantedCapabilities(
+            entry?.spec,
+            decision.role,
+            KnotService.kindOf(principal),
+        );
+
+        return {
+            id: row.id,
+            type: row.type,
+            schemaVersion: row.schemaVersion,
+            name: row.name,
+            ...(row.description === undefined ? {} : { description: row.description }),
+            ownerId: row.ownerId,
+            ...(row.placeId === undefined ? {} : { placeId: row.placeId }),
+            ...(row.conversationId === undefined ? {} : { conversationId: row.conversationId }),
+            ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            revision: row.revision,
+            summary: { ...row.summary },
+            access: {
+                role: decision.role,
+                capabilities: [...capabilities].sort(),
+                via: decision.via,
+            },
+            available: entry !== undefined,
+        };
+    }
+
+    async #row(id: string): Promise<KnotRow | undefined> {
+        if (typeof id !== "string") {
+            return undefined;
+        }
+
+        return this.widgets.owns(id) ? this.widgets.row(id) : this.catalog.row(id);
+    }
+
+    #through(graph: Graph, through: unknown): string | undefined {
+        if (through === undefined || through === null) {
+            return undefined;
+        }
+
+        if (!rowId(through) || !Object.hasOwn(graph.tree.places, through)) {
+            throw new HttpError(404, "No such place.");
+        }
+
+        return through;
+    }
+
+    async query(principal: Principal, filter: KnotQuery = {}) {
+        const graph = await this.graph();
+        const where = summaryFilter(filter.whereSummary);
+        const q = typeof filter.q === "string" ? filter.q.trim().toLowerCase().slice(0, 200) : "";
+        const order = filter.orderBy ?? "updatedAt";
+        const direction = filter.direction ?? (order === "name" ? "asc" : "desc");
+        const limit = Math.min(MAX_PAGE, Math.max(1, Math.trunc(Number(filter.limit ?? 50)) || 50));
+        const place = this.#through(graph, filter.placeId);
+
+        if (
+            !["updatedAt", "createdAt", "name"].includes(order) ||
+            !["asc", "desc"].includes(direction) ||
+            (filter.type !== undefined && typeof filter.type !== "string") ||
+            (filter.interface !== undefined && typeof filter.interface !== "string")
+        ) {
+            throw new HttpError(400, "Check the knot query.");
+        }
+
+        const rows = [
+            ...Object.values(await this.catalog.rows()),
+            ...(filter.type === undefined || filter.type === WIDGET_TYPE
+                ? this.widgets.rows()
+                : []),
+        ];
+        const items: (KnotEnvelope & { name: string; updatedAt: number; createdAt: number })[] = [];
+
+        for (const row of rows) {
+            if (
+                (filter.type !== undefined && row.type !== filter.type) ||
+                (row.archivedAt !== undefined && filter.includeArchived !== true)
+            ) {
+                continue;
+            }
+
+            let through: string | undefined;
+
+            if (place !== undefined) {
+                if (row.placeId === place) {
+                    through = undefined;
+                } else if (
+                    filter.includeAncestors === true &&
+                    row.placeId !== undefined &&
+                    within(graph.tree, place, row.placeId)
+                ) {
+                    through = place;
+                } else {
+                    continue;
+                }
+            }
+
+            if (filter.interface !== undefined) {
+                const entry = this.#spec(row.type);
+
+                if (
+                    entry === undefined ||
+                    !this.types.implementsInterface(entry.spec, filter.interface)
+                ) {
+                    continue;
+                }
+            }
+
+            if (!where(row.summary)) {
+                continue;
+            }
+
+            if (
+                q !== "" &&
+                !`${row.name}\n${row.description ?? ""}\n${row.id}`.toLowerCase().includes(q)
+            ) {
+                continue;
+            }
+
+            const decision = this.role(principal, row, graph, through);
+
+            if (decision.role === "none") {
+                continue;
+            }
+
+            items.push(this.envelope(principal, row, decision));
+        }
+
+        const revision = createHash("sha256")
+            .update(
+                JSON.stringify(
+                    items
+                        .map((item) => [item.id, item.revision, item.access.role, item.available])
+                        .sort(),
+                ),
+            )
+            .digest("hex");
+        const result = page(items, order, direction, limit, filter.after);
+
+        return {
+            items: result.items,
+            ...(result.next === undefined ? {} : { next: result.next }),
+            revision,
+        };
+    }
+
+    /** The knot and the principal's role on it. Hidden and missing both throw 404. */
+    async open(principal: Principal, id: string, through?: unknown) {
+        const row = await this.#row(id);
+
+        if (row === undefined) {
+            throw hidden();
+        }
+
+        const graph = await this.graph();
+        const decision = this.role(principal, row, graph, this.#through(graph, through));
+
+        if (decision.role === "none") {
+            throw hidden();
+        }
+
+        return { row, decision, envelope: this.envelope(principal, row, decision) };
+    }
+
+    async get(principal: Principal, id: string, through?: unknown): Promise<KnotEnvelope> {
+        return (await this.open(principal, id, through)).envelope;
+    }
+
+    async create(principal: Principal, input: KnotCreate): Promise<KnotEnvelope> {
+        if (typeof input !== "object" || input === null || typeof input.type !== "string") {
+            throw new HttpError(400, "Give the knot a type and a name.");
+        }
+
+        if (input.type === WIDGET_TYPE) {
+            throw new HttpError(409, "Make widgets with the widget tool or the widget sheet.");
+        }
+
+        const entry = this.types.live(input.type);
+
+        if (entry === undefined) {
+            throw this.types.list().some((each) => each.id === input.type)
+                ? new HttpError(503, `Knot type "${input.type}" is currently disabled`)
+                : new HttpError(404, "No such knot type.");
+        }
+
+        const { spec } = entry;
+        const kind = KnotService.kindOf(principal);
+        const make = spec.make ?? {
+            atLeast: spec.category === "configuration" ? ("admin" as const) : ("editor" as const),
+        };
+
+        if ((make.for ?? "all") !== "all" && make.for !== kind) {
+            throw new HttpError(403, `Only ${make.for} can make this knot.`);
+        }
+
+        const name = nameOf(input.name);
+        const about = description(input.description);
+        const placeId = input.placeId ?? undefined;
+        let conversationId = input.conversationId;
+
+        if (placeId !== undefined && !rowId(placeId)) {
+            throw new HttpError(404, "No such place.");
+        }
+
+        if (principal.kind === "agent") {
+            conversationId ??= placeId === undefined ? principal.conversationId : undefined;
+
+            if (conversationId !== undefined && conversationId !== principal.conversationId) {
+                throw new HttpError(403, "An agent anchors a knot to its own session only.");
+            }
+        }
+
+        if (
+            conversationId !== undefined &&
+            (!Number.isSafeInteger(conversationId) ||
+                conversationId <= 0 ||
+                !this.#sees(KnotService.actorOf(principal))(conversationId))
+        ) {
+            throw new HttpError(404, "No such session.");
+        }
+
+        checkJson(input.input, "The knot's input");
+
+        const actor = this.#fresh(KnotService.actorOf(principal));
+
+        const admit = (graph: Graph) => {
+            if (actor.role === "viewer" || actor.sessions !== undefined) {
+                throw new HttpError(403, "You can view knots here but not make them.");
+            }
+
+            if (placeId === undefined) {
+                return;
+            }
+
+            if (!Object.hasOwn(graph.tree.places, placeId)) {
+                throw new HttpError(404, "No such place.");
+            }
+
+            const role = this.#placeRole(principal, graph, placeId);
+
+            if (!atLeast(role, make.atLeast)) {
+                throw role === "none"
+                    ? new HttpError(404, "No such place.")
+                    : new HttpError(403, "You cannot make this knot in this place.");
+            }
+        };
+
+        admit(await this.graph());
+
+        const now = this.#app.now();
+        const id = newKnotId(now);
+        let row: KnotRow = {
+            id,
+            type: entry.id,
+            schemaVersion: spec.schemaVersion,
+            name,
+            ...(about === undefined ? {} : { description: about }),
+            ownerId: actor.id,
+            ...(placeId === undefined ? {} : { placeId }),
+            ...(conversationId === undefined ? {} : { conversationId }),
+            createdAt: now,
+            updatedAt: now,
+            revision: 1,
+            summary: {},
+            storageRef:
+                spec.storage.mode === "records"
+                    ? {
+                          mode: "records",
+                          module: entry.module,
+                          collection: spec.storage.collection,
+                          rowId: id,
+                      }
+                    : spec.storage.mode === "store"
+                      ? { mode: "store", module: entry.module, key: id }
+                      : spec.storage.mode === "durable-state"
+                        ? { mode: "durable-state", docKey: `${entry.id}/${id}` }
+                        : { mode: "envelope" },
+            grants: {},
+            groupGrants: {},
+        };
+
+        // The type's payload comes first; a commit that fails after it schedules its cleanup.
+        if (spec.lifecycle?.onCreate !== undefined) {
+            const draft = this.envelope(principal, row, { role: "admin", via: "Owner" });
+            const made = await spec.lifecycle.onCreate({
+                knot: draft,
+                input: input.input,
+                actorId: actor.id,
+            });
+
+            row = { ...row, summary: checkSummary(spec, made?.summary) };
+        }
+
+        try {
+            await this.catalog.commit(async (tx, items) => {
+                const graph = await KnotService.graphIn(tx);
+
+                admit(graph);
+                KnotCatalog.room(items);
+
+                if (
+                    spec.override === true &&
+                    placeId !== undefined &&
+                    Object.values(items).some(
+                        (each) =>
+                            each.type === entry.id &&
+                            each.placeId === placeId &&
+                            each.archivedAt === undefined,
+                    )
+                ) {
+                    throw new HttpError(409, "This place has a knot of this type already.");
+                }
+
+                items[id] = row;
+            });
+        } catch (error) {
+            if (spec.lifecycle?.onDelete !== undefined) {
+                void spec.lifecycle.onDelete({ knotId: id, type: entry.id }).catch(() => {});
+            }
+
+            throw error;
+        }
+
+        return this.envelope(principal, row, this.role(principal, row, await this.graph()));
+    }
+
+    async invoke(
+        principal: Principal,
+        id: string,
+        action: string,
+        input: unknown,
+        through?: unknown,
+    ): Promise<unknown> {
+        const { row, decision, envelope } = await this.open(principal, id, through);
+        const entry = this.#spec(row.type);
+
+        if (entry === undefined) {
+            throw new HttpError(503, `Knot type "${row.type}" is currently disabled`);
+        }
+
+        const spec =
+            typeof action === "string" && Object.hasOwn(entry.spec.actions, action)
+                ? entry.spec.actions[action]
+                : undefined;
+
+        if (spec === undefined) {
+            throw new HttpError(404, "No such action.");
+        }
+
+        const capabilities = grantedCapabilities(
+            entry.spec,
+            decision.role,
+            KnotService.kindOf(principal),
+        );
+
+        if (!capabilities.has(spec.capability)) {
+            throw new HttpError(403, "Your role on this knot does not allow that.");
+        }
+
+        checkJson(input, "The action's input");
+
+        return spec.handler(
+            {
+                ...(principal.request === undefined ? {} : { request: principal.request }),
+                principal: KnotService.kindOf(principal),
+                actorId: KnotService.actorOf(principal).id,
+                role: decision.role,
+                capabilities,
+                knot: envelope,
+            },
+            input,
+        );
+    }
+
+    /** One change of a catalog knot, with the role read again inside the commit. */
+    async #change(
+        principal: Principal,
+        id: string,
+        min: (row: KnotRow) => KnotRole,
+        change: (
+            row: KnotRow,
+            graph: Graph,
+            items: Record<string, KnotRow>,
+            tx: Tx,
+        ) => Promise<void> | void,
+    ): Promise<KnotRow> {
+        if (this.widgets.owns(id)) {
+            await this.open(principal, id);
+
+            return this.widgets.refuse("move, archive, or share");
+        }
+
+        return this.catalog.commit(async (tx, items) => {
+            const row = typeof id === "string" && Object.hasOwn(items, id) ? items[id] : undefined;
+
+            if (row === undefined) {
+                throw hidden();
+            }
+
+            const graph = await KnotService.graphIn(tx);
+            const { role } = this.role(principal, row, graph);
+
+            if (role === "none") {
+                throw hidden();
+            }
+
+            if (!atLeast(role, min(row))) {
+                throw new HttpError(403, "Your role on this knot does not allow that.");
+            }
+
+            await change(row, graph, items, tx);
+
+            return JSON.parse(JSON.stringify(row)) as KnotRow;
+        });
+    }
+
+    #moveRole(row: KnotRow): KnotRole {
+        return this.types.live(row.type)?.spec.category === "configuration" ? "admin" : "editor";
+    }
+
+    async move(principal: Principal, id: string, to: string | null): Promise<KnotEnvelope> {
+        if (to !== null && !rowId(to)) {
+            throw new HttpError(404, "No such place.");
+        }
+
+        let from: string | undefined;
+
+        const row = await this.#change(
+            principal,
+            id,
+            (each) => (to === null ? "admin" : this.#moveRole(each)),
+            (each, graph, items) => {
+                from = each.placeId;
+
+                if (to !== null) {
+                    if (!Object.hasOwn(graph.tree.places, to)) {
+                        throw new HttpError(404, "No such place.");
+                    }
+
+                    const role = this.#placeRole(principal, graph, to);
+
+                    if (!atLeast(role, this.#moveRole(each))) {
+                        throw role === "none"
+                            ? new HttpError(404, "No such place.")
+                            : new HttpError(403, "You cannot move knots into that place.");
+                    }
+
+                    if (
+                        this.types.live(each.type)?.spec.override === true &&
+                        Object.values(items).some(
+                            (other) =>
+                                other.id !== each.id &&
+                                other.type === each.type &&
+                                other.placeId === to &&
+                                other.archivedAt === undefined,
+                        )
+                    ) {
+                        throw new HttpError(409, "That place has a knot of this type already.");
+                    }
+                }
+
+                if (each.placeId === (to ?? undefined)) {
+                    return;
+                }
+
+                if (to === null) {
+                    delete each.placeId;
+                } else {
+                    each.placeId = to;
+                }
+
+                each.updatedAt = this.#app.now();
+                each.revision += 1;
+            },
+        );
+        const onMove = this.types.live(row.type)?.spec.lifecycle?.onMove;
+
+        if (onMove !== undefined && from !== row.placeId) {
+            await onMove({
+                knotId: row.id,
+                ...(from === undefined ? {} : { fromPlaceId: from }),
+                ...(row.placeId === undefined ? {} : { toPlaceId: row.placeId }),
+            }).catch(() => {});
+        }
+
+        return this.envelope(principal, row, this.role(principal, row, await this.graph()));
+    }
+
+    async archive(principal: Principal, id: string, archived: boolean): Promise<KnotEnvelope> {
+        if (typeof archived !== "boolean") {
+            throw new HttpError(400, "archived is true or false.");
+        }
+
+        const row = await this.#change(
+            principal,
+            id,
+            () => "admin",
+            (each) => {
+                if ((each.archivedAt !== undefined) === archived) {
+                    return;
+                }
+
+                if (archived) {
+                    each.archivedAt = this.#app.now();
+                } else {
+                    delete each.archivedAt;
+                }
+
+                each.updatedAt = this.#app.now();
+                each.revision += 1;
+            },
+        );
+
+        return this.envelope(principal, row, this.role(principal, row, await this.graph()));
+    }
+
+    async remove(principal: Principal, id: string): Promise<void> {
+        if (this.widgets.owns(id)) {
+            const { decision } = await this.open(principal, id);
+
+            if (principal.kind === "agent" || !atLeast(decision.role, "admin")) {
+                throw new HttpError(403, "Only an admin of this widget can do that.");
+            }
+
+            return this.widgets.remove(principal.user, id);
+        }
+
+        const row = await this.#change(
+            principal,
+            id,
+            () => "admin",
+            async (each, _graph, items, tx) => {
+                delete items[each.id];
+                await KnotCatalog.retire(tx, each.id, each.type, this.#app.now());
+            },
+        );
+
+        await this.retire(row.type);
+    }
+
+    async setGrant(
+        principal: Principal,
+        id: string,
+        target: { readonly userId: string } | { readonly groupId: string },
+        role: KnotRole,
+    ): Promise<KnotEnvelope> {
+        if (principal.kind !== "person") {
+            throw new HttpError(403, "Only people share knots.");
+        }
+
+        if (!isKnotRole(role) || typeof target !== "object" || target === null) {
+            throw new HttpError(400, "Give a person or a group, and a role.");
+        }
+
+        if (this.widgets.owns(id)) {
+            await this.widgets.setGrant(principal.user, id, target, role);
+
+            return this.get(principal, id);
+        }
+
+        const actor = this.#fresh(principal.user);
+        const row = await this.#change(
+            principal,
+            id,
+            () => "admin",
+            (each, graph) => {
+                if ("userId" in target) {
+                    const person = rowId(target.userId)
+                        ? this.#app.config.userById(target.userId)
+                        : undefined;
+
+                    if (person === undefined || person.sessions !== undefined) {
+                        throw new HttpError(404, "No such person.");
+                    }
+
+                    if (person.id === each.ownerId || person.role === "owner") {
+                        throw new HttpError(409, "The owner already has full access.");
+                    }
+
+                    if (role === "admin" && actor.role !== "owner" && actor.id !== each.ownerId) {
+                        throw new HttpError(403, "Only the knot's owner makes another admin.");
+                    }
+
+                    if (role === "none") {
+                        delete each.grants[person.id];
+                    } else if (isGrantRole(role)) {
+                        each.grants[person.id] = role;
+                    }
+                } else if ("groupId" in target) {
+                    const { groupId } = target;
+
+                    if (!rowId(groupId) || !Object.hasOwn(graph.tree.groups, groupId)) {
+                        throw new HttpError(404, "No such group.");
+                    }
+
+                    const parent = graph.tree.groups[groupId]!.parent;
+
+                    if (parent !== undefined && parent !== each.placeId) {
+                        throw new HttpError(404, "No such group.");
+                    }
+
+                    if (role === "admin" && actor.role !== "owner" && actor.id !== each.ownerId) {
+                        throw new HttpError(403, "Only the knot's owner makes another admin.");
+                    }
+
+                    if (role === "none") {
+                        delete each.groupGrants[groupId];
+                    } else if (isGrantRole(role)) {
+                        each.groupGrants[groupId] = role;
+                    }
+                } else {
+                    throw new HttpError(400, "Give a person or a group.");
+                }
+
+                each.updatedAt = this.#app.now();
+                each.revision += 1;
+            },
+        );
+
+        return this.envelope(principal, row, this.role(principal, row, await this.graph()));
+    }
+
+    /** A module's type changes the summary of one of its knots: the caller must be at least a participant. */
+    async updateSummary(
+        principal: Principal,
+        entry: KnotTypeEntry,
+        id: string,
+        summary: unknown,
+    ): Promise<KnotEnvelope> {
+        if (this.types.live(entry.id) !== entry) {
+            throw new HttpError(503, `Knot type "${entry.id}" is currently disabled`);
+        }
+
+        const checked = checkSummary(entry.spec, summary);
+        const row = await this.#change(
+            principal,
+            id,
+            () => "participant",
+            (each) => {
+                if (each.type !== entry.id) {
+                    throw hidden();
+                }
+
+                each.summary = { ...each.summary, ...checked };
+                each.updatedAt = this.#app.now();
+                each.revision += 1;
+            },
+        );
+
+        return this.envelope(principal, row, this.role(principal, row, await this.graph()));
+    }
+
+    /** Runs the cleanup jobs of a type while it is live. A job that fails stays, and runs again later. */
+    async retire(type: string): Promise<void> {
+        const entry = this.types.live(type);
+
+        if (entry === undefined) {
+            return;
+        }
+
+        for (const job of await this.catalog.jobs(type)) {
+            const onDelete = entry.spec.lifecycle?.onDelete;
+
+            try {
+                await onDelete?.({ knotId: job.knotId, type });
+                await this.catalog.settle(job.knotId);
+            } catch (error) {
+                await this.catalog.settle(job.knotId, String((error as Error)?.message ?? error));
+            }
+        }
+    }
+
+    /** The known types, for the generic views. */
+    typeList() {
+        return this.types.list().map(({ id, entry, last }) => {
+            const spec = (entry ?? last).spec;
+
+            return {
+                id,
+                title: spec.title,
+                description: spec.description,
+                ...(spec.icon === undefined ? {} : { icon: spec.icon }),
+                category: spec.category,
+                interfaces: [...(spec.interfaces ?? [])],
+                actions: Object.entries(spec.actions).map(([name, action]) => ({
+                    name,
+                    capability: action.capability,
+                    label: spec.capabilities[action.capability]?.label ?? name,
+                })),
+                available: entry !== undefined,
+            };
+        });
+    }
+}
+
+/** Once, when the app opens, with `universalKnots` on. */
+export function createKnots(app: PocketApp): Knots {
+    const types = new KnotTypes();
+    const catalog = new KnotCatalog(app);
+    const widgets = new WidgetKnots(app);
+    const service = new KnotService(app, types, catalog, widgets);
+    const sharing = new KnotSharing(app);
+    const builtIn: KnotOwner = { module: "pocket", live: () => true };
+
+    types.define("pocket", widgetType(app), builtIn, true);
+
+    // Cleanup jobs run once their type is live: soon after a version declares it, and now and then after that.
+    const sweep = () => {
+        for (const { id, entry } of types.list()) {
+            if (entry !== undefined) {
+                void service.retire(id).catch(() => {});
+            }
+        }
+    };
+
+    const timers = new Set<NodeJS.Timeout>();
+    const stopListening = types.onChange(() => {
+        const timer = setTimeout(() => {
+            timers.delete(timer);
+            sweep();
+        }, RETIRE_DELAY_MS);
+
+        timer.unref();
+        timers.add(timer);
+    });
+    const interval = setInterval(sweep, RETIRE_SWEEP_MS);
+
+    interval.unref();
+
+    const stop = () => {
+        stopListening();
+        clearInterval(interval);
+        timers.forEach(clearTimeout);
+    };
+
+    const person = (user: User): Principal => ({ kind: "person", user });
+
+    const agent = async (call: ToolCallRef): Promise<Principal> => {
+        const { conversationId } = await runningCall(app, call);
+        const by = app.attribution.requesterOf(conversationId);
+        const requester = app.steeringUser(conversationId, by);
+
+        if (requester === undefined) {
+            throw new HttpError(
+                403,
+                "No person who can steer this session is known for this call.",
+            );
+        }
+
+        const viewers = app.config.users.filter(
+            (user) =>
+                user.id !== requester.id &&
+                user.role !== "owner" &&
+                app.canSee(user, conversationId),
+        );
+
+        return {
+            kind: "agent",
+            requester,
+            viewers,
+            conversationId: Number(conversationId),
+            request: { conversationId, taskId: call.taskId, callId: call.callId },
+        };
+    };
+
+    /** The actor of a call. A request is checked as the module's own when `web` is given. */
+    const principal = async (
+        caller: KnotCaller,
+        write: boolean,
+        web?: ExtensionWeb,
+    ): Promise<Principal> => {
+        if (isToolCall(caller)) {
+            return agent(caller);
+        }
+
+        const request = caller as WebRequest;
+        const user = app.webs.request(request, write ? "steer" : "view", web);
+
+        if (write && request.method === "GET") {
+            throw new HttpError(403, "Use a non-GET request to change knots.");
+        }
+
+        return { kind: "person", user, request };
+    };
+
+    const apiOf = (web?: ExtensionWeb): KnotsApi => {
+        const api: KnotsApi = {
+            query: async (caller, filter) =>
+                service.query(await principal(caller, false, web), filter),
+            get: async (caller, id, options) =>
+                service.get(await principal(caller, false, web), id, options?.throughPlaceId),
+            create: async (caller, input) =>
+                service.create(await principal(caller, true, web), input),
+            invoke: async <O>(
+                caller: KnotCaller,
+                id: KnotId,
+                action: string,
+                input?: unknown,
+                options?: { readonly throughPlaceId?: string },
+            ) =>
+                // The knot's capability decides, not the route: a viewer may run a viewer's action.
+                (await service.invoke(
+                    await principal(caller, false, web),
+                    id,
+                    action,
+                    input,
+                    options?.throughPlaceId,
+                )) as O,
+            move: async (caller, id, to) =>
+                service.move(await principal(caller, true, web), id, to),
+            archive: async (caller, id, archived) =>
+                service.archive(await principal(caller, true, web), id, archived),
+            remove: async (caller, id) => service.remove(await principal(caller, true, web), id),
+            setGrant: async (caller, id, target, role) =>
+                service.setGrant(await principal(caller, true, web), id, target, role),
+        };
+
+        return Object.freeze(api);
+    };
+
     return {
-        api: Object.freeze({
-            query: missing("query"),
-            get: missing("get"),
-            create: missing("create"),
-            invoke: missing("invoke"),
-            move: missing("move"),
-            archive: missing("archive"),
-            remove: missing("remove"),
-            setGrant: missing("setGrant"),
-        }),
-        close: async () => {},
+        api: apiOf(),
+        types,
+        catalog,
+        widgets,
+        sharing,
+        service,
+        apiFor: (web) => apiOf(web),
+        handle: (entry, web) =>
+            Object.freeze({
+                type: entry.id,
+                updateSummary: async (
+                    caller: KnotCaller,
+                    id: KnotId,
+                    summary: Partial<KnotSummary>,
+                ) => service.updateSummary(await principal(caller, true, web), entry, id, summary),
+            }) as KnotTypeHandle,
+        person,
+        agent,
+        close: async () => {
+            stop();
+        },
     };
 }
