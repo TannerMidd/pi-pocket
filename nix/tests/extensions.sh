@@ -27,13 +27,9 @@ mkdir "$directory/owner-assets"
 printf 'asset\n' > "$directory/owner-assets/data"
 ln -s "$root/owner-assets-missing" "$directory/node_modules"
 
-# An empty initial declaration neither adopts nor deletes existing files.
+# An empty initial declaration must not adopt existing files.
 manage
 test ! -s "$manifest"
-cmp "$directory/owner.ts" "$root/owner-saved.ts"
-test -L "$directory/owner-link.ts"
-test -L "$directory/node_modules"
-test -f "$directory/owner-assets/data"
 
 manage "$root/v1.ts" 'declared file.ts'
 cmp "$directory/declared file.ts" "$root/v1.ts"
@@ -76,6 +72,10 @@ test ! -L "$directory/replacement.ts"
 test ! -s "$manifest"
 cmp "$directory/owner.ts" "$root/owner-saved.ts"
 
+# Another start with no declarations must leave the manifest empty.
+manage
+test ! -s "$manifest"
+
 # Do not recursively delete a directory even when its name is in the manifest.
 printf 'blocked.ts\n' > "$manifest"
 mkdir "$directory/blocked.ts"
@@ -101,16 +101,9 @@ test -f "$root/owner-saved.ts"
 mv "$directory" "$root/real-extensions"
 ln -s "$root/real-extensions" "$directory"
 refuse
-test -f "$root/real-extensions/owner.ts"
 
-# With no declarations, repeated starts leave owner files and dependency links intact.
-rm "$directory"
-mv "$root/real-extensions" "$directory"
-rm "$manifest"
-manage
-manage
-cmp "$directory/owner.ts" "$root/owner-saved.ts"
-test -L "$directory/owner-link.ts"
-test -L "$directory/node_modules"
-test -f "$directory/owner-assets/data"
-test ! -s "$manifest"
+# Owner files and links survive every start, replacement and refusal.
+cmp "$root/real-extensions/owner.ts" "$root/owner-saved.ts"
+test -L "$root/real-extensions/owner-link.ts"
+test -L "$root/real-extensions/node_modules"
+test -f "$root/real-extensions/owner-assets/data"

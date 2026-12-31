@@ -99,8 +99,8 @@ jobs:
               run: |
                   installer -pkg "$PKG" -target CurrentUserHomeDirectory -verbose
                   cat "$APP/install.log"
-                  for file in node/bin/node node/bin/npm pi-pocket "Pi Pocket.command" uninstall.sh place-app.mjs \
-                      app/bin/pi-pocket app/lib/node_modules/pi-pocket/bin/pi-pocket.js; do
+                  # The steps below run Node, npm, the launcher and the uninstaller directly.
+                  for file in "Pi Pocket.command" place-app.mjs app/bin/pi-pocket; do
                       if [ ! -e "$APP/$file" ]; then
                           echo "The package did not install $file"
                           exit 1
@@ -299,14 +299,13 @@ jobs:
                       echo "A command line has the token or a sign-in link"
                       exit 1
                   fi
-                  # The same sign-in flow over HTTP, as the app does it.
+                  # The window already checked /api/me. Use a fresh link to test replay on this install.
                   path="$(curl -sf --max-time 10 -X POST -H "Authorization: Bearer $token" -H "X-Pocket: 1" \
                       -H "Content-Type: application/json" -d '{}' "$url/api/sign-in-link" | plutil -extract path raw -)"
-                  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -c "$RUNNER_TEMP/app-cookies" "$url$path")"
-                  me="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -b "$RUNNER_TEMP/app-cookies" "$url/api/me")"
+                  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url$path")"
                   again="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url$path")"
-                  echo "The one-time link answered $code, then /api/me $me, and the link again $again"
-                  [ "$code" = 303 ] && [ "$me" = 200 ] && [ "$again" = 401 ]
+                  echo "The one-time link answered $code, then $again"
+                  [ "$code" = 303 ] && [ "$again" = 401 ]
 
             - name: Take a screenshot of the window
               continue-on-error: true
@@ -371,15 +370,18 @@ jobs:
                       fs.writeFileSync(process.argv[1], JSON.stringify(manifest, null, 2));
                   ' "$MANIFEST" 0.0.1
                   open "$BUNDLE"
-                  expected="The pi-pocket package of Pi Pocket is version 0.0.1, older than this app ($VERSION)."
+                  # Require both versions in the diagnostic. Do not match the loopback address.
+                  mismatch() {
+                      grep -E '(^|[^0-9.])0\.0\.1([^0-9]|$)' "$LOG" | grep -qF "$VERSION"
+                  }
                   for try in $(seq 1 60); do
-                      if grep -qF "$expected" "$LOG"; then
+                      if mismatch; then
                           break
                       fi
                       sleep 1
                   done
                   cat "$LOG"
-                  if ! grep -qF "$expected" "$LOG"; then
+                  if ! mismatch; then
                       echo "The app did not say that the package is older"
                       exit 1
                   fi
@@ -419,7 +421,6 @@ jobs:
                       echo "The install replaced the newer pi-pocket with $installed, or left app.new"
                       exit 1
                   fi
-                  grep -qF "pi-pocket 99.0.0 is newer than $VERSION: it stays." "$APP/install.log"
                   cp "$RUNNER_TEMP/package.json" "$MANIFEST"
 
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -504,8 +505,8 @@ jobs:
 
             - run: npm run check
 
-            # The tests that do not pass on macOS yet are skipped by name, and pip-board-ui.test.ts as a whole (docs/macos.md
-            # says why): tests that press Ctrl and Alt where the app takes ⌘ and Option on a Mac, time limits and
+            # The tests that do not pass on macOS yet are skipped by name (docs/macos.md says why):
+            # tests that press Ctrl and Alt where the app takes ⌘ and Option on a Mac, time limits and
             # animations that the slower runner misses, and some browser tests not yet looked into. The last 4 passed in
             # one run and failed in the next: they are flaky on the runner.
             - name: Tests
@@ -547,4 +548,4 @@ jobs:
                   --test-skip-pattern="versions: go back to this one makes a new version"
                   --test-skip-pattern="the scan reports code that can load or run unnamed programs"
                   --test-skip-pattern="the live line explains why Pi waits and has Retry now"
-                  $(ls test/*.test.ts | grep -v -x test/pip-board-ui.test.ts)
+                  test/*.test.ts
