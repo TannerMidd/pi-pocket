@@ -520,7 +520,11 @@ export function PeopleSheet() {
         ${reviewIndex("account", sections, root, closeSheet)}
         ${
             canInvite &&
-            html`<button class="button primary wide" data-review-section="invite" onClick=${() => openSheet({ type: "invite" })}>
+            html`<button
+                class="button primary wide"
+                data-review-section="invite"
+                onClick=${() => openSheet({ type: "invite" })}
+            >
                 <${Icon} name="plus" size=${16} /> Invite someone
             </button>`
         }

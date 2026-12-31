@@ -161,6 +161,7 @@ test("a public command palette, version table and independent host reviews on ph
     };
 
     await see(`window.reviews && window.registeredOrdinary && ${host}.viewSynced(${id})`);
+
     for (const target of [launcher, review, "pocket-files.picker"]) {
         assert.equal(
             await page.evaluate(
@@ -169,6 +170,7 @@ test("a public command palette, version table and independent host reviews on ph
             "false",
         );
     }
+
     await page.evaluate(`(await import('/theme.js')).setPrefs({motion:'reduced'})`);
     await pick(choices);
     assert.equal(
@@ -244,6 +246,11 @@ test("a public command palette, version table and independent host reviews on ph
         `document.querySelector('.approval[data-review="approval"] .primary') && document.querySelector('#pretend')`,
     );
     await press("#pretend");
+    // A navigator can be selected without its sibling layout rule.
+    await pick({ "behavior:core:panel:review": null });
+    await see(
+        `document.querySelector('.approval[data-review]:not([data-review-frame])') && document.querySelector('#pretend')`,
+    );
     await page.evaluate(`document.querySelector('.approval .primary').click()`);
     await see(
         `${host}.store.state.view.approvals?.length === 1 && document.querySelector('.approval:not(:has(:disabled))')`,
@@ -254,6 +261,7 @@ test("a public command palette, version table and independent host reviews on ph
     assert.doesNotMatch(JSON.stringify(observed), /pending.ts|Review this layout/);
     await press(".approval .deny");
     await see(`!document.querySelector('.approval')`);
+    await pick({ "behavior:core:panel:review": choices["behavior:core:panel:review"] });
     await page.evaluate(
         `${host}.store.set({auth: {flowId:'test',providerName:'Example', events:[],prompt:{type:'secret',id:'test',message:'Example key'}}})`,
     );

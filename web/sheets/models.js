@@ -1175,7 +1175,11 @@ export function ModelsSheet({ focus = null }) {
                       null,
                       active &&
                           html`<section class="models-cards" aria-label="Model details">
-                ${active === "pulse" ? html`<${PulseCard} ...${cards} />` : html`<${ExtensionCard} id=${active} ...${cards} />`}
+                ${
+                    active === "pulse"
+                        ? html`<${PulseCard} ...${cards} />`
+                        : html`<${ExtensionCard} id=${active} ...${cards} />`
+                }
             </section>`,
                   ]
                 : ["Models", models],

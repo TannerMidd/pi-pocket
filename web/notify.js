@@ -3,10 +3,9 @@ import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
 import { delegationOn } from "./delegation.js";
 import { callHost, hostCan } from "./host.js";
+import { replaces, screenRows } from "./screen-view.js";
 import { api, attempt, closeSheet, notify, sessionUnread } from "./store.js";
 import { html, Loader, Sheet, Switch } from "./ui.js";
-
-import { replaces, screenRows } from "./screen-view.js";
 
 const supported =
     "serviceWorker" in navigator && "PushManager" in globalThis && "Notification" in globalThis;

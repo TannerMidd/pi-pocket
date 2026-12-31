@@ -186,6 +186,35 @@ export function mesh(pocket: Pocket, web: Web) {
             return null;
         },
     });
+    web.client("picker.js", { access: "owner", screens: true });
+    pocket.contribute("screen:core:sheet:find", {
+        ...spec,
+        contract: 2,
+        component({ actions, model }) {
+            const row = model.results[0];
+
+            return row && pocket.h("button", { onClick: () => actions.jump(row.id) }, row.snippet);
+        },
+    });
+    pocket.contribute("screen:core:panel:review", {
+        ...spec,
+        component({ actions, model }) {
+            // @ts-expect-error No approval decision in the navigator.
+            actions.approve();
+            // @ts-expect-error Never expose a secret prompt.
+            model.prompt;
+
+            return model.flow;
+        },
+    });
+    pocket.contribute("pocket-files.picker", {
+        ...spec,
+        component({ actions, model }) {
+            const row = model.items[0];
+
+            return row && pocket.h("button", { onClick: () => actions.choose(row.id) }, row.name);
+        },
+    });
     const { Component } = pocket.definePoint<{ label: string }>("row", {
         mode: "list",
         title: "Row",

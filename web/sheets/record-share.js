@@ -148,7 +148,11 @@ function RowShareSheet({ sheet }) {
                                   const label = nameOf(userId);
                                   const eligible = recipientById.has(userId);
 
-                                  return html`<div class="widget-row" key=${userId} data-review-section="grants">
+                                  return html`<div
+                                      class="widget-row"
+                                      key=${userId}
+                                      data-review-section="grants"
+                                  >
                                       <span class="grow">${label}</span>
                                       ${
                                           eligible

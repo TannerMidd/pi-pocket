@@ -18,7 +18,7 @@ export function reviewStyle(flow) {
 // The closed vocabulary maps only to host styles. There is no rule that hides, moves or disables
 // a required control. Synthetic clicks are not a way to operate the new presentation.
 export function reviewProps(flow) {
-    const style = reviewStyle(flow);
+    const style = reviewStyle(flow) || (flow && hasView(REVIEW) && {});
 
     return style
         ? {

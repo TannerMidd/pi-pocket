@@ -1613,7 +1613,8 @@ export function Launcher({ leaving, returnTo, over = null }) {
             aria-label="Launcher"
             tabindex="-1"
             onKeyDown=${onKey}
-            onMouseDown=${(event) => !replacement && event.target !== input.current && event.preventDefault()}
+            onMouseDown=${(event) =>
+                !replacement && event.target !== input.current && event.preventDefault()}
         >
             <div class="grip" aria-hidden="true"></div>
             <div class="launcher-input" data-part="launcher-input">

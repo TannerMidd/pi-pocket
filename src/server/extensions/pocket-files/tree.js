@@ -120,7 +120,12 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
             }}
         >
             <${Picker}
-                model=${Object.freeze({ conversationId: id, query, depth, items: Object.freeze(items) })}
+                model=${Object.freeze({
+                    conversationId: id,
+                    query,
+                    depth,
+                    items: Object.freeze(items),
+                })}
                 actions=${Object.freeze({ choose })}
                 parts=${Object.freeze(children)}
                 fallback=${fallback}

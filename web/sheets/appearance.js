@@ -648,7 +648,10 @@ export function AppearanceSheet() {
         onClose=${closeSheet}
         wide=${true}
         className=${`appearance-sheet show-${tab}`}
-        actions=${replaces("appearance") && html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`}
+        actions=${
+            replaces("appearance") &&
+            html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`
+        }
         describe=${describe}
     >
         <div class="segmented appearance-tabs" role="group" aria-label="Show">

@@ -797,7 +797,11 @@ export function ProvidersSheet() {
             ${
                 side &&
                 split &&
-                html`<aside class="providers-side" aria-label="Subagent models" data-review-section="subagents">
+                html`<aside
+                    class="providers-side"
+                    aria-label="Subagent models"
+                    data-review-section="subagents"
+                >
                     <${SubagentModels} names=${names} />
                 </aside>`
             }
