@@ -15,6 +15,7 @@ import {
     storeSeam,
 } from "./fixtures/depth-store.ts";
 import assert from "node:assert/strict";
+import { restoreCase } from "../src/server/owned-store-intents.ts";
 import { after, test, type TestContext } from "node:test";
 
 after(cleanUp);
@@ -23,12 +24,10 @@ const WINDOW = 1024;
 /** Enough ops after the old ones to push them out of the window. */
 const AFTER = 1050;
 
-async function setUp(t: TestContext): Promise<{ world: DepthWorld; seam?: OwnedStoresSeam }> {
+async function setUp(t: TestContext): Promise<{ world: DepthWorld; seam: OwnedStoresSeam }> {
     const world = await openWorld(["ownedStores"]);
 
-    if (!(await startEvents(t, world))) {
-        return { world };
-    }
+    await startEvents(t, world);
 
     return { world, seam: storeSeam(t, world) };
 }
@@ -124,10 +123,6 @@ test("Undo to snapshots past the 1,024-op window never applies an op again", asy
     const { world, seam } = await setUp(t);
 
     try {
-        if (seam === undefined) {
-            return;
-        }
-
         // S0: op-old-1's Step 1 commits before the capture, its Step 2 after it. S1, the race: op-race-1's Step 2
         // commits while the snapshot is in flight. Both are in the snapshot pending, and both end pinned at once.
         const s0 = await snapshotAround(world, seam, "op-old-1", "after-capture");
@@ -191,10 +186,6 @@ test("an untracked backup's aged-out op is quarantined and never applied again",
     const { world, seam } = await setUp(t);
 
     try {
-        if (seam === undefined) {
-            return;
-        }
-
         const backup = await snapshotAround(world, seam, "op-lost-1", "after-capture");
 
         // Without its pins the snapshot is like a backup that the owner copied in from elsewhere (Case 4).
@@ -222,10 +213,6 @@ test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
     const { world, seam } = await setUp(t);
 
     try {
-        if (seam === undefined) {
-            return;
-        }
-
         const ops = Array.from({ length: 8 }, (_, index) => `op-par-${index}`);
 
         const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
@@ -251,27 +238,8 @@ test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
     }
 });
 
-/** Track 2's pure restore rule (`owned-store-intents.ts`), asked for by Track 6: one of the 4 cases of design §1(b). */
-type RestoreCase = (input: {
-    inLedger: boolean;
-    applied: boolean;
-    opSeq: number;
-    evictedThroughOpSeq: number;
-}) => 1 | 2 | 3 | 4;
-
-test("the restore rule: ledger first, then applied ops, then the window; out of order fails closed", async (t) => {
-    const path = "../src/server/owned-store-intents.ts";
-    const intents: { restoreCase?: RestoreCase } | undefined = await import(path).catch(
-        () => undefined,
-    );
-    const restoreCase = intents?.restoreCase;
-
-    if (restoreCase === undefined) {
-        t.skip("Track 2 has not landed restoreCase in owned-store-intents.ts");
-
-        return;
-    }
-
+/** Track 2's pure restore rule (`owned-store-intents.ts`): one of the 4 cases of design §1(b). */
+test("the restore rule: ledger first, then applied ops, then the window; out of order fails closed", () => {
     const c = (inLedger: boolean, applied: boolean, opSeq: number, evictedThroughOpSeq: number) =>
         restoreCase({ inLedger, applied, opSeq, evictedThroughOpSeq });
 
