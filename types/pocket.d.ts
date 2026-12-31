@@ -27,6 +27,11 @@ import type {
 } from "pi-pocket/api/knots";
 import type { OwnedQueryDef, OwnedStore, OwnedStoreSpec } from "pi-pocket/api/owned-store";
 import type {
+    PocketQueryWatchHandle,
+    RecordQueryResultV2,
+    RecordQueryV2,
+} from "pi-pocket/api/records-v2";
+import type {
     Api,
     ClassifierAnswer,
     ClassifierQuestion,
@@ -3512,7 +3517,8 @@ export type RecordOp =
 
 /**
  * One complete, closed schema in the history of a drop-in's records. After v1, supply migrate
- * defaults or (for managed collections) ops. Only additions and renames permit projection.
+ * defaults or (for managed collections) ops. Only additions and renames permit projection. Up to 32 fields and 32
+ * versions; 48 of each while the owner turns on the depth feature `recordsV2` (unreleased and experimental).
  * @since 1.0.0
  * @experimental
  */
@@ -3705,7 +3711,9 @@ type RecordNumberColumn<F> = {
 type RecordMeasures = Record<string, number | null>;
 
 /**
- * A page of a managed collection, optionally matched to one visible row through a declared reference.
+ * A page of a managed collection, optionally matched to one visible row through a declared reference. While the
+ * owner turns on the depth feature `recordsV2` (unreleased and experimental), `RecordQueryV2` adds up to 4 named
+ * `joins` instead of `join`.
  * @since 1.0.0
  * @experimental
  */
@@ -3802,7 +3810,8 @@ export interface ConversationRecords<F = RecordValues> {
 }
 
 /**
- * One to four managed collections in one scope. Only a reference field can resolve `@alias` in this batch.
+ * One to four managed collections in one scope (one to eight while the owner turns on the depth feature `recordsV2`,
+ * unreleased and experimental). Only a reference field can resolve `@alias` in this batch.
  * @since 1.0.0
  * @experimental
  */
@@ -10666,6 +10675,22 @@ export interface Pocket {
         target: { module?: string; collection: string; conversationId?: number },
         listener: () => void,
     ): () => void;
+    /**
+     * Keeps a record query live: `onChange` gets the first result, then each change as the host applies it (inserts,
+     * patches, removals), and `error` when access ends. Present only while the owner turns on the depth feature
+     * `recordsV2`: check that it is there. The host stops it when this version of the module goes away.
+     * @since unreleased
+     * @experimental
+     */
+    watchQuery?<F = RecordValues>(
+        target: {
+            module?: string;
+            collection: string;
+            conversationId?: number;
+            query: RecordQueryV2<F>;
+        },
+        onChange: (current: RecordQueryResultV2<F> | undefined, error?: Error) => void,
+    ): PocketQueryWatchHandle<F>;
     /**
      * Called initially, on a sharing invalidation for this account and on a connection change. No
      * roster data. Clear stale facts; if online, read through your route. Returns how to stop.

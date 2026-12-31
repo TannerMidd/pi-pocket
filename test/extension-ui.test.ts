@@ -104,6 +104,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     shareRecord: true,
     onSharing: true,
     onRecords: true,
+    watchQuery: true,
     useRecordQuery: true,
     notify: true,
     rail: true,
@@ -150,6 +151,8 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     style: true,
     onDispose: true,
 };
+/** `Pocket`'s optional depth members, by the flag that adds each to `pocket` (`depth-flags.ts`). */
+const DEPTH_MEMBERS: Partial<Record<keyof Pocket, "recordsV2">> = { watchQuery: "recordsV2" };
 
 /** The owner's meter: a route, events, and a browser module with a rail button and a page. */
 const METER = `/** Meter: a reading on a page of its own. */
@@ -395,7 +398,13 @@ test(
         await until(() => has(rail("Meter")), "the meter tool");
         assert.deepEqual(
             await withMeter<string[]>(`return JSON.stringify(Object.keys(pocket).sort())`),
-            Object.keys(POCKET_MEMBERS).sort(),
+            Object.keys(POCKET_MEMBERS)
+                .filter((name) => {
+                    const flag = DEPTH_MEMBERS[name as keyof Pocket];
+
+                    return flag === undefined || app.depth.flags[flag];
+                })
+                .sort(),
             "pocket has the members of Pocket in types/pocket.d.ts",
         );
         await clickNavigation(page, { selector: rail("Meter") });

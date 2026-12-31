@@ -87,7 +87,7 @@ Save [linked collections together](../records.md#link-collections-and-save-toget
 
 Since 1.0.0 · Experimental
 
-- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`.
+- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`. Unreleased · Experimental: one to eight while the owner turns on the depth feature `recordsV2` ([limits](limits.md#versioned-records)).
 - For an [explicit rewrite](../records.md#compute-a-migration), give exactly one change for that collection: `{ rewrite: rows }` with all existing ids and complete new fields, or `{ rewriteStaged: token }` with a complete [paged rewrite](../records.md#stage-a-large-rewrite-in-pages) and its matching `revision`.
 - Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
 

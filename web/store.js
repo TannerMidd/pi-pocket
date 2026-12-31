@@ -16,6 +16,7 @@ import {
 import { hostCan, onPageVisibility, pageVisible } from "./host.js";
 import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { moment } from "./clock.js";
+import { DEPTH } from "./depth-flags.js";
 import * as disk from "./session-cache.js";
 import { clearWidgetCopies } from "./widget-copies.js";
 import { personStorage } from "./person-storage.js";
@@ -398,6 +399,17 @@ export function onRecords(listener) {
     recordsListener = listener;
 }
 
+/**
+ * The live queries' module (`record-watch.js`), loaded with the first `records.delta`: it imports this module, so a
+ * static import would run it before this one. One promise keeps the events in the order they came.
+ */
+let recordWatch;
+
+function queryEvent(event) {
+    recordWatch ??= import("./record-watch.js");
+    void recordWatch.then(({ receiveQueryEvent }) => receiveQueryEvent(event));
+}
+
 /** Who hears the notifications for an embedder: `embedder.js`, which imports this module. */
 const embedderListeners = new Set();
 
@@ -634,6 +646,8 @@ const handlers = {
     widget: (data) => widgetListener?.(data),
     // A payload-free invalidation for watched extension records (`record-live.js`).
     records: (data) => recordsListener?.(data),
+    // A change of a live record query (`record-watch.js`), only while the depth flag `recordsV2` is on.
+    ...(DEPTH.recordsV2 && { "records.delta": queryEvent }),
     sharing: () => window.dispatchEvent(new Event("pocket:sharing")),
     "session-access": (user, generation) => {
         if (acceptPerson(user, generation) && user.accessStamp !== store.state.me?.accessStamp) {

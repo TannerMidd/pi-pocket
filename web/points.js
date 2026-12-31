@@ -4,6 +4,8 @@
 // A service is an object that a module offers (`pocket.provide`). `extension-ui.js` keeps what each module added, for
 // as long as that version runs, and `views.js` draws. This says what is there now, and what fits.
 import { CONTROLS, CONTROL_FLOWS, controlSlot } from "./control-tree.js";
+import { DEPTH } from "./depth-flags.js";
+import { KNOT_POINTS } from "./knot-points.js";
 import { readPreset } from "./layout-format.js";
 import { checkVersion, contractProblem } from "./screen-contract.js";
 import { CORE_SCREENS, LAYER_PLACES, screenAddress, screenInfo } from "./screens.js";
@@ -92,6 +94,8 @@ const fixed = {
     "core:context-summary": slot("Context summary"),
     "core:memory": slot("Memory"),
     "core:roster": slot("Group members", { layout: true }),
+    // The knot points (`knot-points.js`), only while the depth flag `universalKnots` is on as the page loads.
+    ...(DEPTH.universalKnots ? KNOT_POINTS : {}),
 };
 
 export const CORE_POINTS = Object.freeze(

@@ -213,6 +213,7 @@ export function createHandler(options: HttpOptions) {
                     response,
                     iconAddress(request, app.dataDir),
                     pageFacts(request, auth, app),
+                    app.depth.flags,
                 );
             }
 
@@ -227,6 +228,7 @@ export function createHandler(options: HttpOptions) {
                     response,
                     iconAddress(request, app.dataDir),
                     pageFacts(request, auth, app),
+                    app.depth.flags,
                 );
             }
 

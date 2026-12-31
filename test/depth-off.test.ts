@@ -1,7 +1,7 @@
 // Every depth feature is off by default, and then `web` has none of its members: the app is 1.0.0-beta.3. With every
 // flag off, the whole app is beta 3: no service, host member, route, loader hook, file, or document kind. A data folder
 // that ran with every flag on opens again with every flag off (design §5, rollback).
-import { cleanUp, context, newSession } from "./helpers.ts";
+import { cleanUp, context, newSession, owner } from "./helpers.ts";
 import { openWorld } from "./fixtures/depth-kit.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -119,6 +119,9 @@ test("with every flag off, the app has no depth service, member, route, hook, fi
         const { app } = world;
 
         assert.deepEqual(app.depth, { flags: DEPTH_OFF });
+        // The browser hears the flags in hello, all off, and the page carries none of them, as in beta 3.
+        assert.deepEqual((await app.hello(owner(app))).server.depth, DEPTH_OFF);
+        assert.doesNotMatch((await world.call("../")).text, /pocket-depth/);
         // A hook that a track would register is never called: the loader has no hooks at all.
         app.loaderHooks.register("track-6", {
             extraDigests: () => {
@@ -189,6 +192,8 @@ test("a data folder that ran with every flag on opens again with every flag off"
             web: DEPTH_MEMBERS,
             host: ["loadNativeAddon", "knots"],
         });
+        // The page carries the flags for the browser modules that read them as they load (`web/depth-flags.js`).
+        assert.match((await world.call("../")).text, /id="pocket-depth">\{"recordsV2":true,/);
         await world.restart([]);
         assert.deepEqual(world.app.depth, { flags: DEPTH_OFF });
         assert.deepEqual((await world.call("x/probe/members")).body, { v: 1, web: [], host: [] });
