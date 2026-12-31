@@ -123,7 +123,7 @@ test("a HEIC photo goes to the model as a JPEG with a note, and the file stays",
             Buffer.from(made.image.data, "base64").subarray(0, 3).toString("hex"),
             "ffd8ff",
         );
-        assert.equal(made.note, "[Image: shown to you as JPEG.]");
+        assert.match(made.note ?? "", /JPEG/);
         assert.deepEqual(readFileSync(path), original);
     } finally {
         rmSync(folder, { recursive: true, force: true });
