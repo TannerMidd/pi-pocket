@@ -184,14 +184,15 @@ async function start(t: TestContext) {
 
 after(cleanUp);
 
-test("notes on 2 steps go on through new versions of their modules, for each person", async (t) => {
+test("step drafts survive module versions and IME input, not a change of person, place or shape", async (t) => {
     if (!findBrowser()) {
         t.skip("no Chromium-based browser on this machine");
 
         return;
     }
 
-    const { app, page, browsers, show } = await start(t);
+    const fixture = await start(t);
+    const { app, page, browsers, show } = fixture;
     const guest = await browsers.open(2, { viewport: VIEWPORTS.mobile });
 
     await show(page, app.config.ownerToken);
@@ -204,25 +205,12 @@ test("notes on 2 steps go on through new versions of their modules, for each per
 
     // The server parts change, then change back. The browser files do not.
     for (const version of ["two", "one"]) {
-        for (const { tab } of people) {
-            await tab.evaluate(`window.rows = [...document.querySelectorAll('.step')];
-                window.fields = [...document.querySelectorAll('.step-extras input')];`);
-        }
-
         for (const name of names) {
             saveServer(name, version);
         }
 
         for (const { tab, before } of people) {
             await labels(tab, version);
-            // The fields are new ones, in the same rows of the app.
-            assert.deepEqual(
-                await read(
-                    tab,
-                    `[rows.every((row) => row.isConnected), fields.some((field) => field.isConnected)]`,
-                ),
-                [true, false],
-            );
             assert.deepEqual(await words(tab), kept(before), version);
         }
     }
@@ -271,16 +259,17 @@ test("notes on 2 steps go on through new versions of their modules, for each per
         ),
         [false, "owner amber r2か", 15],
     );
+    await browsers.close(2);
+    await browsers.close(1);
+    saveServer("amber", "one");
+    saveServer("birch", "one");
+    const freshTab = await browsers.open(3, { viewport: VIEWPORTS.mobile });
+
+    await show(freshTab, app.config.ownerToken);
+    await checkDisposal(fixture, freshTab);
 });
 
-test("a draft in a step ends with its place, its person, its shape and its module", async (t) => {
-    if (!findBrowser()) {
-        t.skip("no Chromium-based browser on this machine");
-
-        return;
-    }
-
-    const { app, id, page, show } = await start(t);
+async function checkDisposal({ app, id }: Awaited<ReturnType<typeof start>>, page: BrowserPage) {
     const next = await newSession(app);
     const field = (name: string) => `document.querySelector('${at("r1", name)}')`;
     let turn = 0;
@@ -315,8 +304,6 @@ test("a draft in a step ends with its place, its person, its shape and its modul
         saveClient("amber", options);
         await see(page, "!old?.isConnected");
     };
-
-    await show(page, app.config.ownerToken);
 
     // The detail of a step folds beside what modules add: that stays in its place.
     await fresh();
@@ -391,4 +378,4 @@ test("a draft in a step ends with its place, its person, its shape and its modul
     await see(page, `document.querySelector('#others .amber')?.dataset.label === 'one'`);
     assert.equal(await read(page, `document.querySelector('#others .amber').value`), "");
     assert.equal(await read(page, "asked.amber"), false);
-});
+}

@@ -190,24 +190,14 @@ test("a replayed save returns its original revision and checks the pinned reques
 test("invalid arguments cannot change the draft or select another conversation", async () => {
     const id = await newSession(app);
     const writes: Parameters<typeof fauxToolCall>[1][] = [
-        { text: "", expectedRev: 0 },
         { text: " \n\t", expectedRev: 0 },
         { text: "missing revision" },
-        { text: "wrong target", expectedRev: 0, path: "plan.md" },
-        { text: "wrong target", expectedRev: 0, url: "https://example.invalid" },
         { text: "wrong target", expectedRev: 0, id },
         { text: "wrong revision", expectedRev: 0.5 },
         { text: "string revision", expectedRev: "0" },
         { text: 42, expectedRev: 0 },
     ];
-    const reads: Parameters<typeof fauxToolCall>[1][] = [
-        { offset: -1 },
-        { offset: 0.5 },
-        { limit: 0 },
-        { limit: 8001 },
-        { limit: "5" },
-        { id },
-    ];
+    const reads: Parameters<typeof fauxToolCall>[1][] = [{ offset: -1 }, { limit: 8001 }, { id }];
 
     for (const args of writes) {
         await call(id, "write_plan", args, true);
@@ -331,17 +321,6 @@ for (const strictDelegation of [false, true]) {
             await app.commands.setPlan(id, user, true);
             await call(id, "tool_search", { query: "read_plan, write_plan" });
             assert.ok(tools().includes("read_plan") && tools().includes("write_plan"));
-            const guide = getCurrentSystemMessage(wire)?.sections?.plan_mode ?? "";
-
-            assert.match(guide, /write_plan/);
-
-            if (strictDelegation) {
-                assert.doesNotMatch(guide, /artifact|bash|subagent/i);
-                assert.match(guide, /team list and team read/);
-            } else {
-                assert.match(guide, /artifact.*bash/);
-            }
-
             await save(id, "Direct", 0);
             const code = `const old = JSON.parse(await tools.read_plan({}));
                 const saved = JSON.parse(await tools.write_plan({

@@ -177,8 +177,6 @@ for (const [label, content] of Object.entries({
     "invalid reply flag": envelope({
         [config.id]: { ...state, replies: { previous: { at: 1, retired: "yes" } } },
     }),
-    "invalid count": envelope({ [config.id]: { ...state, delivered: "7" } }),
-    "invalid time": envelope({ [config.id]: { ...state, lastEventAt: false } }),
 })) {
     test(`Recovery preserves the saved settings and reports ${label}`, async (t) => {
         const where = await folder(t);

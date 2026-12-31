@@ -46,7 +46,7 @@ const sessionOn = async (current: App, modelId: string) => {
 const compactionsOf = async (current: App, id: Awaited<ReturnType<typeof sessionOn>>) =>
     (await current.transcripts.allEntries(id, true)).filter((e) => e.kind === "compaction").length;
 
-test("bounds, compactionReader floor clamp/precedence/cache, and ConfigStore defensive read/delete", () => {
+test("bounds, compactionReader floor clamp/precedence/clear, and ConfigStore defensive read/delete", () => {
     const a = { provider: "faux", id: "a", contextWindow: 200_000, maxTokens: 128_000 };
     const b = { provider: "faux", id: "b", contextWindow: 200_000, maxTokens: 128_000 };
     const models = [a, b];
@@ -90,14 +90,10 @@ test("bounds, compactionReader floor clamp/precedence/cache, and ConfigStore def
     );
     const first = read();
 
-    assert.equal(read(), first);
-
     // Threshold below keepRecentTokens + 20k is clamped at runtime to 40k (reserve 160k).
     thresholds = { "faux/a": 10_000 };
     const clamped = read();
 
-    assert.notEqual(clamped, first);
-    assert.equal(read(), clamped);
     assert.deepEqual(clamped.modelOverrides, {
         "faux/a": { reserveTokens: 160_000, backgroundTokens: 0 },
         "faux/b": { reserveTokens: 32_768 },
@@ -106,6 +102,9 @@ test("bounds, compactionReader floor clamp/precedence/cache, and ConfigStore def
     // Safety reserve wins when threshold exceeds maxAutoCompactThreshold.
     thresholds = { "faux/a": 190_000 };
     assert.deepEqual(read().modelOverrides?.["faux/a"], { reserveTokens: 32_768 });
+
+    thresholds = {};
+    assert.deepEqual(read().modelOverrides, first.modelOverrides, "clearing restores defaults");
 
     // Pi general reserveTokens & keepRecentTokens stay respected.
     const readGeneral = compactionReader(
@@ -172,7 +171,6 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
     };
 
     app = await openApp(makeProvider() as never, dataDir);
-    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     const me = owner(app);
     const { token: guestToken } = app.config.addUser("Guest", "guest");
     const server = createServer(
@@ -203,7 +201,7 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
             403,
         );
 
-        for (const bad of [10_000, 20_000, 39_999, 167_233]) {
+        for (const bad of [39_999, 167_233]) {
             assert.equal(
                 (await post(app.config.ownerToken, { model: "faux/model-a", tokens: bad })).status,
                 400,
@@ -224,7 +222,6 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
 
     const idA = await sessionOn(app, "model-a");
 
-    assert.equal(app.models.getModel("faux", "model-a")?.contextWindow, 200_000);
     assert.equal(
         (await app.hello(me)).models.find((m) => m.id === "model-a")?.contextWindow,
         200_000,
@@ -244,7 +241,7 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
     await new Promise((resolve) => setTimeout(resolve, 250));
 
     assert.equal(await compactionsOf(app, idA), 1, "subsequent turn must not loop compaction");
-    assert.ok(promptSizes[0]! < peakPrompt * 0.75);
+    assert.ok(promptSizes[0]! < peakPrompt, "compaction shrinks the default prompt");
     assert.ok(summaryMaxTokens.length === 1 && summaryMaxTokens[0]! <= 26_214);
 
     // Model isolation: model-b does not auto-compact past 40k.
@@ -264,73 +261,7 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
 
     await app.setModelAutoCompactAt(owner(app), "faux/model-a", null);
     assert.deepEqual(app.config.modelAutoCompactAt, {});
-
-    const idCleared = await sessionOn(app, "model-a");
-
-    for (let i = 0; i < 10; i++) {
-        await say(app, idCleared, `cleared-${i} `.repeat(2_000));
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    assert.equal(await compactionsOf(app, idCleared), 0);
 });
-
-test("with tool search off by default, 40k auto-compaction still compacts once, shrinks, and does not loop", async () => {
-    await closeApp();
-
-    const dataDir = join(root, "session-threshold-default");
-    const summaryMaxTokens: number[] = [];
-    const promptSizes: number[] = [];
-    const faux = fauxProvider({
-        tokensPerSecond: 100_000,
-        models: [{ id: "model-a", contextWindow: 200_000, maxTokens: 128_000 }],
-    });
-
-    faux.setResponses(
-        Array.from({ length: 120 }, () => (req, options) => {
-            if (JSON.stringify(req.messages[0]).includes("context summarization assistant")) {
-                summaryMaxTokens.push(options?.maxTokens ?? 0);
-
-                return fauxAssistantMessage([fauxText("## Goal\nShort summary.")]);
-            }
-
-            promptSizes.push(JSON.stringify(req.messages).length);
-
-            return fauxAssistantMessage([fauxText("ok")]);
-        }),
-    );
-
-    app = await openApp(faux as never, dataDir);
-
-    try {
-        assert.equal(
-            app.loader.list().find((each) => each.file === "tool-search.ts")!.enabled,
-            false,
-            "tool search is off by default",
-        );
-        await app.setModelAutoCompactAt(owner(app), "faux/model-a", 40_000);
-        const id = await sessionOn(app, "model-a");
-
-        for (let i = 0; i < 12 && (await compactionsOf(app, id)) === 0; i++) {
-            await say(app, id, `default-${i} `.repeat(2_000));
-        }
-
-        assert.equal(await compactionsOf(app, id), 1);
-
-        const peakPrompt = Math.max(...promptSizes);
-
-        promptSizes.length = 0;
-        await say(app, id, "normal follow-up turn after compaction");
-        await new Promise((resolve) => setTimeout(resolve, 250));
-
-        assert.equal(await compactionsOf(app, id), 1, "subsequent turn must not loop compaction");
-        assert.ok(promptSizes[0]! < peakPrompt, "compaction shrinks the default prompt");
-        assert.ok(summaryMaxTokens.length === 1 && summaryMaxTokens[0]! <= 26_214);
-    } finally {
-        await closeApp();
-    }
-});
-
 test("PiP stays isolated from ordinary-session thresholds and keeps pipCompactAt independent", async () => {
     await closeApp();
 

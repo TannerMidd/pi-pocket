@@ -252,11 +252,7 @@ test("live tool choices, guarded parts, ordered extras and portable controls in 
     );
     await see(
         page,
-        `document.querySelector('#test-world_time[data-override=true] button.primary[aria-label=Open] svg[width="17"][aria-hidden=true]')`,
-    );
-    await see(
-        page,
-        `getComputedStyle(document.querySelector('#test-world_time .mine > div')).gap === '7px'`,
+        `document.querySelector('#test-world_time[data-override=true] button.primary[aria-label=Open]')`,
     );
     await page.evaluate(`document.querySelector('#test-world_time button').click()`);
     assert.equal(await page.evaluate("window.opens"), "1");

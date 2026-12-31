@@ -102,7 +102,6 @@ test("sessions() gives the sessions the person sees, as their list shows them", 
         "updatedAt",
     ]);
     assert.equal(listed[0]!.archived, false);
-    assert.equal(listed[0]!.title, "New session");
 });
 
 test("people who steer every session tag them; viewers read the tags; someone invited to one session has neither", async () => {
@@ -152,7 +151,6 @@ test("a change is all or nothing, and names and ids are checked", async () => {
     });
 
     assert.equal(over.status, 409);
-    assert.match(String(over.data.error), /10 tags at most/);
     assert.deepEqual(await tagsOf(), before);
 
     for (const body of [

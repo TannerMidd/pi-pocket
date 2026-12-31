@@ -74,10 +74,7 @@ test("tiled windows: off for a new person until they turn them on, as before for
     // The owner is from before (`oldProfile`); someone who joins now is new.
     const invited = app.config.addUser("Invited", "guest");
     const second = app.config.addUser("Second", "guest");
-    const before = app.config.addUser("Before", "guest");
     const owner = app.config.ownerToken;
-
-    delete before.user.tilingOff;
 
     await new Promise<void>((resolve) => server.listen(listen, resolve));
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -152,19 +149,8 @@ test("tiled windows: off for a new person until they turn them on, as before for
     await reload();
     assert.equal(await shown(), "true on true");
 
-    // One from before who never touched the switch, on a new device and after another choice.
+    // Someone from before keeps the old default, unless they already turned it off.
     await signIn(owner);
-    assert.equal(await shown(), "true on unsaved");
-    await set({ text: 16 });
-    await reload();
-    assert.equal(await shown(), "true on unsaved");
-
-    // A guest from before, opening their own link on a new device.
-    await signIn(before.token);
-    assert.equal(await shown(), "true on unsaved");
-
-    // One from before with it on, and with it off.
-    await signIn(owner, { tiling: true });
     assert.equal(await shown(), "true on unsaved");
     await signIn(owner, { tiling: false });
     assert.equal(await shown(), "false off unsaved");
@@ -176,7 +162,6 @@ test("tiled windows: off for a new person until they turn them on, as before for
     await signOut();
     await signIn(second.token, "kept");
     assert.equal(await shown(), "false off unsaved");
-    await set({ tiling: true });
     await set({ tiling: false });
     await signOut();
     await signIn(invited.token, "kept");

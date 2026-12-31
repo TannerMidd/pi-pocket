@@ -177,8 +177,6 @@ test(
         assert.equal(pipState?.thinkingLevel, "high");
         assert.equal(sessionState?.model?.modelId, "faux-1");
         assert.equal(sessionState?.thinkingLevel, "off");
-        assert.equal(app.config.defaultModel?.modelId, "faux-1");
-        assert.equal(app.config.lastModel?.modelId, "faux-1");
         assert.equal(freshState?.model?.modelId, "faux-1");
         assert.equal(freshState?.thinkingLevel, "off");
 

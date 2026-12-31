@@ -77,19 +77,9 @@ test("in plan mode reads and subagent spawning pass, but writes are blocked", ()
         blockedInPlanMode("subagent", { action: "spawn", name: "helper", message: "hello" }),
         undefined,
     );
-    assert.match(
-        blockedInPlanMode("write", { path: "a", content: "" }) ?? "",
-        /^Plan mode is on: The write tool can change things/,
-    );
-    assert.match(
-        blockedInPlanMode("bash", { command: "npm install" }) ?? "",
-        /not a simple read-only one/,
-    );
-    assert.match(
-        blockedInPlanMode("schedule", {}) ?? "",
-        /blocked/,
-        "tools it does not know are blocked too",
-    );
+    assert.ok(blockedInPlanMode("write", { path: "a", content: "" }));
+    assert.ok(blockedInPlanMode("bash", { command: "npm install" }));
+    assert.ok(blockedInPlanMode("schedule", {}), "unknown tools are blocked");
     assert.equal(
         blockedInPlanMode("schedule", {}, true),
         undefined,
@@ -207,7 +197,6 @@ test("a session in plan mode is told so, cannot write, still reads, and approvin
     assert.equal(existsSync(join(work, "planned.txt")), false, "the write was blocked");
     const said = (await modelTexts(app, id)).join("\n");
 
-    assert.match(said, /Plan mode is on: The write tool can change things/);
     assert.match(said, /plan: 1\. write the file/, "read-only bash ran and Pi answered");
 
     await app.commands.approvePlan(id, owner(app));

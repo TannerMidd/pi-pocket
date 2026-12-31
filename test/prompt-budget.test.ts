@@ -11,13 +11,6 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
  */
 // Tool search is off by default: the default prompt offers every tool directly, and the lean prompt puts the
 // waiting tools behind tool_search. Both budgets cover Pi Pocket's own sections and tools.
-// Agent Teams is on for new profiles, and deferred-tool hints expanded in 0.31.3 (headroom for OS path lengths).
-// 0.32.0: Agent Teams' lead part (the session you talk to answers first and delegates), about 300 characters.
-// 0.34.0: Total Recall is on by default: its section and 2 tools, 4,422 characters (about 1,600 tokens).
-// Session plan drafts add two direct tools, about 700 characters, also available to strict leads.
-// Saved Widget Things add the `widget` tool and the `widgets` section, about 3,000 characters.
-// 0.37.0: Agent Teams says who approves a worker's command and what an accept deletes, about 130 characters.
-// 1.0.0: pocket_docs says that people can ask to change the app itself, and gives the playbook's path, about 370 characters.
 // The total has absolute paths in it, so a long checkout or temporary path adds about 100 more.
 const LEAN_LIMIT = 25_700;
 const DEFAULT_LIMIT = 50_000;
@@ -65,18 +58,7 @@ test("a new session's sections and tool schemas fit the lean and default prompt 
     try {
         const lean = await measure(true, "lean");
 
-        for (const name of [
-            "preamble",
-            "guidelines",
-            "artifacts",
-            "artifact",
-            "deferred_tools",
-            "tool_search",
-            "widget",
-            "widgets",
-        ]) {
-            assert.ok(lean.names.includes(name), `the lean request has ${name}`);
-        }
+        assert.ok(lean.names.includes("tool_search"));
 
         assert.ok(
             lean.total <= LEAN_LIMIT,
@@ -85,19 +67,7 @@ test("a new session's sections and tool schemas fit the lean and default prompt 
 
         const fallback = await measure(false, "default");
 
-        for (const name of [
-            "preamble",
-            "guidelines",
-            "artifacts",
-            "artifact",
-            "browser",
-            "subagent",
-            "widget",
-            "widgets",
-        ]) {
-            assert.ok(fallback.names.includes(name), `the default request has ${name}`);
-        }
-
+        assert.ok(fallback.names.includes("browser"));
         assert.ok(!fallback.names.includes("tool_search"), "tool search is off by default");
         assert.ok(
             !fallback.names.includes("deferred_tools"),

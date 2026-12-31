@@ -5394,6 +5394,21 @@ export interface VoiceLevels {
 }
 
 /**
+ * Portable split geometry only. The first leaf is the main session. Up to 8 leaves,
+ * including up to 4 interactive sessions. The first child gets 0.2 to 0.8 of the space.
+ * @since 1.0.0
+ * @experimental
+ */
+export type PaneLayout =
+    | { readonly mode: "session" | "reader" }
+    | {
+          readonly axis: "row" | "column";
+          readonly ratio: number;
+          readonly first: PaneLayout;
+          readonly second: PaneLayout;
+      };
+
+/**
  * Public snapshots, actions and composable built-in parts for each view. Actions run for the current mount only.
  * @since 1.0.0
  * @experimental
@@ -5425,10 +5440,30 @@ export type ViewMap = {
             tiles: boolean;
             peekWide: boolean;
             panelsBeside: boolean;
-            /** With contribution data `{ panes: true }`: listed sessions, including the active one, or [] outside a wide session. */
+            /** `{ panes: true }` for readers or `{ panes: "interactive" }` for both kinds. Empty outside a wide top-level session. */
             panes?: readonly ViewSession[];
+            /** Interactive workspace: true inside a session mount. Draw the local session, never another split. */
+            inPane?: boolean;
+            /** Interactive workspace: this document's listed session, if shown. */
+            session?: ViewSession | null;
+            /** Interactive workspace: the listed destination of each live mount, keyed by its initial id. */
+            paneRoutes?: Readonly<Partial<Record<number, number | null>>>;
+            /** Interactive workspace: the chosen geometry, not the contents of the tab groups. */
+            split?: PaneLayout | null;
         },
-        { open(id: number): void; home(): void; toggleSidebar(): void },
+        {
+            open(id: number): void;
+            home(): void;
+            toggleSidebar(): void;
+            /** Find in this local, listed session. */
+            find?(): void;
+            /** Inside an interactive pane: return to the previous local route or the session list. */
+            back?(): void;
+            /** Focus a mounted interactive session by its initial id. */
+            focusPane?(id: number): void;
+            /** Save a validated arrangement, or reset it. Only on a wide, outer session. */
+            arrange?(layout: PaneLayout | null): void;
+        },
         | "Main"
         | "Navigation"
         | "Sessions"
@@ -5457,6 +5492,7 @@ export type ViewMap = {
         | "People"
         | "Dock"
         | `pane:${number}`
+        | `session:${number}`
     >;
     sessions: ViewData<
         {

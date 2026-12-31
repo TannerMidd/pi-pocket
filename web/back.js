@@ -16,6 +16,9 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { LIST_OVER, TOUCH_WIDE } from "./wide.js";
 import { pageAt } from "./page-address.js";
+import { inPane, paneHistory } from "./pane-context.js";
+
+const history = inPane ? paneHistory(window.history) : globalThis.history;
 
 /** The open layers, oldest first: `{ close, gone, shown }`. */
 const layers = [];

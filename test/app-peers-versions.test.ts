@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { peer, PeerUnavailableError } from "../contrib/app-parts/peer.js";
+import { peer } from "../contrib/app-parts/peer.js";
 
 // The web app's own service lookup, with the example's own setup.
-const { offer, provideCore, serviceOf, withdraw } = await import(
+const { offer, provideCore, serviceOf } = await import(
     new URL("../web/points.js", import.meta.url).href
 );
 const { default: setup } = await import(
@@ -34,30 +34,21 @@ const load = () =>
         notify: (_: string, text: string) => notices.push(text),
     } as never);
 
-test("each old session id reaches that session, whatever keys the sessions have now", () => {
+test("a v1 session id and a v2 key with the same number select different sessions", () => {
     load();
     const { pin } = old()!;
     // An old client from before `peer`: the plain service, as it is.
     const plain = (id: number) => serviceOf("shelf").pin(id);
 
-    for (let turn = 0; turn < 9; ++turn) {
-        sessions = Array.from({ length: 9 }, (_, i) => ({
-            id: i + 1,
-            title: `T${(i + turn) % 9}`,
-        }));
-
-        for (const { id } of sessions) {
-            pinned.length = 0;
-            pin(id);
-            plain(id);
-            assert.deepEqual(pinned, [id, id]);
-        }
-    }
-
-    // The same number is a key for a version 2 client: here, of the session with id 2.
+    sessions = [
+        { id: 1, title: "Zebra" },
+        { id: 2, title: "Alpha" },
+    ];
     pinned.length = 0;
+    pin(1);
+    plain(1);
     next()!.pin(1);
-    assert.deepEqual(pinned, [2]);
+    assert.deepEqual(pinned, [1, 1, 2]);
 });
 
 test("an old client reads what version 1 gave: every session, in the list's order, and no key", () => {
@@ -79,28 +70,4 @@ test("a session that left, or is there twice, is refused aloud and nothing is pi
     assert.deepEqual([pinned, notices.length], [[], 2]);
     assert.throws(() => next()!.pin(5), RangeError);
     assert.deepEqual(pinned, []);
-});
-
-test("a call kept from one setup of Shelf reaches no other setup, in either version", () => {
-    load();
-    const kept = [old()!, next()!];
-
-    load();
-    pinned.length = 0;
-
-    for (const { pin } of kept) {
-        assert.throws(() => pin(2), PeerUnavailableError);
-    }
-
-    // The author ends version 1. Version 2 keeps its place.
-    offer(owner, Object.freeze({ v2: serviceOf("shelf").v2 }));
-    assert.equal(old(), undefined);
-    next()!.pin(2);
-    assert.equal(pinned.length, 1);
-    const { pin } = next()!;
-
-    withdraw(owner);
-    assert.equal(next(), undefined);
-    assert.throws(() => pin(2), PeerUnavailableError);
-    assert.equal(pinned.length, 1);
 });

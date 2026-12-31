@@ -2821,6 +2821,12 @@ Since 1.0.0 · Experimental
 
 The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data; only the `levels` of `assistant` have functions. An action returns nothing. A part is a component with no props.
 
+### `PaneLayout`
+
+Since 1.0.0 · Experimental
+
+Geometry for [interactive splits](../views.md#interactive-splits): a leaf `{ mode: "session" | "reader" }` or a split `{ axis: "row" | "column", ratio, first, second }`. A row puts its children side by side, a column stacks them. Each child is a `PaneLayout`. The first gets a fraction from 0.2 through 0.8. The first leaf must be the main session. Maximum 8 leaves, including at most 4 sessions. No extra fields, session ids, tab contents or titles. Pass null to reset. See [the exact type](../../../types/pocket.d.ts).
+
 ### `WorkspacePane`
 
 Since 1.0.0 · Experimental

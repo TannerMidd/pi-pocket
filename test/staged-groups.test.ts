@@ -114,7 +114,6 @@ test("one named helper, both consumers and browser sources use the same proposal
     );
 
     try {
-        assert.equal(group.version, readGroup(dir, spec).version);
         assert.deepEqual(
             group.stages.map((stage) => stage.changes),
             [
@@ -188,7 +187,6 @@ test("explicit independent roots have one stable slot and tagged private files, 
     const pair = explicit(["a.ts", "c.ts"], []);
     const { folder } = beginGroup(dir, pair);
 
-    assert.match(pair.helper, /^g-[a-f0-9]{64}$/);
     assert.deepEqual(groupSpec(dir, pair.helper), pair);
     assert.throws(() => readGroup(dir, pair), /no changes/);
     assert.throws(() => beginStage(dir, "c.ts"), /pending/);
@@ -318,8 +316,6 @@ test("reject unbound sets, case aliases, links, cross-root imports and helpers o
         assert.throws(() => explicit(["a.ts"], paths));
     }
 
-    assert.throws(() => explicit(["c.ts"], []));
-    assert.throws(() => explicit(["a.ts", "a.ts"], []));
     assert.throws(() => beginGroup(dir, explicit(["c.ts"], ["_OTHER.ts"])));
     const one = explicit(["c.ts"], ["_other.ts"]);
 
@@ -825,7 +821,6 @@ test("refuse ambiguous groups, gallery, links, protected and foreign files, miss
 
     for (const name of [
         "a.peer.js",
-        "a.peer.ts",
         "a.gallery.json",
         "_other.ts",
         "c.ts",

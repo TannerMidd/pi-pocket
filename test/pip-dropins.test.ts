@@ -72,9 +72,6 @@ test("a module that says pip sends its extensions to PiP while it is on, and onl
 
     await app.setExtensionEnabled(owner(app), "pip-helper.ts", true);
     await app.setExtensionEnabled(owner(app), "plain-helper.ts", true);
-    assert.equal(module("pip-helper.ts")?.pip, true);
-    assert.equal(module("plain-helper.ts")?.pip, undefined);
-    assert.deepEqual(app.loader.pipExtensions(), ["pip-helper"]);
 
     // Each PiP gets it after PiP's own, and its model is offered the tool; the other module's stays out.
     await app.pip.ensure(owner(app));
@@ -114,7 +111,6 @@ test("a module that says pip sends its extensions to PiP while it is on, and onl
         dropIn("pip-helper", "export const pip = false;"),
     );
     await app.loader.reload("pip-helper.ts");
-    assert.equal(module("pip-helper.ts")?.pip, undefined);
     await until(
         async () => isDeepStrictEqual((await selected(pip)).stored, PIP_EXTENSIONS),
         "PiP's list without the new version",

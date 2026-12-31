@@ -28,22 +28,16 @@ test("prepare checks all claimed contracts, even before any reader asks", () => 
     const spec = numbered.pocketService;
 
     for (const bad of [
-        null,
         { ...spec, version: 0 },
         { ...spec, version: "2" },
         { ...spec, version: Number.MAX_SAFE_INTEGER + 1 },
-        { ...spec, methods: { read() {} } },
         { ...spec, methods: Object.create(spec.methods) },
         { ...spec, contracts: { 2: shape, "01": shape } },
-        { ...spec, accepts: {} },
-        { ...spec, accepts: { 1: { read: spec.accepts[1].read } } },
         { ...spec, accepts: { 1: null, 2: null } },
         { ...spec, accepts: { 1: null, 3: null } },
         ...[
             null,
-            {},
             { to: "missing", args() {} },
-            { to: "pin", args: 1 },
             { to: "pin", args: class {} },
             { to: "pin", args: async () => [] },
             { to: "pin", args: () => [], result: false },

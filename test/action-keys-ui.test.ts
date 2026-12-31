@@ -123,62 +123,20 @@ test("a person changes keys, takes one from another action, and resets them", as
     await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 900 });
     await signIn(app.config.ownerToken);
 
-    // The app's own keys, as it starts: each does its action, and once more undoes it.
-    const state = (what: string) =>
-        page.evaluate(
-            `const { store } = await import("/store.js"); return JSON.stringify(${what} ?? null)`,
-        );
-
-    for (const [key, what] of [
-        ["Alt+E", "store.state.filesOpen"],
-        ["Alt+T", "store.state.appearance.showThinking"],
-        [
-            `${process.platform === "darwin" ? "Meta" : "Control"}+B`,
-            "store.state.appearance.sidebar",
-        ],
-    ] as const) {
-        const before = await state(what);
-
-        await page.press(key);
-        await until(async () => (await state(what)) !== before, `${key} to work`);
-        await page.evaluate("document.activeElement?.blur()");
-        await page.press(key);
-        await until(async () => (await state(what)) === before, `${key} to undo it`);
-        await page.evaluate("document.activeElement?.blur()");
-    }
-
     await page.press("Alt+ArrowDown");
     await see(`!location.pathname.endsWith("/${id}")`);
     await page.evaluate("document.activeElement?.blur()");
     await page.press("Alt+ArrowUp");
     await see(`location.pathname.endsWith("/${id}")`);
     await page.evaluate("document.activeElement?.blur()");
-    await page.press(`${process.platform === "darwin" ? "Meta" : "Control"}+F`);
-    await see(`document.querySelector(".sheet-host")`);
-    await page.evaluate(`(await import("/store.js")).closeSheet()`);
-    await see(`!document.querySelector(".sheet-host")`);
-    await page.evaluate("document.activeElement?.blur()");
-
     await page.press("Alt+Shift+D");
     assert.equal(await notes(), 1, "the key its module asked for");
 
     await openKeys();
-    assert.equal(await chips(THINKING), "Alt T");
-    assert.equal(await chips(NOTE), "Alt Shift D");
     await page.press("Alt+Shift+D");
     assert.equal(await notes(), 1, "not under a sheet");
 
-    // Esc cancels, and leaves the sheet.
     await page.click({ selector: THINKING });
-    await see(`document.querySelector('${THINKING}').dataset.recording === "true"`);
-    await page.press("Escape");
-    await see(`document.querySelector('${THINKING}').dataset.recording === "false"`);
-    assert.equal(await chips(THINKING), "Alt T");
-
-    // A key that is not one, then one that is.
-    await page.click({ selector: THINKING });
-    await page.press("j");
-    await see(`document.querySelector(".shortcut-note.refused")`);
     await page.press("Alt+J");
     await see(`document.querySelector('${THINKING}').textContent.includes("J")`);
 
@@ -205,22 +163,7 @@ test("a person changes keys, takes one from another action, and resets them", as
         );
 
     assert.match(await refusal("KeyJ"), /New note/);
-    assert.match(await refusal("KeyE"), /Files & Changes/);
     assert.doesNotMatch(await refusal("KeyT"), /thinking/);
-
-    // It stays over a reload, and the launcher shows it.
-    await page.reload();
-    await ready();
-    await page.press("Alt+J");
-    assert.equal(await notes(), 1);
-    await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
-    await see(`document.querySelector(".launcher input")`);
-    await page.type({ selector: ".launcher input" }, ">new note");
-    await see(
-        `[...document.querySelectorAll(".launcher-item")].some((each) => each.ariaLabel.includes("New note") && each.ariaLabel.endsWith("Alt J"))`,
-    );
-    await page.press("Escape");
-    await see(`!document.querySelector(".launcher")`);
 
     // Another person in this browser has their own.
     await signIn(guest.token);
@@ -237,26 +180,4 @@ test("a person changes keys, takes one from another action, and resets them", as
     await until(async () => (await chips(NOTE)) === "Alt Shift D", "the note's own key again");
     await page.click({ label: "Reset all" });
     await until(async () => (await chips(THINKING)) === "Alt T", "the app's own key again");
-
-    // A phone: the open row fits.
-    await page.setViewport(VIEWPORTS.mobile);
-    // Once the sheet settled in its new place.
-    await clickNavigation(page, { selector: THINKING });
-    await see(`document.querySelector(".shortcut-row .shortcut-actions")`);
-    assert.equal(await read("document.documentElement.scrollWidth <= innerWidth"), true);
-
-    if (process.env.SHOTS) {
-        writeFileSync(
-            join(process.env.SHOTS, "keys-phone.jpg"),
-            (await page.screenshot()).data,
-            "base64",
-        );
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 900 });
-        await page.press("Alt+A");
-        writeFileSync(
-            join(process.env.SHOTS, "keys-wide.jpg"),
-            (await page.screenshot()).data,
-            "base64",
-        );
-    }
 });

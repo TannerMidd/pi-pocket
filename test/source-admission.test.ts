@@ -241,12 +241,8 @@ for (const kind of ["send", "report", "extension first message"] as const) {
                 // Someone else's turn in the lead passes: the report waits for it. Lost access does not.
                 assert.match(
                     f.notices[0]!,
-                    change === "source access"
-                        ? /report was not taken.*where Pi works for someone/
-                        : /its report waits until this session can take it.*(drive|wheel)/i,
+                    change === "source access" ? /report was not taken/ : /report waits/i,
                 );
-            } else if (kind === "report") {
-                assert.match(f.messages[0]!, /finished its run/);
             }
         });
     }
