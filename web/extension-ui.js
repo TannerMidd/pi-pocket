@@ -37,6 +37,7 @@ import { highlightLines } from "./highlight.js";
 import { markdownChanged, setFences, setMath } from "./markdown-ext.js";
 import { Confirm } from "./model-confirm.js";
 import {
+    acceptedData,
     checkContribution,
     checkLayer,
     checkPoint,
@@ -5566,6 +5567,24 @@ function screenTitle(target) {
     const title = spec?.title ?? CORE_SCREENS[target]?.title ?? target.slice("screen:".length);
 
     return owner ? `${owner.title}: ${title}` : title;
+}
+
+/** Only registered data from a ready module. A new revision needs a new review, even with the same title. */
+export function layoutPresets(size) {
+    return points.entries("core:layout").flatMap(({ record, spec }) => {
+        const values = acceptedData(spec)?.preset[size];
+
+        return values
+            ? [
+                  {
+                      key: revisionOf(spec),
+                      title: spec.title,
+                      module: record.module,
+                      values,
+                  },
+              ]
+            : [];
+    });
 }
 
 /** Module drawings and opt-in core slots. Only core can make an action independently selectable. */

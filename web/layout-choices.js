@@ -2,6 +2,7 @@
 import { childViewSlots, chosenViews, screenChoices } from "./extension-ui.js";
 import { layoutItems, move, setShown, SLOTS } from "./slots.js";
 import { store } from "./store.js";
+import { layoutScope } from "./layout-profiles.js";
 import { prefs, setPrefs } from "./theme.js";
 import {
     chooseViews,
@@ -54,7 +55,7 @@ function arrangement(slots) {
     const { layout, railPins } = prefs();
     const views = Object.fromEntries(slots.map((id) => [id, viewChoice(id)]));
 
-    return { person: store.state.me?.id, views, layout, railPins };
+    return { person: store.state.me?.id, scope: layoutScope(), views, layout, railPins };
 }
 
 const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
@@ -155,7 +156,7 @@ export function chooseModuleViews(module) {
     }
 
     return () => {
-        if (choice.after.person !== store.state.me?.id) {
+        if (choice.after.person !== store.state.me?.id || choice.after.scope !== layoutScope()) {
             return false;
         }
 
