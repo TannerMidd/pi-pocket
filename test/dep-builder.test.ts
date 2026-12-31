@@ -26,7 +26,19 @@ import type { DepBuilder } from "../src/server/dep-npm-bridge.ts";
 import { runSandboxed, sandboxMode } from "../src/server/dep-sandbox.ts";
 import { pinnedBundler } from "../src/server/dep-builder.ts";
 import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
-import { type App, cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {
+    type App,
+    cleanUp,
+    lastText,
+    modelTexts,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import { tar } from "./npm-tar.ts";
 
 const platform = hostPlatform();
@@ -162,19 +174,49 @@ export default function setup(host: any, web: any) {
 let app: App;
 let builder: DepBuilder;
 let skip: string | false = false;
+let native: string | false = false;
+
+// "build <spec>" from the owner: Pi asks for the machine build, as it would for a person.
+const model = scriptedModel((request) => {
+    const { role, text } = lastText(request as never);
+    const spec = role === "user" ? /^build (\S+)$/.exec(text)?.[1] : undefined;
+
+    return spec
+        ? fauxAssistantMessage(
+              [fauxToolCall("apply_customization", { kind: "build", package: spec })],
+              { stopReason: "toolUse" },
+          )
+        : fauxAssistantMessage([fauxText(text)]);
+});
 
 before(async () => {
-    const one = platform && addon(42);
-    const two = platform && addon(43);
-
-    if (!platform || !one || !two) {
-        skip = "needs a supported platform and a C compiler for the test addon";
+    if (!pinnedBundler()) {
+        skip = "needs the pinned esbuild (npm install with optional dependencies)";
 
         return;
     }
 
-    if (!pinnedBundler()) {
-        skip = "needs the pinned esbuild (npm install with optional dependencies)";
+    publish("@test/card", "1.0.0", {
+        "package.json": JSON.stringify({
+            name: "@test/card",
+            version: "1.0.0",
+            piPocket: { module: "card", api: 2, build: { serverEntry: "src/server.ts" } },
+        }),
+        "src/server.ts": `export default function setup(_host: any, web: any) {
+    (globalThis as any).__card = "on";
+    web.onDispose(() => {});
+}
+`,
+    });
+    app = await openApp(model, data);
+    builder = app.depth.depBuilder!;
+    builder.fetch = fetchStandIn;
+
+    const one = platform && addon(42);
+    const two = platform && addon(43);
+
+    if (!platform || !one || !two) {
+        native = "needs a supported platform and a C compiler for the test addon";
 
         return;
     }
@@ -217,10 +259,6 @@ before(async () => {
     });
     publish("@test/glyph", "1.0.0", glyph("1.0.0", "^1.0.0"), { hasInstallScript: true });
     publish("@test/glyph", "2.0.0", glyph("2.0.0", "^2.0.0"), { hasInstallScript: true });
-
-    app = await openApp(scriptedModel(), data);
-    builder = app.depth.depBuilder!;
-    builder.fetch = fetchStandIn;
 });
 
 after(async () => {
@@ -251,8 +289,8 @@ async function twoCards(action: "install" | "update", spec: string) {
 }
 
 test("an npm build with a native addon: two cards, the addon's check, update, offline Undo, one card", async (t) => {
-    if (skip) {
-        return t.skip(skip);
+    if (skip || native) {
+        return t.skip(skip || native || undefined);
     }
 
     assert.equal(app.depth.depBuilder !== undefined, true);
@@ -363,8 +401,8 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
 });
 
 test("a git source is pinned to its commit, and a link in it is refused", async (t) => {
-    if (skip) {
-        return t.skip(skip);
+    if (skip || native) {
+        return t.skip(skip || native || undefined);
     }
 
     const repo = join(root, "repo");
@@ -542,4 +580,79 @@ test("only the owner's local launcher can preview, run, or activate a build", as
     await assert.rejects(call("owner", { authorization: "Bearer x" }, "10.0.0.2"), {
         status: 403,
     });
+});
+
+test("the owner builds through the conversation cards, and a decline changes nothing", async (t) => {
+    if (skip) {
+        return t.skip(skip);
+    }
+
+    const id = await newSession(app);
+    // Not `say`: it waits for the turn, which waits for the card.
+    const send = (text: string) =>
+        app.commands.submit(id, owner(app), { text, requestId: crypto.randomUUID() });
+
+    const card = async () => {
+        await until(
+            () => app.approvals.forConversation(id).length > 0 || !app.isBusy(id),
+            "a build card",
+            60_000,
+        );
+
+        const approval = app.approvals.forConversation(id)[0];
+
+        assert.ok(approval?.customization?.build, JSON.stringify(await modelTexts(app, id)));
+        assert.equal(approval.ownerOnly, true);
+
+        return approval as typeof approval & {
+            customization: { build: { phase: string; digest: string } };
+        };
+    };
+
+    const allow = (approval: Awaited<ReturnType<typeof card>>) =>
+        app.customizations.allow(approval.id, owner(app), undefined, {
+            schema: "build",
+            digest: approval.customization.build.digest,
+        });
+
+    // Decline the lockfile card: nothing is built, kept, or installed.
+    await send("build @test/card@1.0.0");
+
+    const declined = await card();
+
+    assert.equal(declined.customization.build.phase, "lockfile");
+    await app.answerApproval(declined.id, false, owner(app));
+    await until(() => !app.isBusy(id), "the decline");
+    assert.equal(existsSync(join(dropIns, "card.ts")), false);
+    assert.equal(existsSync(join(dropIns, ".artifacts", "card")), false);
+    assert.match((await modelTexts(app, id)).join("\n"), /declined the build/);
+
+    // The lockfile card, then the card of the built files: then it is on.
+    await send("build @test/card@1.0.0");
+
+    const lockfile = await card();
+
+    assert.equal(lockfile.customization.build.phase, "lockfile");
+    await assert.rejects(
+        app.customizations.allow(lockfile.id, owner(app), undefined, {
+            schema: "build",
+            digest: "another",
+        }),
+        { status: 409 },
+    );
+    await allow(lockfile);
+    await until(
+        () => app.approvals.forConversation(id)[0]?.id !== lockfile.id || !app.isBusy(id),
+        "the artifacts card",
+        60_000,
+    );
+
+    const built = await card();
+
+    assert.equal(built.customization.build.phase, "artifacts");
+    assert.equal(existsSync(join(dropIns, "card.ts")), false, "nothing is live before the tap");
+    await allow(built);
+    await until(() => !app.isBusy(id), "the build", 60_000);
+    assert.equal(app.loader.enabled("card.ts"), true, JSON.stringify(await modelTexts(app, id)));
+    assert.equal((globalThis as { __card?: string }).__card, "on");
 });

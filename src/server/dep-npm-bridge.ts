@@ -14,11 +14,14 @@ import { localTransport } from "./dep-git-source.ts";
 import type { Fetcher } from "./gallery/fetch.ts";
 import { wantsBuild } from "./dep-manifest.ts";
 import type { NativeAddons } from "./dep-native.ts";
+import { join } from "node:path";
 import {
     approvedBuilds,
+    ARTIFACTS,
     collectBuilds,
     liveReceipt,
     receiptIn,
+    removeFolder,
     verifyArtifacts,
 } from "./dep-receipt.ts";
 import type { StageEvent } from "./loader-hooks.ts";
@@ -139,6 +142,10 @@ export function createDepBuilder(app: PocketApp): DepBuilder {
             if (receipt !== undefined) {
                 verifyArtifacts(builder.directory, receipt);
             }
+        },
+        // The module is removed: its kept builds go with it.
+        onStageWithdraw: (stage) => {
+            removeFolder(join(builder.directory, ARTIFACTS, stage.module));
         },
         onAfterStagePublish: (stage) => {
             const receipt = stagedReceipt(builder.directory, stage);

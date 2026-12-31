@@ -262,15 +262,6 @@ export class NativeAddons {
     }
 }
 
-/**
- * The files of a version that sets up before its files are live (`WebPart.staged`). Not on `ExtensionWebs` yet: a seam
- * asked of the lead, so that an Undo's setup loads the addon of the receipt it brings back. Without it, that setup
- * reads the live receipt, and the published Undo flags "Restart required".
- */
-interface StagedFilesSeam {
-    stagedFiles?(web: ExtensionWeb): ReadonlyMap<string, Uint8Array> | undefined;
-}
-
 /** `host.loadNativeAddon(web, addonName)`: `web` names the calling module, as `app.webs.identity` reads it. */
 export function nativeAddonLoader(
     app: PocketApp,
@@ -291,7 +282,8 @@ export function nativeAddonLoader(
         return builder.native.load<T>(
             module,
             addonName,
-            (app.webs as StagedFilesSeam).stagedFiles?.(web),
+            // A version that sets up before its files are live (an Undo) loads the addon of the receipt it brings.
+            app.webs.stagedFiles(web),
         );
     };
 }

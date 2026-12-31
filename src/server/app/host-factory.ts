@@ -321,7 +321,14 @@ export function createPocketHost(
             file: (root: string, path: string) => folders.read(root, "filePlace", root, path),
         }),
         // Depth members (`depth-flags.ts`): absent while their flags are off, as in 1.0.0-beta.3.
-        ...(app.depth.depBuilder !== undefined && { loadNativeAddon: nativeAddonLoader(app) }),
+        ...(app.depth.depBuilder !== undefined && {
+            loadNativeAddon: nativeAddonLoader(app),
+            buildExtension: (async (spec, action, call, context) => {
+                await requireLiveTask(app, call, context);
+
+                return app.customizations.build(spec, action, call, context);
+            }) satisfies NonNullable<PocketHost["buildExtension"]>,
+        }),
         ...(app.depth.knots !== undefined && { knots: app.depth.knots.api }),
     };
 }

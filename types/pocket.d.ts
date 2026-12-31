@@ -666,6 +666,18 @@ export interface Host {
         transformation?: string,
     ): Promise<string>;
     /**
+     * Depth, `depBuilder` on only: build one extension on this machine, with the owner's cards (a lockfile card, then
+     * a card of the built files, or one combined card). Absent while the flag is off.
+     * @since unreleased
+     * @experimental
+     */
+    buildExtension?(
+        spec: string,
+        action: "install" | "update" | undefined,
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /**
      * List installed drop-ins or ask the owner to turn off an exact set. Only actual activations join a transformation.
      * @since 1.0.0
      * @experimental

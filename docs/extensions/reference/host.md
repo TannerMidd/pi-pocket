@@ -2408,6 +2408,16 @@ Loads a prebuilt native addon of the module that `web` belongs to, after it chec
 
 `addonName` is a key of `piPocket.build.nativeAddons`. The addon must be the exact file of the build the owner approved: a changed byte refuses it. Node cannot unload an addon: after an update or an Undo that changes it, the server still holds the old one, and Pi Pocket says that a restart is required.
 
+### `buildExtension`
+
+```ts
+buildExtension?(spec: string, action: "install" | "update" | undefined, call: ToolCallRef, context: Context): Promise<string>;
+```
+
+Unreleased · Experimental
+
+Asks the owner to build one extension on this machine: `spec` is `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`. The owner approves the lockfile, then the built files (one card when an approved lockfile builds the same bytes again). Without `action`, it follows what is installed. Feature `depBuilder`.
+
 ### `knots`
 
 ```ts
