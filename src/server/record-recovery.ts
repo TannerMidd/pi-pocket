@@ -7,6 +7,7 @@ import type { ExtensionRequest } from "./extension-request.ts";
 import { mayUse } from "./extension-web.ts";
 import { checkpointDocuments, unsafe, unseal } from "./record-checkpoint.ts";
 import { checkReferences } from "./record-references.ts";
+import { beforeRewrite } from "./record-rewrite.ts";
 import { digest, openRows, type SavedRows } from "./record-rows.ts";
 import type { History } from "./record-schema.ts";
 import { decode, documents, encode, ledgerDocument } from "./record-stores.ts";
@@ -265,7 +266,7 @@ export async function recoverRecords(
                 target.push(next);
 
                 if (value) {
-                    proposed.set(set.name, openRows(value, next, next));
+                    proposed.set(set.name, openRows(value, next, beforeRewrite(next, value)));
                 }
             }
         }

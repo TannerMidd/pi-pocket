@@ -213,7 +213,8 @@ export function recordsPolicy(web: Web, req: WebRequest, api: ToolCallRef) {
     });
     const list: Promise<RecordRecipient[]> = open.recipients(req);
 
-    web.records("tasks", {
+    const tasks = web.records("tasks", {
+        typed: true,
         grants: true,
         versions: [
             {
@@ -227,6 +228,7 @@ export function recordsPolicy(web: Web, req: WebRequest, api: ToolCallRef) {
             },
         ],
     });
+
     void web.saveRecords(req, {
         open: { revision: "r", changes: [{ add: { name: "Request" }, as: "new" }] },
         tasks: {
@@ -234,6 +236,16 @@ export function recordsPolicy(web: Web, req: WebRequest, api: ToolCallRef) {
             changes: [{ add: { name: "Task", status: "ready", link: "@new" } }],
         },
     });
+    void tasks.query(req, { where: { status: "ready", done: false }, orderBy: ["name"] });
+    void tasks.save(req, "r", [{ add: { name: "Check", status: "waiting", link: "id" } }]);
+    // @ts-expect-error The last schema has no such field.
+    void tasks.query(req, { orderBy: ["missing"] });
+    // @ts-expect-error Enum choices stay narrow on a query.
+    void tasks.query(req, { where: { status: "missing" } });
+    // @ts-expect-error A numeric measure cannot sum a boolean.
+    void tasks.query(req, { aggregate: { count: { op: "sum", field: "done" } } });
+    // @ts-expect-error A typed write needs the required reference, but not the optional boolean.
+    void tasks.save(req, "r", [{ add: { name: "Check", status: "waiting" } }]);
     // @ts-expect-error Only a batch can name a new row.
     void open.save(req, "r", [{ add: { name: "Task" }, as: "new" }]);
     // @ts-expect-error Every batch member must include its own revision.

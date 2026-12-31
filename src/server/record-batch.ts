@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { RecordBatch } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
 import { exact, plain, validName } from "./record-fields.ts";
-import { type Aliases, checkedChanges, MOST } from "./record-rows.ts";
+import { type Aliases, checkedChanges, maxChanges } from "./record-rows.ts";
+import { checkedRewrite, requireManager } from "./record-rewrite.ts";
 import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
 
 export type Access = (binding: RecordBinding, write: boolean) => ManagedAccess;
@@ -31,7 +32,7 @@ export function prepareBatch(
         if (
             !exact(request, ["revision", "changes"]) ||
             !Array.isArray(request.changes) ||
-            request.changes.length > MOST
+            request.changes.length > maxChanges(binding.reader)
         ) {
             throw new HttpError(400, "Give a revision and changes for each collection.");
         }
@@ -62,12 +63,29 @@ export function prepareBatch(
         throw new HttpError(400, "Use collections in a single scope.");
     }
 
-    return entries.map(({ binding, name, expected, changes }) => ({
-        binding,
-        name,
-        expected,
-        edits: checkedChanges(changes, binding.reader, aliases),
-    }));
+    return entries.map(({ binding, name, expected, changes }) => {
+        const change = changes[0];
+
+        if (!single && changes.length === 1 && exact(change, ["rewrite"])) {
+            requireManager(access(binding, true).audience);
+
+            return {
+                binding,
+                name,
+                expected,
+                rewrite: true,
+                edits: checkedRewrite(change.rewrite, binding.reader),
+            };
+        }
+
+        return {
+            binding,
+            name,
+            expected,
+            rewrite: false,
+            edits: checkedChanges(changes, binding.reader, aliases),
+        };
+    });
 }
 
 /** A failed deletion must not tell a filtered caller whether a hidden row references the target. */
@@ -76,8 +94,12 @@ export function authorizeBatch(
     entries: ReturnType<typeof prepareBatch>,
     access: Access,
 ) {
-    for (const { binding, edits } of entries) {
-        access(binding, true);
+    for (const { binding, edits, rewrite } of entries) {
+        const request = access(binding, true);
+
+        if (rewrite) {
+            requireManager(request.audience);
+        }
 
         if (edits.some((edit) => "remove" in edit)) {
             for (const other of bindings) {
