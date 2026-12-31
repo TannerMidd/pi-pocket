@@ -608,6 +608,22 @@ export class LinkedSessions {
         return this.#person(source, previous?.by);
     }
 
+    /** A linked message or answer becomes part of the receiving session, not only the requester's view. */
+    #audienceCanSee(receiving: ConversationId, origin: ConversationId): boolean {
+        const app = this.#app;
+
+        return app.config.users.every(
+            (user) => !app.canSee(user, receiving) || app.canSee(user, origin),
+        );
+    }
+
+    #requireDelivery(source: ConversationId, target: ConversationId): void {
+        if (!this.#audienceCanSee(target, source)) {
+            // A report can go later if sharing changes. A direct send fails back to the sending agent.
+            throw new HttpError(409, "Not everyone who sees the destination can see this session.");
+        }
+    }
+
     async #maySend(source: ConversationId, user: User, actor?: RequestActor): Promise<void> {
         const app = this.#app;
 
@@ -1207,6 +1223,7 @@ export class LinkedSessions {
         }
 
         // The lead's checks, before the classifier reads the answer: a report that waits costs no call.
+        this.#requireDelivery(id, lead);
         await app.requireDriver(lead, user);
         app.spend.check(user, lead);
 
@@ -1369,7 +1386,7 @@ export class LinkedSessions {
     /** Why linked-session reports to `lead` are currently held back (spend limit), or undefined if none wait. */
     heldFor(lead: ConversationId): string | undefined {
         for (const owed of this.#owed.values()) {
-            if (owed.lead === lead) {
+            if (owed.lead === lead && this.#audienceCanSee(lead, owed.id)) {
                 return this.#app.spend.heldBack(lead);
             }
         }
@@ -1393,12 +1410,16 @@ export class LinkedSessions {
         }
 
         const what = outcome === "done" ? "finished" : outcome;
+        // A lead notice would reveal even the existence of a private worker. Notify only the worker instead.
+        const shared = this.#audienceCanSee(lead, id);
 
         if ((error as { status?: unknown } | null)?.status !== 409 || end === undefined) {
             this.#app.notice(
                 "warning",
-                `A linked session ${what}, but its report was not taken: ${describe(error)}`,
-                lead,
+                shared
+                    ? `A linked session ${what}, but its report was not taken: ${describe(error)}`
+                    : "This session's report was not taken.",
+                shared ? lead : id,
             );
 
             return;
@@ -1411,8 +1432,10 @@ export class LinkedSessions {
         if (!had) {
             this.#app.notice(
                 "info",
-                `A linked session ${what}; its report waits until this session can take it: ${describe(error)}`,
-                lead,
+                shared
+                    ? `A linked session ${what}; its report waits until this session can take it: ${describe(error)}`
+                    : "This session's report waits until everyone at the destination can see this session.",
+                shared ? lead : id,
             );
         }
 
@@ -2131,9 +2154,7 @@ export class LinkedSessions {
             );
         }
 
-        const audience = app.config.users.filter((each) => app.canSee(each, source));
-
-        if (!audience.every((each) => app.canSee(each, id))) {
+        if (!this.#audienceCanSee(source, id)) {
             throw new HttpError(
                 403,
                 "Not everyone who sees this session can see that linked session's answer.",
@@ -3196,6 +3217,7 @@ export class LinkedSessions {
             );
         }
 
+        this.#requireDelivery(lead, worker);
         const claimed = await this.#claim(lead, token, worker, user, { approvalRequested: true });
 
         if (!claimed.fresh) {
@@ -3332,6 +3354,7 @@ export class LinkedSessions {
                 )) !== undefined;
 
             if (!alreadySent) {
+                this.#requireDelivery(source, id);
                 await this.#maySend(source, user);
                 await app.requireDriver(id, user);
                 app.spend.check(user, id);
@@ -4049,6 +4072,10 @@ export class LinkedSessions {
             }
         }
 
+        if (actor === undefined) {
+            this.#requireDelivery(source, target);
+        }
+
         // A run-end report is the source's output, not its work: only the target's checks apply, so a worker in plan
         // mode, or past a limit of its own, still reports.
         if (ended === undefined) {
@@ -4138,6 +4165,12 @@ export class LinkedSessions {
                       },
                 () => {
                     const current = this.#person(source, actor?.current().id ?? user.id);
+
+                    // Commands checks again before and after admit in the transaction, with or without turn notes.
+                    // A person's own extension start uses its separate admission lease.
+                    if (actor === undefined) {
+                        this.#requireDelivery(source, target);
+                    }
 
                     if (ended === undefined) {
                         app.spend.check(current, source);

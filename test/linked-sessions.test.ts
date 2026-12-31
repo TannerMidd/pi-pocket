@@ -251,6 +251,121 @@ test("a linked session's final answer comes back to the session that started it,
     assert.equal(app.sessionMeta(target)?.linkedFrom?.id, Number(id));
 });
 
+test("a private worker's report waits through a restart until every lead reader can see it", async () => {
+    const data = join(root, "private-report");
+    const release = Promise.withResolvers<void>();
+    const model = scriptedModel(async (request) => {
+        if (lastText(request as never).text.includes("PRIVATE_TASK")) {
+            await release.promise;
+
+            return fauxAssistantMessage([fauxText("PRIVATE_ANSWER")]);
+        }
+
+        return fauxAssistantMessage([fauxText("Done.")]);
+    });
+    const first = await openApp(model, data);
+    let lead: ConversationId;
+    let worker: ConversationId;
+    let guest: string;
+
+    try {
+        lead = await newSession(first);
+        await say(first, lead, "hello");
+        const { session, address } = await first.linkedSessions.start(
+            lead,
+            { title: "PRIVATE_WORKER", message: "PRIVATE_TASK" },
+            "private",
+        );
+
+        worker = session;
+        const { user } = first.config.addUser("Lead only", "guest", [String(lead)]);
+        const tab = fakeTab(lead, user);
+        const workerTab = fakeTab(worker, owner(first));
+
+        guest = user.id;
+        await first.attach(tab.client);
+        await first.attach(workerTab.client);
+        release.resolve();
+        await until(
+            async () =>
+                first.linkedSessions.hasPendingReport(worker) ||
+                (await finishedReports(first, lead)) > 0,
+            "the worker's report to be attempted",
+        );
+        await assert.rejects(first.linkedSessions.read(lead, { to: address }), /Not everyone/);
+        assert.equal(await finishedReports(first, lead), 0);
+        assert.equal(await queuedIn(first, lead), 0);
+        await first.linkedSessions.closeLeft(worker);
+        assert.doesNotMatch(JSON.stringify(tab.events), /PRIVATE_|A linked session finished/);
+        assert.equal(
+            workerTab.events.filter(
+                ({ event, data }) =>
+                    event === "notice" && String(data.message).includes("report waits"),
+            ).length,
+            1,
+        );
+        first.detach(tab.client);
+        first.detach(workerTab.client);
+    } finally {
+        release.resolve();
+        await first.close();
+    }
+
+    const second = await openApp(model, data);
+
+    try {
+        await second.linkedSessions.sweep();
+        assert.equal(second.linkedSessions.hasPendingReport(worker), true);
+        assert.equal(await finishedReports(second, lead), 0);
+        second.config.updateUser(guest, { sessions: [String(lead), String(worker)] });
+        await second.linkedSessions.closeLeft(worker);
+        await until(async () => (await finishedReports(second, lead)) === 1, "the owed answer");
+        await second.linkedSessions.sweep();
+        assert.equal(await finishedReports(second, lead), 1);
+        assert.match((await modelTexts(second, lead)).join(""), /PRIVATE_ANSWER/);
+        assert.equal(second.linkedSessions.hasPendingReport(worker), false);
+    } finally {
+        await second.close();
+    }
+});
+
+test("an agent message rechecks the target audience after turn notes, before admission", async () => {
+    const lead = await source();
+    const { session: worker } = await start(lead);
+
+    await until(
+        async () => (await finishedReports(app, lead)) === 1 && !app.isBusy(lead),
+        "the lead to answer",
+    );
+    const [origin] = await app.linkedSessions.list(worker);
+    const { user } = app.config.addUser("Reader", "viewer", [String(lead), String(worker)]);
+    const stopNotes = app.turnNotes.add("change-audience", (turn) => {
+        if (turn.conversationId === Number(lead)) {
+            app.config.updateUser(user.id, { sessions: [String(lead)] });
+
+            return "A note.";
+        }
+    });
+    const update = () =>
+        app.linkedSessions.send(
+            worker,
+            { to: origin!.address, message: "PRIVATE_UPDATE" },
+            "update",
+        );
+
+    try {
+        await assert.rejects(update(), /Not everyone/);
+        assert.doesNotMatch((await modelTexts(app, lead)).join(""), /PRIVATE_UPDATE/);
+        assert.equal(await queuedIn(app, lead), 0);
+    } finally {
+        stopNotes();
+        app.config.removeUser(user.id);
+    }
+
+    await update();
+    assert.match((await modelTexts(app, lead)).join(""), /PRIVATE_UPDATE/);
+});
+
 test("only the session that started one hears its answer by itself: a message the other way asks for a reply", async () => {
     const id = await source();
     const { session: target, address } = await start(id);
@@ -2568,6 +2683,7 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
             },
         },
         sessionMeta: (id: ConversationId) => metas[Number(id)],
+        config: { users: [] },
         harness: {
             commit: () => Promise.reject(new Error("no store in this test")),
         },
