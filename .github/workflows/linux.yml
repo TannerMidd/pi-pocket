@@ -30,8 +30,17 @@ jobs:
               with:
                   node-version: 26
                   cache: npm
+                  cache-dependency-path: |
+                      package-lock.json
+                      test/fixtures/plugin-build/package-lock.json
 
             - run: npm ci
+
+            # Test an author's local esbuild, not a dependency of Pi Pocket. Its platform binary
+            # comes from the locked optional package; no install script or build config runs.
+            - name: Prepare the plugin build fixture
+              working-directory: test/fixtures/plugin-build
+              run: npm ci --ignore-scripts --include=dev --include=optional
 
             - run: npm run check
 
@@ -56,6 +65,8 @@ jobs:
                   "$browser" --headless=new --disable-gpu --dump-dom about:blank
 
             - name: Tests
+              env:
+                  PI_POCKET_TEST_ESBUILD: ${{ github.workspace }}/test/fixtures/plugin-build/node_modules/esbuild
               timeout-minutes: 50
               run: |
                   set -o pipefail

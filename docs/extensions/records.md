@@ -199,7 +199,7 @@ pocket.useEffect(() => {
             setBars(result?.bars ?? []);
         }
     };
-    const target = { module: "fruit-table", collection: "fruit", conversationId };
+    const target = { module: "cap:fruit-table", collection: "fruit", conversationId };
     const stop = pocket.onRecords(target, refresh);
 
     void refresh();
@@ -211,7 +211,7 @@ pocket.useEffect(() => {
 }, [conversationId]);
 ```
 
-For the table's own view, omit `module`. For an interchangeable provider, use the same `module: "cap:fruit-table"` as the chart's `web.use("cap:fruit-table")`. The selected provider must offer that capability and allow the chart to use its collection. A name never grants access. See [`pocket.onRecords`](reference/pocket.md#onrecords).
+For the [table's own view](npm/table/fruit-table.js), omit `module`. The [chart](npm/chart/fruit-chart.js) uses the same `module: "cap:fruit-table"` as its server's `web.use("cap:fruit-table")`. For a named provider use the module name in both places instead. The selected provider must offer that capability and allow the chart to use its collection. A name never grants access. See [`pocket.onRecords`](reference/pocket.md#onrecords).
 
 A reader's table calls `pocket.api("rows/" + sessionId)`. The chart calls its own `chart/:id` route. If the owner shares just one of two plums, the reader sees `plum ▇` and the owner sees `plum ▇▇`. The earlier unpublished fruit example used a raw array of strings without ids. This sample starts a new managed collection. It neither reads nor changes that raw document; do not replace a live writer expecting automatic conversion.
 

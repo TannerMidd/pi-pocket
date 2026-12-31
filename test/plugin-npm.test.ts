@@ -151,7 +151,7 @@ test("use the table's packed public contract and both live services; reject inco
 
     assert.deepEqual(entry.requires["@orchard/table"], {
         version: "^1.0.0",
-        contract: { name: "fruit-table", version: "^1.0.0" },
+        contract: { capability: "fruit-table", version: "^1.0.0" },
     });
     writeFileSync(
         module,

@@ -3,26 +3,8 @@ import "./style.css";
 
 export const pocketApi = 2;
 
-async function negative(hex: string) {
-    // Only a click loads the JS chunk and its module-relative WebAssembly file.
-    const { default: init, PhotonImage, invert } = await import("@silvia-odwyer/photon");
-
-    await init();
-    const rgba = Uint8Array.from(hex.slice(1).match(/../g)!.concat("ff"), (s) => parseInt(s, 16));
-    const pixel = new PhotonImage(rgba, 1, 1);
-
-    try {
-        invert(pixel);
-        const rgb = pixel.get_raw_pixels().slice(0, 3);
-
-        return "#" + Array.from(rgb, (n) => n.toString(16).padStart(2, "0")).join("");
-    } finally {
-        pixel.free();
-    }
-}
-
 export default function setup(pocket: Pocket) {
-    const { html, useState } = pocket;
+    const { html, useEffect, useState } = pocket;
 
     pocket.style("index.css");
 
@@ -36,24 +18,42 @@ export default function setup(pocket: Pocket) {
             setResult("");
         };
 
-        const run = async () => {
-            setBusy(true);
+        useEffect(() => {
+            if (!busy) {
+                return;
+            }
+
+            let worker: Worker | undefined;
+
+            const finish = (color: string | null) => {
+                if (color) {
+                    setResult(color);
+                } else {
+                    pocket.notify("error", "Could not invert the color.");
+                }
+
+                setBusy(false);
+            };
 
             try {
-                setResult(await negative(value));
+                worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+                worker.onmessage = ({ data }) => finish(data);
+                worker.onerror = () => finish(null);
+                worker.postMessage(value);
             } catch {
-                pocket.notify("error", "Could not invert the color.");
-            } finally {
-                setBusy(false);
+                finish(null);
             }
-        };
+
+            // Also stop the worker if the person closes the sheet before it answers.
+            return () => worker?.terminate();
+        }, [busy, value]);
 
         return html`<div class="color-pair">
             <label>
                 <input type="color" value=${value} disabled=${busy} onInput=${pick} />
                 ${value}
             </label>
-            <button class="button" disabled=${busy} onClick=${run}>
+            <button class="button" disabled=${busy} onClick=${() => setBusy(true)}>
                 ${busy ? "Loading…" : "Invert color"}
             </button>
             <output> ${result && html`<span style=${{ background: result }} />`} ${result} </output>

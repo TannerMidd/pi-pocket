@@ -11,7 +11,7 @@ pi-pocket plugin test my-title --browser --pack my-title.tgz
 
 [The npm workflow](npm.md#publish-an-ordinary-drop-in) checks the real archive, including its manifest and types. Use `pi-pocket plugin check my-title` for those checks alone. Skip `--browser` to test just the server. [Test two extensions together](npm.md#test-a-service-and-its-consumer) by giving the consumer's folder first.
 
-**For a browser build**, add `--bundle` to `new … --npm …` above. This puts your editable client in `src/`. In the project, run `npm install --ignore-scripts` once, then `pi-pocket plugin build .` before `check` or `test`. Only `build` loads your local esbuild, with your rights. [Bundle libraries, CSS, fonts and WebAssembly](npm.md#bundle-a-browser-library), or keep your own bundler.
+**For a browser build**, add `--bundle` to `new … --npm …` above. This puts your editable client in `src/`. In the project, run `npm install --ignore-scripts` once, then `pi-pocket plugin build .` before `check` or `test`. Only `build` loads your local esbuild, with your rights. [Bundle libraries, CSS, fonts, WebAssembly and an optional module worker](npm.md#bundle-a-browser-library), or keep your own bundler.
 
 **For a local drop-in or Gallery**, omit `--npm`. No package tools are needed:
 
@@ -58,21 +58,24 @@ With `--browser`, the optional named export `browser` runs after the owner's reg
 
 ```js
 export async function browser({ as, press, click, waitFor }) {
-    await press("Alt+Shift+B"); // Open the owner's reading list.
-    assert.ok(await waitFor({ text: "Guest: Share book" }));
-    await click({ label: "Guest: Share book" });
-    assert.ok(await waitFor({ text: "Guest: Stop sharing" }));
-
     const reader = await as("guest");
-    const other = await as("guest2");
 
     await reader.press("Alt+Shift+B");
-    await other.press("Alt+Shift+B");
+    assert.ok(await reader.waitFor({ text: "No books shared yet" }));
+    await press("Alt+Shift+B");
+    assert.ok(await waitFor({ text: "The Secret Garden" }));
+    await click({ label: "Share The Secret Garden" });
+    assert.ok(await waitFor({ text: "Share with" }));
+    await press("Tab"); // Close
+    await press("Tab"); // Share with
+    await press("g"); // Guest
+    await click({ label: "Share" });
     assert.ok(await reader.waitFor({ text: "The Secret Garden" }));
-    assert.ok(await other.waitFor({ text: "No books shared yet" }));
+    await click({ label: "Revoke access for Guest" });
+    assert.ok(await reader.waitFor({ text: "No books shared yet" }));
 }
 ```
 
-Run `pi-pocket plugin test docs/examples/plugin-sharing --browser` from the Pi Pocket folder. The [complete test](../examples/plugin-sharing/plugin.test.mjs) opens the [reading list](../examples/plugin-sharing/book-club.js) in each tab, checks the [server's grant](../examples/plugin-sharing/book-club.ts), then revokes it. After a refresh it checks both the empty state and that the old title is gone (`timeoutMs: 0` checks once). Revocation cannot recall an earlier response.
+Run `pi-pocket plugin test docs/examples/plugin-sharing --browser` from the Pi Pocket folder. The [complete test](../examples/plugin-sharing/plugin.test.mjs) opens the [reading list](../examples/plugin-sharing/book-club.js) in each tab. The owner uses the [host sharing sheet](records.md#share-individual-rows). The test checks the [server's grant](../examples/plugin-sharing/book-club.ts) against `userIds.guest`, confirms the second guest sees nothing, then revokes access. The first guest stays on the page. `pocket.onRecords` triggers a fresh read on grant and revoke. The test checks both the empty state and that the old title is gone (`timeoutMs: 0` checks once). Revocation cannot recall an earlier response.
 
 Nothing here installs or turns on a plugin for anyone. For distribution, [publish to npm](npm.md#publish-an-ordinary-drop-in) or [share in the Gallery](publishing.md#sharing-yours). The owner still decides what to install, enable and update.

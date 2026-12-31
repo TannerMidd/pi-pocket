@@ -5,11 +5,12 @@ import type { Host, Web } from "pi-pocket";
 export const pocketApi = 2;
 
 export default function setup(_host: Host, web: Web) {
+    web.client("fruit-chart.js", { access: "view" });
     web.conversationRoute(
         "GET",
         "chart/:id",
         async (request) => {
-            const table = web.use<Table>("fruit-table");
+            const table = web.use<Table>("cap:fruit-table");
 
             if (typeof table?.counts !== "function") {
                 throw web.error(409, "Turn on the fruit table to see this chart.");
