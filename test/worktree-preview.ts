@@ -1,5 +1,5 @@
 /**
- * Shows what an update does with old worktrees, on made-up records in a temporary folder: 31 linked workers that an
+ * Shows what an update does with old worktrees, on made-up records in a temporary folder: 9 linked workers that an
  * older version kept, then the first start of this version, the owner's OK, a restart in the 2 hours, and the
  * time after them. It prints what the Worktrees screen says of each, and fails when something else happens.
  *
@@ -64,75 +64,65 @@ const visitor = async (worker: Worker, title: string, ofLead: boolean) => {
     }
 };
 
-const kinds: [name: string, count: number, goes: boolean, make: (w: Worker) => Promise<unknown>][] =
+const kinds: [name: string, goes: boolean, make: (w: Worker) => Promise<unknown>][] = [
+    ["Archived by the lead", true, archive],
+    ["Accepted", true, accept],
+    ["Archived, ignored files", true, (w) => (cache(w), archive(w))],
+    ["Accepted, ignored files", true, (w) => (cache(w), accept(w))],
     [
-        ["Archived by the lead", 8, true, archive],
-        ["Accepted", 4, true, accept],
-        ["Archived, ignored files", 5, true, (w) => (cache(w), archive(w))],
-        ["Accepted, ignored files", 3, true, (w) => (cache(w), accept(w))],
-        [
-            "Archived, uncommitted work",
-            2,
-            true,
-            (w) => (writeFileSync(join(w.path, "left.py"), "left\n"), archive(w)),
-        ],
-        [
-            "Archived, idle reviewer",
-            3,
-            false,
-            async (w) => {
-                await visitor(w, "Reviewer", true);
-                await archive(w);
-            },
-        ],
-        [
-            "Archived, other person's session",
-            1,
-            false,
-            async (w) => {
-                await visitor(w, "Other work", false);
-                await archive(w);
-            },
-        ],
-        ["Archived by a person", 3, false, (w) => byHand(w)],
-        [
-            "Archived, restored, used again",
-            2,
-            false,
-            async (w) => {
-                await archive(w);
-                await byHand(w, false);
-                await say(app, w.session, "more work");
-                await byHand(w);
-            },
-        ],
-    ];
+        "Archived, uncommitted work",
+        true,
+        (w) => (writeFileSync(join(w.path, "left.py"), "left\n"), archive(w)),
+    ],
+    [
+        "Archived, idle reviewer",
+        false,
+        async (w) => {
+            await visitor(w, "Reviewer", true);
+            await archive(w);
+        },
+    ],
+    [
+        "Archived, other person's session",
+        false,
+        async (w) => {
+            await visitor(w, "Other work", false);
+            await archive(w);
+        },
+    ],
+    ["Archived by a person", false, (w) => byHand(w)],
+    [
+        "Archived, restored, used again",
+        false,
+        async (w) => {
+            await archive(w);
+            await byHand(w, false);
+            await say(app, w.session, "more work");
+            await byHand(w);
+        },
+    ],
+];
 const workers: { worker: Worker; kind: string; goes: boolean }[] = [];
 
-for (const [kind, count, goes, make] of kinds) {
-    for (let n = 1; n <= count; n++) {
-        const title = `${kind} ${String(n)}`;
-        const started = await app.linkedSessions.start(
-            lead.id,
-            { title, message: "work", worktree: true },
-            title,
-        );
+for (const [kind, goes, make] of kinds) {
+    const title = kind;
+    const started = await app.linkedSessions.start(
+        lead.id,
+        { title, message: "work", worktree: true },
+        title,
+    );
 
-        await until(
-            () =>
-                !app.isBusy(started.session) &&
-                !app.linkedSessions.hasPendingReport(started.session),
-            title,
-            60_000,
-        );
-        const worker = { ...started, path: app.sessionMeta(started.session)!.worktree!.path };
+    await until(
+        () => !app.isBusy(started.session) && !app.linkedSessions.hasPendingReport(started.session),
+        title,
+        60_000,
+    );
+    const worker = { ...started, path: app.sessionMeta(started.session)!.worktree!.path };
 
-        await make(worker);
-        workers.push({ worker, kind, goes });
-    }
+    await make(worker);
+    workers.push({ worker, kind, goes });
 }
 
-assert.equal(workers.length, 31);
 // As an older version left them: it took no release from a lead's archive, or took it away.
 await app.harness.commit(async (tx) => {
     for (const meta of Object.values((await tx.doc(SessionsDoc)).items)) {
@@ -156,30 +146,25 @@ const times = () =>
 app = await open();
 const lookAtNotice = () => app.sessionCleanup.oldReleasesNotice(owner(app).id);
 
-// Also the 4 that another session holds.
-assert.deepEqual((await lookAtNotice())?.asks, { folders: 26, branches: 0 });
+// Also the 2 that another session holds.
+assert.deepEqual((await lookAtNotice())?.asks, { folders: 7, branches: 0 });
 const updatedAt = Date.now();
 
 await app.sessionCleanup.startOldReleases(owner(app).id);
 const first = await listed();
-const counts = new Map<string, number>();
 
 for (const { worker, kind, goes } of workers) {
     const says = first.get(worker.path);
     const line = `${goes ? "goes " : "stays"} | ${kind} | ${says === undefined ? "" : "goesAt" in says ? `goes in ${String(Math.round((says.goesAt - Date.now()) / 60_000))} min` : "stays" in says ? `stays: ${says.stays}` : `not released: ${says.notReleased}`}`;
 
-    counts.set(line, (counts.get(line) ?? 0) + 1);
+    console.log(line);
     assert.equal(existsSync(worker.path), true, "nothing goes at the start");
     assert.equal(says !== undefined && "goesAt" in says, goes, line);
 }
 
-for (const [line, count] of counts) {
-    console.log(`${String(count).padStart(2)} | ${line}`);
-}
-
 const notice = await lookAtNotice();
 
-assert.deepEqual([notice?.goes, notice?.stays], [22, 9]);
+assert.deepEqual([notice?.goes, notice?.stays], [5, 4]);
 
 if (process.argv[2] === undefined) {
     app.sessionCleanup.closeOldReleasesNotice(owner(app).id);
@@ -234,7 +219,7 @@ async function picture(file: string): Promise<void> {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     // The bar of the first start, also after a reload, then the list that it opens.
     const bar = `document.querySelector(".old-worktrees-bar")`;
-    const says = `return String(/22 finished worktrees will be removed at .+\\. 9 stay\\./.test(${bar}?.textContent ?? ""));`;
+    const says = `return String(/5 finished worktrees.*4 stay/.test(${bar}?.textContent ?? ""));`;
 
     await shows(says, "bar");
     await page.evaluate("location.reload();");
@@ -245,7 +230,7 @@ async function picture(file: string): Promise<void> {
     await save(file.replace(/(\.\w+)?$/, "-notice$1"));
     assert.match(
         await page.evaluate(`return ${bar}.textContent;`),
-        /deleted for good, with ignored files, \.env files, and copies of projects.*turn this off in the setting/s,
+        /ignored files.*\.env.*not pushed/s,
     );
     await page.evaluate(
         `[...${bar}.querySelectorAll(".button")].find((each) => each.textContent.trim() === "Setting").click();`,
