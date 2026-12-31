@@ -20,6 +20,7 @@ type Checkpoint = {
     generation: string;
     at: number;
     origin: number | null;
+    targets?: string[]; // Last refusal in each declared history in this scope. Absent on older points.
     entries: Entry[];
 };
 
@@ -76,7 +77,21 @@ export async function unseal(
     }
 
     if (
-        !exact(point, ["generation", "at", "origin", "entries"]) ||
+        !exact(point, [
+            "generation",
+            "at",
+            "origin",
+            "entries",
+            ...(point?.targets === undefined ? [] : ["targets"]),
+        ]) ||
+        (point.targets !== undefined &&
+            (!Array.isArray(point.targets) ||
+                !point.targets.length ||
+                point.targets.length > SETS ||
+                point.targets.some(
+                    (value) => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value),
+                ) ||
+                new Set(point.targets).size !== point.targets.length)) ||
         !rowId(point.generation) ||
         !Number.isSafeInteger(point.at) ||
         point.at <= 0 ||
@@ -135,7 +150,15 @@ export async function unseal(
             openRows(original, set, { ...set, versions: set.versions.slice(0, original.version) });
         }
 
-        incompatible ||= crosses(set, original?.version, after);
+        const target = refusal(set, original?.version, after);
+
+        if (target) {
+            if (point.targets && !point.targets.includes(target)) {
+                unsafe();
+            }
+
+            incompatible = true;
+        }
     }
 
     if (!incompatible) {
@@ -145,9 +168,27 @@ export async function unseal(
     return point;
 }
 
-// Even a first write into an empty scope can bind a previously uncommitted refusal in the global ledger.
-function crosses(set: History, from = 1, end = set.versions.length) {
-    return set.versions.slice(from, end).some((step) => step.earlier === "refuse");
+// A first write in an empty scope crosses every refusal. Project steps after the last refusal,
+// declaration order, reloads and other scopes must not split one upgrade into separate points.
+function refusal(set: History, from = 1, end = set.versions.length) {
+    const last = set.versions.slice(from, end).findLast((step) => step.earlier === "refuse");
+
+    return last && stamp(set, last.version);
+}
+
+function sameUpgrade(point: Checkpoint, crossed: string[], scoped: History[]) {
+    const { targets } = point;
+
+    if (targets) {
+        return crossed.every((target) => targets.includes(target));
+    }
+
+    // Older points lack targets. Keep them unless an included history has a newer refusal.
+    return point.entries.every(({ name, after }) => {
+        const set = scoped.find((each) => each.name === name);
+
+        return set && !refusal(set, after);
+    });
 }
 
 /** Called once per save, after validation, while all the originals still refer to the pre-write drafts. */
@@ -158,9 +199,10 @@ export async function checkpointRecords(
     before: readonly History[],
     after: readonly History[],
     originals: ReadonlyMap<string, Readonly<SavedRows> | undefined>,
+    declarations: readonly History[],
 ) {
     const entries: Entry[] = [];
-    let needed = false;
+    const crossed: string[] = [];
 
     for (const [name, original] of originals) {
         const set = after.find((each) => each.name === name);
@@ -170,7 +212,12 @@ export async function checkpointRecords(
             unsafe();
         }
 
-        needed ||= crosses(set, original?.version);
+        const target = refusal(set, original?.version);
+
+        if (target) {
+            crossed.push(target);
+        }
+
         entries.push({
             name,
             before: prior?.versions.length ?? 0,
@@ -180,27 +227,33 @@ export async function checkpointRecords(
         });
     }
 
-    if (!needed) {
+    if (!crossed.length) {
         return;
-    }
-
-    const payload = JSON.stringify({
-        generation: randomUUID(),
-        at: Date.now(),
-        origin: source === undefined ? null : Number(source),
-        entries,
-    } satisfies Checkpoint);
-
-    if (Buffer.byteLength(payload) > LIMIT) {
-        throw new HttpError(409, "The record recovery point exceeds 16 MiB. Nothing was saved.");
     }
 
     const { fresh, records, shared } = checkpointDocuments(module);
     const doc = source === undefined ? await tx.doc(shared) : await tx.doc(records, source);
     const lookup: Tx["conversation"] = (id) => tx.conversation(id);
+    const previous =
+        doc.seal === fresh ? undefined : await unseal(doc, module, source, before, lookup);
+    // The ledger alone omits uncommitted siblings. Remember their declared targets at the first
+    // crossing, but never bind a history until its own save. A new target starts the next generation.
+    const scoped = declarations.filter((set) => (set.scope === "app") === (source === undefined));
+    const prior = previous && sameUpgrade(previous, crossed, scoped) ? previous : undefined;
+    const first = prior?.entries ?? [];
+    const payload = JSON.stringify({
+        generation: prior?.generation ?? randomUUID(),
+        at: prior?.at ?? Date.now(),
+        origin: source === undefined ? null : Number(source),
+        targets: prior?.targets ?? scoped.flatMap((set) => refusal(set) ?? []),
+        entries: [
+            ...first,
+            ...entries.filter(({ name }) => !first.some((item) => item.name === name)),
+        ],
+    } satisfies Checkpoint);
 
-    if (doc.seal !== fresh) {
-        await unseal(doc, module, source, before, lookup);
+    if (Buffer.byteLength(payload) > LIMIT) {
+        throw new HttpError(409, "The record recovery point exceeds 16 MiB. Nothing was saved.");
     }
 
     const sealed = { payload, seal: digest([module, payload]) };

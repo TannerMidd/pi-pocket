@@ -125,6 +125,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - Fields are required unless marked `optional: true`. Use strings up to 4,096 UTF-8 bytes, booleans or finite numbers other than negative zero. An enum has 1 to 32 distinct nonempty strings. A reference holds a lowercase UUID v4 in this module and scope. Each row's fields must fit in 4,096 bytes of compact UTF-8 JSON, not counting added fields equal to their migration defaults. Hidden fields count too.
 - `web.saveRecords` accepts 1 to 4 named collections in a single scope. Each alias is unique in the batch and follows the field name rules, up to 64 characters.
 - Per collection per scope: up to 1,000 rows, 8 MiB of record document JSON including grants, 1 to 1,000 changes per save. Normal HTTP body limits still apply.
+- One [recovery point](../records.md#recover-records) per module per scope. Its combined payload across all saves must fit in 16 MiB of compact UTF-8 JSON.
 - [`pocket.onRecords`](pocket.md#onrecords): up to 64 active targets per tab. Listen once per view, not once per row.
 - `adoptRecords` is one bridge instead of managed collections. It uses the same per-collection limits. The complete history includes mode and primary kind. The original list and the sidecar must each fit the document limit. The fields limit applies to the joined row, excluding its lowercase UUID v4 id.
 
