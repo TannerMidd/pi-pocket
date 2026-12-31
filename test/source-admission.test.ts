@@ -11,6 +11,7 @@ import {
 } from "../src/server/docs.ts";
 import { ExtensionSessions } from "../src/server/extension-sessions.ts";
 import { LinkedSessions } from "../src/server/linked-sessions.ts";
+import { appSharing, SharingDoc } from "../src/server/sharing-docs.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
 
 type Delivery = "send" | "report" | "extension first message";
@@ -30,9 +31,14 @@ function delivery(kind: Delivery) {
     const messages: string[] = [];
     const notices: string[] = [];
     const calls = { items: {} };
+    const sharing = appSharing();
     const sessions = [{ id: lead }, { id: child, linkedFrom: { id: lead } }];
 
     const doc = (kind: unknown, id: ConversationId) => {
+        if (kind === SharingDoc) {
+            return sharing;
+        }
+
         if (kind === TurnsDoc) {
             return { on: drivers.has(id), driver: drivers.get(id) };
         }
