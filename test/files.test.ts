@@ -170,6 +170,10 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
 
     syncBuiltinESMExports();
     readHere(t);
+    // Exercise the visible cap, not the independent time limit, even on a busy runner.
+    const now = Date.now();
+
+    t.mock.method(Date, "now", () => now);
 
     try {
         const owner = await listFiles(dir);
@@ -185,6 +189,25 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
         open.mock.restore();
         syncBuiltinESMExports();
     }
+});
+
+test("a restricted non-Git walk stops at its deadline before reaching the cap", async (t) => {
+    const dir = join(root, "restricted-budget");
+    let now = Date.now();
+
+    files(dir, ["a", "b", "c"]);
+    t.mock.method(Date, "now", () => now);
+    const list = await listFiles(dir, 10, {
+        children: () => undefined,
+        allow: () => {
+            now += 60_000;
+
+            return true;
+        },
+    });
+
+    assert.equal(list.files.length, 1);
+    assert.equal(list.truncated, true);
 });
 
 test("ordinary Git still stops checking names when its evaluation budget expires", async (t) => {

@@ -779,7 +779,15 @@ test(
                 id,
                 `ag ${JSON.stringify({ action: "start", task: "run", model: "not-listed" })}`,
             );
-            assert.match(await answers(id), /No matching Antigravity model/);
+            // A completion notice can reach the model before it echoes the tool's refusal.
+            const conversation = (await app.harness.conversation(id, context))!;
+            const { messages } = await conversation.context(context);
+            const refusal = messages.findLast(
+                (message) => message.role === "toolResult" && message.toolName === "antigravity",
+            );
+
+            assert.ok(refusal);
+            assert.match(JSON.stringify(refusal.content), /No matching Antigravity model/);
             assert.equal((await runs(id)).length, 3);
         } finally {
             app.guard.judge = guard;

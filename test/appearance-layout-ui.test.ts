@@ -1,5 +1,5 @@
 /** Appearance → Layout: who draws each part of the app and in what order, for one person in one browser, and back. */
-import { cleanUp, newSession, openApp, root, say, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -137,7 +137,22 @@ before(async () => {
         return;
     }
 
+    // Live Apply reads the module's actual registrations, not the sheet's list of options.
+    const dir = join(root, "data", "extensions");
+
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "atlas.ts"), `export default (_, web) => { web.client("atlas.js"); };`);
+    writeFileSync(
+        join(dir, "atlas.js"),
+        `export default (pocket) => {
+            const component = ({ BuiltIn }) => pocket.h(BuiltIn);
+
+            pocket.contribute("sessions", { id: "days", title: "Sessions by day", component });
+            pocket.view({ slot: "home", id: "map", title: "Map", component });
+        };`,
+    );
     app = await openApp(scriptedModel());
+    await app.setExtensionEnabled(owner(app), "atlas.ts", true);
     await say(app, await newSession(app), "Hello");
     guest = app.config.addUser("Guest", "guest").token;
     server = createServer(
@@ -567,7 +582,14 @@ test("Layout fits a phone, a Fold, and a wide screen", real, async () => {
     );
 });
 
+/** Reload without the sheet's synthetic view source. Exercise both names for a shell contribution. */
+async function liveAtlas() {
+    await page.navigate(`${base}/`);
+    await see(`(await import("/extension-ui.js")).browserModuleState("atlas")?.status === "ready"`);
+}
+
 test("a live layout takes only its parts and Undo leaves later choices alone", real, async () => {
+    await liveAtlas();
     const other = { "file:csv": "ext:tables:table", composer: "ext:ink:editor" };
     const before = { ...other, sessions: "ext:prior:list", home: "ext:tide:home" };
     const result = await read(`
@@ -685,34 +707,24 @@ test(
     "an already loaded module must match the requested version before any view changes",
     real,
     async () => {
+        await liveAtlas();
         await inSession();
-        await see(`await (async () => {
-        const { browserModuleState } = await import("/extension-ui.js");
-        const { store } = await import("/store.js");
-        return store.state.server.ui.some((each) => browserModuleState(each.module)?.status === "ready");
-    })()`);
         const result = await read(`
         const { applyCustomization } = await import("/live-apply.js");
-        const { browserModuleState } = await import("/extension-ui.js");
         const { store } = await import("/store.js");
         const { viewChoices } = await import("/view-choices.js");
-        // Give one already loaded module the test views. Nothing is installed or turned on.
-        const { module, url } = store.state.server.ui.find((each) => browserModuleState(each.module)?.status === "ready");
-        for (const view of window.views.slice(0, 2)) {
-            view.pocket.module = module;
-            view.id = "ext:" + module + ":" + view.spec.id;
-        }
-        const hint = { kind: "extension", module, url, turnedOn: false, title: "Desk",
+        const { module, url } = store.state.server.ui.find((each) => each.module === "atlas");
+        const hint = { kind: "extension", module, url, turnedOn: false, title: "Atlas",
             personId: store.state.me.id, conversationId: store.state.conversationId };
         await applyCustomization({ ...hint, url: url + "-old" });
         const untouched = viewChoices();
         await applyCustomization(hint);
         const after = viewChoices();
         await store.state.notices.findLast((each) => each.label === "Undo").action();
-        return [untouched, after.sessions === window.views[0].id, after.home === window.views[1].id, viewChoices()];
+        return [untouched, after, viewChoices()];
     `);
 
-        assert.deepEqual(result, [{}, true, true, {}]);
+        assert.deepEqual(result, [{}, { sessions: "ext:atlas:days", home: "ext:atlas:map" }, {}]);
     },
 );
 

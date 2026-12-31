@@ -648,6 +648,16 @@ test("a cached box keeps its files when sign-in finishes before its effects", re
     });
 });
 
+/** Headless Chromium on macOS does not move the caret on Control+Home. */
+async function draftStart(page: BrowserPage) {
+    if (process.platform === "darwin") {
+        await page.press("Ctrl+a");
+        await page.press("ArrowLeft");
+    } else {
+        await page.press("Ctrl+Home");
+    }
+}
+
 test("Mention follows a selection but an inline extension insert appends", real, async () => {
     await withComposer(async (page) => {
         const button = '.file-tools [title="Mention it in the message box"]';
@@ -657,8 +667,18 @@ test("Mention follows a selection but an inline extension insert appends", real,
         writeFileSync(join(work, "Road map.md"), "# June");
         await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
         await page.type({ selector: ".composer textarea" }, `Compare ${rest}`);
-        await page.press("Ctrl+Home");
-        await page.press("Ctrl+Shift+ArrowRight");
+        await draftStart(page);
+        await page.press(
+            process.platform === "darwin" ? "Alt+Shift+ArrowRight" : "Ctrl+Shift+ArrowRight",
+        );
+        assert.equal(
+            await page.evaluate(`
+                const box = document.querySelector(".composer textarea");
+
+                return box.value.slice(box.selectionStart, box.selectionEnd).trim();
+            `),
+            "Compare",
+        );
         await page.evaluate(`(await import("/ui.js")).openFile("Road map.md")`);
         assert.ok(await page.waitFor({ selector: button }));
         await page.evaluate(`
@@ -734,19 +754,26 @@ test("a phone resumes a selection only in the same draft", real, async () => {
         };
 
         await page.type({ selector: ".composer textarea" }, draft);
-        await page.press("Ctrl+Home");
+        await draftStart(page);
         await page.press("End");
         await page.press("Shift+ArrowLeft");
         assert.deepEqual(await revisit(), [draft, 11, 12, "backward", false]);
 
         // A different draft of the same length must not inherit the selection.
         const newer = draft.replace("check", "proof");
+        // A fresh caret has direction "none" on macOS and "forward" on other platforms.
+        const direction = await page.evaluate(`
+            const field = document.createElement("textarea");
+
+            field.value = ${JSON.stringify(newer)};
+            return field.selectionDirection;
+        `);
 
         assert.deepEqual(await revisit(newer), [
             newer,
             newer.length,
             newer.length,
-            "forward",
+            direction,
             false,
         ]);
     });
