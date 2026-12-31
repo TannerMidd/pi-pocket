@@ -30,7 +30,7 @@ export default function createCustomization(host: Host) {
         npm &&
             "npm: install, update or remove a Pi Pocket extension by package name. The owner reviews each change",
         stages &&
-            "extension_staged: begin BEFORE writing, edit only the draft, then apply. New/off needs Turn on. extension uses live files; direct saves when on go live separately",
+            "extension_staged: begin BEFORE writing, edit only the draft, then apply once. New/off needs Turn on. Web waits for the asking tab to return; no follow-up message. extension uses live files; direct saves when on go live separately",
         checks && "extension_check: saved files in asking tab; file alone",
         groups &&
             "extension_group: schema group-2, sorted enabled members and helpers (or []); or file _format.ts for all consumers",

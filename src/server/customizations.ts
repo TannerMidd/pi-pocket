@@ -37,11 +37,20 @@ import { describe, HttpError } from "./errors.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
+import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
 import type { ModuleEdit } from "./module-edits.ts";
 import { applyNpm, type NpmAction, npmSource, prepareNpm, turnOn } from "./npm-extensions.ts";
 import type { StagedClient } from "./reload.ts";
-import { beginStage, readFirst, readUndo, type Staged, versionOf } from "./staged-dropins.ts";
+import {
+    beginStage,
+    checkStage,
+    readFirst,
+    readStage,
+    readUndo,
+    type Staged,
+    versionOf,
+} from "./staged-dropins.ts";
 import { clientKey, ownRequest, requestPerson } from "./requests.ts";
 import type { Client } from "./room.ts";
 
@@ -256,6 +265,7 @@ type Asked = {
     first?: {
         /** The tab that asked: it tries the version, whichever tab has the tap. */
         from: Turn | undefined;
+        browser: boolean;
         signal?: AbortSignal;
         /** What became of it, once it is on. */
         live: PromiseWithResolvers<{ said: string } | { error: string }>;
@@ -280,11 +290,18 @@ type Turn = {
     requestId: string;
     by: string;
     tab: string;
+    appTab?: string;
     connection?: string;
     visit?: number;
     /** It answers `extension_check`: an older tab does not, so nothing is read for it. */
     checks?: boolean;
 };
+
+/** A trial can wait for this tab. A view receipt or extension_check still needs the original visit. */
+type Origin = { from?: Turn; stage?: Turn };
+
+const hasScript = (change: Staged) =>
+    [...change.files.keys()].some((path) => /\.m?js$/i.test(path));
 
 type ViewCheck = {
     localId: string;
@@ -394,6 +411,8 @@ export class Customizations {
     readonly #app: PocketApp;
     /** How long the tool waits for what the owner's tabs say of the browser module. Tests make it short. */
     reportMs = 5000;
+    /** No code or loader lock while the submitting Web tab is away. */
+    returnMs = 10 * 60_000;
     /** By approval id. */
     readonly #asked = new Map<string, Asked>();
     readonly #turnedOn = new Map<string, TurnedOn>();
@@ -470,6 +489,10 @@ export class Customizations {
             turn.connection = client.connection;
             turn.visit = client.visit;
             turn.checks = checks === true;
+
+            if (client.appTab) {
+                turn.appTab = client.appTab;
+            }
         }
 
         this.#turns.set(at, turn);
@@ -479,35 +502,50 @@ export class Customizations {
         }
     }
 
-    /**
-     * The tab to show a change in: the one that sent each message this run answers, while it still shows the session as
-     * the same person. A run that anything else is part of (a schedule, a report, another person or tab) has none: a
-     * change then waits to be asked for, and no other tab gets it.
-     */
+    /** A same-owner report steered into the run has no browser. It cannot supply or replace a human origin.
+     * Every human input must still have one, in the same tab. Unknown inputs and other people block delivery. */
+    #submitted(id: ConversationId, by: string, requests: (string | undefined)[]): Turn | undefined {
+        const turns = requests
+            .filter((key) => {
+                const person = requestPerson(key);
+
+                return person?.userId !== by || person.wrote;
+            })
+            .map((key) => this.#turns.get(`${id}\0${key}`));
+        const [first] = turns;
+
+        return first?.by === by &&
+            turns.every(
+                (turn) =>
+                    turn?.by === by &&
+                    (first.appTab ? turn.appTab === first.appTab : turn.tab === first.tab),
+            )
+            ? first
+            : undefined;
+    }
+
+    /** A live choice follows the submitting browser, never a different owner's tab. */
     async #tab(
         conversationId: ConversationId,
         by: string,
         context: Context,
     ): Promise<Client | undefined> {
         const requests = await this.#requests(conversationId, context);
-        const tabs = new Set(
-            requests.map((requestId) => {
-                const turn = this.#turns.get(`${conversationId}\0${requestId}`);
+        const from = this.#submitted(conversationId, by, requests);
 
-                return turn?.by === by ? turn.tab : undefined;
-            }),
-        );
-        const [tab] = tabs;
-
-        if (tabs.size !== 1 || tab === undefined || !this.#asks(conversationId, by)) {
+        if (!from || !this.#asks(conversationId, by)) {
             return undefined;
+        }
+
+        if (from.appTab) {
+            return this.#returned(from);
         }
 
         // The newest connection: a reconnect overlaps the one before for a moment.
         return [...this.#app.clients]
             .filter(
                 (client) =>
-                    client.id === tab &&
+                    client.id === from.tab &&
                     client.user.id === by &&
                     client.conversationId === conversationId,
             )
@@ -531,11 +569,17 @@ export class Customizations {
         id: ConversationId,
         by: string,
         context: Context,
-        check?: Pick<ViewCheck, "from">,
+        check?: Origin,
     ): Promise<boolean> {
         const requests = await this.#requests(id, context);
 
         if (check) {
+            const submitted = this.#submitted(id, by, requests);
+
+            if (submitted?.appTab) {
+                check.stage = submitted;
+            }
+
             const turns = requests.map((key) => this.#turns.get(`${id}\0${key}`));
             const [first] = turns;
 
@@ -583,13 +627,16 @@ export class Customizations {
         const matches = [...this.#app.clients].filter(
             (client) =>
                 client.user.id === from.by &&
-                (client.id === from.tab || client.connection === connection),
+                (client.id === from.tab ||
+                    client.connection === connection ||
+                    (from.appTab !== undefined && client.appTab === from.appTab)),
         );
         const [client] = matches;
 
         return matches.length === 1 &&
             client?.connection === connection &&
             client.id === from.tab &&
+            (from.appTab === undefined || client.appTab === from.appTab) &&
             client.user.role === "owner" &&
             client.user.sessions === undefined &&
             client.conversationId === from.conversationId
@@ -765,11 +812,7 @@ export class Customizations {
     }
 
     /** The owner whose own message the run answers now, in a session that can change the app. Throws for any other. */
-    async #requester(
-        id: ConversationId,
-        context: Context,
-        check?: Pick<ViewCheck, "from">,
-    ): Promise<string> {
+    async #requester(id: ConversationId, context: Context, check?: Origin): Promise<string> {
         const app = this.#app;
         const by = app.attribution.requesterOf(id);
         const meta = app.sessionMeta(id);
@@ -930,10 +973,103 @@ export class Customizations {
         return client?.visit === from.visit ? client : undefined;
     }
 
+    /** Resolve an address afresh, not a receipt. A reconnect can briefly overlap the old connection.
+     * Do not guess in that interval, even if only one connection is in the right session. */
+    #returned(from: Turn): Client | undefined {
+        if (!from.appTab) {
+            return this.#asker(from);
+        }
+
+        const client = [...this.#app.clients].find(
+            (each) => each.user.id === from.by && each.appTab === from.appTab,
+        );
+
+        return client?.visit !== undefined
+            ? this.#origin({ ...from, tab: client.id }, client.connection)
+            : undefined;
+    }
+
+    /** A liveness answer can never approve a card, a trial, or a receipt. */
+    ready(user: User, nonce: unknown, connection: unknown, safeMode: unknown): boolean {
+        const probe = typeof nonce === "string" ? this.#checks.get(nonce) : undefined;
+
+        return (
+            user.role === "owner" &&
+            !user.sessions &&
+            probe?.file === "" &&
+            probe.connection === connection &&
+            typeof safeMode === "boolean" &&
+            probe.accept(user, "", safeMode ? "not_applied" : "ready", undefined)
+        );
+    }
+
+    /** Wait before loading anything. A dead stream or a sleeping phone can miss any number of probes.
+     * Once the visible tab answers, pin the trial to just that visit. Never retry a setup with side effects. */
+    async #resume(from: Turn, still: () => void, signal?: AbortSignal): Promise<Turn> {
+        if (!from.appTab) {
+            return from;
+        }
+
+        const until = Date.now() + this.returnMs;
+
+        while (Date.now() < until) {
+            still();
+            const client = this.#returned(from);
+
+            if (!client || client.visit === undefined) {
+                await sleep(Math.min(500, until - Date.now()), undefined, { signal });
+                continue;
+            }
+
+            const visit = {
+                ...from,
+                tab: client.id,
+                connection: client.connection,
+                visit: client.visit,
+            };
+            const tab = () =>
+                this.#returned(from) === client && client.visit === visit.visit
+                    ? client
+                    : undefined;
+            const said = await this.#answer(
+                client,
+                {
+                    kind: "extension_ready",
+                    file: "",
+                    personId: from.by,
+                    conversationId: Number(from.conversationId),
+                },
+                {
+                    answers: ["ready", "not_applied"],
+                    until: Math.min(until, Date.now() + this.reportMs),
+                    tab,
+                    signal,
+                },
+            );
+
+            still();
+
+            if (said === "not_applied") {
+                throw new Error("the asking tab is in safe mode");
+            }
+
+            if (said === "ready" && tab()) {
+                return visit;
+            }
+        }
+
+        throw new Error(
+            "the original tab did not return in time. The draft stays. Do not retry without a new request from the owner",
+        );
+    }
+
     /** Ask one tab once. No answer in time, a closed tab, and Stop are `unknown`. */
     #answer<const T extends string>(
         client: Client,
-        hint: Omit<ExtensionCheckHint, "nonce"> | Omit<ExtensionCandidateHint, "nonce">,
+        hint:
+            | Omit<ExtensionCheckHint, "nonce">
+            | Omit<ExtensionCandidateHint, "nonce">
+            | { kind: "extension_ready"; file: ""; personId: string; conversationId: number },
         ask: {
             answers: readonly T[];
             until: number;
@@ -1003,10 +1139,11 @@ export class Customizations {
         summary?: string,
         target?: string,
     ): Promise<string> {
-        const asked: Pick<ViewCheck, "from"> = {};
+        const asked: Origin = {};
         const id = api.conversationId;
         const signal = context.abortSignal;
         const by = await this.#requester(id, context, asked);
+        const from = asked.stage ?? asked.from;
 
         if (!FILE.test(file) || this.#builtIn(file) !== undefined) {
             throw new Error(`Only a drop-in extension can be staged: ${file} is not one.`);
@@ -1062,8 +1199,8 @@ export class Customizations {
 
         return this.#withView(check, () =>
             module?.enabled === true
-                ? this.#stageEnabled(file, action, id, by, asked.from, signal, check)
-                : this.#stageFirst(file, action, summary, api, by, asked.from, context, check),
+                ? this.#stageEnabled(file, action, id, by, from, signal, check)
+                : this.#stageFirst(file, action, summary, api, by, from, context, check),
         );
     }
 
@@ -1077,17 +1214,32 @@ export class Customizations {
         check?: ViewCheck,
     ): Promise<string> {
         const still = () => this.#still(id, by, signal);
-        const trial = this.#trial(file, id, by, from, still, signal);
+        let trial;
         let changes: readonly string[];
 
         try {
+            let release: Staged | undefined;
+
+            if (from?.appTab) {
+                const directory = realpathSync.native(this.#folder);
+
+                release = (action === "undo" ? readUndo : readStage)(directory, file);
+
+                if (hasScript(release)) {
+                    from = await this.#resume(from, still, signal);
+                    checkStage(directory, release);
+                }
+            }
+
+            trial = this.#trial(file, id, by, from, still, signal);
             changes = await this.#app.loader.applyStaged(file, {
                 undo: action === "undo",
+                ...(release && { release }),
                 attempt: trial.attempt,
                 still: trial.still,
             });
         } catch (error) {
-            trial.putAway();
+            trial?.putAway();
 
             throw new Error(
                 `Not applied: ${describe(error)}\nThe version before still runs unless changed separately. Keep newer work.${action === "apply" ? " Check the draft before trying again. Do not write live files to bypass a refusal." : ""}`,
@@ -1270,6 +1422,7 @@ export class Customizations {
 
         const first: NonNullable<Asked["first"]> = {
             from,
+            browser: hasScript(change),
             ...(signal === undefined ? {} : { signal }),
             live: Promise.withResolvers(),
         };
@@ -1301,11 +1454,12 @@ export class Customizations {
     /** One with a browser script needs the tab that asked. Said before its server's part runs for nothing. */
     #needsTab(change: Staged, from: Turn | undefined, signal?: AbortSignal): void {
         if (
-            [...change.files.keys()].some((path) => /\.m?js$/i.test(path)) &&
+            hasScript(change) &&
+            !from?.appTab &&
             (from === undefined || this.#asker(from, signal) === undefined)
         ) {
             throw new Error(
-                `${change.file} stays off: the tab that the owner asked from has to try its browser part, and it is not open in this session now. When they answer from the app, call this again.`,
+                `${change.file} stays off: the tab that the owner asked from has to try its browser part. A verified submitting tab is not open in this session now. Keep the draft. Do not retry automatically.`,
             );
         }
     }
@@ -1315,31 +1469,39 @@ export class Customizations {
      * try them, and turn it on. Any refusal before that leaves it off, with its files as they were, and needs a new card.
      */
     async #allowFirst(
-        id: string,
+        request: ApprovalRequest,
         asked: Asked,
-        { from, signal, live }: NonNullable<Asked["first"]>,
-        conversationId: ConversationId,
+        { from, signal, live, browser }: NonNullable<Asked["first"]>,
         user: User,
         connection: unknown,
-    ): Promise<CustomizationHint> {
+    ): Promise<CustomizationHint | undefined> {
         const app = this.#app;
+        const { id, conversationId } = request;
         const { file, digest } = asked;
+        const tappedHere =
+            from?.appTab &&
+            typeof connection === "string" &&
+            (connection === from.connection || connection === this.#returned(from)?.connection);
 
         // The card counts to the end: a Decline from another tab, or Stop, takes it away.
         const still = () => {
             this.#still(conversationId, user.id, signal);
 
-            if (!app.approvals.all().some((each) => each.id === id)) {
+            if (!app.approvals.all().includes(request)) {
                 throw new Error("the card was answered or taken away first");
             }
         };
 
-        const trial = this.#trial(file, conversationId, user.id, from, still, signal);
+        let trial;
         let changes: readonly string[];
 
         try {
             const directory = realpathSync.native(this.#folder);
             let change: Staged | undefined;
+
+            if (from?.appTab && browser) {
+                from = await this.#resume(from, still, signal);
+            }
 
             try {
                 change = readFirst(directory, file);
@@ -1352,6 +1514,7 @@ export class Customizations {
             }
 
             this.#needsTab(change, from, signal);
+            trial = this.#trial(file, conversationId, user.id, from, still, signal);
 
             changes = await app.loader.applyStaged(file, {
                 still: trial.still,
@@ -1362,7 +1525,7 @@ export class Customizations {
                 },
             });
         } catch (error) {
-            trial.putAway();
+            trial?.putAway();
 
             const on = this.#dropIn(file)?.enabled === true;
             const why = on
@@ -1372,7 +1535,10 @@ export class Customizations {
             asked.ended = on
                 ? `${why} Check what runs before making another change.`
                 : `${why}\nKeep newer work. Mend the staged files before another Apply. That needs a new yes from the owner.`;
-            app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+
+            if (app.approvals.all().includes(request)) {
+                app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+            }
 
             throw new HttpError(409, why);
         }
@@ -1474,6 +1640,17 @@ export class Customizations {
                 ].join("\n"),
             });
 
+            // A reload lost the approving page's HTTP request. Use one delivery path, never both.
+            if (tappedHere && from && connection !== from.connection) {
+                const tab = this.#asker(from, signal);
+
+                if (tab) {
+                    this.#send(tab, hint);
+                }
+
+                return undefined;
+            }
+
             return hint;
         } catch (error) {
             throw error instanceof HttpError
@@ -1496,7 +1673,7 @@ export class Customizations {
         context: Context,
         summary?: string,
     ): Promise<string> {
-        const asked: Pick<ViewCheck, "from"> = {};
+        const asked: Origin = {};
         const id = api.conversationId;
         const by = await this.#requester(id, context, asked);
         const { loader } = this.#app;
@@ -1527,7 +1704,11 @@ export class Customizations {
 
         const line = summaryLine(summary ?? (undo ? "put the version before back" : ""));
         const signal = context.abortSignal;
-        const from = this.#groupTab(group.helpers ? "The group" : group.helper, asked.from, signal);
+        const from = this.#groupTab(
+            group.helpers ? "The group" : group.helper,
+            asked.stage ?? asked.from,
+            signal,
+        );
         const waits: NonNullable<Asked["group"]> = {
             undo,
             from,
@@ -1551,9 +1732,9 @@ export class Customizations {
     }
 
     #groupTab(helper: string, from: Turn | undefined, signal?: AbortSignal): Turn {
-        if (from === undefined || this.#asker(from, signal) === undefined) {
+        if (from === undefined || (!from.appTab && this.#asker(from, signal) === undefined)) {
             throw new Error(
-                `${helper} was not changed: only the tab that the owner asked from can allow it and try it, and it is not open in this session now. When they answer from the app, call this again.`,
+                `${helper} was not changed: only the tab that the owner asked from can allow it and try it, and it is not open in this session now. Keep the draft. Do not retry automatically.`,
             );
         }
 
@@ -1627,27 +1808,30 @@ export class Customizations {
 
     /** The owner allowed a whole change of a shared helper: load, try and switch exactly that one, or none of it. */
     async #allowGroup(
-        id: string,
+        request: ApprovalRequest,
         asked: Asked,
         { undo, from, signal, live, binding }: NonNullable<Asked["group"]>,
-        conversationId: ConversationId,
         user: User,
     ): Promise<void> {
         const app = this.#app;
+        const { id, conversationId } = request;
         const { file: key, digest } = asked;
         const helper = sharedHelper(key) ? key : "the group";
 
         // The card counts to the end: a Decline from another tab, or Stop, takes it away.
-        const still = () => {
+        const current = () => {
             this.#still(conversationId, user.id, signal);
 
             if (
-                !app.approvals
-                    .all()
-                    .some((each) => each.id === id && each.customization?.group?.digest === digest)
+                !app.approvals.all().includes(request) ||
+                request.customization?.group?.digest !== digest
             ) {
                 throw new Error("the card was answered or taken away first");
             }
+        };
+
+        const still = () => {
+            current();
 
             if (from.by !== user.id || this.#asker(from, signal) === undefined) {
                 throw new Error(TRIED.not_applied);
@@ -1663,6 +1847,7 @@ export class Customizations {
         let done: SwitchedGroup;
 
         try {
+            from = await this.#resume(from, current, signal);
             still();
 
             const group = app.loader.readGroup(key, undo);
@@ -1690,7 +1875,10 @@ export class Customizations {
                 : `Group not changed: ${groupProblem(error).message}`;
 
             asked.ended = `${why}\nWhat ran before still runs, all of it. The staged files stay, to mend them. Another apply needs a new yes from the owner.`;
-            app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+
+            if (app.approvals.all().includes(request)) {
+                app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+            }
 
             throw new HttpError(409, why);
         }
@@ -2129,11 +2317,11 @@ export class Customizations {
         context: Context,
     ): Promise<string> {
         const app = this.#app;
-        const asked: Pick<ViewCheck, "from"> = {};
+        const asked: Origin = {};
         const id = api.conversationId;
         const signal = context.abortSignal;
         const by = await this.#requester(id, context, asked);
-        const { from } = asked;
+        let from = asked.stage ?? asked.from;
         const { preview, change } = await prepareNpm(app, action, spec, signal);
         const { file, title, summary, reason, digest } = preview;
         const still = () => this.#still(id, by, signal);
@@ -2150,6 +2338,10 @@ export class Customizations {
 
         if (refused) {
             return refused;
+        }
+
+        if (from?.appTab && hasScript(change)) {
+            from = await this.#resume(from, still, signal);
         }
 
         still();
@@ -2444,17 +2636,21 @@ export class Customizations {
         if (
             asked.group !== undefined &&
             (asked.group.from.by !== user.id ||
-                this.#asker(asked.group.from, asked.group.signal) === undefined ||
-                asked.group.from.connection !== connection)
+                typeof connection !== "string" ||
+                this.#returned(asked.group.from)?.connection !== connection)
         ) {
             throw new HttpError(
                 409,
-                "Only the tab that asked for this can allow it, as it tries the change. If it is closed, decline this and ask again.",
+                "Only the tab that asked for this can allow it. Return to this session in that tab, or decline here.",
             );
         }
 
         // One tap takes it: a second one finds nothing.
         this.#asked.delete(id);
+
+        if (asked.group?.from.appTab || (asked.first?.browser && asked.first.from?.appTab)) {
+            app.approvals.preparing(request);
+        }
 
         if (asked.npm) {
             await app.answerApproval(id, true, user, undefined, true);
@@ -2463,7 +2659,7 @@ export class Customizations {
         }
 
         if (asked.group !== undefined) {
-            await this.#allowGroup(id, asked, asked.group, request.conversationId, user);
+            await this.#allowGroup(request, asked, asked.group, user);
 
             return undefined;
         }
@@ -2473,14 +2669,7 @@ export class Customizations {
         }
 
         if (asked.first !== undefined) {
-            return this.#allowFirst(
-                id,
-                asked,
-                asked.first,
-                request.conversationId,
-                user,
-                connection,
-            );
+            return this.#allowFirst(request, asked, asked.first, user, connection);
         }
 
         const { file } = asked;

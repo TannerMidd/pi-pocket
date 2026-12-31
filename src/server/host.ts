@@ -356,6 +356,8 @@ export interface ApprovalRequest {
         file: string;
         title: string;
         summary: string;
+        /** The tap was received. It can still be cancelled before the change goes live. */
+        pending?: true;
         /** The exact npm action, package, release and requirements displayed to the owner. */
         npm?: { action: "install" | "update" | "remove"; digest: string };
         /** It changes a built-in module in place (`module-edits.ts`): the files that change. */
@@ -581,6 +583,14 @@ export class Approvals {
         });
 
         return true;
+    }
+
+    /** Hide the positive action on a staged card while its one tap waits for the browser. */
+    preparing(request: ApprovalRequest): void {
+        if (request.customization && this.#pending.get(request.id)?.request === request) {
+            request.customization = { ...request.customization, pending: true };
+            this.#emit(request.conversationId);
+        }
     }
 
     forConversation(conversationId: ConversationId): ApprovalRequest[] {

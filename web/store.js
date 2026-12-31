@@ -688,6 +688,28 @@ export function reconnectNow() {
     connect();
 }
 
+// Keep a separate address for a pending app change across a reload. A new window can inherit
+// sessionStorage: give a normal navigation its own address. TAB still names only this page.
+const appTab = (() => {
+    try {
+        const navigation = performance.getEntriesByType("navigation")[0]?.type;
+        const saved = sessionStorage.getItem("pocket.appTab");
+
+        if (
+            saved &&
+            (navigation === "reload" || navigation === "back_forward" || document.wasDiscarded)
+        ) {
+            return saved;
+        }
+
+        sessionStorage.setItem("pocket.appTab", TAB);
+    } catch {
+        // This page can still reconnect or come back to a session.
+    }
+
+    return TAB;
+})();
+
 /**
  * What a new connection asks for: this tab, what its code understands, the session it shows now (a switch changes it
  * on the connection it has), and, with `kept`, what it kept of that session.
@@ -700,7 +722,9 @@ function eventsQuery(kept) {
     const session = id === null ? "" : `&c=${id}`;
     const resume = have === null ? "" : `&have=${have}`;
 
-    return `tab=${encodeURIComponent(TAB)}&p=${PROTOCOL}${session}${resume}${embedder}`;
+    const changes = store.state.me?.role === "owner" ? `&appTab=${encodeURIComponent(appTab)}` : "";
+
+    return `tab=${encodeURIComponent(TAB)}&p=${PROTOCOL}${session}${resume}${embedder}${changes}`;
 }
 
 let accountCover = null;

@@ -555,6 +555,7 @@ export function ApprovalCard({ approval }) {
 
     const edit = customization?.edit;
     const group = customization?.group;
+    const pending = customization?.pending;
     const subject = customization ? customization.summary : approval.subject;
     const review = approval.tool === "team" && approval.ownerOnly;
     const title = customization
@@ -577,8 +578,8 @@ export function ApprovalCard({ approval }) {
         <div class="approval-head">
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">
-                <span class="approval-ask">${title}</span>
-                <span class="approval-reason">${approval.reason}</span>
+                <span class="approval-ask">${pending ? "Preparing the approved change…" : title}</span>
+                <span class="approval-reason">${pending ? "Keep this session open in the original tab. Pi waits up to 10 minutes for it to return." : approval.reason}</span>
             </div>
         </div>
         <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}${edit && `\n\n${edit.files.join("\n")}`}${group && `\n\n${changesOf(customization)}`}</pre>
@@ -602,10 +603,11 @@ export function ApprovalCard({ approval }) {
                             </div>`
                   }
                 <div class="approval-actions">
-                    <button class="button deny" disabled=${busy} onClick=${() => answer(false)}>
-                        ${customization ? "Decline" : "Deny"}
+                    <button class="button deny" disabled=${busy && !pending} onClick=${() => answer(false)}>
+                        ${pending ? "Cancel" : customization ? "Decline" : "Deny"}
                     </button>
                     ${
+                        !pending &&
                         !ownCall &&
                         html`<button
                             class="button primary"

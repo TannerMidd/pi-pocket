@@ -8,6 +8,7 @@ import {
     onPromotion,
     STARTUP_MS,
 } from "./extension-ui.js";
+import { pageVisible } from "./host.js";
 import { changeLayoutItem, chooseModuleViews } from "./layout-choices.js";
 import { contributionId } from "./points.js";
 import { safeMode } from "./safe-mode.js";
@@ -352,6 +353,29 @@ const latest = { extension: null, theme: null, layout: null };
 
 /** The approval response and the targeted live event take the same path. Neither opens a sheet nor changes route. */
 export async function applyCustomization(hint) {
+    if (hint?.kind === "extension_ready") {
+        // A reconnect or a backgrounded phone can leave an apparently open stream. This question
+        // runs no code. Only the visible, current session can start the one private trial.
+        const { me, streamId, connection, conversationId } = store.state;
+
+        if (
+            me?.role === "owner" &&
+            !me.sessions &&
+            me.id === hint.personId &&
+            conversationId === hint.conversationId &&
+            connection === "open" &&
+            pageVisible()
+        ) {
+            await api("customization-ready", {
+                nonce: hint.nonce,
+                connection: streamId,
+                safeMode: safeMode(),
+            }).catch(() => {});
+        }
+
+        return;
+    }
+
     if (hint?.kind === "extension_check") {
         answerCheck(hint);
 

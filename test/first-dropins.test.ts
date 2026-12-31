@@ -345,6 +345,90 @@ test("a new one runs nothing until the tap, and not after a no, a change, or a t
     assert.deepEqual(disk("fresh", stagedIn("fresh")), two, "the staged files stay");
 });
 
+test("an approved Web change waits for its unique tab, not a sibling, and cannot outlive its bytes, Cancel or deadline", async (t) => {
+    const name = "homeward";
+    const appTab = crypto.randomUUID();
+    const before = app.customizations.returnMs;
+    const probes = (source = tab) =>
+        source.events.filter(({ data }) => data?.kind === "extension_ready");
+    const ready = (nonce: unknown, connection = tab.client.connection, safeMode = false) =>
+        post("customization-ready", { nonce, connection, safeMode }).then(
+            ({ body }) => body.current,
+        );
+
+    t.after(() => {
+        app.customizations.returnMs = before;
+    });
+    Object.assign(tab.client, { appTab });
+    assert.match(await said(name, "begin"), /Made/);
+    write(stagedIn(name), files(name, "original"));
+    const first = await card(name);
+
+    app.detach(tab.client);
+    const approving = tap(first.request.id);
+
+    await until(() => !!waiting()?.customization?.pending, "one tap recorded");
+    assert.equal((await tap(first.request.id)).status, 404);
+    assert.equal(probes(other).length, 0);
+    assert.deepEqual(candidates(other), []);
+    assert.equal(
+        ran.some((line) => line.startsWith(name)),
+        false,
+    );
+    write(stagedIn(name), files(name, "replacement"));
+    tab = fakeTab(id, owner(app));
+    Object.assign(tab.client, { appTab });
+    await app.attach(tab.client);
+    await until(() => probes().length === 1, "the return probe");
+    const nonce = probes()[0]!.data.nonce;
+
+    assert.equal(await ready(nonce, other.client.connection), false);
+    assert.equal(await ready(nonce), true);
+    assert.equal(await ready(nonce), false, "one-use probe");
+    assert.equal((await approving).status, 409);
+    assert.match(await first.end(), /changed while the card waited/);
+
+    const denied = await card(name);
+    const unsafe = tap(denied.request.id);
+
+    await until(() => probes().length === 2, "the second probe");
+    assert.equal(await ready(probes()[1]!.data.nonce, tab.client.connection, true), true);
+    assert.equal((await unsafe).status, 409);
+    assert.match(await denied.end(), /safe mode/);
+
+    const cancelled = await card(name);
+    const twin = fakeTab(id, owner(app));
+
+    Object.assign(twin.client, { appTab });
+    await app.attach(twin.client);
+    const pending = tap(cancelled.request.id);
+
+    await until(() => !!waiting()?.customization?.pending, "an ambiguous address");
+    assert.equal(probes(twin).length, 0);
+    assert.equal(probes().length, 2);
+    await post(`approvals/${encodeURIComponent(cancelled.request.id)}`, {
+        source: "app",
+        allow: false,
+    });
+    await cancelled.end();
+    app.detach(twin.client);
+    assert.equal((await pending).status, 409);
+
+    const expiry = await card(name);
+
+    app.customizations.returnMs = 100;
+    app.detach(tab.client);
+    assert.equal((await tap(expiry.request.id)).status, 409);
+    assert.match(await expiry.end(), /did not return in time/);
+    assert.deepEqual(candidates(), []);
+    assert.deepEqual(candidates(other), []);
+    assert.equal(
+        ran.some((line) => line.startsWith(name)),
+        false,
+    );
+    off(name, {});
+});
+
 test("a version that is refused once it ran leaves a new drop-in off, and no file of it", async (t) => {
     const name = "tried";
 

@@ -554,6 +554,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, app.people(user));
         }
 
+        if (first === "customization-ready" && method === "POST") {
+            const body = await readJson<{
+                nonce?: unknown;
+                connection?: unknown;
+                safeMode?: unknown;
+            }>(request);
+
+            return json(response, 200, {
+                current: app.customizations.ready(user, body.nonce, body.connection, body.safeMode),
+            });
+        }
+
         if (first === "visibility" && method === "POST") {
             const body = await readJson<{ tab?: unknown; visible?: unknown }>(request);
 

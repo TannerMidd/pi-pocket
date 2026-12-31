@@ -6,6 +6,8 @@ Ask Pi for the Pi Pocket you want: "hide Find in the top bar", "put my sessions 
 
 **A new extension.** When Pi made something new that has code, the app asks you in the conversation: “Turn on desk.ts?” **Turn on** turns on that extension only, and shows it in this browser. **Decline** changes nothing. Colors, and hiding or moving a button, have no code, so they show with no question. After that, Pi can stage several files as one change without another question. A draft runs nothing on save. A direct edit of a live file still shows at once. Other extensions stay as they are, and a new file that you or Pi put in the folder stays off until you turn it on.
 
+**If you leave while Pi works on a staged change**, return to this session in the original web tab. Tap **Turn on** once if asked. When the tab sleeps, reconnects or reloads, Pi waits up to 10 minutes for it before starting the trial. You do not need to send another message. **Cancel** on the pending card or **Stop** ends the wait. If you lost that tab, stop the wait. The draft stays.
+
 **The new layout shows where you asked.** Your other devices, and other people, keep the layout that they have. To have it there too, ask Pi from there. The big parts are also in Appearance → **Layout**. A new page, button, or tool is not a layout: it is there in each of your browsers once the extension is on.
 
 **Changing an installed feature for everyone is different.** Pi can change the module itself, if you allow it. It replaces the version in use, not your installed files. Its data stays. You can undo one revision or return to the installed version. A change to what the server runs needs your approval even if you already allowed a change to the drawing alone.
@@ -89,7 +91,7 @@ Use this path for **one** drop-in, whether new, off or already on. Begin **befor
 
 2. **Write only in that draft**, e.g. `extensions/.staged/desk/files/`. Put `desk.ts` and `desk/index.js` there. Save in any order. It is the **whole** version: files omitted from it are removed on Apply. Leave live files and shared helpers alone. Check each browser script with `node --check`.
 3. **Explain** who loads it and what the code reads, runs and calls. Apply evaluates code before publication: server loading and the browser's top level and setup can have direct effects that survive refusal. Clean up in `pocket.onDispose`. Never promise a sandbox.
-4. **Apply.** Keep the asking tab in this session. Finish all saves before calling, then change nothing until the result. Give a summary of up to 120 characters. To [check one view or layer](#check-one-view), include its exact local id as shown; otherwise omit `id`.
+4. **Apply once.** Finish all saves before calling, then change nothing until the result. The web tab can return to this session before the trial. Do not ask the owner to type “Apply” or call again while it waits. Give a summary of up to 120 characters. To [check one view or layer](#check-one-view), include its exact local id as shown; otherwise omit `id`.
 
     ```json
     {
@@ -143,7 +145,7 @@ After a **Decline**, do not ask again. When the server stops in the middle of th
 2. Write the whole drop-in there: `desk.ts`, and all else in `desk/`.
 3. **`apply`** needs a `summary` too. The owner gets the card “Turn on desk.ts?”. Until they tap **Turn on**, none of the code runs. So nobody can say yet who loads it or what it adds: say that yourself first.
 4. The tap covers exactly these files, their live versions and the whole set of shared helpers from `begin`. A change to any of them, even a new helper, stops the tap. After a shared change, put only the draft `files/` aside and begin again.
-5. After the tap, the server part loads. Only **the tab that sent the owner's message** tries the browser setup [in private](#what-a-setup-can-do-before-it-is-live). Keep that tab in the session. On success the tab with the tap shows the notice and chooses the views.
+5. For a browser script, Pi first waits for **the web tab that sent the owner's message** to be visible in this session. A linked report during that run cannot supply a tab of its own. A reload needs the same tab's session storage. Pi checks the approved sources again, loads the server part and tries browser setup [in private](#what-a-setup-can-do-before-it-is-live). Keep that tab open during setup: Pi never repeats a trial that may have run code. On success the tab with the tap shows the notice and chooses the views.
 6. **Stays off**: one of these did not hold. The files in `extensions/` are as they were, and yours stay in the staged folder. Mend them and apply again: another version needs another yes. After a **Decline**, do not ask again.
 7. **Is off again**: it went live but the asking tab lost its prepared setup and could not start it again. The files from before are back unless the app says it could not restore them, for example because a shared helper changed. If it **was not turned off again**, tell the owner and check `.status.json` and any newer edits.
 
@@ -171,7 +173,7 @@ When a live file changed since `begin`, or since the last apply for `undo`, the 
 - A change to another entry such as `desk.extra.ts`, an import outside the files above, a package alias for a local file, or a CommonJS helper.
 - A changed file other than `.ts` that the server part does not import during setup and the browser part does not serve. If the running version first loaded a helper after setup, the loader may not know its bytes. Make that import part of setup before staging.
 - Staging covers ES imports, not direct file reads or other loaders. A file that the server part reads by itself, but that the browser part also serves, is not noticed: while the new version loads, it reads the live one.
-- A browser part past the [file limits](reference/limits.md#browser-modules), or when no tab can try it: the owner's tab is closed, in another session, in safe mode, or older than this.
+- A browser part past the [file limits](reference/limits.md#browser-modules), a tab in safe mode, a missing or unverified origin, or a tab that did not return in time. A new window is not the original tab. Older clients do not resume. A server restart ends the wait.
 
 **What it does not promise.** The switch is one step on the server. Tabs hear of it one after another, and a page that is open runs its old code until then. Its calls with `pocket.api` get a 409 in that time, not a route of the other version. A page from an older Pi Pocket, or a call that does not use `pocket.api`, gets the new route. A draft kept with [`useDraft`](browser-modules.md#keep-an-open-draft) stays, and other state of the page goes, as with each new version. When the server stops in the middle of the step, its next start puts the files from before back, and says so. A loss of power at that moment is not covered: keep a checkpoint. A file that was edited after that stays. On enabled updates the views that a person chose do not change. Only for a new choice the owner requested, call `apply_customization` with `kind: "extension"` after success.
 

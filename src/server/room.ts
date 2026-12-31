@@ -195,6 +195,8 @@ export interface Client {
      * briefly overlaps the old connection. Sent in `hello`; peek lists name it.
      */
     readonly connection: string;
+    /** A Web tab that can resume an app change across a reload and answer a readiness probe. */
+    readonly appTab?: string;
     /** Other sessions this tab shows as peek tiles on screen now; each gets `peek` events (`PocketApp.setPeeks`). */
     peeks?: Set<ConversationId>;
     /** The number of the last peek list taken, so one that arrives late does not undo a newer one. */
