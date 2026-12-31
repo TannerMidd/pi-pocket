@@ -2928,12 +2928,19 @@ document.getElementById("arm-a").addEventListener("click", () => {
     log.push("ARMED");
     logEl.textContent = log.join("|");
 });
+let delayed;
 document.getElementById("delay-a").addEventListener("click", () => {
-    setTimeout(() => {
+    delayed = () => {
+        log.push("DELAYED");
         parent.postMessage({ type: "pocket-follow-up", text: "delayed-old-a" }, "*");
-    }, 180);
+    };
 });
 addEventListener("pocket:tweak", () => {
+    if (delayed) {
+        delayed();
+        delayed = undefined;
+        return;
+    }
     parent.postMessage({ type: "pocket-follow-up", text: "stale-after-failed-goto" }, "*");
 });
 </script>
@@ -3067,7 +3074,8 @@ document.getElementById("ask-b").addEventListener("click", () => {
             await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "1" } }), sid);
             await new Promise((r) => setTimeout(r, 60));
 
-            // (c) Delayed old-page follow-up timer started before a navigation attempt -> MUST be rejected!
+            // (c) Hold A's callback until the failed goto. A timer could fire during the click's frame capture,
+            // before the test has even asked to navigate, when the gesture still belongs to A.
             await mgr.sendCommand(
                 makeReq({
                     type: "input",
@@ -3088,14 +3096,16 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 ),
                 (err: any) => err?.status === 404,
             );
-            await new Promise((r) => setTimeout(r, 260));
+            await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "2" } }), sid);
 
             const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
 
             assert.ok(
-                logA.includes("ERR:Only after the person taps the page"),
-                `failed goto must invalidate armed gesture on page A, got log: ${logA}`,
+                logA.includes(
+                    "ERR:Only after the person taps the page|DELAYED|ERR:Only after the person taps the page",
+                ),
+                `failed goto must invalidate both armed gestures on page A, got log: ${logA}`,
             );
 
             // Invalid selector, pid, or scroll on goto carrying page rejects before touching the page,
