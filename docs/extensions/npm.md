@@ -27,7 +27,11 @@ In **Tools → Extensions → Installed**, the source line shows the installed n
 
 ## Update, undo or remove
 
-Updates are never automatic. After an update in chat, tap **Undo** in the notice in the tab that asked. It restores the previous files and npm receipt. If the update turned the extension on, Undo also turns it off. An already enabled extension stays on. A reload, another switch, a newer edit or leaving the original tab can invalidate that Undo.
+Updates are never automatic. Check the record warning in chat or the terminal before approving. The first save in an incompatible format can block **Undo** across sessions. [Recover records](records.md#recover-records) is separate: it keeps only the latest point per scope, discards later edits to affected lists and cannot cover every change.
+
+The preview reads code without running it. A dynamic declaration can trigger a warning even if it turns out to be compatible. Before browser setup or publication, Pi Pocket refuses a registration that would block Undo outside the preview. Authors: use direct `web.records` or `web.adoptRecords` calls with literal collection names.
+
+After an update in chat, tap **Undo** in the notice in the tab that asked. It restores the previous files and npm receipt. If the update turned the extension on, Undo also turns it off. An already enabled extension stays on. A reload, another switch, a newer edit or leaving the original tab can invalidate that Undo.
 
 For a terminal update, or after the notice goes away, ask Pi in an owner conversation: **“Undo the last staged update of `fruit-chart.ts`.”** Use your module's file name. This uses `extension_staged` → `undo`, not an npm downgrade. Check that the last staged change is the one you mean. Undo restores files, **not stored data or direct effects**.
 

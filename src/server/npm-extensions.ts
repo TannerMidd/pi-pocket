@@ -8,6 +8,7 @@ import type { ExtensionActivation, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import type { WebPart } from "./extension-web.ts";
 import { checkNpmCode } from "./npm-code.ts";
+import { recordReview } from "./npm-records.ts";
 import { pocketPackage } from "./versions.ts";
 import {
     compatible,
@@ -435,11 +436,15 @@ export async function prepareNpm(
             : "Update and turn on";
     const title = `${verb} ${target}`;
     const needs = peers(app, directory, item, list, remove);
+    const live = app.webs.live(file);
+    const records =
+        action === "update" && release
+            ? recordReview(release.records, live, change.first)
+            : undefined;
     const summary = [
         `${file} · npm${old && !remove ? ` · replaces ${old.version}` : ""}`,
-        ...(release
-            ? browserSummary(release.browser, app.webs.live(file), action === "update")
-            : []),
+        ...(records?.lines ?? []),
+        ...(release ? browserSummary(release.browser, live, action === "update") : []),
         ...needs.lines,
         ...(item.contract && "capability" in item.contract
             ? [`Provides ${serviceKey(item.contract)} contract ${item.contract.version}.`]
@@ -482,6 +487,12 @@ export async function prepareNpm(
     }
 
     function checkService(part: WebPart) {
+        if (records && !records.covers(part)) {
+            throw conflict(
+                `${file} registered a record change outside its preview. Use explicit web.records or web.adoptRecords calls with literal list names.`,
+            );
+        }
+
         if (release && !withinReview(release.browser, part)) {
             throw conflict(
                 `${file} registered access outside its preview. Use explicit web.client and web.route registrations.`,

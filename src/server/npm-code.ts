@@ -9,6 +9,7 @@ import { HttpError } from "./errors.ts";
 import { WEB_FILE_TYPES } from "./extension-web.ts";
 import { LIMITS } from "./gallery/entry.ts";
 import { importProblems } from "./gallery/share.ts";
+import { recordCall, type RecordCall } from "./npm-records.ts";
 import { cssReferences, themeFile } from "./themes/css.ts";
 
 const bad = (message: string) => new HttpError(400, message);
@@ -93,7 +94,9 @@ export function checkNpmCode(
     api: number,
     files: ReadonlyMap<string, Buffer>,
     packages: ReadonlySet<string>,
+    records?: RecordCall[],
 ) {
+    const registrations: { name: string; call: RecordCall }[] = [];
     const entries = new Set([`${module}.ts`]);
     const clients: { name: string; client: string; access: BrowserReview["client"] }[] = [];
     const routes: { name: string; route: string; access: BrowserReview["client"] }[] = [];
@@ -192,6 +195,8 @@ export function checkNpmCode(
                 }
 
                 add(url.arguments[0]);
+            } else if (records && (kind === "records" || kind === "adoptRecords")) {
+                registrations.push({ name, call: recordCall(module, kind, node.arguments) });
             } else if (kind === "route" || kind === "conversationRoute") {
                 const [method, path, , options] = node.arguments;
 
@@ -284,6 +289,12 @@ export function checkNpmCode(
             const previous = access.get(registration.route) ?? null;
 
             access.set(registration.route, widerAudience(previous, registration.access));
+        }
+    }
+
+    for (const { name, call } of registrations) {
+        if (server.has(name)) {
+            records?.push(call);
         }
     }
 

@@ -29,6 +29,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
 import { checkNpmArchive, npmPackage, packageSpec } from "../src/server/npm-package.ts";
 import type { NpmPreview } from "../src/server/npm-extensions.ts";
+import type { RecordSnapshot } from "../types/pocket.d.ts";
 
 const data = join(root, "data");
 const dropIns = join(data, "extensions");
@@ -447,6 +448,124 @@ test("CLI and conversation share verified releases, consent and the live table/c
     assert.equal(readFileSync(file("fruit-chart.ts"), "utf8"), "// owner's own drop-in");
 });
 
+test("npm warns before the first incompatible save, binds the exact release and checks hidden registrations", async () => {
+    const name = "crates";
+    const marker = join(root, "crates-ran");
+    const v1 = { version: 1, fields: { title: "string", legacy: "number" } };
+    const v2 = {
+        version: 2,
+        fields: { title: "string" },
+        ops: [{ drop: "legacy" }],
+        earlier: "refuse",
+    };
+    const previous = JSON.stringify({ scope: "app", versions: [v1] });
+    const changed = JSON.stringify({ scope: "app", versions: [v1, v2] });
+    const registration = `web.records("parcels", ${changed})`;
+    const release = (call: string, version = "2.0.0", extra = "") =>
+        publish(
+            name,
+            version,
+            tar({
+                "package.json": JSON.stringify({
+                    name,
+                    version,
+                    piPocket: { module: name, api: 2 },
+                }),
+                "crates.ts": `
+                export default (_, web) => {
+                    const list = ${call};
+                    web.route("GET", "all", list.read);
+                    web.route("POST", "all", r => list.save(r, r.body.revision, [{ add: r.body.fields }]));
+                }
+                ${extra}`,
+            }),
+        );
+    const preview = () => good(npm("update", name));
+    const undo = () => app.loader.applyStaged("crates.ts", { undo: true, still: () => {} });
+    const list = async () => (await good(request("x/crates/all"))) as unknown as RecordSnapshot;
+    const save = async (fields: object) =>
+        good(request("x/crates/all", { revision: (await list()).revision, fields }));
+
+    release(`web.records("parcels", ${previous})`, "1.0.0");
+    await good(npm("install", name, (await good(npm("install", name))).digest));
+    await save({ title: "Box", legacy: 5 });
+    const before = await list();
+    const receipt = readFileSync(file("crates.npm.json"));
+    const v2Compatible = {
+        version: 2,
+        fields: { title: "string", weight: "number" },
+        ops: [{ rename: "legacy", to: "weight" }],
+        earlier: "project",
+    };
+    const rename = JSON.stringify({ scope: "app", versions: [v1, v2Compatible] });
+
+    release(`web.records("parcels", ${rename})`);
+    const compatible = await preview();
+
+    assert.doesNotMatch(compatible.summary, /Undo|Recover records/);
+    await good(npm("update", name, compatible.digest));
+    await undo();
+
+    const mark = `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran");`;
+
+    release(registration, "2.0.0", mark);
+    const warning = await preview();
+    const terminal = await cli("update", name, "--preview");
+
+    assert.equal(terminal.code, 0, terminal.output);
+    assert.ok(terminal.output.includes(warning.summary));
+    assert.match(
+        warning.summary,
+        /parcels v2 \(drops fields\).*first save.*block Undo.*Recover records.*discards later edits/,
+    );
+    assert.doesNotMatch(warning.summary, /legacy|Box/);
+    assert.ok(!existsSync(marker));
+    release(registration, "2.0.0", mark + " // different bytes");
+    assert.equal((await preview()).summary, warning.summary);
+    assert.equal((await npm("update", name, warning.digest)).status, 409);
+    assert.ok(!existsSync(marker));
+    assert.deepEqual(readFileSync(file("crates.npm.json")), receipt);
+
+    // The literal declaration is harmless. The real registration through an alias is not.
+    release(`(() => {
+        if (false) web.records("parcels", ${rename});
+        const register = web.records;
+        return register("parcels", ${changed});
+    })()`);
+    const hidden = await preview();
+
+    assert.doesNotMatch(hidden.summary, /Undo/);
+    assert.match((await npm("update", name, hidden.digest)).body.error!, /outside its preview/);
+    assert.deepEqual(readFileSync(file("crates.npm.json")), receipt);
+    assert.deepEqual((await list()).rows, before.rows);
+
+    // A computed name cannot turn an uncertain warning into permission for an arbitrary list.
+    release(`web.records("par" + "cels", ${changed})`);
+    const unknown = await preview();
+
+    assert.match(unknown.summary, /cannot be verified.*first save.*block Undo/);
+    assert.match((await npm("update", name, unknown.digest)).body.error!, /outside its preview/);
+    release(
+        `web.records("parcels", options())`,
+        "2.0.0",
+        `function options() { return ${changed}; }`,
+    );
+    const dynamic = await preview();
+
+    assert.match(dynamic.summary, /cannot be verified.*first save.*block Undo/);
+    await good(npm("update", name, dynamic.digest));
+    await list();
+    await undo(); // Neither activation nor reading crosses the step.
+    release(registration);
+    await good(npm("update", name, (await preview()).digest));
+    await save({ title: "Parcel" });
+    await assert.rejects(undo(), /version 2 needs newer code/);
+    release(registration, "2.1.0");
+    assert.doesNotMatch((await preview()).summary, /Undo/, "the running reader already knows v2");
+    await app.setExtensionEnabled(owner(app), "crates.ts", false);
+    assert.match((await preview()).summary, /earlier save may already block/);
+});
+
 test("a named switch keeps a shared npm provider; an explicit switch warns and rechecks its dependents", async () => {
     const id = await newSession(app);
     const { client } = fakeTab(id, owner(app));
@@ -691,6 +810,13 @@ test(
             `document.querySelector('.composer textarea') && (await import('/store.js')).viewSynced(${id})`,
         );
         const spec = "@orchard/banner";
+        const first = { version: 1, fields: { title: "string" } };
+        const next = {
+            version: 2,
+            fields: { title: "string", signed: "boolean" },
+            migrate: { signed: false },
+            earlier: "refuse",
+        };
         const release = (version: string, js: string) =>
             publish(
                 spec,
@@ -705,8 +831,10 @@ test(
                             install: `node -e "require('fs').writeFileSync('${marker.replaceAll("\\", "/")}', 'ran')"`,
                         },
                     }),
-                    "banner.ts":
-                        'export default function setup(_, web) { web.client("banner.js"); }',
+                    "banner.ts": `export default function setup(_, web) {
+                        web.client("banner.js");
+                        web.records("banners", ${JSON.stringify(version === "1.0.0" ? [first] : [first, next])});
+                    }`,
                     "banner.js": js,
                 }),
             );
@@ -730,6 +858,12 @@ test(
                     `document.querySelector('.approval .cmd')?.innerText.includes('Browser access: owner only')`,
                 );
                 assert.ok(!existsSync(file("banner.ts")));
+            }
+
+            if (action === "update" && title.includes("1.2.0")) {
+                await see(
+                    `/banners v2.*first save.*block Undo.*Recover records/.test(document.querySelector('.approval .cmd')?.innerText)`,
+                );
             }
 
             await page.evaluate(`document.querySelector('.approval .primary').focus()`);
