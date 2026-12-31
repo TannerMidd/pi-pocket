@@ -100,8 +100,9 @@ function Presets({ size, busy }) {
 
     const ready = () => layoutPresets(size).some(({ key }) => String(key) === pick);
     const usable = () =>
-        Object.entries(choice.values.views ?? {}).every(([slot, id]) =>
-            id === null || viewOptions(slot).some((each) => each.id === id && !each.failed),
+        Object.entries(choice.values.views ?? {}).every(
+            ([slot, id]) =>
+                id === null || viewOptions(slot).some((each) => each.id === id && !each.failed),
         );
 
     const start = () => {
@@ -126,9 +127,10 @@ function Presets({ size, busy }) {
                 onChange=${(event) => setPick(event.currentTarget.value)}
             >
                 <option value="">Review a preset…</option>
-                ${options.map(({ key, title, module }) => html`
-                    <option value=${key}>${title} · ${module}</option>
-                `)}
+                ${options.map(
+                    ({ key, title, module }) =>
+                        html`<option value=${key}>${title} · ${module}</option>`,
+                )}
             </select>
         </label>
         ${choice && html`<div class="muted small">${describe(choice.values)}</div>`}
@@ -197,61 +199,41 @@ function ProfileBody({ status }) {
             </button>
         </form>
     `;
+
     const begin = () => {
         setName(preview?.title ?? "");
         setNaming(true);
     };
+
     const conflict = current
         ? "Changed elsewhere. Use the latest or save your changes as a copy."
         : "Removed elsewhere. Save a copy to keep your changes.";
+    const help = base && !preview
+        ? "Save updates all your devices using this layout. Changes stay in this tab until you save."
+        : "Save the look, views, panes and rail pins for your other devices. Sessions, access grants and motion stay here.";
     const update = () => saveLayout("update", base.name, snapshot());
+    const revert = () => choose(base.id);
+    const discard = stale && current ? "Use latest" : "Discard changes";
+    const button = (label, run, style = "", disabled = false) => html`
+        <button class=${`button ${style}`} disabled=${busy || disabled} onClick=${run}>
+            ${label}
+        </button>
+    `;
 
     return html`
         <div class="layout-area-body">
             <div class="layout-actions">
                 ${!preview && picker}
                 ${stale && html`<span role="alert" class="small">${conflict}</span>`}
-                ${error && html`
-                    <span role="alert" class="small">${error}</span>
-                    <button class="button ghost" disabled=${busy} onClick=${refreshLayouts}>
-                        Retry
-                    </button>
-                `}
-                ${preview && html`
-                    <button class="button" disabled=${busy} onClick=${() => previewLayout(undefined)}>
-                        End preview
-                    </button>
-                `}
-                ${dirty && !stale && !naming && html`
-                    <button class="button primary" disabled=${busy || !available} onClick=${update}>
-                        Save
-                    </button>
-                `}
-                ${dirty && !naming && html`
-                    <button
-                        class="button"
-                        disabled=${busy || !available}
-                        onClick=${() => choose(base.id)}
-                    >
-                        ${stale && current ? "Use latest" : "Discard changes"}
-                    </button>
-                `}
-                ${canUndo && !naming && html`
-                    <button class="button" disabled=${busy} onClick=${() => saveLayout("undo")}>
-                        Undo save
-                    </button>
-                `}
-                ${naming ? copy : html`
-                    <button class="button" disabled=${busy} onClick=${begin}>Save as…</button>
-                `}
-                ${current && !dirty && !preview && !naming && html`
-                    <button class="button ghost" disabled=${busy} onClick=${remove}>Remove</button>
-                `}
-                <span class="small muted">
-                    ${base && !preview
-                        ? "Save updates all your devices using this layout. Changes stay in this tab until you save."
-                        : "Save the look, views, panes and rail pins for your other devices. Sessions, access grants and motion stay here."}
-                </span>
+                ${error && html`<span role="alert" class="small">${error}</span>`}
+                ${error && button("Retry", refreshLayouts, "ghost")}
+                ${preview && button("End preview", () => previewLayout(undefined))}
+                ${dirty && !stale && !naming && button("Save", update, "primary", !available)}
+                ${dirty && !naming && button(discard, revert, "", !available)}
+                ${canUndo && !naming && button("Undo save", () => saveLayout("undo"))}
+                ${naming ? copy : button("Save as…", begin)}
+                ${current && !dirty && !preview && !naming && button("Remove", remove, "ghost")}
+                ${!stale && !error && html`<span class="small muted">${help}</span>`}
                 ${!preview && !naming && !dirty && html`<${Presets} size=${size} busy=${busy} />`}
             </div>
         </div>

@@ -33,7 +33,11 @@ pocket.contribute("core:layout", {
     data: {
         preset: {
             phone: { density: "compact", railPins: ["core:widgets"] },
-            wide: { sidebar: "rail", theme: "nord", layout: { topbar: { hidden: { "core:people": true } } } },
+            wide: {
+                sidebar: "rail",
+                theme: "nord",
+                layout: { topbar: { hidden: { "core:people": true } } },
+            },
         },
     },
 });

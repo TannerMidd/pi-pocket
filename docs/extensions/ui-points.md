@@ -57,7 +57,7 @@ A `core:` point belongs to the app. A `<module>.<point>` needs that module and a
 
 | Target                   | Contract                                                         | Offer                       |
 | ------------------------ | ---------------------------------------------------------------- | --------------------------- |
-| `core:layout`            | [Saved layouts](views.md#saved-layouts)                         | `list` (data only)          |
+| `core:layout`            | [Saved layouts](views.md#saved-layouts)                          | `list` (data only)          |
 | `core:navigation-menu`   | [Navigation menus](points.md#navigation-menus)                   | `slot`                      |
 | `pocket-workspace.pane`  | [Workspace session pane](views.md#arrange-a-window-yourself)     | `slot`                      |
 | `pocket-home.welcome`    | [Welcome](views.md#home-no-session-open)                         | `slot`                      |

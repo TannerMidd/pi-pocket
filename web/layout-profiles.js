@@ -14,7 +14,31 @@ const saved = (item) =>
     validLayoutName(item.name) &&
     Number.isSafeInteger(item.revision) &&
     validLayout(item.values);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Reset and Undo can insert view ids in a different order. Only the order of arrays matters.
+function same(a, b) {
+    if (a === b) {
+        return true;
+    }
+
+    if (
+        !a ||
+        !b ||
+        typeof a !== "object" ||
+        typeof b !== "object" ||
+        Array.isArray(a) !== Array.isArray(b)
+    ) {
+        return false;
+    }
+
+    const keys = Object.keys(a);
+
+    return (
+        keys.length === Object.keys(b).length &&
+        keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]))
+    );
+}
+
 let person;
 let size;
 let base;
@@ -28,6 +52,12 @@ let busy = false;
 let read = 0;
 let scope = 0;
 let update;
+
+// Restore the authenticated selection before view-access.js checks it. Do not revoke a legitimate
+// local grant merely because the user's original browser layout chose a different provider.
+let observeLayout;
+
+store.subscribe((state) => observeLayout?.(state));
 
 const key = () => `layout.${size}`;
 const draftKey = (mode = size) => `pocket.layoutDraft.${person}.${mode}`;
@@ -347,7 +377,7 @@ export function startLayouts(redraw) {
         }
     }
 
-    store.subscribe(observe);
+    observeLayout = observe;
     WIDE.addEventListener("change", () => observe(store.state));
     addEventListener("storage", (event) => {
         if (

@@ -116,7 +116,8 @@ export function readPreset(value) {
             !Object.keys(rules).length ||
             !Object.entries(rules).every(([key, field]) =>
                 key === "views"
-                    ? only(field, presetViews) && Object.values(field).every((id) => id === null || contribution(id))
+                    ? only(field, presetViews) &&
+                      Object.values(field).every((id) => id === null || contribution(id))
                     : fields[key](field),
             )
         ) {
