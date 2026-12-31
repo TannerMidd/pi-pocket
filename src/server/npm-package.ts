@@ -12,8 +12,7 @@ import { OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import { fileProblem, LIMITS, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
-import { stripComments } from "./gallery/reach.ts";
-import { importProblems } from "./gallery/share.ts";
+import { checkNpmCode } from "./npm-code.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { checkFiles, digestsOf, type Digests } from "./staged-dropins.ts";
@@ -138,6 +137,14 @@ function json(bytes?: Uint8Array) {
     }
 }
 
+export interface Contract {
+    name: string;
+    version: string;
+}
+
+/** A string means this exact publisher only. A contract also identifies the service and its API. */
+export type Requirement = string | { version: string; contract: Contract };
+
 /** A receipt belongs to the same change as the code. No package can supply that file. */
 export interface Receipt {
     name: string;
@@ -145,31 +152,98 @@ export interface Receipt {
     integrity: string;
     module: string;
     api: number;
-    requires: Record<string, string>;
+    contract?: Contract;
+    requires: Record<string, Requirement>;
     files: Digests;
 }
 
-function requirements(value: unknown, own: string): Record<string, string> {
-    const entries = Object.entries(object(value === undefined ? {} : value));
-
-    if (
-        entries.length > 16 ||
-        entries.some(
-            ([name, range]) =>
-                !validName(name) ||
-                name === own ||
-                typeof range !== "string" ||
-                !/^[0-9A-Za-z.*+~^|=<> -]{1,80}$/.test(range) ||
-                !range.trim() ||
-                !semver.validRange(range),
-        )
-    ) {
-        throw bad(
-            "Use up to 16 other npm extension names and version ranges in piPocket.requires.",
-        );
+/** Only a declared service contract can allow another publisher to satisfy a requirement. */
+export function compatible(name: string, requirement: Requirement, provider: Receipt): boolean {
+    if (typeof requirement === "string") {
+        return provider.name === name && semver.satisfies(provider.version, requirement);
     }
 
-    return Object.fromEntries(entries) as Record<string, string>;
+    return (
+        (provider.name !== name || semver.satisfies(provider.version, requirement.version)) &&
+        provider.contract?.name === requirement.contract.name &&
+        semver.satisfies(provider.contract.version, requirement.contract.version)
+    );
+}
+
+function range(value: unknown): value is string {
+    return (
+        typeof value === "string" &&
+        /^[0-9A-Za-z.*+~^|=<> -]{1,80}$/.test(value) &&
+        !!value.trim() &&
+        !!semver.validRange(value)
+    );
+}
+
+function service(value: unknown, versionCheck: typeof range): Contract {
+    const spec = object(value);
+    const { name, version } = spec;
+
+    if (Object.keys(spec).length !== 2 || !versionCheck(version)) {
+        throw bad("Use a service name and version in the extension contract.");
+    }
+
+    return { name: moduleName(name), version };
+}
+
+export function contract(value: unknown, module: string): Contract {
+    const offered = service(value, release);
+
+    if (offered.name !== module) {
+        throw bad("The extension contract name must match its module.");
+    }
+
+    return offered;
+}
+
+function requirements(value: unknown, own: string, module: string): Record<string, Requirement> {
+    const entries = Object.entries(object(value === undefined ? {} : value));
+    const invalid = () =>
+        bad("Use up to 16 other npm extension names and version ranges in piPocket.requires.");
+
+    if (entries.length > 16) {
+        throw invalid();
+    }
+
+    return Object.fromEntries(
+        entries.map(([name, spec]): [string, Requirement] => {
+            if (!validName(name) || name === own) {
+                throw invalid();
+            }
+
+            if (range(spec)) {
+                return [name, spec];
+            }
+
+            if (!spec || typeof spec !== "object") {
+                throw invalid();
+            }
+
+            const need = object(spec);
+            const required = service(need.contract, range);
+
+            if (
+                Object.keys(need).length !== 2 ||
+                !range(need.version) ||
+                required.name === module
+            ) {
+                throw invalid();
+            }
+
+            return [name, { version: need.version, contract: required }];
+        }),
+    );
+}
+
+function services(fields: Record<string, unknown>, name: string, module: string) {
+    return {
+        ...(fields.contract === undefined ? {} : { contract: contract(fields.contract, module) }),
+        requires: requirements(fields.requires, name, module),
+    };
 }
 
 /** npm libraries are not extension dependencies. Only libraries already supplied by Pocket can be required. */
@@ -177,9 +251,20 @@ function libraries(manifest: Record<string, unknown>, name: string) {
     const resolved: string[] = [];
 
     for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-        const dependencies = requirements(manifest[field], name);
+        const dependencies = Object.entries(
+            object(manifest[field] === undefined ? {} : manifest[field]),
+        );
 
-        for (const [library, range] of Object.entries(dependencies)) {
+        for (const [library, constraint] of dependencies) {
+            if (
+                dependencies.length > 16 ||
+                !validName(library) ||
+                library === name ||
+                !range(constraint)
+            ) {
+                throw bad(`Check npm package names and ranges in ${field}.`);
+            }
+
             let version: string | undefined;
 
             if (library === "pi-pocket") {
@@ -195,14 +280,16 @@ function libraries(manifest: Record<string, unknown>, name: string) {
 
             if (
                 !version ||
-                !semver.satisfies(version, range, { includePrerelease: library === "pi-pocket" })
+                !semver.satisfies(version, constraint, {
+                    includePrerelease: library === "pi-pocket",
+                })
             ) {
                 throw bad(
-                    `Pi Pocket does not supply the library ${library} ${range}. Ask the author for a self-contained release. Use piPocket.requires for extensions.`,
+                    `Pi Pocket does not supply the library ${library} ${constraint}. Ask the author for a self-contained release. Use piPocket.requires for extensions.`,
                 );
             }
 
-            resolved.push(`Library: ${library} ${range} (provided: ${version}).`);
+            resolved.push(`Library: ${library} ${constraint} (provided: ${version}).`);
         }
     }
 
@@ -254,7 +341,7 @@ export function receipt(bytes: Buffer): Receipt {
         integrity,
         api,
         module,
-        requires: requirements(entry.requires, name),
+        ...services(entry, name, module),
         files: files as Digests,
     };
 }
@@ -292,16 +379,34 @@ export async function npmPackage(
         throw bad("The npm package failed its integrity check.");
     }
 
+    const { entry, files, provided } = await checkNpmArchive(packed, { name, version, integrity });
+
+    files.set(`${entry.module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
+
+    return { entry, files, provided };
+}
+
+/** Both a local author pack and the verified registry bytes take this path. Only the installer adds a receipt. */
+export async function checkNpmArchive(
+    packed: Uint8Array,
+    expected?: Pick<Receipt, "name" | "version" | "integrity">,
+) {
+    if (packed.length > LIMITS.index) {
+        throw bad("The npm archive is too large.");
+    }
+
     const entries = await archive(packed);
     const manifest = json(entries.get("package.json"));
+    const { name, version } = manifest;
     const pocket = object(manifest.piPocket);
     const module = moduleName(pocket.module);
     const api = pocket.api;
 
     if (
-        manifest.name !== name ||
-        manifest.version !== version ||
-        Object.keys(pocket).some((key) => !["module", "api", "requires"].includes(key))
+        !validName(name) ||
+        !release(version) ||
+        (expected && (expected.name !== name || expected.version !== version)) ||
+        Object.keys(pocket).some((key) => !["module", "api", "requires", "contract"].includes(key))
     ) {
         throw bad("Check the package name, version and piPocket fields in package.json.");
     }
@@ -317,7 +422,18 @@ export async function npmPackage(
         );
     }
 
-    const requires = requirements(pocket.requires, name);
+    // A declared contract is a type export, not a second runtime entry point.
+    const types = entries.get("contract.d.ts");
+    const exports = manifest.exports as Record<string, { types?: unknown }> | undefined;
+
+    if (
+        pocket.contract !== undefined &&
+        (!types || !textOf(types)?.trim() || exports?.["./contract"]?.types !== "./contract.d.ts")
+    ) {
+        throw bad("Publish contract.d.ts as the ./contract types export for piPocket.contract.");
+    }
+
+    const peers = services(pocket, name, module);
     const provided = libraries(manifest, name);
     const files = new Map<string, Buffer>();
     let total = 0;
@@ -348,16 +464,6 @@ export async function npmPackage(
             throw bad(`${path} must be plain UTF-8 without direction controls.`);
         }
 
-        if (/\.[cm]?[jt]s$/i.test(path)) {
-            const declared = /\bexport\s+const\s+pocketApi\s*=\s*(\d+)/.exec(
-                stripComments(text!),
-            )?.[1];
-
-            if (declared && Number(declared) !== api) {
-                throw bad(`${path} declares another pocketApi. Check piPocket.api.`);
-            }
-        }
-
         files.set(path, bytes);
         total += bytes.length;
     }
@@ -367,29 +473,18 @@ export async function npmPackage(
     }
 
     checkFiles(`${module}.ts`, files, {});
-    const problems = importProblems(
-        module,
-        [...files].map(([name, bytes]) => ({ name, text: textOf(bytes) })),
-        new Set(Object.keys(pocketPackage.dependencies ?? {})),
-    );
-
-    if (problems.length) {
-        throw bad(
-            "This package imports code outside its drop-in or the public Pi Pocket libraries. Ask the publisher to run pi-pocket plugin check.",
-        );
-    }
+    checkNpmCode(module, api, files, new Set(Object.keys(pocketPackage.dependencies ?? {})));
 
     const entry: Receipt = {
         name,
         version,
-        integrity,
+        integrity:
+            expected?.integrity ?? `sha512-${createHash("sha512").update(packed).digest("base64")}`,
         api,
         module,
-        requires,
+        ...peers,
         files: digestsOf(files),
     };
 
-    files.set(`${module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
-
-    return { entry, files, provided };
+    return { entry, files, provided, manifest, types };
 }

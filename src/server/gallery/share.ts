@@ -90,7 +90,7 @@ function packageOf(spec: string): string {
  */
 export function importProblems(
     name: string,
-    files: { name: string; text: string | undefined }[],
+    files: { name: string; text: string | undefined; imports?: ReadonlyMap<string, boolean> }[],
     packages: ReadonlySet<string>,
 ): string[] {
     const problems: string[] = [];
@@ -104,7 +104,7 @@ export function importProblems(
         // A browser module's files are .js and .mjs (`WEB_FILE_TYPES`); the rest is server code.
         const browser = /\.m?js$/i.test(file.name);
 
-        for (const [spec, required] of specifiers(file.text)) {
+        for (const [spec, required] of file.imports ?? specifiers(file.text)) {
             if (spec.startsWith("./") || spec.startsWith("../")) {
                 const target = posix.normalize(posix.join(posix.dirname(file.name), spec));
                 // What `require` would find too, as Node looks: the name with .js, .json, or .node, or a folder's index
