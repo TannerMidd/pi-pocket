@@ -183,7 +183,9 @@ before(async () => {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     await page.navigate(`${base}/`);
     await see('document.querySelector(".session-row")');
-    await see('(await import("/views.js")).viewOptions("workspace").length === 3');
+    await see(
+        '(await import("/views.js")).viewOptions("workspace").filter(v => v.module === "frame").length === 3',
+    );
 });
 
 after(async () => {

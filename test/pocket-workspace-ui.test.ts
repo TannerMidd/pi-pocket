@@ -187,7 +187,7 @@ test("workspace: delayed start, panel and page handoff, nested choices and a ren
     await see(`(await import('/points.js')).serviceOf('mine')`);
     assert.deepEqual(
         await read(`(await import('/views.js')).viewOptions('workspace').map(v => v.id).sort()`),
-        ["ext:mine:desk", "ext:mine:twice"],
+        ["ext:mine:desk", "ext:mine:twice", "ext:pocket-workspace:split"],
     );
     await page.evaluate(
         `const theme = await import('/theme.js'); theme.togglePin(${other}); theme.setPrefs({ peeks: true, sessionTabs: true });`,
