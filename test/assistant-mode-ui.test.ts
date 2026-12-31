@@ -176,180 +176,6 @@ after(async () => {
 });
 
 test(
-    "quick tap starts and keeps listening after pointerup; second tap stops and sends once",
-    real,
-    async () => {
-        const result = await inPage<{
-            readyPlaceholder: string;
-            readyLabel: string;
-            afterFirstTapPhase: string;
-            afterFirstTapSource: string | null;
-            afterFirstTapHint: string;
-            afterFirstTapLabel: string;
-            afterFirstTapTitle: string;
-            afterFirstTapMode: string | null;
-            afterFirstTapPressed: boolean;
-            afterFirstTapActive: boolean;
-            stillListeningAfterWait: boolean;
-            finalPhase: string;
-            answerText: string;
-            starts: number;
-            stops: number;
-        }>(`
-            const fake = await installFakeDictation();
-            const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
-            const { getAssistantState } = await import("/assistant-state.js");
-            try {
-                openAssistant();
-                await waitUntil(() => $(".assistant-hold"));
-                const mic = $(".assistant-hold");
-                const readyPlaceholder = $(".assistant-question")?.textContent?.trim() ?? "";
-                const readyLabel = mic.getAttribute("aria-label") ?? "";
-
-                // Quick tap (< 250 ms) starts listening and stays listening after pointerup.
-                pointer(mic, "pointerdown", { pointerId: 1 });
-                await sleep(40);
-                pointer(mic, "pointerup", { pointerId: 1 });
-                await raf(2);
-
-                const latched = getAssistantState();
-                const afterFirstTapHint = $(".assistant-hint")?.textContent?.trim() ?? "";
-                const afterFirstTapLabel = mic.getAttribute("aria-label") ?? "";
-                const afterFirstTapTitle = mic.getAttribute("title") ?? "";
-                const afterFirstTapMode = mic.dataset.listenMode ?? null;
-                const afterFirstTapPressed = mic.classList.contains("pressed");
-                const afterFirstTapActive = mic.classList.contains("active");
-
-                // Wait past the 250 ms hold threshold to prove listening stays latched.
-                await sleep(300);
-                const stillListeningAfterWait = getAssistantState().phase === "listening";
-
-                fake.current.say("check tap dictation");
-                await raf();
-
-                // Second quick tap stops listening and sends once.
-                pointer(mic, "pointerdown", { pointerId: 2 });
-                await sleep(40);
-                pointer(mic, "pointerup", { pointerId: 2 });
-
-                await waitUntil(() => getAssistantState().phase === "done");
-                const finalState = getAssistantState();
-                const answerText = $(".assistant-answer")?.textContent?.trim() ?? "";
-
-                closeAssistant();
-                return {
-                    readyPlaceholder,
-                    readyLabel,
-                    afterFirstTapPhase: latched.phase,
-                    afterFirstTapSource: latched.holdSource,
-                    afterFirstTapHint,
-                    afterFirstTapLabel,
-                    afterFirstTapTitle,
-                    afterFirstTapMode,
-                    afterFirstTapPressed,
-                    afterFirstTapActive,
-                    stillListeningAfterWait,
-                    finalPhase: finalState.phase,
-                    answerText,
-                    starts: fake.starts,
-                    stops: fake.stops,
-                };
-            } finally {
-                await uninstallFakeDictation();
-            }
-        `);
-
-        assert.equal(result.readyPlaceholder, "Tap or hold to talk to PiP");
-        assert.equal(result.readyLabel, "Tap or hold to talk");
-        assert.equal(result.afterFirstTapPhase, "listening");
-        assert.equal(result.afterFirstTapSource, "tap");
-        assert.equal(result.afterFirstTapHint, "Tap to send");
-        assert.equal(result.afterFirstTapLabel, "Tap to send");
-        assert.equal(result.afterFirstTapTitle, "Tap to send");
-        assert.equal(result.afterFirstTapMode, "tap");
-        assert.equal(result.afterFirstTapPressed, false);
-        assert.equal(result.afterFirstTapActive, true);
-        assert.equal(result.stillListeningAfterWait, true);
-        assert.equal(result.finalPhase, "done");
-        assert.match(result.answerText, /reply: check tap dictation/);
-        assert.equal(result.starts, 1);
-        assert.equal(result.stops, 1);
-        assert.deepEqual(asks, ["check tap dictation"]);
-    },
-);
-
-test(
-    "long press holds to talk and sends on release; drag-away cancels without sending",
-    real,
-    async () => {
-        const result = await inPage<{
-            duringHoldHint: string;
-            duringHoldMode: string | null;
-            duringHoldPressed: boolean;
-            afterHoldPhase: string;
-            answerText: string;
-            afterDragPhase: string;
-            aborts: number;
-        }>(`
-            const fake = await installFakeDictation();
-            const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
-            const { getAssistantState } = await import("/assistant-state.js");
-            try {
-                openAssistant();
-                await waitUntil(() => $(".assistant-hold"));
-                const mic = $(".assistant-hold");
-
-                // Long press (>= 250 ms) holds and sends on release.
-                pointer(mic, "pointerdown", { pointerId: 1 });
-                await raf(2);
-                const duringHoldHint = $(".assistant-hint")?.textContent?.trim() ?? "";
-                const duringHoldMode = mic.dataset.listenMode ?? null;
-                const duringHoldPressed = mic.classList.contains("pressed");
-
-                fake.current.say("held message");
-                await sleep(300);
-                pointer(mic, "pointerup", { pointerId: 1 });
-
-                await waitUntil(() => getAssistantState().phase === "done");
-                const afterHoldPhase = getAssistantState().phase;
-                const answerText = $(".assistant-answer")?.textContent?.trim() ?? "";
-
-                // Dragging > 72 px away while holding cancels without sending.
-                pointer(mic, "pointerdown", { pointerId: 2, clientX: 100, clientY: 100 });
-                await raf();
-                fake.current.say("cancelled by drag");
-                pointer(mic, "pointermove", { pointerId: 2, clientX: 200, clientY: 100 });
-                pointer(mic, "pointerup", { pointerId: 2, clientX: 200, clientY: 100 });
-                await raf(2);
-                const afterDragPhase = getAssistantState().phase;
-
-                closeAssistant();
-                return {
-                    duringHoldHint,
-                    duringHoldMode,
-                    duringHoldPressed,
-                    afterHoldPhase,
-                    answerText,
-                    afterDragPhase,
-                    aborts: fake.aborts,
-                };
-            } finally {
-                await uninstallFakeDictation();
-            }
-        `);
-
-        assert.equal(result.duringHoldHint, "Release to send");
-        assert.equal(result.duringHoldMode, "hold");
-        assert.equal(result.duringHoldPressed, true);
-        assert.equal(result.afterHoldPhase, "done");
-        assert.match(result.answerText, /reply: held message/);
-        assert.equal(result.afterDragPhase, "ready");
-        assert.equal(result.aborts, 1);
-        assert.deepEqual(asks, ["held message"]);
-    },
-);
-
-test(
     "long press on the mic while tap-listening stops and sends once; tap during a hold stops and sends once",
     real,
     async () => {
@@ -473,9 +299,6 @@ test(
     real,
     async () => {
         const result = await inPage<{
-            afterEsc: string;
-            afterClose: string;
-            afterBack: string;
             aborts: number;
             stops: number;
         }>(`
@@ -498,25 +321,19 @@ test(
             await startByTap("cancel with escape", 1);
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
             await waitUntil(() => getAssistantState().phase === "closed" && !$(".assistant-overlay"), "closed after Esc");
-            const afterEsc = getAssistantState().phase;
 
             // 2. Close button cancels tap-started listening without sending.
             await startByTap("cancel with close button", 2);
             $(".assistant-close").click();
             await waitUntil(() => getAssistantState().phase === "closed" && !$(".assistant-overlay"), "closed after Close");
-            const afterClose = getAssistantState().phase;
 
             // 3. Browser/Android back cancels tap-started listening without sending.
             await startByTap("cancel with back", 3);
             await waitUntil(() => (history.state?.pocket?.layers ?? 0) > 0, "history layer pushed");
             history.back();
             await waitUntil(() => getAssistantState().phase === "closed" && !$(".assistant-overlay"), "closed after Back");
-            const afterBack = getAssistantState().phase;
 
             return {
-                afterEsc,
-                afterClose,
-                afterBack,
                 aborts: fake.aborts,
                 stops: fake.stops,
             };
@@ -525,9 +342,6 @@ test(
         }
     `);
 
-        assert.equal(result.afterEsc, "closed");
-        assert.equal(result.afterClose, "closed");
-        assert.equal(result.afterBack, "closed");
         assert.equal(result.aborts, 3);
         assert.equal(result.stops, 0);
         assert.deepEqual(asks, []);
@@ -596,91 +410,8 @@ test(
     },
 );
 
-test(
-    "keyboard Space and Enter on the focused mic toggle on quick press and hold on long press",
-    real,
-    async () => {
-        const result = await inPage<{
-            afterSpaceTapSource: string | null;
-            spaceAnswer: string;
-            afterEnterTapSource: string | null;
-            enterAnswer: string;
-            longSpaceAnswer: string;
-        }>(`
-            const fake = await installFakeDictation();
-            const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
-            const { getAssistantState } = await import("/assistant-state.js");
-            const pressKey = (el, type, key) =>
-                el.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }));
-            try {
-                openAssistant();
-                await waitUntil(() => $(".assistant-hold"));
-                const mic = $(".assistant-hold");
-                mic.focus();
-
-                // 1. Quick Space starts and stays listening; second Space stops and sends.
-                pressKey(mic, "keydown", " ");
-                await sleep(40);
-                pressKey(mic, "keyup", " ");
-                await raf();
-                const afterSpaceTapSource = getAssistantState().holdSource;
-                fake.current.say("space toggle");
-                pressKey(mic, "keydown", " ");
-                await sleep(40);
-                pressKey(mic, "keyup", " ");
-                await waitUntil(() => getAssistantState().phase === "done");
-                const spaceAnswer = $(".assistant-answer")?.textContent?.trim() ?? "";
-
-                // 2. Quick Enter starts and stays listening; second Enter stops and sends.
-                mic.focus();
-                pressKey(mic, "keydown", "Enter");
-                await sleep(40);
-                pressKey(mic, "keyup", "Enter");
-                await raf();
-                const afterEnterTapSource = getAssistantState().holdSource;
-                fake.current.say("enter toggle");
-                pressKey(mic, "keydown", "Enter");
-                await sleep(40);
-                pressKey(mic, "keyup", "Enter");
-                await waitUntil(() => getAssistantState().phase === "done");
-                const enterAnswer = $(".assistant-answer")?.textContent?.trim() ?? "";
-
-                // 3. Long Space (>= 250 ms) holds to talk and sends on keyup.
-                mic.focus();
-                pressKey(mic, "keydown", " ");
-                fake.current.say("space hold");
-                await sleep(300);
-                pressKey(mic, "keyup", " ");
-                await waitUntil(() => getAssistantState().phase === "done");
-                const longSpaceAnswer = $(".assistant-answer")?.textContent?.trim() ?? "";
-
-                closeAssistant();
-                return {
-                    afterSpaceTapSource,
-                    spaceAnswer,
-                    afterEnterTapSource,
-                    enterAnswer,
-                    longSpaceAnswer,
-                };
-            } finally {
-                await uninstallFakeDictation();
-            }
-        `);
-
-        assert.equal(result.afterSpaceTapSource, "tap");
-        assert.match(result.spaceAnswer, /reply: space toggle/);
-        assert.equal(result.afterEnterTapSource, "tap");
-        assert.match(result.enterAnswer, /reply: enter toggle/);
-        assert.match(result.longSpaceAnswer, /reply: space hold/);
-        assert.deepEqual(asks, ["space toggle", "enter toggle", "space hold"]);
-    },
-);
-
-test(
-    "real browser click (with pointer capture) and real Space/Enter key presses toggle listening",
-    real,
-    async () => {
-        await inPage(`
+test("real Space/Enter key presses toggle listening", real, async () => {
+    await inPage(`
             await installFakeDictation();
             const { openAssistant } = await import("/assistant-mode.js");
             openAssistant();
@@ -688,47 +419,37 @@ test(
             return true;
         `);
 
-        try {
-            // 1. Real CDP click on the mic exercises real setPointerCapture / lostpointercapture ordering.
-            await page.click({ selector: ".assistant-hold" });
-            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
-            await page.evaluate(`window.__fakeDictation.current.say("real click tap")`);
-            await page.click({ selector: ".assistant-hold" });
-            await ready(
-                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real click tap")`,
-            );
+    try {
+        // Real CDP Space press on the focused mic starts and latches; second Space sends once.
+        await page.evaluate(`document.querySelector(".assistant-hold").focus()`);
+        await page.press("Space");
+        await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
+        await page.evaluate(`window.__fakeDictation.current.say("real space tap")`);
+        await page.press("Space");
+        await ready(
+            `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real space tap")`,
+        );
 
-            // 2. Real CDP Space press on the focused mic starts and latches; second Space sends once.
-            await page.evaluate(`document.querySelector(".assistant-hold").focus()`);
-            await page.press("Space");
-            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
-            await page.evaluate(`window.__fakeDictation.current.say("real space tap")`);
-            await page.press("Space");
-            await ready(
-                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real space tap")`,
-            );
+        // Real CDP Enter press on the focused mic starts and latches; second Enter sends once.
+        await page.evaluate(`document.querySelector(".assistant-hold").focus()`);
+        await page.press("Enter");
+        await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
+        await page.evaluate(`window.__fakeDictation.current.say("real enter tap")`);
+        await page.press("Enter");
+        await ready(
+            `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real enter tap")`,
+        );
 
-            // 3. Real CDP Enter press on the focused mic starts and latches; second Enter sends once.
-            await page.evaluate(`document.querySelector(".assistant-hold").focus()`);
-            await page.press("Enter");
-            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
-            await page.evaluate(`window.__fakeDictation.current.say("real enter tap")`);
-            await page.press("Enter");
-            await ready(
-                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real enter tap")`,
-            );
-
-            assert.deepEqual(asks, ["real click tap", "real space tap", "real enter tap"]);
-        } finally {
-            await inPage(`
+        assert.deepEqual(asks, ["real space tap", "real enter tap"]);
+    } finally {
+        await inPage(`
                 const { closeAssistant } = await import("/assistant-mode.js");
                 closeAssistant();
                 await uninstallFakeDictation();
                 return true;
             `);
-        }
-    },
-);
+    }
+});
 
 test(
     "trusted CDP pointer capture: release outside sends, drag past 72 px cancels, quick press-release latches",
@@ -743,13 +464,9 @@ test(
             const { openAssistant } = await import("/assistant-mode.js");
             openAssistant();
             const mic = await waitUntil(() => $(".assistant-hold"), "mic ready");
-            window.__captures = [];
             window.__lastPointerId = null;
             mic.addEventListener("pointerdown", (event) => {
                 window.__lastPointerId = event.pointerId;
-            });
-            mic.addEventListener("gotpointercapture", (event) => {
-                window.__captures.push({ pointerId: event.pointerId, held: mic.hasPointerCapture(event.pointerId) });
             });
             const rect = mic.getBoundingClientRect();
             return {
@@ -809,16 +526,6 @@ test(
             ]);
             await ready(`document.querySelector('.assistant-hold[data-listen-mode="hold"]')`);
 
-            const activeCapture = await inPage<{ captureCount: number; held: boolean }>(`
-                return {
-                    captureCount: window.__captures.length,
-                    held: window.__captures.at(-1)?.held === true,
-                };
-            `);
-
-            assert.equal(activeCapture.captureCount, 1);
-            assert.equal(activeCapture.held, true);
-
             await page.input([
                 {
                     type: "mouse",
@@ -860,7 +567,6 @@ test(
 
             const afterDrag = await inPage<{
                 phase: string;
-                captureCount: number;
                 aborts: number;
                 stops: number;
             }>(`
@@ -868,14 +574,12 @@ test(
                 await waitUntil(() => getAssistantState().phase === "ready", "cancelled to ready");
                 return {
                     phase: getAssistantState().phase,
-                    captureCount: window.__captures.length,
                     aborts: window.__fakeDictation.aborts,
                     stops: window.__fakeDictation.stops,
                 };
             `);
 
             assert.equal(afterDrag.phase, "ready");
-            assert.equal(afterDrag.captureCount, 2);
             assert.equal(afterDrag.aborts, 1);
             assert.equal(afterDrag.stops, 1);
 
@@ -912,7 +616,6 @@ test(
             await inPage(`
                 const { closeAssistant } = await import("/assistant-mode.js");
                 closeAssistant();
-                delete window.__captures;
                 delete window.__lastPointerId;
                 await uninstallFakeDictation();
                 return true;

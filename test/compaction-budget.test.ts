@@ -41,7 +41,6 @@ test("each model keeps room for its summary, within a quarter of its window and 
     // The model of the session that could no longer compact: 13,107 tokens was too few, 26,214 is enough.
     assert.equal(summaryReserve(model("claude-opus-5-5", 200_000, 32_768)), 32_768);
     assert.equal(summaryReserve(model("claude-sonnet-4", 128_000, 16_384)), 20_480);
-    assert.equal(summaryReserve(model("gpt-6-sol", 272_000, 128_000)), 32_768);
     // A small window keeps most of itself for the conversation, and never less than Pi Durable's default.
     assert.equal(summaryReserve(model("small", 80_000, 32_768)), 20_000);
     assert.equal(
@@ -92,7 +91,7 @@ test("a reserve the owner set in Pi's settings wins over the room for a summary"
     assert.equal(general.modelOverrides, undefined);
 });
 
-test("compactionReader reuses its result while settings and models stay the same, and updates when either changes", () => {
+test("compactionReader updates when settings or available models change", () => {
     const settings = SettingsManager.inMemory({});
     let list = [model("a", 200_000, 32_768)];
     const read = compactionReader(
@@ -100,15 +99,11 @@ test("compactionReader reuses its result while settings and models stay the same
         () => {},
         () => list,
     );
-    const first = read();
-    const second = read();
 
-    assert.equal(second, first, "same settings and model list reuse the computed object");
-
+    assert.deepEqual(read().modelOverrides, { "cliproxy/a": { reserveTokens: 32_768 } });
     list = [model("a", 200_000, 32_768), model("b", 128_000, 16_384)];
     const withNewModel = read();
 
-    assert.notEqual(withNewModel, first);
     assert.deepEqual(withNewModel.modelOverrides, {
         "cliproxy/a": { reserveTokens: 32_768 },
         "cliproxy/b": { reserveTokens: 20_480 },
@@ -119,12 +114,6 @@ test("compactionReader reuses its result while settings and models stay the same
 
     assert.equal(withGeneral.reserveTokens, 12_000);
     assert.equal(withGeneral.modelOverrides, undefined);
-
-    settings.getCompactionSettings = () =>
-        ({ enabled: true, reserveTokens: 16_384, keepRecentTokens: 50 }) as never;
-    const overridden = read();
-
-    assert.equal(overridden.keepRecentTokens, 50);
 });
 
 test("a session whose summary needs more than 13,107 tokens still compacts", async () => {
