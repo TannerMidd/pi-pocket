@@ -73,7 +73,7 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
             rows.set(key, { full, dir: entry.dir });
 
             if (open) {
-                children[key] = () =>
+                children[`children:${key}`] = () =>
                     html`<${TreeFolder} path=${full} depth=${depth + 1} ctx=${ctx} />`;
             }
 
@@ -122,7 +122,7 @@ export function createTree(pocket, kit, { state, changes, FileView }) {
             <${Picker}
                 model=${Object.freeze({ conversationId: id, query, depth, items: Object.freeze(items) })}
                 actions=${Object.freeze({ choose })}
-                childrenOf=${Object.freeze(children)}
+                parts=${Object.freeze(children)}
                 fallback=${fallback}
             />
         </div>`;

@@ -11,9 +11,11 @@ import {
     undoLayout as undo,
 } from "../layout-choices.js";
 import { CORE_POINTS } from "../points.js";
-import { layerOf } from "../screens.js";
+import { REVIEW, keepSignIn } from "../protected-layout.js";
+import { reviewStyle } from "../review.js";
+import { behaviorSlot, layerOf } from "../screens.js";
 import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../slots.js";
-import { attempt } from "../store.js";
+import { attempt, notify } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
 import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
 import { approveViews } from "../view-access.js";
@@ -306,6 +308,21 @@ function Area({ area, options, items, open, onToggle }) {
                 ${items.length > 0 && html`<${Items} slot=${slot} />`}
                 <div class="layout-actions">
                     ${canAsk(id) && html`<${ChangeWithPi} part=${id} />`}
+                    ${
+                        id === behaviorSlot(REVIEW) && reviewStyle("signin") &&
+                        html`<button
+                            class="button ghost small"
+                            onClick=${(event) => {
+                                if (event.isTrusted) {
+                                    if (keepSignIn(reviewStyle("signin"))) {
+                                        notify("info", "Copied the appearance to this tab’s sign-in page.");
+                                    } else {
+                                        notify("error", "This tab cannot save the appearance.");
+                                    }
+                                }
+                            }}
+                        >Use on this tab’s sign-in page</button>`
+                    }
                     ${
                         state !== "" &&
                         html`<button class="button ghost small" onClick=${reset}>Reset</button>`

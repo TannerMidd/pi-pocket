@@ -78,7 +78,7 @@ function descriptor(target, spec = {}) {
                 model: { ...spec.model, ...(list && { [list]: extra }), ...body.model },
                 actions: [...(spec.actions ?? []), ...(body.actions ?? [])],
                 parts: [
-                    ...(spec.parts ?? []),
+                    ...(spec.parts ?? []).filter((part) => !body.omit?.includes(part)),
                     ...(body.parts ?? []),
                     ...(list ? ["beside:<id>"] : []),
                 ],
@@ -167,6 +167,7 @@ const form = (title, editable = false) => ({
         replacement: {
             model: { value: text, busy: flag, canSave: flag, label: text, placeholder: text },
             actions: ["input", "save"],
+            omit: ["Hint"],
             protected: ["access"],
         },
     }),
@@ -250,6 +251,11 @@ const SHEETS = {
         parts: ["group:<id>", "Footer"],
         required: ["group:<id>"],
         protected: ["recording", "conflicts"],
+        replacement: {
+            model: { commands: rows({ label: text, key: text, changed: flag, recording: flag }) },
+            parts: ["command:<id>"],
+            protected: ["recording", "conflicts"],
+        },
     },
     folder: {
         title: "Folder picker",
@@ -275,6 +281,7 @@ const SHEETS = {
                 places: rows({ label: text, group: { enum: ["place", "favorite", "recent"] } }),
             },
             actions: ["select", "visit", "toggleHidden"],
+            omit: ["Footer"],
             protected: ["path editor", "errors", "access", "worktree", "current target"],
         },
     },
@@ -394,16 +401,27 @@ const SHEETS = {
             protected: ["provider credentials", "access"],
         },
     },
-    notifications: sectioned(
-        "Notifications",
-        ["Status", "Device", "Kinds", "Test"],
-        ["subscription"],
-    ),
+    notifications: {
+        ...sectioned("Notifications", ["Status", "Device", "Kinds", "Test"], ["subscription"]),
+        replacement: {
+            model: { enabled: flag, ready: flag, kinds: rows({ label: text, on: flag, hint: text }) },
+            actions: ["toggle", "test"],
+            omit: ["Status", "Device"],
+            protected: ["subscription", "device", "permission prompt", "errors"],
+        },
+    },
     rename: form("Rename a session", true),
     instructions: form("Instructions for Pi", true),
     compact: form("Compact context", true),
     reset: form("New context"),
-    menu: sectioned("Menu", ["<group>"], ["names", "access"]),
+    menu: {
+        ...sectioned("Menu", ["<group>"], ["names", "access"]),
+        replacement: {
+            model: { section: text, destinations: rows({ label: text }) },
+            actions: ["visit"],
+            protected: ["access", "administration", "sign out", "restart"],
+        },
+    },
     share: sectioned("Share to Pi", ["Content", "Note", "New", "Recent"], ["text", "names"]),
     worktree: sectioned(
         "Worktree",
@@ -415,11 +433,14 @@ const SHEETS = {
         ["Assistant", "Heading", "Models"],
         ["downloads", "access", "Lancet Guard"],
     ),
-    "pi-sessions": sectioned(
-        "Continue a Pi session",
-        ["Intro", "Status", "Search", "Results", "Preview"],
-        ["search", "paths", "messages"],
-    ),
+    "pi-sessions": {
+        ...sectioned("Continue a Pi session", ["Intro", "Status", "Search", "Results", "Preview"], ["search", "paths", "messages"]),
+        replacement: {
+            model: { query: text, loading: flag, matches: rows({ label: text, folder: text, messages: { type: "integer" }, current: flag }) },
+            actions: ["input", "preview"],
+            protected: ["access", "history", "continuation"],
+        },
+    },
     "pi-session": sectioned(
         "Pi session",
         ["Title", "Facts", "Status", "Model", "Continued", "Messages", "Continue"],
@@ -464,11 +485,15 @@ const SHEETS = {
         protected: ["names", "paths", "keyboard", "access"],
         replacement: { protected: ["keyboard", "access"] },
     },
-    workspace: sectioned(
-        "Workspace",
-        ["About", "Name", "Folders", "Place", "Save", "Delete"],
-        ["names", "paths"],
-    ),
+    workspace: {
+        ...sectioned("Workspace", ["About", "Name", "Folders", "Place", "Save", "Delete"], ["names", "paths"]),
+        replacement: {
+            model: { name: text, folders: rows({ label: text, selected: flag, other: selection }), ready: flag },
+            actions: ["input", "toggle", "browse", "move"],
+            omit: ["Save", "Delete"],
+            protected: ["access", "conflicts", "save", "delete"],
+        },
+    },
 };
 
 // The launcher is a panel over the current screen, not an entry in the sheet stack.

@@ -18976,6 +18976,12 @@ textarea.notes {
     box-shadow: var(--shadow);
 }
 
+.signin[data-review-actions="stack"] .row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+}
+
 .signin .row:focus-within {
     border-color: var(--accent-line);
 }

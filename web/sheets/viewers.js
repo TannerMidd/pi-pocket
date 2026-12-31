@@ -4,6 +4,7 @@ import { useArtifactBridge, useBoundFrame } from "../artifact-bridge.js";
 import { artifactFacts, shownArtifacts } from "../artifact-service.js";
 import { featureOn } from "../store-state.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
+import { reviewIndex } from "../review.js";
 import { changedBody, screenRows, sheetBody, useOpenSheet } from "../screen-view.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
 import { renderView } from "../views.js";
@@ -467,6 +468,7 @@ export function ArtifactShareSheet({ id, version }) {
     const [making, setMaking] = useState(false);
     const [fresh, setFresh] = useState(null);
     const makingNow = useRef(false);
+    const root = useRef(null);
     // As the server checks: only people who steer and see every session publish or end a link.
     const steer = me?.role !== undefined && me.role !== "viewer" && me.sessions === undefined;
     const selectedVersion = version ?? artifact?.versions.at(-1)?.version;
@@ -531,13 +533,17 @@ export function ArtifactShareSheet({ id, version }) {
             await load();
         });
 
+    const close = () => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }));
+
     return html`<${Sheet}
         title=${`Share ${artifact?.title ?? id}`}
         size="form"
-        onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
+        onClose=${close}
+        bodyRef=${root}
         wide=${true}
     >
-        <div class="hook">
+        ${steer && reviewIndex("sharing", [["download", "Download"], ["publish", "Public links"]], root, close)}
+        <div class="hook" data-review-section="download">
             <div class="hook-head">
                 <strong class="grow">Download</strong>
                 <span class="muted small">${format}</span>
@@ -553,7 +559,7 @@ export function ArtifactShareSheet({ id, version }) {
         </div>
         ${
             steer &&
-            html`<p class="muted small">
+            html`<p class="muted small" data-review-section="publish">
                     Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
                 </p>
                 <div class="hook-form">

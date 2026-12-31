@@ -71,3 +71,33 @@ export function readReview(value) {
 
     return Object.freeze(result);
 }
+
+// An explicit copy for this tab, not a view choice or an account. No module loads at sign-in.
+// Only the three appearance tokens may cross the boundary. Revalidate even our own storage.
+const SIGN_IN = "pocket.signin.layout";
+
+export function signInLayout() {
+    try {
+        const saved = sessionStorage.getItem(SIGN_IN);
+
+        return saved ? readReview({ signin: JSON.parse(saved) }).signin : null;
+    } catch {
+        return null;
+    }
+}
+
+export function keepSignIn(layout) {
+    try {
+        if (layout) {
+            const { frame, density, actions } = layout;
+
+            sessionStorage.setItem(SIGN_IN, JSON.stringify({ frame, density, actions }));
+        } else {
+            sessionStorage.removeItem(SIGN_IN);
+        }
+
+        return true;
+    } catch {
+        return false;
+    }
+}

@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
-import { cleanUp, lastText, owner, root, scriptedModel } from "./helpers.ts";
+import { cleanUp, lastText, owner, root, scriptedModel, work } from "./helpers.ts";
 import { landing, publishDesign } from "./design-fixtures.ts";
 import { screenBrowser } from "./screen-browser.ts";
 
@@ -55,6 +55,18 @@ test("a public command palette, version table and independent host reviews on ph
                 return h("button", { id: "pretend", onClick: () => actions.visit("approve") }, "Try");
             } });
             contribute("${review}", { id: "bad", title: "Invalid layout", data: { layout: { approval: { hide: "warnings" } } } });
+            contribute("pocket-files.picker", { id: "files", title: "File list", component({ model, actions }) {
+                return model.items.map(item => h("button", { class: "probe-file", onClick: () => actions.choose(item.id) }, item.name));
+            }});
+            contribute("screen:core:sheet:model", { id: "models", title: "Model list", contract: 2,
+                component({ model, actions }) {
+                    return model.models.filter(row => row.usable).map(row => h("button", { class: "probe-model", onClick: () => actions.choose(row.id) }, row.provider));
+                }
+            });
+            contribute("screen:core:sheet:folder", { id: "folders", title: "Folder list", contract: 2,
+                component({model, actions}) { return h("div", { id: "probe-folders" }, model.location,
+                    model.entries.map(row => h("button", { class: "probe-dir", onClick: () => actions.select(row.id) }, row.label))); }
+            });
             contribute("screen:core:sheet:find", { id: "find", title: "Find words", contract: 2,
                 component({model, actions}) { return h("div", null,
                     h("input", {id: "probe-query", value: model.query, onInput: e => actions.input(e.target.value)}),
@@ -78,7 +90,10 @@ test("a public command palette, version table and independent host reviews on ph
     );
     const { app, id, base, page, see, type } = await screenBrowser(t, model);
 
-    for (const name of ["artifacts", "control-room", "probe"]) {
+    mkdirSync(join(work, "example"), { recursive: true });
+    writeFileSync(join(work, "alpha.txt"), "Open in Files");
+
+    for (const name of ["artifacts", "control-room", "probe", "pocket-files"]) {
         await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
     }
 
@@ -126,6 +141,7 @@ test("a public command palette, version table and independent host reviews on ph
     await page.evaluate(`(await import('/theme.js')).setPrefs({motion:'reduced'})`);
     await pick(choices);
     assert.equal(await page.evaluate(`!!(await import('/views.js')).viewAccess('${launcher}', 'screens')`), "false");
+    await allow("screen:core:sheet:folder", "Folder list");
     await allow(launcher, "Fuzzy destinations");
     await allow(review, "Review by topic");
     const keys =
@@ -140,7 +156,7 @@ test("a public command palette, version table and independent host reviews on ph
     await page.evaluate(`document.querySelector('${fuzzy} button').click()`);
     assert.equal(await page.evaluate(`!!${host}.store.state.launcher`), "true");
     await press(`${fuzzy} button`);
-    await see(`document.querySelector('[data-sheet="cwd"]')`);
+    await see(`document.querySelector('[data-sheet="cwd"] #probe-folders')`);
     await close();
     await show("artifacts");
     await see(
@@ -151,6 +167,21 @@ test("a public command palette, version table and independent host reviews on ph
     await close();
 
     await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+    await allow("screen:core:sheet:model", "Model list");
+    await show("model");
+    await see(`document.querySelector('.probe-model')?.innerText === 'faux'`);
+    await press(".probe-model");
+    await see(`!${host}.store.state.sheet`);
+    await allow("pocket-files.picker", "File list");
+    const files = `(await import('/points.js')).serviceOf('pocket-files')`;
+
+    await page.evaluate(`${files}.show('files')`);
+    await see(`document.querySelector('.ft-tree .probe-file')`);
+    await type('.ft-filter', 'alpha');
+    await see(`document.querySelector('.probe-file')?.textContent === 'alpha.txt'`);
+    await press('.probe-file');
+    await see(`document.querySelector('.ft-view')?.innerText.includes('Open in Files')`);
+    await page.evaluate(`${files}.hide()`);
     await show("extensions");
     await see(`document.querySelector('[data-review-frame="inset"] ${index} button')`);
     await press(`${index} button`);

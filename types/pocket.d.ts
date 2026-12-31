@@ -7649,7 +7649,10 @@ type BodyWith<
     M = unknown,
     A = unknown,
     Part extends string = never,
-> = ScreenBody<P["model"] & M, P["actions"] & A, Extract<keyof P["parts"], string> | Part>;
+    Omitted extends string = never,
+> = ScreenBody<Omit<P["model"], keyof M> & M, P["actions"] & A, Exclude<Extract<keyof P["parts"], string>, Omitted> | Part> & {
+    readonly parts: Readonly<Partial<Record<`beside:${string}`, FunctionComponent>>>;
+};
 type NamedRows<P extends ScreenBody, K extends keyof P["model"], More = unknown> = {
     [Field in K]: P["model"][Field] extends ReadonlyArray<infer R>
         ? readonly Readonly<R & { label: string } & More>[]
@@ -7664,7 +7667,7 @@ type EditorBody = BodyWith<
         label: string;
         placeholder: string;
     },
-    { input(value: string): void; save(): void }
+    { input(value: string): void; save(): void }, never, "Hint"
 >;
 
 /**
@@ -7704,7 +7707,7 @@ export interface ScreenReplacements {
                 group: "place" | "favorite" | "recent";
             }>[];
         },
-        { select(id: string | null): void; visit(id: string): void; toggleHidden(): void }
+        { select(id: string | null): void; visit(id: string): void; toggleHidden(): void }, never, "Footer"
     >;
     model: BodyWith<
         ModelScreen,
@@ -7757,8 +7760,23 @@ export interface ScreenReplacements {
         CoreScreens["workspace-start"],
         NamedRows<CoreScreens["workspace-start"], "folders">
     >;
-    session: CoreScreens["session"];
-    "composer-more": CoreScreens["composer-more"];
+    menu: BodyWith<CoreScreens["menu"], {
+        section: string; destinations: readonly CoreScreenRow<{label: string}>[];
+    }, { visit(id: string): void }>;
+    notifications: BodyWith<CoreScreens["notifications"], {
+        enabled: boolean; ready: boolean; kinds: readonly CoreScreenRow<{label: string; hint: string; on: boolean}>[];
+    }, { toggle(id: string): void; test(): void }, never, "Device" | "Status">;
+    shortcuts: BodyWith<CoreScreens["shortcuts"], {
+        commands: readonly CoreScreenRow<{label: string; key: string; changed: boolean; recording: boolean}>[];
+    }, unknown, `command:${string}`>;
+    "pi-sessions": BodyWith<CoreScreens["pi-sessions"], {
+        query: string; loading: boolean; matches: readonly CoreScreenRow<{label: string; folder: string; messages: number; current: boolean}>[];
+    }, { input(value: string): void; preview(id: string): void }>;
+    workspace: BodyWith<CoreScreens["workspace"], {
+        name: string; ready: boolean; folders: readonly CoreScreenRow<{label: string; selected: boolean; other: string | null}>[];
+    }, { input(value: string): void; toggle(id: string): void; browse(): void; move(step: -1 | 1): void }, never, "Save" | "Delete">;
+    session: BodyWith<CoreScreens["session"]>;
+    "composer-more": BodyWith<CoreScreens["composer-more"]>;
     rename: EditorBody;
     instructions: EditorBody;
     compact: EditorBody;
@@ -7923,7 +7941,7 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
             }>[];
         }>;
         readonly actions: { choose(id: string): void };
-        readonly childrenOf: Readonly<Partial<Record<string, FunctionComponent>>>;
+        readonly parts: Readonly<Partial<Record<`children:${string}`, FunctionComponent>>>;
     }>;
     "pocket-files.viewer": ContributionSpec<
         Pick<FileViewerProps, "bytes"> & { readonly file: FileAction["file"] },
