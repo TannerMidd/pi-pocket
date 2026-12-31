@@ -204,8 +204,22 @@ export const LOCATE_SCRIPT = String.raw`(async (target) => {${DEEP}	const clip =
 	// What was found last, so a fill can check that the focus reached it (FOCUSED_SCRIPT).
 	window.__piPocketLocated = new WeakRef(el);
 	el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-	await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-	const box = el.getBoundingClientRect();
+	// A target that still moves (a sheet that slides up, a pane that scales in) would take the press somewhere else:
+	// wait until its box is the same in 2 frames in a row and no finite animation moves it or what holds it. For 1 s at
+	// most, so that an endless animation (a spinner) or a page without frames cannot hold the press back.
+	const until = performance.now() + 1000;
+	const frame = () => new Promise((done) => { const late = setTimeout(done, Math.max(0, until - performance.now())); requestAnimationFrame(() => { clearTimeout(late); done(); }); });
+	const moves = /^(transform|translate|rotate|scale|inset|top|left|right|bottom|width|height|min|max|margin|padding|zoom|flex|grid)/i;
+	const moving = () => document.getAnimations().some((each) => each.playState === "running" && each.effect?.target && !each.effect.pseudoElement && each.effect.getComputedTiming().endTime !== Infinity && within(each.effect.target, el) && each.effect.getKeyframes().some((key) => Object.keys(key).some((name) => moves.test(name))));
+	const same = (a, b) => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+	await frame();
+	let box = el.getBoundingClientRect();
+	while (performance.now() < until) {
+		await frame();
+		const last = box;
+		box = el.getBoundingClientRect();
+		if (same(last, box) && !moving()) break;
+	}
 	if (box.width === 0 && box.height === 0) throw new Error(describe(el) + " is not visible.");
 	const x = box.left + box.width / 2;
 	const y = box.top + box.height / 2;

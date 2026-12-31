@@ -34,8 +34,8 @@ export async function waitForModules(page: BrowserPage, ...names: string[]): Pro
     }
 }
 
-/** The installed field of the live, authorized view, at rest. A pane that still scales in can move
- * the field away from the point that Chromium measured before the mouse press. */
+/** The installed field of the live, authorized view. A pane that still scales in needs no wait here:
+ * the browser's click waits until its target stands still. */
 export async function waitForComposer(page: BrowserPage, id: ConversationId, selector: string) {
     await waitForModules(page, "pocket-workspace", "pocket-composer");
     await until(
@@ -43,13 +43,9 @@ export async function waitForComposer(page: BrowserPage, id: ConversationId, sel
             (await page.evaluate(`
                 const { viewSynced } = await import('/store.js');
                 const box = document.querySelector(${JSON.stringify(selector)});
-                const moving = (animation) =>
-                    animation.playState === 'running' &&
-                    animation.effect?.target?.contains?.(box) &&
-                    animation.effect.getComputedTiming().endTime !== Infinity;
                 return viewSynced(${id}) && !!box?.closest('.pane') && box.checkVisibility() &&
-                    !box.disabled && !box.readOnly && !document.getAnimations().some(moving);
+                    !box.disabled && !box.readOnly;
             `)) === "true",
-        "the live message box at rest",
+        "the live message box",
     );
 }
