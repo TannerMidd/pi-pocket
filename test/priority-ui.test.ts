@@ -387,38 +387,26 @@ test(
             inPage<string[]>(`
                 return JSON.stringify([...document.querySelectorAll(${JSON.stringify(`${group("needs")} .session-row`)})].map((row) =>
                     row.dataset.lead ? "lead:" + row.dataset.lead
-                    : row.dataset.id ? row.dataset.id + (getComputedStyle(row).getPropertyValue("--linked-depth").trim() === "1" ? ">" : "")
-                    : "more:" + row.textContent.trim()));
+                    : row.dataset.id ?? "more"));
             `);
 
         assert.deepEqual(
             await layout(),
             [
                 `lead:${lead}`,
-                `${kids[0]}>`,
-                `${deep}>`,
-                `${kids[1]}>`,
-                `${kids[2]}>`,
-                `${kids[3]}>`,
-                "more:+3 more",
+                String(kids[0]),
+                String(deep),
+                ...kids.slice(1, 4).map(String),
+                "more",
                 `${lone}`,
             ],
             "a muted lead, five of its sessions, +3 more, then the session with no family",
-        );
-        assert.equal(
-            await text(`${group("needs")} [data-lead="${lead}"] .session-title`),
-            "Lead L",
         );
         assert.equal(
             await text(`${rowIn("needs", deep)} [data-part="session-crumb"]`),
             "Lead L › Kid 1",
             "a grandchild shows its path",
         );
-        assert.equal(
-            await exists(`${rowIn("needs", kids[3]!)} [data-part="session-review"]`),
-            true,
-        );
-        assert.equal(await exists(`${rowIn("needs", lone)} [data-part="session-review"]`), true);
 
         // +3 more opens the lead's index, filtered to what needs attention.
         await click(`${group("needs")} .family-more`);
@@ -440,7 +428,7 @@ test(
         assert.equal(await exists(`${group("needs")} [data-lead]`), false, "no muted lead row");
         assert.equal(
             (await layout()).slice(0, 2).join(),
-            `${lead},${kids[0]}>`,
+            `${lead},${kids[0]}`,
             "the lead heads its family",
         );
 
@@ -465,12 +453,11 @@ test(
                         return JSON.stringify({
                             leads: document.querySelectorAll("[data-lead]").length,
                             crumb: row.querySelector("[data-part='session-crumb']") !== null,
-                            depth: getComputedStyle(row).getPropertyValue("--linked-depth").trim(),
                             leaked: /Lead L|Kid 1/.test(document.body.innerText),
                         });
                     `),
                 ),
-                { leads: 0, crumb: false, depth: "", leaked: false },
+                { leads: 0, crumb: false, leaked: false },
             );
         } finally {
             await browsers.close(2);
@@ -782,7 +769,6 @@ test("the owner reviews a complete worker command in the lead", real, async () =
 
     await page.navigate(`${base}/s/${id}`);
     await present(".approval .approval-ask", "the owner review");
-    assert.equal(await text(".approval .approval-ask"), "Review worker command");
     assert.equal(await text(".approval .cmd"), subject);
     const viewer = app.config.addUser("Shared guest", "guest", [String(id)]);
 

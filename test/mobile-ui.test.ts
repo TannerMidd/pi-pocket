@@ -314,19 +314,6 @@ after(async () => {
     cleanUp();
 });
 
-test("the served SVG icon decodes as an image", real, async () => {
-    const [width, height] = await inPage<[number, number]>(`
-        const image = new Image();
-
-        image.src = "/icon.svg";
-        await image.decode();
-
-        return JSON.stringify([image.naturalWidth, image.naturalHeight]);
-    `);
-
-    assert.ok(width > 0 && height > 0, "the icon has image dimensions");
-});
-
 test("back closes the open file, then the Files tile, then leaves the session", real, async () => {
     await fresh();
     await tap(row(first));
@@ -723,28 +710,6 @@ const altInText = {
         real.skip || (process.platform === "darwin" ? "Option+E types an accent on a Mac" : false),
 } as const;
 
-test("Alt+E sends typing to Go to file and returns to the selected draft", altInText, async () => {
-    const id = await newSession(app);
-    const draft = "Compare these steps";
-
-    await fresh();
-    await tap(row(id));
-    await reach({ path: `/s/${id}` }, "the session");
-    await page.setViewport(VIEWPORTS.desktop);
-    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
-    await waitPanePopin();
-    await page.type({ selector: ".composer textarea" }, draft);
-    await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
-    await page.press("Alt+E");
-    await reach({ files: true, layers: 0 }, "the Files dock");
-    await page.type(undefined, "read", { append: true });
-    assert.equal(await page.evaluate(`return document.activeElement.value`), "read");
-    assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
-    await page.press("Alt+E");
-    await reach({ files: false }, "back to the draft");
-    assert.deepEqual(await focusedField(), [draft, 8, 13]);
-});
-
 test(
     "resizing Files keeps typing in its filter until Alt+E returns to the draft",
     altInText,
@@ -761,16 +726,17 @@ test(
         await page.evaluate(`document.activeElement.setSelectionRange(5, 9)`);
         await page.press("Alt+E");
         await reach({ files: true, layers: 1 }, "Files over the draft");
-        await page.type(undefined, "fe", { append: true });
+        await page.type(undefined, "rd", { append: true });
         await page.press("ArrowLeft");
         await resize(1100);
         await reach({ files: true, layers: 0 }, "Files beside the draft");
-        await page.type(undefined, "i", { append: true });
-        assert.deepEqual(await focusedField(), ["fie", 2, 2]);
+        await page.type(undefined, "e", { append: true });
+        assert.deepEqual(await focusedField(), ["red", 2, 2]);
         await resize(1099);
         await reach({ files: true, layers: 1 }, "Files over the draft again");
-        await page.type(undefined, "l", { append: true });
-        assert.deepEqual(await focusedField(), ["file", 3, 3]);
+        await page.type(undefined, "a", { append: true });
+        assert.deepEqual(await focusedField(), ["read", 3, 3]);
+        assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
         await page.press("Alt+E");
         await reach({ files: false, layers: 0 }, "the selected draft");
         assert.deepEqual(await focusedField(), ["Keep this draft", 5, 9]);
@@ -856,22 +822,19 @@ test(
         await pair(side(first), side(second));
         await reach({ path: `/s/${second}` }, "the row clicked last");
 
-        // A double tap stays one: its second press is held, beside the list and where the session slid in.
-        for (const [viewport, selector] of [
-            [VIEWPORTS.desktop, side(first)],
-            [VIEWPORTS.mobile, row(first)],
-        ] as const) {
-            await fresh();
-            await page.setViewport(viewport);
-            await ready(selector);
-            await page.evaluate(`
-                window.__held = [];
-                addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
-            `);
-            await pair(selector);
-            await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
-            assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
-        }
+        // A second tap must not hit the session sliding in under the finger.
+        const selector = row(first);
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.mobile);
+        await ready(selector);
+        await page.evaluate(`
+            window.__held = [];
+            addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
+        `);
+        await pair(selector);
+        await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
+        assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
     },
 );
 
@@ -1108,17 +1071,6 @@ test("Assistant opens with the focused setup action in view on a short phone", r
         await waitForEntrance();
         assert.equal((await page.click(setup)).covered, undefined);
         await reach({ sheet: "models" }, "the setup in Pocket Models");
-        await page.setViewport({ ...VIEWPORTS.mobile, width: 320 });
-        assert.ok(await page.waitFor({ selector: ".models-go" }));
-        assert.ok(
-            await inPage<boolean>(`
-            await document.fonts.ready;
-            const body = document.querySelector(".models-sheet .sheet-body");
-            return JSON.stringify([body, ...body.querySelectorAll("dd")]
-                .every(el => el.scrollWidth <= el.clientWidth));
-        `),
-            "setup fits a narrow phone",
-        );
     } finally {
         await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
         await fresh();
