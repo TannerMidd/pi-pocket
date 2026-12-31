@@ -116,6 +116,7 @@ export const PROTECTED_SHEETS = Object.freeze({
     "gallery-share": "Extension publication",
     "artifact-share": "Public links",
     "widget-share": "Access to a widget",
+    "record-share": "Access to an extension record",
     "widget-delete": "The last question before a widget and its data are lost",
 });
 

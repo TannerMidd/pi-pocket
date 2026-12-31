@@ -97,6 +97,12 @@ test("discovery reads the package, not a person's choices or permissions", () =>
 
     assert.equal(status("trust"), "protected");
     assert.equal(status("widget-delete"), "protected");
+    assert.equal(status("record-share"), "protected");
+    // A new ordinary sheet says so here until it has a contract in `web/screens.js`.
+    assert.deepEqual(
+        unexposed.filter((row) => row.status === "missing").map((row) => row.id),
+        [],
+    );
 });
 
 test("the launcher is a host panel, not a sheet or a module command", () => {
