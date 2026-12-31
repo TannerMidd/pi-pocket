@@ -2,7 +2,7 @@
 // drop-ins that go live, staged changes with Undo, and a skip that names the track a test still waits for.
 //
 // The tests use the Day 0 contracts (`depth-contracts.md`) and the design's routes. Where the contracts give no way to
-// observe or drive a step (a pause inside the intent protocol, a Place grant of "participate"), the test uses one of the
+// observe or drive a step (a pause inside the intent protocol, a stand-in for npm), the test uses one of the
 // seams below. Each seam is a request to the track that owns it; until the track lands it, the test skips and says so.
 import { type App, openApp, owner, root, scriptedModel } from "../helpers.ts";
 import type { TestContext } from "node:test";
@@ -271,23 +271,6 @@ export function seamOf<T extends object>(
 }
 
 export const OWNED_STORES_SEAM = ["state", "pauseAt", "forgetPins"] as const;
-
-/** A KnotRolesDoc entry (design §4.3). */
-export interface KnotRoleOverlay {
-    readonly placeId: string;
-    readonly subjectKind: "user" | "group";
-    readonly subjectId: string;
-    readonly role: "participate";
-    readonly edgeStamp: string;
-}
-
-/** Track 5: test-facing member of `Knots` (`knot-mesh.ts`). */
-export interface KnotsSeam {
-    /** The stored KnotRolesDoc overlays now, stale ones too. */
-    overlays(): Promise<readonly KnotRoleOverlay[]>;
-}
-
-export const KNOTS_SEAM = ["overlays"] as const;
 
 /** Track 4: test-facing member of `DepBuilder` (`dep-npm-bridge.ts`). */
 export interface DepBuilderSeam {
