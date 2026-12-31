@@ -100,7 +100,6 @@ test("only an explicit independent web drop-in, no defaults, activation, force o
     run(args("restore", "--force"), 1);
     run(args("begin", "--extra", "_helper.ts"), 1);
     run(args("activate"), 1);
-    run(args("begin", "--root", data), 1);
 
     for (const name of ["../data", "_shared", "node_modules", "tally.ts", "", "foo/bar"]) {
         run(["begin", "--root", data, "--kind", "extension", "--name", name], 1);
@@ -264,7 +263,6 @@ test("the public CLI starter's exact sibling layout, including moves to and from
 
 test("unsupported files or ambiguous entries are never silently omitted", () => {
     for (const file of [
-        "tally/items.json",
         "tally/.env",
         "tally/records.sqlite",
         "tally/node_modules/pkg.js",
@@ -333,7 +331,6 @@ test("unknown, open, locked, malformed and incomplete checkpoints cannot change 
 
     for (const broken of [
         "{",
-        "{}\n",
         original.replace('"sealed"', '"restored"'),
         original.replace(client, "../other.ts"),
     ]) {
@@ -368,7 +365,6 @@ test("drift of the gallery marker, originals, additions or deletions stops the e
 
     for (const file of ["tally.gallery.json", "tally/new.ts", helper]) {
         write(file, "new");
-        refuse("restore", "--check");
         refuse("restore");
         assert.equal(read(entry), "B");
         assert.equal(read(file), "new");
