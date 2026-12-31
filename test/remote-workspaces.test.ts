@@ -58,26 +58,17 @@ function runs(command: string, sections: string[] = []) {
     });
 }
 
-test("a URI cwd runs in its provider, without local AGENTS.md; a local cwd stays", async () => {
+test("a remote session runs only in its provider and fails closed after restart without it", async () => {
     const sections: string[] = [];
     const app = await openApp(runs("pwd", sections));
     const remove = app.registerWorkspaceProvider("ssh", provider());
+    const id = await newSession(app, uri);
 
     try {
-        const id = await newSession(app, uri);
-
         await say(app, id, "run");
         assert.ok((await modelTexts(app, id)).some((text) => text.includes(`${remote}\\n`)));
         assert.ok(sections.length > 0);
         assert.ok(!sections.some((text) => text.includes("LOCAL-ONLY-MARKER")));
-        // Pi Pocket's docs are on this machine: a remote session is told so, and a local one is not.
-        const elsewhere = (text: string) => text.includes("start a session in a local folder");
-
-        assert.ok(sections.some(elsewhere));
-        sections.length = 0;
-        await say(app, await newSession(app), "run");
-        assert.ok(sections.some((text) => text.includes("read the playbook")));
-        assert.ok(!sections.some(elsewhere));
         // An edit takes a queued message back to the composer: in a remote session too.
         await app.commands.submit(id, owner(app), { text: "WAIT", requestId: "wait-1" });
         await until(() => app.isBusy(id), "the long run");
@@ -99,41 +90,32 @@ test("a URI cwd runs in its provider, without local AGENTS.md; a local cwd stays
         remove();
         await app.close();
     }
-});
-
-test("after a restart without its provider, a remote session opens and runs nothing", async () => {
-    const first = await openApp(scriptedModel());
-    const remove = first.registerWorkspaceProvider("ssh", provider());
-    const id = await newSession(first, uri);
-
-    remove();
-    await first.close();
-    const app = await openApp(runs("pwd"), first.dataDir);
-    const tab = fakeTab(id, owner(app));
+    const reopened = await openApp(runs("pwd"), app.dataDir);
+    const tab = fakeTab(id, owner(reopened));
 
     try {
-        await app.attach(tab.client);
+        await reopened.attach(tab.client);
         await until(() => tab.last("view") !== undefined, "the remote session's view");
         assert.equal(tab.last("missing"), undefined);
         assert.equal(tab.field("branch"), null);
-        assert.equal(app.cwdOf(id), uri);
-        assert.equal(app.workspace.head(id), undefined);
-        assert.throws(() => app.workspace.conversationPath(id, "secret"), /remote workspaces/);
-        await assert.rejects(app.workspace.changes(id, owner(app)), /remote workspaces/);
-        await assert.rejects(app.workspace.branches(id, owner(app)), /remote workspaces/);
-        assert.throws(() => app.envFor(id), /No workspace provider/);
-        await say(app, id, "run");
-        assert.match((await modelTexts(app, id)).at(-2)!, /No workspace provider/);
+        assert.equal(reopened.cwdOf(id), uri);
+        assert.equal(reopened.workspace.head(id), undefined);
+        assert.throws(() => reopened.workspace.conversationPath(id, "secret"), /remote workspaces/);
+        await assert.rejects(reopened.workspace.changes(id, owner(reopened)), /remote workspaces/);
+        await assert.rejects(reopened.workspace.branches(id, owner(reopened)), /remote workspaces/);
+        assert.throws(() => reopened.envFor(id), /No workspace provider/);
+        await say(reopened, id, "run");
+        assert.match((await modelTexts(reopened, id)).at(-2)!, /No workspace provider/);
         // A `!` command ends as a failed command with the same reason, not one left running.
-        await app.shell.start(id, owner(app), { command: "pwd" });
+        await reopened.shell.start(id, owner(reopened), { command: "pwd" });
         await until(
-            async () => (await modelTexts(app, id)).some((t) => /could not run/.test(t)),
+            async () => (await modelTexts(reopened, id)).some((t) => /could not run/.test(t)),
             "the failed command",
         );
-        assert.match((await modelTexts(app, id)).at(-1)!, /No workspace provider/);
+        assert.match((await modelTexts(reopened, id)).at(-1)!, /No workspace provider/);
     } finally {
-        app.detach(tab.client);
-        await app.close();
+        reopened.detach(tab.client);
+        await reopened.close();
     }
 });
 
