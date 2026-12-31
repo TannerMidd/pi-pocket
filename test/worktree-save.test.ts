@@ -490,7 +490,7 @@ test("a branch goes only when a local branch that Pi Pocket did not make has its
 });
 
 test("two workers with the same commit, and one that takes it back, keep their branches", async (t) => {
-    const { base, repo, worktree, commit, release, settle, left } = await released(t);
+    const { base, repo, worktree, commit, release, left } = await released(t);
     const second = join(base, "second");
 
     commit("new.ts", "n\n");

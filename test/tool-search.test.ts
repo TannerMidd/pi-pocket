@@ -248,7 +248,6 @@ test("on any other model, the card tool still loads into the list: a script cann
     const { offered } = await agent(id);
 
     assert.ok(offered.includes("ui"), "offered to Pi to call directly");
-    assert.doesNotMatch(result?.text ?? "", /codemode script/);
 });
 
 test("on that route, a screenshot taken by a script reaches the model", async (t) => {

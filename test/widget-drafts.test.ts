@@ -358,7 +358,7 @@ test("reloading a widget keeps unsaved fields separate until Put back", real, as
 });
 
 test(
-    "a new version starts with the latest shared data; even a late saver cannot restore a dropped draft",
+    "a late saver does not overwrite the latest shared data before the user discards a draft",
     real,
     async () => {
         const { id, view } = await begin("Version", saving("one"));

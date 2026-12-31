@@ -512,7 +512,7 @@ test("automatic cleanup: positive removal preserves session, history, and branch
         .autoCleanup as AutoCleanupStatus;
 
     assert.equal(afterRestart.config.enabled, true);
-    assert.equal(afterRestart.lastOutcome.removed.length, 1);
+    assert.equal(afterRestart.lastOutcome?.removed.length, 1);
 
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
     assert.equal(app.config.worktreeAutoCleanup.enabled, false);

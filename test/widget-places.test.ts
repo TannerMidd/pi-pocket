@@ -90,7 +90,7 @@ test("a new float stands beside the chat's column, and a drag snaps to it", () =
     const chat = { x: 560, y: 700, w: 460, h: 120 };
 
     assert.deepEqual(besideRect!(area, chat), { x: 1032, y: 468, w: 340, h: 420 });
-    // Narrower when only that fits, at the left when the right is full, and nowhere without room.
+    // No space next to the chat column.
     assert.equal(besideRect!(area, { ...chat, x: 100, w: 1300 }), null);
 
     const rect = { x: 1040, y: 300, w: 340, h: 420 };
