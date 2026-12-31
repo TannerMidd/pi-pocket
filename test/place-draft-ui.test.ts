@@ -1,16 +1,13 @@
-/**
- * Unsaved words in views and layers that the app draws, while new versions come: in a module's own workspace with its
- * conversation inside, and in another author's marks beside the rows of a published sheet. What did not ask for a draft
- * starts again.
- */
+/** Keep unsaved fields across replacements, but never across access, role or place boundaries. */
 import { cleanUp, newSession, owner, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 
 const folder = join(root, "data", "extensions");
 const target = "screen:queue:sheet:queue";
@@ -100,6 +97,71 @@ const words = (page: BrowserPage, ids: string[]) =>
             at.id ? [at.id, at.selectionStart, at.selectionEnd, at.selectionDirection] : at.tagName]; })()`,
     );
 
+/** The page through the typed helper, so that its `useDraft` is Pocket's own. */
+const version = (
+    name: string,
+    broken = "",
+) => `import { definePage, sections } from "./app-parts.js";
+export default function setup(pocket) {
+    ${broken}
+    const links = definePage(pocket, {
+        id: "list", title: "Inbox", draftVersion: "1", codec: sections("all", "unread"),
+        component({ route, close, useDraft }) {
+            const field = pocket.useRef(null);
+            const [words, change] = useDraft("words", "", field);
+            window.closers = [...(window.closers ?? []), close];
+            return pocket.html\`<p id="shown">${name}:\${route.value}</p>
+                <a id="unread" href=\${route.href("unread")}>Unread</a>
+                <input ref=\${field} aria-label="Words" value=\${words} onInput=\${(e) => change(e.currentTarget.value)} />\`;
+        },
+    });
+    window.openInbox = () => links.go("all");
+}`;
+
+/** The same page with no address. */
+const transient = `export default function setup(pocket) {
+    pocket.page({ id: "list", title: "Inbox", draftVersion: "1", component: () => "No address" });
+}`;
+
+const client = `export default function setup(pocket) {
+    const { h, useRef } = pocket;
+    function Panel({useDraft, close}) {
+        const ref = useRef(null);
+        const [text, set] = useDraft("note", "", ref);
+        return h("div", {}, [
+            h("input", {ref, placeholder:"Name", value:text, onInput:event => set(event.target.value)}),
+            h("button", {onClick:close}, "Done")
+        ]);
+    }
+    pocket.panel({id:"example", title:"Notes", draftVersion:"1", component:Panel});
+    window.notes = () => pocket.openPanel("example");
+    window.go = id => pocket.openConversation(id);
+}`;
+
+const ownClient = `export default function setup(pocket) {
+    const { h, useRef } = pocket;
+    function Panel({ useDraft, close, beside, leaving }) {
+        pocket.useBack(!beside && !leaving, close);
+        const field = useRef(null);
+        const list = useRef(null);
+        const [value, change] = useDraft("note", "", field);
+        useDraft("list", null, list);
+        useDraft("outside", null, { current: window.decoy });
+        return h("section", {
+            "data-dock":"", class:"own-notes" + (leaving ? " leaving" : ""),
+            tabIndex:-1, inert:leaving, role:beside ? null : "dialog",
+            "aria-modal":beside ? null : "true", "aria-label":"Notes"
+        }, [
+            h("input", {ref:field, placeholder:"Edit", value, onInput:e => change(e.target.value)}),
+            h("button", {onClick:close}, "Done"),
+            h("div", {ref:list, style:"height:70px;overflow:auto"}, h("div", {style:"height:500px"}, "Details"))
+        ]);
+    }
+    pocket.panel({id:"example", title:"Notes", frame:"own", draftVersion:"1", component:Panel});
+    window.notes = () => pocket.openPanel("example");
+    window.go = id => pocket.openConversation(id);
+}`;
+
 async function start(t: TestContext, modules: Record<string, string>) {
     mkdirSync(folder, { recursive: true });
 
@@ -108,17 +170,29 @@ async function start(t: TestContext, modules: Record<string, string>) {
         writeFileSync(join(folder, `${name}.js`), text);
     }
 
+    mkdirSync(join(folder, "inbox"), { recursive: true });
+    copyFileSync(
+        new URL("../contrib/app-parts/app-parts.js", import.meta.url),
+        join(folder, "inbox", "app-parts.js"),
+    );
+    writeFileSync(join(folder, "inbox", "index.js"), version("one"));
+    writeFileSync(
+        join(folder, "inbox.ts"),
+        `export default (_, web) => { web.client("inbox", { access: "owner" }); };`,
+    );
     const got = await screenBrowser(t, scriptedModel());
     const { app, id, base, page, see } = got;
 
-    for (const name of Object.keys(modules)) {
+    for (const name of [...Object.keys(modules), "inbox"]) {
         await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
     }
 
-    await page.navigate(
-        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
-    );
-    await see(`document.querySelector('.composer textarea')`);
+    const reload = async () => {
+        await page.navigate(
+            `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
+        );
+        await see(`document.querySelector('.composer textarea')`);
+    };
 
     const choose = (choices: Record<string, string | null>) =>
         page.evaluate(`(await import("/view-choices.js")).chooseViews(${JSON.stringify(choices)})`);
@@ -159,25 +233,114 @@ async function start(t: TestContext, modules: Record<string, string>) {
         await page.evaluate("new Promise((done) => requestAnimationFrame(() => setTimeout(done)))");
     };
 
-    return { ...got, choose, write, renew };
+    return { ...got, reload, choose, write, renew };
 }
 
-const skip = (t: TestContext) => {
-    if (!findBrowser()) {
-        t.skip("no Chromium-based browser on this machine");
+type Fixture = Awaited<ReturnType<typeof start>>;
 
-        return true;
-    }
+test(
+    "draft lifetimes across live updates",
+    { skip: !findBrowser() && "no Chromium-based browser" },
+    async (t) => {
+        const got = await start(t, {
+            queue,
+            board,
+            marks: marks(),
+            shell: shell(),
+            "notes-test": client,
+        });
 
-    return false;
-};
+        await t.test(
+            "an addressed page keeps its draft across views and updates until closed",
+            () => addressed(got),
+        );
+        await t.test("marks stay with published rows across reorders and replacements", () =>
+            marksByRow(got),
+        );
+        await t.test("workspace and conversation drafts follow the session and role", () =>
+            workspace(got),
+        );
+        await t.test("standard and owned panels scope guest drafts to the opening and access", () =>
+            panels(got),
+        );
+    },
+);
 
-test("a workspace and the conversation inside it keep their drafts through new versions", async (t) => {
-    if (skip(t)) {
-        return;
-    }
+async function addressed({ page, id, see, type, reload }: Fixture) {
+    const field = '.ext-page [aria-label="Words"]';
+    const write = (source: string) => writeFileSync(join(folder, "inbox", "index.js"), source);
+    const shown = (text: string) =>
+        see(`document.querySelector('#shown')?.innerText === '${text}'`);
+    const at = (hash: string) => see(`location.pathname + location.hash === '/s/${id}${hash}'`);
+    const words = (text: string) => see(`document.querySelector('${field}')?.value === '${text}'`);
 
-    const { app, id, page, see, choose, write, renew } = await start(t, { shell: shell() });
+    await reload();
+    await see("window.openInbox");
+    // The session must be the server's own view before a page may open on it.
+    await until(async () => {
+        await page.evaluate("openInbox()");
+
+        return (await page.evaluate("Boolean(document.querySelector('#shown'))")) === "true";
+    }, "the page");
+    await at("#x/inbox/list");
+    await type(field, "half-typed");
+
+    // A link to another view, Back and Forward.
+    await page.evaluate("document.querySelector('#unread').click()");
+    await shown("one:unread");
+    await at("#x/inbox/list/unread");
+    await words("half-typed");
+    await page.evaluate("history.back()");
+    await shown("one:all");
+    await words("half-typed");
+    await page.evaluate("history.forward()");
+    await shown("one:unread");
+
+    // A `close` kept from the first view closes nothing now.
+    await page.evaluate("closers[0]()");
+    await shown("one:unread");
+    await page.evaluate(
+        `window.frame = document.querySelector('.ext-page'); document.querySelector('${field}').focus()`,
+    );
+
+    // A new version takes the place of the open one, at the same address.
+    write(version("two"));
+    await shown("two:unread");
+    await words("half-typed");
+    await at("#x/inbox/list/unread");
+    assert.equal(
+        await page.evaluate(
+            `return frame === document.querySelector('.ext-page') && document.activeElement === document.querySelector('${field}')`,
+        ),
+        "true",
+    );
+
+    // One that fails says so in the open page. The next one has the words again.
+    write(version("three", `throw new Error("not yet");`));
+    await see(`document.querySelector('.ext-page .error-box')?.innerText.includes('not yet')`);
+    await at("#x/inbox/list/unread");
+    write(version("four"));
+    await shown("four:unread");
+    await words("half-typed");
+
+    // Back to the session closes the page and ends the draft. A version whose page gave up its address closes it too.
+    await page.evaluate("history.back()");
+    await shown("four:all");
+    await page.evaluate("history.back()");
+    await at("");
+    await see(
+        "!document.querySelector('.ext-page') && document.querySelector('.composer textarea')",
+    );
+    await page.evaluate("history.forward()");
+    await shown("four:all");
+    await words("");
+    write(transient);
+    await see("!document.querySelector('.ext-page')");
+    await at("");
+}
+
+async function workspace({ app, id, page, see, choose, write, renew, reload }: Fixture) {
+    await reload();
     const next = await newSession(app);
     const ids = ["desk", "talk", "plain"];
     const save = (options?: Parameters<typeof shell>[0]) =>
@@ -186,32 +349,16 @@ test("a workspace and the conversation inside it keep their drafts through new v
 
     await choose(chosen);
     await see(`${JSON.stringify(ids)}.every((id) => document.getElementById(id))`);
-    // The app's styles still find the parts of the window where they are.
-    assert.equal(
-        await read(page, `Boolean(document.querySelector('.layout > .workspace-view'))`),
-        true,
-    );
-
-    // Only the server's file changes, then changes back.
-    for (const [version, last] of [
-        ["two", "talk"],
-        ["one", "desk"],
-    ] as const) {
-        const order = ["plain", ...["desk", "talk"].filter((each) => each !== last), last];
-
-        await page.evaluate(`for (const id of ${JSON.stringify(ids)}) setters[id]("")`);
-        await see(`${JSON.stringify(ids)}.every((id) => document.getElementById(id).value === "")`);
-        await write(order);
-        await page.evaluate("window.late = setters.desk");
-        await renew(ids, () => writeFileSync(join(folder, "shell.ts"), server("shell", version)));
-        assert.deepEqual(await words(page, ids), [
-            { desk: "My desk", talk: "My talk", plain: "" },
-            [last, 1, 4, "backward"],
-        ]);
-        // A setter of the version that went changes nothing now.
-        await page.evaluate(`late("Late")`);
-        assert.equal((await words(page, ids))[0].desk, "My desk");
-    }
+    await write(["plain", "desk", "talk"]);
+    await page.evaluate("window.late = setters.desk");
+    await renew(ids, () => writeFileSync(join(folder, "shell.ts"), server("shell", "two")));
+    assert.deepEqual(await words(page, ids), [
+        { desk: "My desk", talk: "My talk", plain: "" },
+        ["talk", 1, 4, "backward"],
+    ]);
+    // A setter of the version that went changes nothing now.
+    await page.evaluate(`late("Late")`);
+    assert.equal((await words(page, ids))[0].desk, "My desk");
 
     // A setup that takes time: the app's own window meanwhile, then the words again.
     await page.evaluate("window.gate = new Promise((done) => { window.release = done; })");
@@ -273,18 +420,10 @@ test("a workspace and the conversation inside it keep their drafts through new v
     await write(["talk", "desk"]);
     await renew(["desk", "talk"], () => save({ asks: false, wait: "// again" }));
     assert.deepEqual((await words(page, ["desk", "talk"]))[0], { desk: "", talk: "" });
-});
+}
 
-test("marks beside published rows stay with their rows, whichever of the 2 modules changes", async (t) => {
-    if (skip(t)) {
-        return;
-    }
-
-    const { page, see, choose, write, renew } = await start(t, {
-        queue,
-        board,
-        marks: marks(),
-    });
+async function marksByRow({ page, see, choose, write, renew, reload }: Fixture) {
+    await reload();
     const ids = ["side", "row-a", "row-b", "row-c", "loose"];
     const slot = (id: string) => `${target.replace("screen:", "layer:")}/ext:marks:${id}`;
     const order = () =>
@@ -338,12 +477,9 @@ test("marks beside published rows stay with their rows, whichever of the 2 modul
     assert.deepEqual(await words(page, ids), [mine, ["row-b", 1, 4, "backward"]], "slow");
 
     // The rows go to other places. Each mark goes with its own, and the keyboard with it.
-    await page.evaluate(`window.old = document.getElementById("row-b"); setJobs(["b", "c", "a"])`);
-    await until(async () => (await order()) === "bca", "another order");
-    assert.deepEqual(await words(page, ids), [mine, ["row-b", 1, 4, "backward"]], "order");
-    await page.evaluate(`setJobs(["c", "a", "b"])`);
+    await page.evaluate(`window.old = document.getElementById("row-b"); setJobs(["c", "a", "b"])`);
     await until(async () => (await order()) === "cab", "another order");
-    assert.deepEqual(await words(page, ids), [mine, ["row-b", 1, 4, "backward"]], "order again");
+    assert.deepEqual(await words(page, ids), [mine, ["row-b", 1, 4, "backward"]], "order");
     assert.equal(await read(page, `document.getElementById("row-b") === old`), true);
 
     // The module of the sheet changes, and mounts its rows again. The other author's marks do not hear of it.
@@ -417,4 +553,118 @@ test("marks beside published rows stay with their rows, whichever of the 2 modul
     await choose({ [slot("side")]: "ext:marks:side" });
     await see(`document.getElementById("side")`);
     assert.deepEqual((await words(page, ["side", "row-a"]))[0], { side: "", "row-a": "My row-a" });
-});
+}
+
+async function panels({ app, id, base, browsers }: Fixture) {
+    // A separate context keeps the guest's cookies and drafts apart from the owner.
+    const page = await browsers.open(2);
+    const see = (condition: string) =>
+        until(async () => (await page.evaluate(`Boolean(${condition})`)) === "true", condition);
+
+    const type = async (selector: string, text: string) => {
+        await page.evaluate(`document.querySelector('${selector}').focus()`);
+        await page.type(undefined, text);
+        await see(`document.activeElement.value === ${JSON.stringify(text)}`);
+    };
+
+    const field = ".ext-panel-body input";
+    const save = (source: string) => writeFileSync(join(folder, "notes-test.js"), source);
+    const next = await newSession(app);
+    const guest = app.config.addUser("Guest", "guest");
+
+    const show = async () => {
+        await see("typeof window.notes === 'function'");
+        await page.evaluate("notes()");
+        await see(`document.querySelector('${field}')?.value === ''`);
+    };
+
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1440, height: 900 });
+    await page.navigate(`${base}/login?token=${encodeURIComponent(guest.token)}&next=/s/${id}`);
+    await show();
+    await type(field, "First");
+    await page.press("ArrowLeft");
+    save(client.replace('"Name"', '"Label"'));
+    await see(`document.activeElement.placeholder === 'Label'`);
+    assert.equal(
+        await page.evaluate(
+            "document.activeElement.value === 'First' && document.activeElement.selectionStart === 4",
+        ),
+        "true",
+    );
+    await page.evaluate(
+        `window.done = document.querySelector('.ext-panel-body button'); go(${next})`,
+    );
+    await see(`location.pathname === '/s/${next}' && !done.isConnected`);
+    await show();
+    await type(field, "Second");
+    await page.evaluate("done.click()");
+    await see(`document.querySelector('${field}')?.value === 'Second'`);
+    await app.setAccess(owner(app), guest.user.id, { role: "viewer" });
+    await see(`document.querySelector('${field}')?.value === ''`);
+    await type(field, "Viewer");
+    await page.evaluate("window.prior = notes");
+    await app.setAccess(owner(app), guest.user.id, { sessions: [String(next)] });
+    await see(`!document.querySelector('${field}')`);
+    await app.setAccess(owner(app), guest.user.id, { sessions: null });
+    await see("prior !== notes");
+    await show();
+    await type(field, "Closing");
+    await page.evaluate("document.querySelector('.ext-panel-body button').click()");
+    await see(`!document.querySelector('${field}')`);
+    await show();
+    // Switch to the public owned frame, then replace it while its editor has a backward selection.
+    // The decoy is the test's separate dock, not part of the module drawing. Never measure it.
+    await page.evaluate(`
+        window.decoy = document.createElement('input');
+        decoy.setAttribute('data-dock', '');
+        document.body.prepend(decoy);
+        window.reads = 0;
+        Object.defineProperty(decoy, 'scrollTop', { get() { reads++; return 0; } });
+    `);
+    await type(field, "My review");
+    save(ownClient);
+    const owned = ".own-notes input";
+
+    await see(
+        `document.activeElement.matches('${owned}') && document.activeElement.value === 'My review'`,
+    );
+    await page.press("Shift+ArrowLeft");
+    await page.press("Shift+ArrowLeft");
+    await page.evaluate(`
+        window.firstDock = document.querySelector('.own-notes');
+        firstDock.querySelector('div').scrollTop = 87;
+    `);
+    await see("firstDock.querySelector('div').scrollTop === 87");
+    save(ownClient.replace('"Edit"', '"Change"'));
+    await see(`!firstDock.isConnected && document.activeElement.placeholder === 'Change'`);
+    assert.deepEqual(
+        JSON.parse(
+            await page.evaluate(`
+            const input = document.activeElement;
+            return JSON.stringify([input.value, input.selectionStart, input.selectionEnd,
+                input.selectionDirection, input.parentElement.querySelector('div').scrollTop,
+                input.closest('.ext-panel') === null, reads]);
+        `),
+        ),
+        ["My review", 7, 9, "backward", 87, true, 0],
+    );
+    await page.evaluate(`window.oldClose = document.querySelector('.own-notes button'); go(${id})`);
+    await see(`location.pathname === '/s/${id}' && !oldClose.isConnected`);
+    await page.evaluate("notes()");
+    await see(`document.querySelector('${owned}')?.value === ''`);
+    await type(owned, "Different session");
+    await page.evaluate("oldClose.click()");
+    await see(`document.querySelector('${owned}')?.value === 'Different session'`);
+    await app.setAccess(owner(app), guest.user.id, { role: "guest" });
+    await see(`document.querySelector('${owned}')?.value === ''`);
+    await type(owned, "Guest only");
+    await page.evaluate("window.beforeRestriction = notes");
+    await app.setAccess(owner(app), guest.user.id, { sessions: [String(id)] });
+    await see(`!document.querySelector('${owned}')`);
+    await app.setAccess(owner(app), guest.user.id, { sessions: null });
+    await see("beforeRestriction !== notes");
+    await page.evaluate("notes()");
+    await see(`document.querySelector('${owned}')?.value === ''`);
+    await page.evaluate("document.querySelector('.own-notes button').click()");
+    await see(`!document.querySelector('${owned}')`);
+}

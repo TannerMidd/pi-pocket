@@ -558,11 +558,5 @@ test("all bundled modules, helpers, public utilities and browser files stay insi
         }
     }
 
-    // An inventory, never an allowlist. Keeping an exception here is itself a failure.
-    const inventory: unknown = JSON.parse(
-        readFileSync(new URL("./plugin-boundary.json", import.meta.url), "utf8"),
-    );
-
-    assert.deepEqual(inventory, {});
-    assert.deepEqual(violations, inventory);
+    assert.deepEqual(violations, {});
 });

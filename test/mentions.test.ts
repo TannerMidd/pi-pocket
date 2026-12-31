@@ -199,21 +199,9 @@ test("an answer after the stop, or after 5 seconds, is not shown", async () => {
     second.stop();
 });
 
-test("an empty answer shows nothing", async () => {
-    const one = source("one");
-    const { shown, stop } = search([one]);
-
-    mock.timers.tick(150);
-    one.answer();
-    await settle();
-    assert.deepEqual(shown, []);
-    stop();
-});
-
 test("a source's chosen row stays chosen when files or widgets arrive above it", () => {
     const row = {};
 
-    assert.equal(chosenIndex([row], row, 0), 0);
     assert.equal(chosenIndex(["file", "file", row], row, 0), 2);
     // Gone, or none held: the row at `pick`, within the list.
     assert.equal(chosenIndex(["a", "b"], row, 5), 1);

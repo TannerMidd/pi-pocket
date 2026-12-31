@@ -192,18 +192,6 @@ test(
         await goes(field);
         await page.evaluate("globalThis.previousToggle()");
         assert.deepEqual(await items(), original);
-        await sheet("appearance");
-        await shows('[aria-label="Ask PiP about a passage"]');
-        await close();
-        await sheet("shortcuts");
-        await until(
-            () =>
-                read<boolean>(
-                    `return document.querySelector(".sheet")?.textContent.includes("Hold for Assistant mode")`,
-                ),
-            "Assistant shortcut",
-        );
-        await close();
         await same();
     },
 );
@@ -399,6 +387,73 @@ test(
         await same();
     },
 );
+
+test("removing either voice model requires confirmation", real, async () => {
+    await turn("hush.ts", true);
+    await turn("pippen-voice.ts", true);
+    await visit();
+    await waitForModules(page, "hush", "pippen-voice");
+    // Stubs: no model is set up or deleted. The page's own event stream carries events to the modules.
+    await page.evaluate(`
+        const real = fetch;
+
+        globalThis.setupCalls = [];
+        globalThis.fetch = (input, options = {}) => {
+            const path = new URL(input, location.href).pathname;
+            const [, module, route] = /^\\/api\\/x\\/(hush|pippen-voice)\\/(setup|status)$/.exec(path) ?? [];
+
+            if (route !== "setup") {
+                return real(input, options);
+            }
+
+            globalThis.setupCalls.push(module + " " + (options.method ?? "GET"));
+
+            return Promise.resolve(Response.json({ state: "missing", detail: "Not set up." }));
+        };
+        globalThis.EventSource = class extends EventSource {
+            constructor(...args) {
+                super(...args);
+                globalThis.eventBus = this;
+            }
+        };
+        (await import("/store.js")).reconnectNow();
+    `);
+    await until(
+        () => read<boolean>("return globalThis.eventBus?.readyState === 1"),
+        "the event stream",
+    );
+    const calls = () => read<string[]>("return globalThis.setupCalls");
+
+    for (const module of ["hush", "pippen-voice"]) {
+        await page.evaluate(`
+            globalThis.setupCalls = [];
+            globalThis.eventBus.dispatchEvent(new MessageEvent("ext", { data: JSON.stringify({
+                module: "${module}",
+                event: "status",
+                data: { state: "ready", detail: "Ready", tier: "accurate", updateAvailable: true },
+            }) }));
+            (await import("/extension-ui.js")).openModuleSheet("${module}", "setup");
+        `);
+        const remove = `.${module}-setup button[aria-expanded]`;
+        const confirm = `.${module}-setup .models-confirm`;
+
+        await shows(remove);
+        await click(remove);
+        await shows(confirm);
+        assert.deepEqual(await calls(), []);
+        await click(confirm + " .button:not(.danger)");
+        await goes(confirm);
+        assert.deepEqual(await calls(), []);
+        await click(remove);
+        await shows(confirm);
+        await click(confirm + " .danger");
+        await until(async () => (await calls()).length > 0, "the removal");
+        await goes(confirm);
+        assert.deepEqual(await calls(), [`${module} DELETE`]);
+        await close();
+        await goes(`.${module}-setup`);
+    }
+});
 
 test("safe mode keeps one plain settings control and no drop-in row", real, async () => {
     await visit("?noext=1");

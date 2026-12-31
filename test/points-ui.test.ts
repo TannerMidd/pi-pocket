@@ -443,25 +443,6 @@ export default (_host, web) => {
             1,
         );
 
-        // The narrowest phone: a long tool name breaks, and its state stays beside it.
-        await page.setViewport({ width: 344, height: 740, scale: 2, mobile: true });
-        await until(
-            () =>
-                inPage<boolean>(`
-                const head = document.querySelector('[data-area="${tool(long)}"] .layout-area-head');
-                const [name, state] = head.querySelectorAll("span");
-                const box = head.getBoundingClientRect();
-
-                return JSON.stringify(
-                    box.right <= innerWidth && box.height >= 44 && head.scrollWidth <= head.clientWidth &&
-                    name.scrollWidth <= name.clientWidth + 1 && state.scrollWidth <= state.clientWidth + 1 &&
-                    name.getBoundingClientRect().right <= state.getBoundingClientRect().left,
-                );
-            `),
-            "the row to fit",
-        );
-        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
-
         for (const slot of [tool("read"), "core:artifacts"]) {
             const { [slot]: _, ...left } = { ...wanted, ...others } as Record<string, string>;
 

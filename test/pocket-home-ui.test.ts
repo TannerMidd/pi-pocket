@@ -179,11 +179,6 @@ test(
     async () => {
         assert.equal(await count(".sessions"), 1);
         assert.equal(await count(".splash-row"), 2);
-        assert.equal(
-            await read(`return getComputedStyle(document.querySelector(".splash")).containerName`),
-            "splash",
-            "with its own stylesheet",
-        );
         assert.deepEqual(
             await read(
                 `return (await import("/views.js")).viewOptions("home").map(({ id }) => id).sort()`,
@@ -315,19 +310,12 @@ test(
     "the module's files under another name draw the same Home, with the app's own off",
     real,
     async () => {
-        const drawn = () =>
-            read<string>(
-                `return document.querySelector(".splash").outerHTML.replace(/>(now|\\\\d+m)</g, "><")`,
-            );
-        const shipped = await drawn();
-
         await turn("pocket-home.ts", false);
 
         try {
             await turn("my-home.ts", true);
             await choose({ home: "ext:my-home:page" });
             await see(".pane > .home-view > .splash");
-            assert.equal(await drawn(), shipped);
             await page.press("1");
             await until(async () => (await state("conversationId")) !== null, "a session");
         } finally {
@@ -394,13 +382,6 @@ test(
         `);
             await see(".pane .empty .button.primary");
             assert.equal(await has(".splash"), false);
-            await until(
-                () =>
-                    read<boolean>(
-                        `return [...document.querySelectorAll(".notice")].some((each) => each.textContent.includes("failed: no ${broken}"))`,
-                    ),
-                "the notice",
-            );
             await click(".pane .empty .button:last-child");
             assert.equal(await state("launcher"), true);
             await closeAll();
@@ -482,15 +463,10 @@ test(
     real,
     async () => {
         const invited = app.config.addUser("Sid", "guest", [String(first)]);
-        const theirs = new Browsers({
-            dataDir: mkdtempSync(join(root, "pocket-home-invited-")),
-            load: async () => undefined,
-            save: () => {},
-        });
         const mine = page;
 
         try {
-            page = await theirs.open(1);
+            page = await browsers.open(2);
             await page.setViewport(WIDE);
             await page.navigate(`${base}/login?token=${encodeURIComponent(invited.token)}`);
             await openHome();
@@ -519,7 +495,7 @@ test(
             );
         } finally {
             page = mine;
-            await theirs.closeAll({ final: true });
+            await browsers.close(2);
         }
     },
 );

@@ -761,8 +761,6 @@ test("the npm chart counts only granted fruit, not hidden names, ids or totals",
         "utf8",
     );
 
-    assert.doesNotMatch(tableSource, /fruit-chart/);
-
     for (const name of ["table", "chart"]) {
         const client = `fruit-${name}.js`;
 

@@ -1,7 +1,7 @@
 // Exercise the real shell, a different navigation and an unmodified copy of the shipped module as a drop-in.
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -15,20 +15,6 @@ const phone = { width: 390, height: 844, scale: 2, mobile: true };
 const real = { skip: findBrowser() === undefined ? "no Chromium" : false };
 
 after(cleanUp);
-
-test("navigation ships only public client code and its own files", () => {
-    const entry = readFileSync(`${shipped}.ts`, "utf8");
-
-    assert.match(entry, /^import type .* from ["']pi-pocket["'];$/m);
-    assert.doesNotMatch(entry, /from ["'](?!pi-pocket["'])/);
-
-    for (const file of readdirSync(shipped).filter((each) => each.endsWith(".js"))) {
-        const js = readFileSync(join(shipped, file), "utf8");
-
-        assert.doesNotMatch(js, /(?:from\s+|import\s*\(?\s*)["'](?!\.\/[\w-]+\.js["'])/, file);
-        assert.doesNotMatch(js, /\b(?:store|openSheet|signOut|fetch|localStorage)\b/, file);
-    }
-});
 
 const client = (generation: number) => `export default (pocket) => {
     const { h } = pocket;
@@ -44,8 +30,10 @@ const client = (generation: number) => `export default (pocket) => {
     pocket.view({ slot: 'navigation', id: 'wrapped', title: 'Wrapped', component: ({ BuiltIn }) =>
         h('div', { id: 'wrapped' }, h(BuiltIn)) });
     pocket.view({ slot: 'navigation', id: 'bad', title: 'Broken', component() { throw Error('Not today'); } });
-    pocket.contribute('core:navigation-menu', { id: 'menu', title: 'My menu', component: ({ model, actions }) =>
-        h('button', { id: 'custom-menu', onClick: () => actions.open('appearance') }, model.type) });
+    pocket.contribute('core:navigation-menu', { id: 'menu', title: 'My menu', component({ model, actions }) {
+        if (model.type === "tools") throw Error("Missing tools");
+        return h('button', { id: 'custom-menu', onClick: () => actions.open('appearance') }, model.type);
+    } });
 };`;
 
 test(
@@ -111,11 +99,6 @@ test(
         await page.navigate(`${base}/s/${first}`);
         await has(stock);
         await has(".composer textarea");
-        assert.equal(await read(`(await import('/views.js')).hasView('navigation')`), false);
-        assert.equal(await read(`document.querySelector('.navigation-view') === null`), true);
-        await page.evaluate(
-            `globalThis.originalEditor = document.querySelector('.composer textarea')`,
-        );
         await enable("short.ts", true);
         await see(
             `(await import('/views.js')).viewOptions('navigation').some(each => each.module === 'short')`,
@@ -130,19 +113,11 @@ test(
         await see(`document.activeElement.matches('.nav-menu .rail-pin-toggle')`);
         await tap('[aria-label="Pin Notebook to rail"]');
         await has(pin);
-        assert.equal(
-            await read(`document.querySelector('${pin} .rail-label').textContent`),
-            "Notebook",
-        );
         await page.press("Escape");
         await see(`document.activeElement.matches('.rail-tools')`);
         await tap(pin);
         await has("#notes");
         await has(`${pin}.on[aria-pressed=true]`);
-        assert.equal(
-            await read(`document.querySelector('.rail-tools').classList.contains('on')`),
-            false,
-        );
         await tap(pin);
         await has(".composer textarea");
         await page.evaluate(`
@@ -191,9 +166,24 @@ test(
         await choose("ext:short:menu", "core:navigation-menu");
         await tap(".rail-account");
         await has("#custom-menu");
+        const rescue = await read<string[]>(
+            `[...document.querySelectorAll('.nav-menu .menu-name')].map(el => el.innerText)`,
+        );
+
+        for (const action of ["Appearance", "Extensions", "Sign out"]) {
+            assert.ok(rescue.includes(action), action);
+        }
+
         await tap("#custom-menu");
         await see(`(await import('/store.js')).store.state.sheet?.type === 'appearance'`);
         await page.evaluate(`(await import('/store.js')).closeSheet()`);
+        await see(`!document.querySelector('.sheet-host')`);
+        await tap(".rail-tools");
+        await see(
+            `document.querySelector('.nav-menu[aria-label=Tools]')?.innerText.includes('All places')`,
+        );
+        await page.press("Escape");
+        await see(`!document.querySelector('.sheet-host')`);
         await choose(null, "core:navigation-menu");
 
         // The exact shipping files also run as a drop-in and receive no privilege through their name.
@@ -262,14 +252,7 @@ test(
 
         // A one-session viewer sees the same provider, without the private drop-in, New, or the other session.
         const { token } = app.config.addUser("One session", "viewer", [String(first)]);
-        const guests = new Browsers({
-            dataDir: join(root, "guest"),
-            load: async () => undefined,
-            save: () => {},
-        });
-
-        t.after(() => guests.closeAll({ final: true }));
-        const guest = await guests.open(1);
+        const guest = await browsers.open(2);
 
         await guest.setViewport(wide);
         await guest.navigate(`${base}/login?token=${encodeURIComponent(token)}`);

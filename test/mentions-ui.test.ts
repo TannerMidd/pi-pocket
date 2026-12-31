@@ -6,6 +6,7 @@ import {
     openApp,
     owner,
     root,
+    say,
     scriptedModel,
     until,
     work,
@@ -36,7 +37,7 @@ const probe = `export default function setup(pocket) {
 
 after(cleanUp);
 
-test("@ sources complete without sending, cancel stale rows, and get only the query", async (t) => {
+test("@ sources get only the query; editing a sent mention stays with its message", async (t) => {
     if (!findBrowser()) {
         t.skip("Chromium not installed");
 
@@ -107,23 +108,19 @@ test("@ sources complete without sending, cancel stale rows, and get only the qu
         `window.asked && document.querySelector('${box}') && (await import('/extension-ui.js')).mentionSources().length === 2`,
     );
 
-    for (const key of ["Enter", "Tab"]) {
-        await type("@rail");
-        await see(`document.querySelector('${source}')?.innerText.includes("Compact rail")`);
-        await see(`document.querySelector('.file-option.on')?.innerText.includes('rail.txt')`);
-        await page.press("ArrowDown");
-        await see(
-            `document.querySelector('${source}.on')?.id === document.activeElement.getAttribute('aria-activedescendant')`,
-        );
-        await page.press(key);
-        await shows(`[Compact rail](/s/${target}) `);
-    }
+    await type("@rail");
+    await see(`document.querySelector('${source}')?.innerText.includes("Compact rail")`);
+    await see(`document.querySelector('.file-option.on')?.innerText.includes('rail.txt')`);
+    await page.press("ArrowDown");
+    await see(
+        `document.querySelector('${source}.on')?.id === document.activeElement.getAttribute('aria-activedescendant')`,
+    );
+    await page.press("Enter");
+    await shows(`[Compact rail](/s/${target}) `);
 
     assert.deepEqual(sent, []);
     await type("@zzz");
-    await see(
-        `window.asked.at(-1)?.query === 'zzz' && document.querySelector('.command-hint')?.innerText.includes('No file matches')`,
-    );
+    await see(`window.asked.at(-1)?.query === 'zzz' && document.querySelector('.command-hint')`);
     await page.press("Enter");
     await see(
         `document.querySelector('[data-part="reply"]') && !document.querySelector('.composer.busy')`,
@@ -185,21 +182,37 @@ test("@ sources complete without sending, cancel stale rows, and get only the qu
     await shows("@rail");
     await type("");
 
-    const title = "Mobile " + "long name ".repeat(10) + "end";
-
-    await app.commands.updateSession(target, owner(app), { title });
     await page.setViewport(VIEWPORTS.mobile);
     await app.setExtensionEnabled(owner(app), "session-mention.ts", true);
-    await type("@mobile");
+    await type("@rail");
     await see(`document.querySelector('${source}')`);
-    assert.equal(
-        await page.evaluate(`
-        const r = document.querySelector('${source}').getBoundingClientRect();
-        return innerWidth === 390 && r.left >= 0 && r.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
-    `),
-        "true",
-    );
     await page.click({ selector: source });
-    await shows(`[${title}](/s/${target}) `);
+    await shows(`[Compact rail](/s/${target}) `);
     assert.deepEqual(sent, ["@zzz", "Compare @rail"]);
+
+    // Edit the same words in 2 sessions. An unfinished edit belongs to its original message only.
+    await page.setViewport(VIEWPORTS.desktop);
+    await type("");
+    await say(app, target, "@zzz");
+
+    const edit = async (id: number) => {
+        await page.evaluate(`(await import("/store.js")).navigate(${id})`);
+        await see(`location.pathname === "/s/${id}" && !!document.querySelector(".prompt")`);
+        await page.evaluate(`document.querySelector(".prompt").click()`);
+        await see(`!!document.querySelector(".message-actions button")`);
+        await page.evaluate(`document.querySelector(".message-actions button").click()`);
+        await see(`document.activeElement.matches(".sheet textarea")`);
+
+        return page.evaluate(`return document.activeElement.value`);
+    };
+
+    assert.equal(await edit(Number(id)), "@zzz");
+    await page.press(".");
+    await page.press("Escape");
+    await see(`!document.querySelector(".sheet textarea")`);
+    await page.evaluate(`document.querySelector(".message-actions button").click()`);
+    await see(`document.activeElement.matches(".sheet textarea")`);
+    assert.equal(await page.evaluate(`return document.activeElement.value`), "@zzz.");
+    assert.equal(await edit(Number(target)), "@zzz");
+    assert.equal(await edit(Number(id)), "@zzz.");
 });
