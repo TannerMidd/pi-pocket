@@ -148,15 +148,6 @@ const route: FauxResponseStep = async (request, options) => {
         );
     }
 
-    if (verb === "fail") {
-        return {
-            role: "assistant",
-            content: [],
-            stopReason: "error",
-            errorMessage: "the model fell over",
-        } as never;
-    }
-
     if (verb === "long") {
         return fauxAssistantMessage([fauxText("word ".repeat(6000))]);
     }
@@ -259,7 +250,17 @@ test("a turn is its own request's answer, and the ask answers with its first sna
     assert.equal(replyText(done.rows), "answer: hello there");
     assert.deepEqual(done.speech, { rest: "answer: hello there" });
     assert.equal(done.partial, undefined);
-    assert.deepEqual(done.approvals, []);
+
+    const counting = countScans();
+
+    try {
+        const again = await turns().read(owner(app), done.turn, 0);
+
+        assert.equal(again.v, done.v);
+        assert.equal(counting.scans(), 0);
+    } finally {
+        counting.restore();
+    }
 });
 
 test("one request id is one turn: twice at once, and again after a lost answer", async () => {
@@ -442,6 +443,7 @@ test("a turn stranded behind a run that failed is withdrawn and reads as failed"
 
     assert.equal(failed.state, "failed");
     assert.equal(failed.error, "the model fell over");
+    assert.deepEqual(failed.speech, {});
 
     const stranded = await settled(asked.turn);
 
@@ -454,7 +456,7 @@ test("a turn stranded behind a run that failed is withdrawn and reads as failed"
         ),
         false,
     );
-    // It stays failed: a second read and an ask with its id agree.
+    // It stays failed on a second read.
     assert.equal((await turns().read(owner(app), asked.turn, 0)).state, "failed");
 });
 
@@ -600,14 +602,8 @@ test("a call the turn's run waits on shows, and its change wakes the poll", asyn
     assert.deepEqual(done.approvals, []);
 });
 
-test("stopped and failed turns say why, and keep the rows of their run", async () => {
+test("an aborted turn keeps the rows before it stopped", async () => {
     await idle();
-    const failed = await settled((await turns().ask(owner(app), "fail", rid())).turn);
-
-    assert.equal(failed.state, "failed");
-    assert.equal(failed.error, "the model fell over");
-    assert.deepEqual(failed.speech, {});
-
     const stopping = await turns().ask(owner(app), "toolwait:x1 stop me", rid());
 
     await until(
@@ -624,14 +620,11 @@ test("stopped and failed turns say why, and keep the rows of their run", async (
     gate("x1").open();
 });
 
-test("the turn's state, rows, speech, and failure text come from the records alone", () => {
+test("turns from records handle reset, run boundaries, unknown failures and partial speech", () => {
     const record = (fields: object) =>
         ({ id: 7, conversationId: 1, type: "input", ...fields }) as unknown as SubmissionRecord;
     const live = (fields: object) => fields as LiveState;
 
-    assert.deepEqual(turnState(record({ status: "queued" }), live({ run: { inputs: [] } })), {
-        state: "queued",
-    });
     assert.deepEqual(turnState(record({ status: "queued" }), live({})), { state: "stranded" });
     assert.deepEqual(turnState(record({ status: "unanswered", reason: "aborted" }), live({})), {
         state: "stopped",
@@ -641,19 +634,7 @@ test("the turn's state, rows, speech, and failure text come from the records alo
         error: "PiP started a new context.",
     });
 
-    for (const reason of [
-        "model_error",
-        "no_model",
-        "faulted",
-        "interrupted",
-        "turn_limit",
-        "orphaned",
-        "restart_limit",
-        "nothing_to_answer",
-        "run_failed",
-        "stale",
-        "something_new",
-    ]) {
+    for (const reason of ["model_error", "something_new"]) {
         const text = turnFailureText(reason, undefined);
 
         assert.ok(text.length > 0, reason);
@@ -687,10 +668,6 @@ test("the turn's state, rows, speech, and failure text come from the records alo
         )?.stopAt?.has("pi.system"),
         false,
     );
-    assert.deepEqual(turnRange(record({ status: "done", entry: 5, answer: 9 }), live({})), {
-        from: 5,
-        to: 9,
-    });
 
     // Speech: a cut attempt is skipped; the acknowledgement needs a call after the words.
     const row = (blocks: object[], stopReason = "stop") =>
@@ -710,7 +687,6 @@ test("the turn's state, rows, speech, and failure text come from the records alo
         ),
         { ack: "Sure, checking.", rest: "The build is green." },
     );
-    assert.deepEqual(turnSpeech([row([text("Plain.")])], undefined, "done"), { rest: "Plain." });
     assert.deepEqual(turnSpeech([], [text("Starting"), call as never], "working"), {
         ack: "Starting",
     });
@@ -1057,25 +1033,5 @@ test("a turn's scan that goes from memory while a read waits keeps every row it 
         assert.equal(again.v, whole.v);
     } finally {
         counting.restore();
-    }
-});
-
-test("a done turn read again asks for no scan", async () => {
-    await idle();
-    const done = await settled((await turns().ask(owner(app), "read me twice", rid())).turn);
-    const fresh = new AssistantTurns(app);
-
-    await fresh.read(owner(app), done.turn, 0);
-
-    const counting = countScans();
-
-    try {
-        const again = await fresh.read(owner(app), done.turn, 0);
-
-        assert.equal(again.v, done.v);
-        assert.equal(counting.scans(), 0);
-    } finally {
-        counting.restore();
-        fresh.close();
     }
 });

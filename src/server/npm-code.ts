@@ -14,6 +14,20 @@ import { cssReferences, themeFile } from "./themes/css.ts";
 
 const bad = (message: string) => new HttpError(400, message);
 
+/** Only an explicit true in the reviewed client options can request a sensitive view. */
+function requests(options: AnyNode | undefined, key: string) {
+    return (
+        options?.type === "ObjectExpression" &&
+        options.properties.some(
+            (field) =>
+                field.type === "Property" &&
+                !field.computed &&
+                exported(field.key) === key &&
+                literal(field.value) === true,
+        )
+    );
+}
+
 function exported(node: AnyNode) {
     return node.type === "Identifier" ? node.name : literal(node);
 }
@@ -109,7 +123,13 @@ export function checkNpmCode(
 
     const registrations: { name: string; call: RecordCall }[] = [];
     const entries = new Set([`${module}.ts`]);
-    const clients: { name: string; client: string; access: BrowserReview["client"] }[] = [];
+    const clients: {
+        name: string;
+        client: string;
+        access: BrowserReview["client"];
+        transcript: boolean;
+        editor: boolean;
+    }[] = [];
     const routes: { name: string; route: string; access: BrowserReview["client"] }[] = [];
     const pages = new Set<string>();
     const workerFiles = new Set<string>();
@@ -287,7 +307,15 @@ export function checkNpmCode(
                 const entry = client === module ? `${module}/index.js` : client;
 
                 entries.add(entry);
-                clients.push({ name, client, access: audience(node.arguments[1]) });
+                const options = node.arguments[1];
+
+                clients.push({
+                    name,
+                    client,
+                    access: audience(options),
+                    transcript: requests(options, "transcript"),
+                    editor: requests(options, "editor"),
+                });
             }
         }
 
@@ -357,10 +385,14 @@ export function checkNpmCode(
     const served = new Set<string>();
     const access = new Map<string, BrowserReview["client"]>();
     let audienceLimit: BrowserReview["client"] = null;
+    let transcript = false;
+    let editor = false;
 
     for (const registration of clients) {
         if (server.has(registration.name)) {
             served.add(registration.client);
+            transcript ||= registration.transcript;
+            editor ||= registration.editor;
             audienceLimit = widerAudience(audienceLimit, registration.access);
         }
     }
@@ -450,6 +482,8 @@ export function checkNpmCode(
         wasm,
         workers,
         client: audienceLimit ?? (possible ? "unknown" : null),
+        ...(transcript && { transcript }),
+        ...(editor && { editor }),
         entries: served,
         routes: access,
         page: [...pages].some((path) => server.has(path)),

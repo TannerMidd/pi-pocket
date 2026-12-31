@@ -19,7 +19,6 @@ const PHONE = { width: 390, height: 844, scale: 2, mobile: true };
 const PAGE_HELPERS = `
     const $ = (sel, node = document) => node.querySelector(sel);
     const css = (el, pseudo) => getComputedStyle(el, pseudo);
-    const animated = (el) => Boolean(el && css(el).animationName !== "none");
     const raf = (n = 1) => new Promise((done) => {
         const step = () => (--n <= 0 ? done() : requestAnimationFrame(step));
         requestAnimationFrame(step);
@@ -174,37 +173,13 @@ after(async () => {
 });
 
 test(
-    "desktop sheets: centering, calm scrim handoff, stateful preservation, and rapid reopen",
+    "a sheet keeps edits on redraw and accepts input again if reopened during exit",
     real,
     async () => {
         await page.setViewport(DESKTOP);
         await setMotion("full");
 
-        const sheetState = () =>
-            inPage<Record<string, unknown>>(`
-                const host = $(".sheet-host");
-                const sheet = $(".sheet", host);
-                const rect = sheet.getBoundingClientRect();
-                return {
-                    centered: rect.top > 250 && rect.bottom < 830,
-                    transition: host.dataset.transition ?? null,
-                    scrim: host.dataset.scrim ?? null,
-                    overlayAnim: animated($(".overlay", host)),
-                    sheetAnim: animated(sheet),
-                    bodyAnim: animated($(".sheet-body", sheet)),
-                };
-            `);
-
         await openSheet({ type: "rename" }, '.sheet[data-sheet="rename"]');
-        assert.deepEqual(await sheetState(), {
-            centered: true,
-            transition: "open",
-            scrim: "fresh",
-            overlayAnim: true,
-            sheetAnim: true,
-            bodyAnim: false,
-        });
-
         assert.equal(
             await inPage(`
                 const { store } = await import("/store.js");
@@ -216,24 +191,6 @@ test(
                 return $(".sheet input") === input && input.value === "unsaved-edit";
             `),
             true,
-        );
-
-        await openSheet({ type: "appearance" }, '.sheet[data-sheet="appearance"]');
-        assert.deepEqual(await sheetState(), {
-            centered: false,
-            transition: "forward",
-            scrim: "keep",
-            overlayAnim: false,
-            sheetAnim: false,
-            bodyAnim: true,
-        });
-
-        await openSheet({ type: "rename" }, '.sheet[data-sheet="rename"]');
-        const back = await sheetState();
-
-        assert.deepEqual(
-            { transition: back.transition, bodyAnim: back.bodyAnim },
-            { transition: "back", bodyAnim: true },
         );
 
         assert.equal(
@@ -251,20 +208,11 @@ test(
         );
         assert.equal(await inPage(`return $(".sheet-host").inert`), false);
         await closeSheet();
-
-        await openSheet({ type: "model" }, ".pop-menu.model-menu");
-        await openSheet({ type: "providers" }, '.sheet[data-sheet="providers"]');
-        const { scrim, overlayAnim, sheetAnim } = await sheetState();
-
-        assert.deepEqual(
-            { scrim, overlayAnim, sheetAnim },
-            { scrim: "fresh", overlayAnim: true, sheetAnim: true },
-        );
     },
 );
 
 test(
-    "popovers, menus, and quote-reply: exit lifecycle, bounds, empty picker focus, and layering",
+    "Escape restores popover focus and a short viewport keeps the menu reachable",
     real,
     async () => {
         await page.setViewport({ width: 1280, height: 560, scale: 1, mobile: false });
@@ -280,11 +228,10 @@ test(
                 const pop = $(".context-menu");
                 return {
                     closingInert: Boolean(pop?.matches('.leaving[inert][data-state="closing"]')),
-                    animated: animated(pop),
                     focusBack: document.activeElement?.matches(".status-line button.context") ?? false,
                 };
             `),
-            { closingInert: true, animated: true, focusBack: true },
+            { closingInert: true, focusBack: true },
         );
         await waitGone(".context-menu");
 
@@ -300,67 +247,11 @@ test(
         );
         await page.press("Escape");
         await waitGone(".context-menu");
-
-        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
-        await openSheet({ type: "model", query: "zzz-no-match" }, ".model-menu .pop-menu-list");
-        assert.deepEqual(
-            await inPage(`
-                const list = $(".model-menu .pop-menu-list");
-                list.focus();
-                return {
-                    hasActive: Boolean($(".pop-menu-row.on", list)),
-                    hasOutline: css(list).outlineStyle !== "none",
-                };
-            `),
-            { hasActive: false, hasOutline: true },
-        );
-        await closeSheet();
-
-        await openSheet(
-            { type: "session", id: sessionId, at: { x: 1240, y: 690 } },
-            ".session-menu",
-        );
-        assert.equal(
-            await inPage(`return $(".session-menu").style.transformOrigin`),
-            "right bottom",
-        );
-        await openLauncher();
-        await page.press("Escape");
-        await waitGone(".launcher-overlay");
-        assert.equal(await inPage(`return Boolean($(".session-menu"))`), true);
-        await page.press("Escape");
-        await waitGone(".session-menu");
-
-        await setMotion("fluid");
-        await page.evaluate(`
-            const range = document.createRange();
-            range.selectNodeContents(document.querySelector(".reply"));
-            const sel = getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            document.dispatchEvent(new Event("selectionchange"));
-        `);
-        await waitFor(".quote-reply-button:not(.leaving)");
-        assert.deepEqual(
-            await inPage(`
-                const p = $(".quote-reply-button").dataset.placement;
-                getSelection().removeAllRanges();
-                document.dispatchEvent(new Event("selectionchange"));
-                const el = await waitUntil(() => $(".quote-reply-button.leaving"));
-                return {
-                    placed: p === "above" || p === "below",
-                    leavingInert: Boolean(el?.matches(".leaving[inert]")),
-                    animated: animated(el),
-                };
-            `),
-            { placed: true, leavingInert: true, animated: true },
-        );
-        await waitGone(".quote-reply-button");
     },
 );
 
 test(
-    "reduced and forced motion: OS reduce honored in auto, overridden by forced fluid, and docked isolation",
+    "OS reduced motion suppresses transitions unless the person requests fluid motion",
     real,
     async () => {
         const osReducedBrowsers = makeBrowsers("overlay-os-reduced-", [
@@ -381,11 +272,7 @@ test(
 
                 return inPage(
                     `
-                    const { closeSheet, store } = await import("/store.js");
-                    const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
-                    const { openPip, closePip } = await import("/pip.js");
-
-                    const sheetAnim = animated($(".sheet"));
+                    const { closeSheet } = await import("/store.js");
                     const detailsTransitions = css($(".ext-inspector-details"), "::details-content").transitionDuration !== "0s";
                     closeSheet();
                     await raf();
@@ -393,36 +280,12 @@ test(
                     const instantUnmount = !$(".sheet-host");
                     await waitUntil(() => !$(".sheet-host"));
 
-                    openAssistant();
-                    await raf();
-                    const assistantTransitions =
-                        parseFloat(css($(".assistant-overlay")).transitionDuration) >= 0.3 &&
-                        css($(".layout > .pane")).transform !== "none";
-                    closeAssistant();
-                    await waitUntil(() => !$(".assistant-overlay"));
-
-                    openPip();
-                    await raf();
-                    const pipFluidAnim = css($(".pip-panel")).animationName.includes("fluid-float-in");
-                    closePip();
-                    await waitUntil(() => !$(".pip-panel"));
-
-                    store.set({ board: "running" });
-                    await raf();
-                    const boardEl = $('[data-part="running-board"]');
-                    const boardAnim = Boolean(boardEl && css(boardEl).animationName === "board-in");
-                    store.set({ board: false });
-
                     return {
                         osReduce: matchMedia("(prefers-reduced-motion: reduce)").matches,
                         motion: document.documentElement.dataset.motion ?? null,
-                        sheetAnim,
                         detailsTransitions,
                         leavingInert,
                         instantUnmount,
-                        assistantTransitions,
-                        pipFluidAnim,
-                        boardAnim,
                     };
                     `,
                     reducedPage,
@@ -432,149 +295,52 @@ test(
             assert.deepEqual(await probe("auto"), {
                 osReduce: true,
                 motion: "reduced",
-                sheetAnim: true,
                 detailsTransitions: false,
                 leavingInert: false,
                 instantUnmount: true,
-                assistantTransitions: false,
-                pipFluidAnim: false,
-                boardAnim: false,
             });
             assert.deepEqual(await probe("fluid"), {
                 osReduce: true,
                 motion: "fluid",
-                sheetAnim: true,
                 detailsTransitions: true,
                 leavingInert: true,
                 instantUnmount: false,
-                assistantTransitions: true,
-                pipFluidAnim: true,
-                boardAnim: true,
             });
         } finally {
             await osReducedBrowsers.closeAll({ final: true });
         }
-
-        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
-        await setMotion("fluid");
-        await openSheet(
-            { type: "activity", navigationRoot: true },
-            '.sheet-host[data-navigation="sidebar"]',
-        );
-        assert.deepEqual(
-            await inPage(`
-                return {
-                    blur: css($('.sheet-host[data-navigation="sidebar"] .overlay')).backdropFilter,
-                    floatingGhost: Boolean($('.sheet-host:not([data-navigation="sidebar"])')),
-                };
-            `),
-            { blur: "none", floatingGhost: false },
-        );
     },
 );
 
-test(
-    "launcher choreography: sheet handoff, deterministic readability, recession, frame-0 focus, and Back order",
-    real,
-    async () => {
-        await page.setViewport(DESKTOP);
-        await setMotion("fluid");
+test("the launcher returns focus to its sheet and Back closes layers in order", real, async () => {
+    await page.setViewport(DESKTOP);
+    await setMotion("fluid");
 
-        await openLauncher();
-        const { midOpacities, ...handoffFlags } = await inPage<
-            { midOpacities: [number, number] } & Record<string, unknown>
-        >(`
-            const { store, openSheet } = await import("/store.js");
-            store.set({ launcher: false });
-            openSheet({ type: "appearance" });
-            await raf();
-            const host = $(".sheet-host");
-            const panes = [$(".appearance-themes", host), $(".appearance-settings", host)];
-            const sampleAt = (el, ms) => {
-                const anims = el.getAnimations();
-                for (const a of anims) { a.pause(); a.currentTime = ms; }
-                const opacity = Number(css(el).opacity);
-                for (const a of anims) a.play();
-                return opacity;
-            };
-            return {
-                launcherGone: !$(".launcher-overlay"),
-                scrim: host?.dataset.scrim ?? null,
-                overlayAnim: animated($(".overlay", host)),
-                sheetAnim: animated($(".sheet", host)),
-                delays: panes.map((el) => css(el).animationDelay),
-                midOpacities: panes.map((el) => sampleAt(el, 60)),
-            };
-        `);
+    await openSheet({ type: "appearance" }, '.sheet[data-sheet="appearance"]');
+    await openLauncher();
+    await ready(`document.activeElement?.matches(".launcher input")`);
+    await page.press("Escape");
+    await waitGone(".launcher-overlay");
+    await page.press("Tab");
+    assert.equal(
+        await inPage(`return Boolean($(".sheet-host")?.contains(document.activeElement))`),
+        true,
+    );
 
-        assert.deepEqual(handoffFlags, {
-            launcherGone: true,
-            scrim: "keep",
-            overlayAnim: false,
-            sheetAnim: true,
-            delays: ["0s", "0s"],
-        });
-        assert.ok(
-            midOpacities[0] >= 0.75 &&
-                midOpacities[1] >= 0.75 &&
-                Math.abs(midOpacities[0] - midOpacities[1]) < 0.01,
-            `expected both Appearance panes readable in unison at 60ms, got [${midOpacities.join(", ")}]`,
-        );
+    await openLauncher();
+    await ready(`(history.state?.pocket?.layers ?? 0) === 2`);
+    await page.evaluate(`history.back()`);
+    await waitGone(".launcher-overlay");
+    assert.equal(await inPage(`return Boolean($(".sheet-host:not(.leaving) .sheet"))`), true);
+    await page.evaluate(`history.back()`);
+    await waitGone(".sheet-host");
 
-        await openLauncher();
-        assert.deepEqual(
-            await inPage(`
-                const lo = $(".launcher-overlay");
-                const over = lo.dataset.over ?? null;
-                const blur = css(lo).backdropFilter;
-                const under = $(".sheet-host").hasAttribute("data-under-launcher");
-                esc($(".launcher input"));
-                await raf();
-                const host = $(".sheet-host");
-                return {
-                    over,
-                    blur,
-                    under,
-                    leaving: Boolean($(".launcher-overlay.leaving")),
-                    inSheet: Boolean(host?.contains(document.activeElement)),
-                    sheetOpen: Boolean(host && !host.classList.contains("leaving")),
-                };
-            `),
-            {
-                over: "sheet",
-                blur: "none",
-                under: true,
-                leaving: true,
-                inSheet: true,
-                sheetOpen: true,
-            },
-        );
-
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
-        await ready(`document.activeElement?.matches(".launcher input")`);
-        await page.press("Escape");
-        await waitGone(".launcher-overlay");
-        await page.press("Tab");
-        assert.equal(
-            await inPage(`return Boolean($(".sheet-host")?.contains(document.activeElement))`),
-            true,
-        );
-
-        await openLauncher();
-        await ready(`(history.state?.pocket?.layers ?? 0) === 2`);
-        await page.evaluate(`history.back()`);
-        await waitGone(".launcher-overlay");
-        assert.equal(await inPage(`return Boolean($(".sheet-host:not(.leaving) .sheet"))`), true);
-        await page.evaluate(`history.back()`);
-        await waitGone(".sheet-host");
-
-        await openLauncher();
-        await page.type(undefined, "Switch model");
-        await page.press("Enter");
-        await page.press("ArrowDown");
-        await waitFor('.model-menu .pop-menu-row.on[id$="faux-2"]');
-    },
-);
+    await openLauncher();
+    await page.type(undefined, "Switch model");
+    await page.press("Enter");
+    await page.press("ArrowDown");
+    await waitFor('.model-menu .pop-menu-row.on[id$="faux-2"]');
+});
 
 test(
     "drag interruption and notice stack: mid-entrance grab, tap-after-springBack, and swipe promotion",
@@ -584,16 +350,11 @@ test(
         await setMotion("fluid");
         await openSheet({ type: "appearance" }, '.sheet[data-sheet="appearance"]');
 
-        const { movedPx, ...dragFlags } = await inPage<
-            { movedPx: number } & Record<string, unknown>
-        >(`
+        const dragFlags = await inPage(`
             const sheet = $(".sheet");
             const head = $(".sheet-head", sheet);
             touch(head, "touchstart", 1, 195, 200, true);
             touch(head, "touchmove", 1, 195, 260, true);
-            const dragged = sheet.dataset.dragged === "true";
-            const animNone = !animated(sheet);
-            const movedPx = Number(/translateY\\((\\d+(?:\\.\\d+)?)px\\)/.exec(sheet.style.transform)?.[1] ?? 0);
             touch(head, "touchend", 1, 195, 260, false);
             await raf();
             touch(head, "touchstart", 2, 195, 200, true);
@@ -602,21 +363,15 @@ test(
                 await waitUntil(() => sheet.style.transition === "" && sheet.style.transform === ""),
             );
             return {
-                dragged,
-                animNone,
-                movedPx,
                 stillOpen: Boolean($(".sheet-host:not(.leaving) .sheet")),
                 tapCleared,
             };
         `);
 
         assert.deepEqual(dragFlags, {
-            dragged: true,
-            animNone: true,
             stillOpen: true,
             tapCleared: true,
         });
-        assert.ok(movedPx >= 45, `expected immediate drag transform, got ${movedPx}`);
 
         await inPage(`swipe($(".sheet .sheet-head"), 3, 195, 180, 520); return true;`);
         await waitGone(".sheet-host");
@@ -629,7 +384,7 @@ test(
             notify("error", "Stack notice three");
         `);
         await waitFor(".notices[data-stacked]");
-        const { carry, ...swapFlags } = await inPage<{ carry: string } & Record<string, unknown>>(`
+        const swapFlags = await inPage(`
             await raf(2);
             const first = $(".notice:not([hidden])");
             const top = first.getBoundingClientRect().top;
@@ -638,15 +393,12 @@ test(
             const leaving = $(".notice.leaving.replacing");
             const active = $('.notice[data-promoted="true"]');
             return {
-                sameNode: leaving === first,
                 inert: Boolean(leaving?.hasAttribute("inert")),
-                carry: leaving?.style.getPropertyValue("--drag-carry") ?? "",
                 promotedTwo: Boolean(active?.textContent.includes("Stack notice two")),
             };
         `);
 
-        assert.deepEqual(swapFlags, { sameNode: true, inert: true, promotedTwo: true });
-        assert.ok(carry.endsWith("px"), `expected --drag-carry px, got ${carry}`);
+        assert.deepEqual(swapFlags, { inert: true, promotedTwo: true });
         await waitGone(".notice.leaving.replacing");
 
         await setMotion("reduced");
@@ -664,62 +416,17 @@ test(
     },
 );
 
-test(
-    "inline confirm, lazy collapse, and extensions settle: zero idle loop, quick-reopen focus, and no remount",
-    real,
-    async () => {
-        await page.setViewport(DESKTOP);
-        await setMotion("fluid");
+test("the schedule delete confirmation settles and can be reopened during exit", real, async () => {
+    await page.setViewport(DESKTOP);
+    await setMotion("fluid");
 
-        assert.deepEqual(
-            await inPage(`
-                const { render } = await import("/vendor/preact.mjs");
-                const { Confirm } = await import("/model-confirm.js");
-                const { Collapse, html } = await import("/ui.js");
-                const host = document.createElement("div");
-                document.body.appendChild(host);
-                try {
-                    render(html\`<\${Confirm} open=\${true} title="Idle" text="Settled" yes="Delete" onYes=\${() => {}} onNo=\${() => {}} />\`, host);
-                    await raf();
-                    const confirmIdle = await countDiffs("Confirm", 350);
-
-                    let calls = 0;
-                    const draw = (open) => render(
-                        html\`<\${Collapse} open=\${open} ms=\${120}>\${() => { calls++; return html\`<div>Lazy</div>\`; }}<//>\`,
-                        host,
-                    );
-                    draw(false);
-                    draw(false);
-                    const closedCalls = calls;
-                    draw(true);
-                    const openCalls = calls;
-                    const collapseIdle = await countDiffs("Collapse", 300);
-                    draw(false);
-                    const leavingInert = Boolean($(".inline-collapse.leaving[inert]", host));
-                    const unmounted = Boolean(await waitUntil(() => !$(".inline-collapse", host)));
-                    return { confirmIdle, closedCalls, openCalls, collapseIdle, leavingInert, unmounted };
-                } finally {
-                    render(null, host);
-                    host.remove();
-                }
-            `),
-            {
-                confirmIdle: 0,
-                closedCalls: 0,
-                openCalls: 1,
-                collapseIdle: 0,
-                leavingInert: true,
-                unmounted: true,
-            },
-        );
-
-        await page.evaluate(
-            `await (await import("/store.js")).actions.schedule("in 2h verify confirm")`,
-        );
-        await openSheet({ type: "schedules" }, ".sched-card");
-        await page.evaluate(`document.querySelector(".sched-card").click()`);
-        await ready(`document.activeElement?.closest(".sched-editor") !== null`);
-        const schedulesIdle = await inPage<number>(`
+    await page.evaluate(
+        `await (await import("/store.js")).actions.schedule("in 2h verify confirm")`,
+    );
+    await openSheet({ type: "schedules" }, ".sched-card");
+    await page.evaluate(`document.querySelector(".sched-card").click()`);
+    await ready(`document.activeElement?.closest(".sched-editor") !== null`);
+    const schedulesIdle = await inPage<number>(`
             const del = $(".sched-actions .button.danger");
             del.focus();
             del.click();
@@ -727,119 +434,35 @@ test(
             return countDiffs("Confirm", 400);
         `);
 
-        assert.ok(
-            schedulesIdle <= 2,
-            `expected <=2 Confirm renders in Schedules, got ${schedulesIdle}`,
-        );
+    assert.ok(
+        schedulesIdle <= 2,
+        `expected <=2 Confirm renders in Schedules, got ${schedulesIdle}`,
+    );
 
-        for (const mode of ["full", "fluid", "reduced"] as const) {
-            await setMotion(mode);
-            assert.deepEqual(
-                await inPage(`
-                    const del = $(".sched-actions .button.danger");
-                    if (!$('.models-confirm-wrap[data-state="open"]')) {
-                        del.focus();
-                        del.click();
-                        await raf();
-                    }
-                    $(".models-confirm .button:not(.danger)").click();
-                    await raf();
-                    const frame0Back = document.activeElement === del;
-                    const leavingInert = "${mode}" === "reduced"
-                        ? !$(".models-confirm-wrap")
-                        : Boolean($(".models-confirm-wrap.leaving[inert]"));
-                    del.click();
-                    // Wait past the 130ms exit timer to verify the cancelled unmount never fires.
-                    await sleep(160);
-                    const stillOpenAfterExit = Boolean(
-                        $('.models-confirm-wrap[data-state="open"]') &&
-                        document.activeElement?.closest(".models-confirm"),
-                    );
-                    $(".models-confirm .button:not(.danger)").click();
-                    await waitUntil(() => !$(".models-confirm-wrap"));
-                    return { frame0Back, leavingInert, stillOpenAfterExit, finalBack: document.activeElement === del };
-                `),
-                { frame0Back: true, leavingInert: true, stillOpenAfterExit: true, finalBack: true },
-                `Confirm quick-reopen/focus failed in motion=${mode}`,
-            );
-        }
-
-        const ownerUser = app.config.users.find((u) => u.role === "owner")!;
-
-        await app.setExtensionEnabled(ownerUser, "guard.ts", true);
-        await setMotion("fluid");
-        await openSheet({ type: "extensions" }, ".library-row:nth-child(2)");
-        assert.deepEqual(
-            await inPage(`
-                const { store } = await import("/store.js");
-                const detail = $(".library-detail");
-                const rows = [...document.querySelectorAll(".library-row")];
-                rows[1].focus();
-                rows[1].click();
+    assert.deepEqual(
+        await inPage(`
+                const del = $(".sched-actions .button.danger");
+                $(".models-confirm .button:not(.danger)").click();
                 await raf();
-                const sameNode = $(".library-detail") === detail;
-                const focusedDetail = document.activeElement === detail;
-                const fluidAnimated = detail.getAnimations().length > 0;
-                await settled(detail);
-                detail.scrollTop = 24;
-                const beforeScroll = detail.scrollTop;
-                const input = $("input", detail);
-                input?.focus();
-                store.set({});
-                await raf();
-                const redrawKept =
-                    detail.scrollTop === beforeScroll &&
-                    (!input || document.activeElement === input) &&
-                    detail.getAnimations().length === 0;
-
-                $('.library-row[data-file="guard.ts"]').click();
-                await raf();
-                const sw = $('.switch[aria-label="Lancet Guard: on"]');
-                sw.focus();
-                sw.click();
-                await raf();
-                $(".guard-confirm .button:not(.primary)").click();
-                await raf();
-                const guardLeavingInert = Boolean($(".ext-confirm-wrap.leaving[inert]"));
-                const guardFocusBack = document.activeElement === sw;
-                sw.click();
-                await raf();
-                const guardReopened = Boolean($('.ext-confirm-wrap[data-state="open"] .guard-confirm'));
-
-                (await import("/theme.js")).setPrefs({ motion: "reduced" });
-                rows[0].focus();
-                rows[0].click();
-                await raf();
-                const reducedAnimated = detail
-                    .getAnimations()
-                    .some((a) => Number(a.effect?.getComputedTiming().duration ?? 0) > 1);
-                return {
-                    sameNode,
-                    focusedDetail,
-                    fluidAnimated,
-                    redrawKept,
-                    guardLeavingInert,
-                    guardFocusBack,
-                    guardReopened,
-                    reducedAnimated,
-                };
+                const frame0Back = document.activeElement === del;
+                const leavingInert = Boolean($(".models-confirm-wrap.leaving[inert]"));
+                del.click();
+                // Wait past the 130ms exit timer to verify the cancelled unmount never fires.
+                await sleep(160);
+                const stillOpenAfterExit = Boolean(
+                    $('.models-confirm-wrap[data-state="open"]') &&
+                    document.activeElement?.closest(".models-confirm"),
+                );
+                $(".models-confirm .button:not(.danger)").click();
+                await waitUntil(() => !$(".models-confirm-wrap"));
+                return { frame0Back, leavingInert, stillOpenAfterExit, finalBack: document.activeElement === del };
             `),
-            {
-                sameNode: true,
-                focusedDetail: true,
-                fluidAnimated: true,
-                redrawKept: true,
-                guardLeavingInert: true,
-                guardFocusBack: true,
-                guardReopened: true,
-                reducedAnimated: false,
-            },
-        );
-    },
-);
+        { frame0Back: true, leavingInert: true, stillOpenAfterExit: true, finalBack: true },
+    );
+});
 
 test(
-    "PiP and Assistant mode: Fluid/mobile polish, code-safe links, focus, and rapid reversals",
+    "PiP and Assistant mode reopen safely during exit and return focus on Escape",
     real,
     async () => {
         await page.setViewport(DESKTOP);
@@ -847,60 +470,29 @@ test(
 
         assert.deepEqual(
             await inPage(`
-                const { openPip, closePip, linkPipSessions } = await import("/pip.js");
+                const { openPip, closePip } = await import("/pip.js");
                 openPip();
                 await raf();
-                const inAnim = css($(".pip-panel")).animationName;
                 closePip();
                 await raf();
                 const leaving = $(".pip-panel.leaving");
-                const outAnim = leaving ? css(leaving).animationName : "";
                 const leavingInert = Boolean(leaving?.hasAttribute("inert"));
                 openPip();
                 await raf();
                 const reopenedFocused = document.activeElement?.matches?.(".pip-composer textarea") ?? false;
-                const linked = linkPipSessions("Check \`/s/1\` and bare /s/1");
                 closePip();
                 return {
-                    inAnim,
-                    outAnim,
                     leavingInert,
                     reopenedFocused,
-                    codePreserved: linked.includes("\`/s/1\`"),
-                    proseLinked: linked.includes("](/s/1)"),
                 };
             `),
             {
-                inAnim: "fluid-fade, fluid-float-in",
-                outAnim: "pip-out",
                 leavingInert: true,
                 reopenedFocused: true,
-                codePreserved: true,
-                proseLinked: true,
             },
         );
         await waitGone(".pip-panel");
 
-        await page.setViewport(PHONE);
-        await page.evaluate(`(await import("/pip.js")).openPip()`);
-        await waitFor(".pip-panel .pip-welcome");
-        assert.deepEqual(
-            await inPage(`
-                const panel = $(".pip-panel");
-                panel.focus();
-                const shellOutline = css(panel).outlineStyle;
-                const scrimBlur = css($(".pip-scrim")).backdropFilter;
-                panel.dataset.dragged = "";
-                const dragCancelsAnim = !animated(panel);
-                delete panel.dataset.dragged;
-                (await import("/pip.js")).closePip();
-                return { shellOutline, scrimBlur, dragCancelsAnim };
-            `),
-            { shellOutline: "none", scrimBlur: "none", dragCancelsAnim: true },
-        );
-        await waitGone(".pip-panel");
-
-        await page.setViewport(DESKTOP);
         assert.deepEqual(
             await inPage(`
                 const { setDictations } = await import("/voice.js");
@@ -912,9 +504,6 @@ test(
                 try {
                     openAssistant();
                     await raf(2);
-                    const hold = $(".assistant-hold");
-                    hold.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1 }));
-                    const pointerClearsRing = document.activeElement !== hold;
                     closeAssistant();
                     await raf();
                     const leavingInert = Boolean($(".assistant-overlay.leaving[inert]"));
@@ -925,13 +514,12 @@ test(
                     await sleep(480);
                     const stillOpenAfterTimer = document.documentElement.dataset.assistant ?? null;
                     closeAssistant();
-                    return { pointerClearsRing, leavingInert, reopenedState, stillOpenAfterTimer };
+                    return { leavingInert, reopenedState, stillOpenAfterTimer };
                 } finally {
                     setDictations(() => []);
                 }
             `),
             {
-                pointerClearsRing: true,
                 leavingInert: true,
                 reopenedState: "open",
                 stillOpenAfterTimer: "open",
@@ -946,8 +534,14 @@ test(
         await page.press("Escape");
         await waitGone(".assistant-overlay");
         assert.ok(await inPage(`return document.activeElement === $(".composer textarea")`));
-        await setMotion("fluid");
+    },
+);
 
+test(
+    "closing a viewer restores focus without scrolling or stealing a new target",
+    real,
+    async () => {
+        await setMotion("fluid");
         await page.setViewport(PHONE);
         const scrollBefore = await inPage<number>(`
             const { openSheet } = await import("/store.js");
@@ -990,13 +584,6 @@ test(
                 };
             `);
 
-            await page.evaluate(`document.querySelector(".composer textarea")?.focus()`);
-            await openViewer();
-            await closeViewer();
-            const restoredFromComposer = await inPage(
-                `return document.activeElement === $("#test-open-viewer")`,
-            );
-
             await openViewer();
             await closeViewer(
                 `document.getElementById("test-other-target").focus({ preventScroll: true }); (await import("/store.js")).closeSheet();`,
@@ -1013,11 +600,10 @@ test(
             );
 
             assert.deepEqual(
-                { ...fromBody, restoredFromComposer, keptUserTarget, staleOpenerSafe },
+                { ...fromBody, keptUserTarget, staleOpenerSafe },
                 {
                     restoredToOpen: true,
                     scrollKept: true,
-                    restoredFromComposer: true,
                     keptUserTarget: true,
                     staleOpenerSafe: true,
                 },

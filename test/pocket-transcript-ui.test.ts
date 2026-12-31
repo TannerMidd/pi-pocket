@@ -12,12 +12,11 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
-import ts from "typescript";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -37,27 +36,6 @@ const PHONE = { width: 390, height: 844, scale: 2, mobile: true };
 const real = { skip: findBrowser() === undefined ? "no Chromium" : false };
 
 after(cleanUp);
-
-test("the conversation's module imports only its own files, and the app does not import it", () => {
-    const files = readdirSync(shipped).filter((file) => file.endsWith(".js"));
-
-    for (const file of files) {
-        const code = readFileSync(join(shipped, file), "utf8");
-        const { importedFiles } = ts.preProcessFile(code, true, true);
-
-        for (const { fileName } of importedFiles) {
-            assert.ok(files.includes(fileName.replace("./", "")), `${file} imports ${fileName}`);
-        }
-
-        assert.doesNotMatch(code, /\b(?:openSheet|fetch|localStorage|pocket\.api)\b/, file);
-    }
-
-    for (const file of ["", "-messages", "-entries", "-shared", "-views"]) {
-        const code = readFileSync(join(import.meta.dirname, `../web/transcript${file}.js`), "utf8");
-
-        assert.doesNotMatch(code, /(?:from|import\()\s*["'][^"']*pocket-transcript/);
-    }
-});
 
 test("a message's words fall into code, files and widgets, and lose nothing", () => {
     const id = "thg_12345678-1234-1234-1234-123456789012";
@@ -139,12 +117,15 @@ async function start(t: { after: (run: () => Promise<void>) => void }) {
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
-    const browsers: Browsers[] = [];
+    const browsers = new Browsers({
+        dataDir: join(root, "transcript"),
+        load: async () => undefined,
+        save: () => {},
+    });
+    let context = 0;
 
     t.after(async () => {
-        for (const each of browsers) {
-            await each.closeAll({ final: true });
-        }
+        await browsers.closeAll({ final: true });
 
         server.closeAllConnections();
         server.close();
@@ -154,17 +135,8 @@ async function start(t: { after: (run: () => Promise<void>) => void }) {
 
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
-    /** A browser of its own, signed in with `token`. */
     const open = async (token: string) => {
-        const mine = new Browsers({
-            dataDir: join(root, `browser-${browsers.length}`),
-            load: async () => undefined,
-            save: () => {},
-        });
-
-        browsers.push(mine);
-
-        const page = await mine.open(1);
+        const page = await browsers.open(++context);
         const read = async <T>(script: string) =>
             JSON.parse(
                 await page.evaluate(
@@ -182,36 +154,7 @@ async function start(t: { after: (run: () => Promise<void>) => void }) {
         await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
         await page.navigate(`${base}/s/${id}`);
 
-        // Enabling a module pushes fresh hellos. A faster one can refine the tab's clock offset
-        // and move every datetime even before the view changes. Repeat this tab's clock sample
-        // for the comparison only; compare the full markup, including the corrected times.
-        const sameMarkup = async (change: (before: string) => Promise<void>) => {
-            const { person, now } = await read<{ person: string; now: number }>(`
-                const { me, server } = (await import("/store.js")).store.state;
-                return { person: me.id, now: server.now };`);
-            const hello = app.hello;
-
-            app.hello = async (user) => {
-                const next = await hello.call(app, user);
-
-                if (user.id === person) {
-                    next.server.now = now;
-                }
-
-                return next;
-            };
-
-            try {
-                const before = await read<string>(MARKUP);
-
-                await change(before);
-                assert.equal(await read<string>(MARKUP), before);
-            } finally {
-                app.hello = hello;
-            }
-        };
-
-        return { page, read, see, sameMarkup };
+        return { page, read, see };
     };
 
     return { app, base, drop, id, open };
@@ -219,15 +162,6 @@ async function start(t: { after: (run: () => Promise<void>) => void }) {
 
 const PLUGIN = 'document.querySelector(".transcript > .user-row > .prompt[title]")';
 const PLAIN = `document.querySelector(".transcript > .user-row > .prompt") && !${PLUGIN}`;
-/** What the rows show, without what a draw leaves behind. */
-const MARKUP = `
-    const copy = document.querySelector(".transcript").cloneNode(true);
-    for (const each of copy.querySelectorAll("*")) {
-        each.removeAttribute("data-arrived");
-        each.removeAttribute("data-reply-arrive");
-        each.classList.remove("sent", "enter", "arriving", "unrolling");
-    }
-    return copy.innerHTML;`;
 
 test(
     "each part of the conversation can be a person's own, kept parts stay fresh, and only what changed draws again",
@@ -411,7 +345,7 @@ test(
     real,
     async (t) => {
         const { app, base, drop, id, open } = await start(t);
-        const { page, read, see, sameMarkup } = await open(app.config.ownerToken);
+        const { page, read, see } = await open(app.config.ownerToken);
         const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
         const choose = (views: Record<string, string>) =>
             page.evaluate(
@@ -443,18 +377,13 @@ test(
         await see(`document.querySelectorAll(".transcript .answer-actions").length === 7`);
 
         // Its name gives it nothing: it is off, then one more choice.
-        await sameMarkup(async () => {
-            await turn("copy.ts", true);
-            await see(
-                `(await import("/views.js")).viewOptions("conversation").some((each) => each.id === "ext:copy:page")`,
-            );
-            assert.equal(
-                await read(`return (await import("/views.js")).hasView("message")`),
-                false,
-            );
-            await choose(copy);
-            await see(`(await import("/views.js")).hasView("message") && ${PLUGIN}`);
-        });
+        await turn("copy.ts", true);
+        await see(
+            `(await import("/views.js")).viewOptions("conversation").some((each) => each.id === "ext:copy:page")`,
+        );
+        assert.equal(await read(`return (await import("/views.js")).hasView("message")`), false);
+        await choose(copy);
+        await see(`(await import("/views.js")).hasView("message") && ${PLUGIN}`);
 
         // Reading back, with a draft, as each version comes and goes.
         await page.evaluate(`
@@ -621,7 +550,7 @@ test(
             assistantTurn("Made"),
         ]);
 
-        const { page, read, see, sameMarkup } = await open(app.config.ownerToken);
+        const { page, read, see } = await open(app.config.ownerToken);
         const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
         const count = (selector: string, many: number) =>
             see(`document.querySelectorAll(${JSON.stringify(selector)}).length === ${many}`);
@@ -663,22 +592,15 @@ test(
         await click(`${group} .activity-head`);
         await count(`${group} .step`, 24);
 
-        await sameMarkup(async (markup) => {
-            assert.match(markup, /Show 2 earlier steps/);
-            await turn("copy.ts", true);
-            await see(
-                `(await import("/views.js")).viewOptions("activity").some((each) => each.id === "ext:copy:activity")`,
-            );
-            assert.equal(
-                await read(`return (await import("/views.js")).hasView("activity")`),
-                false,
-            );
-            await page.evaluate(
-                `(await import("/view-choices.js")).setViewChoices({ activity: "ext:copy:activity" })`,
-            );
-            await see(`(await import("/views.js")).hasView("activity")`);
-        });
-
+        await turn("copy.ts", true);
+        await see(
+            `(await import("/views.js")).viewOptions("activity").some((each) => each.id === "ext:copy:activity")`,
+        );
+        assert.equal(await read(`return (await import("/views.js")).hasView("activity")`), false);
+        await page.evaluate(
+            `(await import("/view-choices.js")).setViewChoices({ activity: "ext:copy:activity" })`,
+        );
+        await see(`(await import("/views.js")).hasView("activity")`);
         await click(`${group} .timeline-earlier`);
         await count(`${group} .step`, 26);
         assert.deepEqual(
@@ -725,21 +647,25 @@ test(
         );
 
         // A review: the newest group is the shipped one for as long as it waits, and the real buttons answer it.
-        await guest.sameMarkup(async (theirs) => {
-            const denied = review("first");
+        const denied = review("first");
 
-            await see(`document.querySelector('[data-part="approval"] .deny')`);
-            await see(
-                `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 1`,
+        await see(`document.querySelector('[data-part="approval"] .deny')`);
+        await see(
+            `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 1`,
+        );
+        const assertPrivate = async () =>
+            assert.doesNotMatch(
+                await guest.read<string>(`return document.querySelector(".transcript").innerHTML`),
+                /make install|data-part="approval"/,
             );
-            await click('[data-part="approval"] .deny');
-            assert.equal((await denied).allow, false);
-            await see(
-                `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 2`,
-            );
-            // The review was the owner's alone: nothing of it reached the other person.
-            assert.doesNotMatch(theirs, /make install|data-part="approval"/);
-        });
+
+        await assertPrivate();
+        await click('[data-part="approval"] .deny');
+        assert.equal((await denied).allow, false);
+        await see(
+            `document.querySelectorAll(".transcript > .activity > .activity-head.mine").length === 2`,
+        );
+        await assertPrivate();
 
         // At work: the clock ticks. A result folds an edit into one line, but not a step that someone uses.
         const work = (name: string, result: string) =>

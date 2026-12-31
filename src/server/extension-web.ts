@@ -315,6 +315,8 @@ interface Route {
 
 interface Client {
     access: WebAccess;
+    transcript?: true;
+    editor?: true;
     /** The entry file's or the folder's name, right beside the module. */
     name: string;
     /** The entry file, or the folder everything is served from. */
@@ -648,6 +650,12 @@ export class ExtensionWebs {
                 }
 
                 part.client = checkClient(part, entry, options?.access);
+
+                for (const key of ["transcript", "editor"] as const) {
+                    if (options && Object.hasOwn(options, key) && options[key] === true) {
+                        part.client[key] = true;
+                    }
+                }
 
                 if (part.staged !== undefined) {
                     this.#keepStaged(part, part.client, part.staged);
@@ -1725,6 +1733,8 @@ export class ExtensionWebs {
         return {
             routes,
             ...(part.client === undefined ? {} : { client: part.client.access }),
+            ...(part.client?.transcript && { transcript: true as const }),
+            ...(part.client?.editor && { editor: true as const }),
             page: part.page !== undefined,
             pip,
             commands: part.commands
@@ -1904,6 +1914,8 @@ export class ExtensionWebs {
         url: string;
         groupId?: number;
         shipped?: true;
+        transcript?: WebAccess;
+        editor?: WebAccess;
         locked?: true;
         edit?: { revision: string };
         preferences?: boolean;
@@ -1921,6 +1933,12 @@ export class ExtensionWebs {
                     ? { locked: true as const }
                     : {}),
                 ...(part.edit ? { edit: { revision: part.edit.revision } } : {}),
+                ...(part.client!.transcript && mayUse(user, part.client!.access)
+                    ? { transcript: part.client!.access }
+                    : {}),
+                ...(part.client!.editor && mayUse(user, part.client!.access)
+                    ? { editor: part.client!.access }
+                    : {}),
                 ...(part.preferences && mayUse(user, part.client!.access)
                     ? { preferences: true }
                     : {}),
@@ -2047,6 +2065,8 @@ export class ExtensionWebs {
         | {
               routes: string[];
               client?: WebAccess;
+              transcript?: true;
+              editor?: true;
               access: WebAccess;
               commands: string[];
               publicPage: boolean;
@@ -2071,6 +2091,8 @@ export class ExtensionWebs {
         return {
             routes: part.routes.map((route) => `${route.method} ${route.path}`),
             ...(part.client === undefined ? {} : { client: part.client.access }),
+            ...(part.client?.transcript && { transcript: true }),
+            ...(part.client?.editor && { editor: true }),
             access,
             commands: part.commands.map((command) => `${command.scope} /${command.name}`),
             publicPage: part.page !== undefined,
@@ -2852,7 +2874,7 @@ function clientKey(part: WebPart | undefined): string {
 
     return client === undefined
         ? ""
-        : `${client.access}:${client.rev}:${client.entry}:${part!.tools.join(",")}:${!!part?.preferences}:${part!.edit?.revision ?? ""}`;
+        : `${client.access}:${!!client.transcript}:${!!client.editor}:${client.rev}:${client.entry}:${part!.tools.join(",")}:${!!part?.preferences}:${part!.edit?.revision ?? ""}`;
 }
 
 /** The first `MAX_WATCHED` folders and their identities, excluding links, hidden folders and `node_modules`. */

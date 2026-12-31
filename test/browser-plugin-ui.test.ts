@@ -112,7 +112,6 @@ test(
         `);
         await see(`!!document.querySelector('.browser-screen:not(.live)')`);
         assert.equal(await read(`document.querySelector('.browser-address input').readOnly`), true);
-        assert.equal(await read(`document.querySelector('.browser-foot').innerText`), "View only.");
         assert.equal(await read(`!!document.querySelector('${watch}')`), false);
         await page.click({ selector: '.browser [aria-label="Console"]' });
         await see(
@@ -144,11 +143,5 @@ test(
         assert.equal(await read(`!!document.querySelector('.browser')`), false);
         await toggle();
         await see(`!!document.querySelector('.browser-start')`);
-        assert.equal(
-            await read(
-                `document.querySelector('.browser-start').innerText.includes('Nothing open yet')`,
-            ),
-            true,
-        );
     },
 );

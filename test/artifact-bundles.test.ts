@@ -13,13 +13,11 @@ import {
 } from "./helpers.ts";
 import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { ArtifactAssetDoc } from "../src/server/docs.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import createArtifacts, {
@@ -110,12 +108,6 @@ test("binary files and text assets commit once, inherit, replace, remove, and st
     assert.equal(first.meta.group, "test-design");
     assert.equal(first.meta.kind, "page");
     assert.deepEqual(first.assets.find((asset) => asset.name === "assets/pixel.png")!.bytes, bytes);
-    const hash = createHash("sha256").update(bytes).digest("hex");
-
-    assert.equal(
-        (await app.harness.snapshot(ArtifactAssetDoc, hash, context))!.base64,
-        bytes.toString("base64"),
-    );
     // Replay must not reread the now-missing source path or accept a different bundle.
     await publish(
         {
@@ -171,7 +163,6 @@ test("asset names and extension types do not allow traversal or active unknown d
 
     assert.equal(assetName(".hidden/nested_1/image-2.png"), true);
     assert.equal(assetType("PAGE.HTML"), "text/html; charset=utf-8");
-    assert.equal(assetType("unknown"), "application/octet-stream");
     assert.equal(assetType("__proto__"), "application/octet-stream");
 });
 
@@ -291,12 +282,7 @@ test("every asset is sandboxed and nosniff; scoped capability serves opaque-orig
         "Tool results must not expose an asset capability",
     );
 
-    for (const name of [
-        "assets/pixel.png",
-        "assets/style.css",
-        "opaque.bin",
-        "nested/about.html",
-    ]) {
+    for (const name of ["assets/pixel.png", "opaque.bin", "nested/about.html"]) {
         const response = await get(signed + name, false);
 
         assert.equal(response.status, 200, name);

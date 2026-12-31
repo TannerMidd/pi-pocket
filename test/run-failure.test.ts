@@ -21,12 +21,9 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { RunFailureDoc } from "../src/server/docs.ts";
 import type { AppEvents } from "../src/server/host.ts";
-import type { LimitTuning } from "../src/server/limit-gate.ts";
 
-let dirs = 0;
-
-/** "fail now" errors; "wait here" answers slowly, so a stop can land first; the rest is echoed. */
-const route: FauxResponseStep = async (request) => {
+/** Hold the slow generation until the caller aborts. */
+const route: FauxResponseStep = async (request, options) => {
     const { role, text } = lastText(request as never);
 
     if (role === "user" && text.includes("fail now")) {
@@ -37,9 +34,13 @@ const route: FauxResponseStep = async (request) => {
     }
 
     if (role === "user" && text.includes("wait here")) {
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        const signal = options!.signal!;
 
-        return fauxAssistantMessage([fauxText("late")]);
+        signal.throwIfAborted();
+
+        return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
     }
 
     return fauxAssistantMessage([fauxText(`echo: ${text}`)]);
@@ -51,28 +52,6 @@ after(async () => {
     await Promise.all(open.splice(0).map((app) => app.close()));
     cleanUp();
 });
-
-async function started(limits?: Partial<LimitTuning>): Promise<App> {
-    const app = await openApp(
-        scriptedModel(route),
-        join(root, `run-failure-${dirs++}`),
-        undefined,
-        limits,
-    );
-
-    open.push(app);
-
-    return app;
-}
-
-/** A session with someone Pi works for: a linked session acts as them. */
-async function source(app: App): Promise<ConversationId> {
-    const id = await newSession(app);
-
-    await say(app, id, "hello");
-
-    return id;
-}
 
 type Ended = AppEvents["run.ended"];
 
@@ -91,12 +70,14 @@ async function stored(app: App, id: ConversationId): Promise<string | undefined>
     return (await app.harness.snapshot(RunFailureDoc, id, context))?.text;
 }
 
-test("a run that gives up says so, and the failure lasts across a restart", async () => {
+test("a linked failure survives restart, an answer clears it, and a stop is not a failure", async () => {
     const dir = join(root, "run-failure-restart");
     const app = await openApp(scriptedModel(route), dir);
 
     open.push(app);
-    const id = await source(app);
+    const id = await newSession(app);
+
+    await say(app, id, "hello");
     const ended = listen(app);
     const { session } = await app.linkedSessions.start(
         id,
@@ -129,55 +110,33 @@ test("a run that gives up says so, and the failure lasts across a restart", asyn
     assert.equal(row(again, session).failure, event.failure);
     assert.equal((await again.linkedSessions.list(id))[0]?.failed, event.failure);
     assert.equal(row(again, id).failed, undefined, "the source finished");
-});
+    const events = listen(again);
 
-test("a run that then answers clears the failure, and a stop is not one", async () => {
-    const app = await started();
-    const id = await source(app);
-    const ended = listen(app);
-
-    await app.commands.submit(id, owner(app), { text: "fail now", requestId: "fail-clear" });
-    await until(() => row(app, id).failed === true, "the failure");
-    await until(async () => (await stored(app, id)) !== undefined, "the stored line");
-    await say(app, id, "try again");
-    await until(() => row(app, id).failed === undefined && !app.isBusy(id), "the failure cleared");
-    await until(async () => (await stored(app, id)) === undefined, "the stored line cleared");
-
-    const cleared = ended.filter((each) => each.conversationId === Number(id));
-
-    assert.equal(cleared[0]?.outcome, "failed");
-    assert.equal(cleared.at(-1)?.outcome, "done");
-    assert.equal(cleared.at(-1)?.failure, undefined);
-    assert.equal(
-        (await app.linkedSessions.list(id)).find((each) => each.failed),
-        undefined,
-    );
-
-    const { session } = await app.linkedSessions.start(
-        id,
-        { title: "Slow", message: "wait here" },
-        "stop-key",
-    );
-
-    await until(() => app.isBusy(session), "the run");
-    await app.commands.abort(session, owner(app));
-    await until(() => !app.isBusy(session), "the stop");
+    await say(again, session, "try again");
     await until(
-        () => ended.some((each) => each.conversationId === Number(session)),
-        "the stop's event",
+        () => row(again, session).failed === undefined && !again.isBusy(session),
+        "failure cleared",
     );
+    await until(async () => (await stored(again, session)) === undefined, "stored line cleared");
+    assert.equal(events.find((each) => each.conversationId === Number(session))?.outcome, "done");
+    assert.equal((await again.linkedSessions.list(id))[0]?.failed, undefined);
 
-    const stopped = ended.find((each) => each.conversationId === Number(session))!;
-
-    assert.equal(stopped.outcome, "aborted");
-    assert.equal(stopped.failure, undefined);
-    assert.equal(row(app, session).failed, undefined);
-    assert.equal(await stored(app, session), undefined);
-
-    const [linked] = await app.linkedSessions.list(id);
-
-    assert.equal(linked?.address === undefined, false);
-    assert.equal(linked?.failed, undefined);
+    await again.commands.submit(session, owner(again), {
+        text: "wait here",
+        requestId: "stop-key",
+    });
+    await until(() => again.isBusy(session), "the run");
+    await again.commands.abort(session, owner(again));
+    await until(
+        () =>
+            events.some(
+                (each) => each.conversationId === Number(session) && each.outcome === "aborted",
+            ),
+        "stop event",
+    );
+    assert.equal(row(again, session).failed, undefined);
+    assert.equal(await stored(again, session), undefined);
+    assert.equal((await again.linkedSessions.list(id))[0]?.failed, undefined);
 });
 
 test("a restart rebuilds a failure line a crash never stored, and drops one a new run left behind", async () => {

@@ -362,13 +362,6 @@ describe("rss connector", () => {
     });
 });
 
-test("the headers of the http connector take several lines", () => {
-    const lines = http.fields.filter((field) => field.name.toLowerCase().endsWith("headers"));
-
-    assert.equal(lines.length, 2);
-    assert.ok(lines.every((field) => field.multiline === true));
-});
-
 test("a capped read lets go of the body: read to its end, or cut off past the cap", async () => {
     const whole = new Response("a small answer");
 

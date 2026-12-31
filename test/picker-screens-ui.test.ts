@@ -7,6 +7,7 @@ import {
     openApp,
     owner,
     root,
+    say,
     scriptedModel,
     until,
     work,
@@ -55,7 +56,7 @@ async function picker(t: TestContext, kind: "folder" | "model", component: strin
     );
 
     const model = scriptedModel((request) =>
-        lastText(request).role !== "user"
+        lastText(request).role !== "user" || lastText(request).text.includes("match ")
             ? fauxAssistantMessage("Ready")
             : fauxAssistantMessage(
                   [
@@ -85,6 +86,13 @@ async function picker(t: TestContext, kind: "folder" | "model", component: strin
     });
     await app.setOnboarding(owner(app), "done");
     const id = await newSession(app);
+
+    if (kind === "model") {
+        for (let i = 1; i <= 3; i++) {
+            await say(app, id, `match ${i}`);
+        }
+    }
+
     const guest = app.config.addUser("Other driver", "guest").user;
     let writes = 0;
 
@@ -262,6 +270,52 @@ test(
             ...model.models.map(row => h(parts["model:" + row.id], { key: row.id }))];
     `,
         );
+
+        // The stock pickers expose the active choice while the filter retains focus.
+        await page.setViewport({ width: 720, height: 450, scale: 1, mobile: false });
+        await page.evaluate(
+            `(await import("/store.js")).openSheet({ type: "find", query: "match" })`,
+        );
+        await see(`document.activeElement.matches(".find-input")`);
+        await page.press("ArrowUp");
+        await see(`document.querySelector(".find-result:last-child")?.classList.contains("on")`);
+        const visible = await page.evaluate(`
+            const input = document.activeElement;
+            const row = document.getElementById(input.getAttribute("aria-activedescendant"));
+            const rect = row?.getBoundingClientRect();
+            const field = input.getBoundingClientRect();
+            const body = input.closest(".sheet-body").getBoundingClientRect();
+
+            return String(row?.matches(".find-result.on") && field.top >= body.top &&
+                rect.top >= field.bottom && rect.bottom <= body.bottom);
+        `);
+
+        assert.equal(visible, "true");
+        const jumpedMatch = await page.evaluate(
+            `return document.querySelector(".find-result.on")?.id ?? ""`,
+        );
+
+        await page.press("Enter");
+        await see(`!document.querySelector(".find-input")`);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "find" })`);
+        await see(`document.activeElement.matches(".find-input")`);
+        await see(`document.activeElement.value === "match" &&
+            document.activeElement.getAttribute("aria-activedescendant") === ${JSON.stringify(jumpedMatch)}`);
+        await page.evaluate(`document.querySelector(".find-clear")?.click()`);
+        await see(
+            `document.querySelector(".find-input")?.value === "" && document.activeElement.matches(".find-input")`,
+        );
+        await page.press("Escape");
+        await see(`!document.querySelector(".find-input")`);
+        await page.setViewport({ width: 1120, height: 850, scale: 1, mobile: false });
+        await page.evaluate(`document.querySelector(".model-chip").focus();
+            (await import("/store.js")).openSheet({ type: "model" });`);
+        await see(`document.activeElement.matches(".model-menu [role=listbox]")`);
+        await page.press("ArrowDown");
+        await see(`document.getElementById(document.activeElement.getAttribute("aria-activedescendant"))
+            ?.matches(".pop-menu-row.on[aria-selected=false]")`);
+        await page.press("Escape");
+        await see(`document.activeElement.matches(".model-chip")`);
 
         const show = async () => {
             await page.evaluate(

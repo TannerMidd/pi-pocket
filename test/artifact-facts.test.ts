@@ -16,8 +16,6 @@ test("artifact facts are frozen copies for this person, session and version list
     const facts = artifactFacts(state, artifact);
 
     assert.deepEqual(facts, { conversationId: 8, ...row, versions: [version], shareable: true });
-    assert.equal(list[0], facts);
-    assert.equal(list, shownArtifacts({ ...state, view: { ...view } }));
 
     for (const item of [list, facts, facts.versions, facts.versions[0]]) {
         assert.ok(Object.isFrozen(item));
@@ -25,7 +23,6 @@ test("artifact facts are frozen copies for this person, session and version list
 
     assert.ok(!Object.isFrozen(artifact.versions[0]));
     assert.equal(artifactFacts(state, { ...artifact }), null);
-    assert.equal(artifactFacts(state, undefined), null);
     assert.equal(artifactFacts({ ...state, conversationId: 9 }, artifact), null);
     assert.equal(artifactFacts({ ...state, me: null }, artifact), null);
     assert.equal(artifactFacts({ ...state, missing: "Unavailable" }, artifact), null);

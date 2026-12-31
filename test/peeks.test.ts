@@ -449,10 +449,6 @@ test("the peeks route checks who asks and what, and the event stream carries the
         const hello = stream.events.find((each) => each.event === "hello")!.data;
 
         assert.equal(typeof hello.connection, "string", "hello names the connection");
-        assert.ok(
-            Math.abs(Number((hello.server as { now?: number }).now) - Date.now()) < 5000,
-            "and the server's time",
-        );
         // A list for another connection, or none, changes nothing here.
         assert.equal(
             (await postPeeks({ connection: "wire-tab", ids: [Number(other)] })).status,

@@ -1122,18 +1122,6 @@ async function readings(t: TestContext, dir: string) {
     return { s, stored, source, first, second };
 }
 
-test("adopt: a managed operation never runs against the original token or the sidecar", async (t) => {
-    const { s, stored } = await readings(t, "bridge-ops");
-    const before = await stored();
-
-    await assert.rejects(
-        s.load(bridge.replace('migrate: { note: "" }', 'ops: [{ add: "note", default: "" }]')),
-        /web.adoptRecords: use only additive/,
-    );
-    assert.deepEqual(await stored(), before);
-    assert.equal(await s.point(), undefined);
-});
-
 test("adopt: preview and failed saves leave the original usable; the first save binds only its source and the module history", async (t) => {
     const { s, stored, first, second } = await readings(t, "upgrade");
     const before = await stored();
@@ -1349,6 +1337,14 @@ test("adopt: reconciliation never adopts a pending version; a missing sidecar ca
 test("adopt: reject unsupported definitions, forged data, malformed ids and disappearing documents; distinguish absent and empty lists", async (t) => {
     const { s, first, stored } = await readings(t, "provenance");
     const before = await stored();
+
+    // A managed operation must not run against the original token or sidecar.
+    await assert.rejects(
+        s.load(bridge.replace('migrate: { note: "" }', 'ops: [{ add: "note", default: "" }]')),
+        /web.adoptRecords: use only additive/,
+    );
+    assert.deepEqual(await stored(), before);
+    assert.equal(await s.point(), undefined);
 
     for (const bad of [
         bridge.replace("x.readings.list", "x.other.list"),

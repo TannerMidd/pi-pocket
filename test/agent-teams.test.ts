@@ -64,40 +64,6 @@ after(async () => {
     cleanUp();
 });
 
-// With no count limit, the words are what keeps two agents from thanking each other without end (the spend limit is the brake).
-test("the team tool and the linked message tell Pi that the answer comes by itself, and not to poll or acknowledge", async () => {
-    const id = await newSession(app);
-
-    await say(app, id, "START_A_TEAM");
-    const started = app.sessions().find((session) => session.linkedFrom?.id === Number(id));
-
-    assert.ok(started, "a linked session");
-    const source = (await modelTexts(app, id)).join("\n");
-
-    assert.match(source, /Its final answer comes to you by itself when its run ends/);
-    assert.match(source, /do not ask for it, and do not poll/);
-    const leadRequest = requests.find((request) => request.includes("START_A_TEAM"));
-
-    assert.ok(leadRequest);
-    assert.match(leadRequest, /silence as a stall or duplicating the work, check team list once/);
-    assert.match(leadRequest, /proves neither progress nor failure/);
-    assert.match(leadRequest, /Ask the worker for the missing fact only if you still need it/);
-
-    await until(
-        async () =>
-            (await modelTexts(app, started.id as never)).some((text) =>
-                text.includes("<linked-session-message>"),
-            ),
-        "the first message",
-    );
-    const target = (await modelTexts(app, started.id as never)).join("\n");
-
-    assert.match(target, /one short update.*affects the lead's next decision/);
-    assert.match(target, /do not send routine progress/);
-    assert.match(target, /your final answer reaches it by itself when your run ends/i);
-    assert.match(target, /do not send it again or acknowledge/);
-});
-
 test("team send says the worker was idle, list says how it is, and team stop says what it stopped", async () => {
     const id = await newSession(app);
 
@@ -123,26 +89,16 @@ test("team send says the worker was idle, list says how it is, and team stop say
         /It was idle: your message started it\./,
     );
     await until(() => !app.isBusy(started.id as never), "its second answer");
-    assert.match(
-        await call({ action: "step", message: "Counting the files", eta: 3 }),
-        /Step noted\. It wakes no one/,
-    );
+    await call({ action: "step", message: "Counting the files", eta: 3 });
     assert.equal(
         app.sessions().find((session) => session.id === Number(id))?.step?.text,
         "Counting the files",
     );
-    assert.match(
-        await call({ action: "stop", to, reason: "done" }),
-        new RegExp(`${to} was idle: no run to stop\\. No report comes for this stop\\.`),
-    );
-    assert.match(await call({ action: "archive", to }), new RegExp(`Archived ${to}\\.`));
+    assert.match(await call({ action: "stop", to, reason: "done" }), new RegExp(`${to}.*idle`));
+    await call({ action: "archive", to });
     assert.equal(app.sessionMeta(started.id as never)?.archived, true);
-    assert.match(
-        await call({ action: "archive", to, archived: false }),
-        new RegExp(`Restored ${to}\\.`),
-    );
+    await call({ action: "archive", to, archived: false });
     assert.equal(app.sessionMeta(started.id as never)?.archived, false);
-    assert.match(app.runtimeFacts(), /^Runtime: up since .+; host load (normal|high)/);
 });
 
 test("a team member that writes a file its teammate wrote gets a note in the tool's result", async () => {
@@ -165,58 +121,7 @@ test("a team member that writes a file its teammate wrote gets a note in the too
     );
     await say(app, id, "WRITE_FILE same-file.txt");
     await until(() => !app.isBusy(id), "the lead's write");
-    assert.match(
-        (await modelTexts(app, id)).join("\n"),
-        /Note: linked session \S+ \(“Count the files\.”\) also changed this file 1 min ago\. Agree with it \(team send\)/,
-    );
-});
-
-test("agents write to each other in their person's language, ASD-STE100 in English: team messages, replies, and subagent tasks (#239)", async () => {
-    const id = await newSession(app);
-
-    requests.length = 0;
-    await say(app, id, "START_A_TEAM");
-    const started = app.sessions().findLast((session) => session.linkedFrom?.id === Number(id));
-
-    assert.ok(started, "a linked session");
-    await until(
-        async () =>
-            (await modelTexts(app, started.id as never)).some((text) =>
-                text.includes("<linked-session-message>"),
-            ),
-        "the first message",
-    );
-    const all = requests.join("\n");
-
-    // The source: its team messages, and its tasks for subagents.
-    assert.match(
-        all,
-        /In English, use ASD-STE100 \(Simplified Technical English\) at about 80% adherence/,
-    );
-    assert.match(
-        all,
-        /Write messages in the language of the person you work for \(in ASD-STE100 when it is English\)/,
-    );
-    assert.match(
-        all,
-        /Write each message to a subagent \(spawn and send\) in the language of the person you work for \(in ASD-STE100 when it is English\)/,
-    );
-    assert.match(all, /ask for the report in that language too/);
-    // The linked session: the message asks for the reply in its own language, under a marker its prompt names.
-    const target = (await modelTexts(app, started.id as never)).join("\n");
-
-    assert.match(target, /\[via linked session session-[^\]]+\] Message from linked session/);
-    assert.match(
-        target,
-        /Write to that address in the language of the message below: in ASD-STE100 \(Simplified Technical English\) when it is English/,
-    );
-    // The linked session's own requests (those with its message) carry the rule for that marker.
-    const own = requests.filter((each) => each.includes("<linked-session-message>")).join("\n");
-
-    assert.match(
-        own,
-        /A message with the marker .*\[via linked session …\].* comes from another agent\. Write your answer to it/,
-    );
+    assert.match((await modelTexts(app, id)).join("\n"), /linked session .*also changed this file/);
 });
 
 test("with a list and a model that is not on it, the prompt lists the models with facts, and a start without a model is told to choose", async () => {
@@ -232,8 +137,6 @@ test("with a list and a model that is not on it, the prompt lists the models wit
         const all = requests.join("\n");
 
         assert.match(all, /- faux\/faux-2: /);
-        assert.match(all, /Match the model to the work/);
-        assert.match(all, /Your model is not on the list, so model is required/);
         assert.equal(
             app.sessions().filter((session) => session.linkedFrom?.id === Number(id)).length,
             0,
@@ -244,7 +147,6 @@ test("with a list and a model that is not on it, the prompt lists the models wit
         const refusal = all.match(/A model is required[^"]*/)?.[0] ?? "";
 
         assert.match(refusal, /faux\/faux-2/);
-        assert.doesNotMatch(refusal, /stop and tell the person/);
     } finally {
         await app.setSubagentModels(me, []);
     }

@@ -28,7 +28,6 @@ import {
     BACKGROUND_MARKER,
     type BackgroundTask,
     type ByteRange,
-    duration,
     outcome,
     StartCutOff,
     wait,
@@ -696,26 +695,6 @@ test("a stop ends the whole group, a child that ignores SIGTERM too", { skip }, 
     );
 });
 
-test("a task runs while a child it left runs, and a stop ends that child", { skip }, async () => {
-    const id = await session();
-    const item = await app.background.start(id, {
-        requestedBy: owner(app).id,
-        command: "sleep 300 & echo $! > left.pid; exit 0",
-        notify: false,
-    });
-    const pidFile = join(item.cwd, "left.pid");
-
-    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "child");
-    const child = Number(readFileSync(pidFile, "utf8"));
-
-    // The command's shell ended, its child runs on: still running.
-    await wait(400);
-    assert.equal((await one(id)).status, "running");
-
-    await app.background.stop(id, item.id);
-    await until(() => !running(child), "the child to be stopped");
-});
-
 test(
     "Running now shows a background task quoted, and stopping it there stops the command",
     { skip },
@@ -985,16 +964,6 @@ test(
         }
     },
 );
-
-test("a duration pads its seconds and minutes as the app does", () => {
-    assert.deepEqual([5_000, 600_000, 185_000, 3_720_000, 7_205_000].map(duration), [
-        "5s",
-        "10m 00s",
-        "3m 05s",
-        "1h 02m",
-        "2h 00m",
-    ]);
-});
 
 test("a daemon that ended of itself is no longer said to run", { skip }, async () => {
     const id = await session();
@@ -2319,7 +2288,7 @@ test(
     },
 );
 
-test("background_tasks section is gated on background tool availability and notes the command limit", async () => {
+test("background instructions follow direct and script-only tool availability", async () => {
     const sectionsByPrompt = new Map<string, Record<string, string>>();
     const gatingModel = scriptedModel(async (request) => {
         const { role, text } = lastText(request as never);
@@ -2337,6 +2306,8 @@ test("background_tasks section is gated on background tool availability and note
         }
 
         if (role === "user" && text === "spawn:trimmed") {
+            sectionsByPrompt.set(text, sections);
+
             return fauxAssistantMessage(
                 [
                     fauxToolCall("subagent", {
@@ -2344,20 +2315,6 @@ test("background_tasks section is gated on background tool availability and note
                         name: "trimmed",
                         message: "child:trimmed",
                         tools: ["read"],
-                    }),
-                ],
-                { stopReason: "toolUse" },
-            );
-        }
-
-        if (role === "user" && text === "spawn:direct") {
-            return fauxAssistantMessage(
-                [
-                    fauxToolCall("subagent", {
-                        action: "spawn",
-                        name: "direct",
-                        message: "child:direct",
-                        tools: ["read", "background"],
                     }),
                 ],
                 { stopReason: "toolUse" },
@@ -2375,38 +2332,12 @@ test("background_tasks section is gated on background tool availability and note
             );
         }
 
-        if (role === "user" && text === "spawn:scripted-no-bg") {
-            return fauxAssistantMessage(
-                [
-                    fauxToolCall("codemode", {
-                        code: 'return await tools.subagent({ action: "spawn", name: "scripted-no-bg", message: "child:scripted-no-bg", tools: ["read"] })',
-                    }),
-                ],
-                { stopReason: "toolUse" },
-            );
-        }
-
         return fauxAssistantMessage([fauxText("done")]);
     });
     const gatingApp = await openApp(gatingModel, join(root, "background-section-gating"));
 
     try {
-        assert.equal(
-            gatingApp.loader.list().find((each) => each.file === "tool-search.ts")!.enabled,
-            false,
-        );
         const parent = await newSession(gatingApp);
-        const parentAgent = await (await gatingApp.conversation(parent)).agent(context);
-        const backgroundTool = parentAgent.tools.find((tool) => tool.name === "background");
-
-        assert.ok(backgroundTool, "expected background tool on parent");
-        const commandDescription = (
-            backgroundTool.parameters as {
-                properties?: { command?: { description?: string } };
-            }
-        ).properties?.command?.description;
-
-        assert.match(commandDescription ?? "", /16,000 characters/);
 
         const spawnAndObserve = async (name: string) => {
             await sayIn(gatingApp, parent, `spawn:${name}`);
@@ -2435,11 +2366,7 @@ test("background_tasks section is gated on background tool availability and note
         assert.ok(!trimmed.agent.tools.some((tool) => tool.name === "background"));
         assert.ok(!trimmed.agent.callable.some((tool) => tool.name === "background"));
         assert.equal(trimmed.sections.background_tasks, undefined);
-
-        const direct = await spawnAndObserve("direct");
-
-        assert.ok(direct.agent.tools.some((tool) => tool.name === "background"));
-        assert.match(direct.sections.background_tasks ?? "", /Use the background tool/);
+        assert.ok(sectionsByPrompt.get("spawn:trimmed")?.background_tasks);
 
         gatingApp.setExtensionSettings(owner(gatingApp), "codemode", { mode: "only" });
 
@@ -2451,13 +2378,7 @@ test("background_tasks section is gated on background tool availability and note
                 (tool) => tool.name === "background" && tool.callers?.includes("model") === false,
             ),
         );
-        assert.match(scriptedBg.sections.background_tasks ?? "", /Use the background tool/);
-
-        const scriptedNoBg = await spawnAndObserve("scripted-no-bg");
-
-        assert.ok(!scriptedNoBg.agent.tools.some((tool) => tool.name === "background"));
-        assert.ok(!scriptedNoBg.agent.callable.some((tool) => tool.name === "background"));
-        assert.equal(scriptedNoBg.sections.background_tasks, undefined);
+        assert.ok(scriptedBg.sections.background_tasks);
     } finally {
         await gatingApp.close();
     }

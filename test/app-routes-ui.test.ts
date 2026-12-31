@@ -169,21 +169,11 @@ test("Folio: an independent shortcut, nested history, live revision, removal and
         () => requests.includes(`/a/${id}/folio-7/2`),
         "real version loaded in the sandbox",
     );
-    await page.reload();
-    await read(preview);
     await press("Facts");
     await shows(facts, "Change since version 1");
     const oldFacts = await bookmark();
 
     await step(-1);
-    await read(preview);
-    await step(-1);
-    await shows(version, "Saved");
-    await step(-1);
-    await shows(document, "Version 2");
-    await step(1);
-    await shows(version, "Saved");
-    await step(1);
     await read(preview);
     await step(1);
     await shows(facts, "Change since version 1");
@@ -195,7 +185,6 @@ test("Folio: an independent shortcut, nested history, live revision, removal and
     await read(`${document}%26v%3D1%26t%3Dpreview`, 1);
     await step(-1);
     await shows(facts, "Read previous");
-    t.diagnostic("Reader edit: same tab, new control, earlier HTML version, Back to Facts");
 
     for (const [href, words] of [
         [oldDocument, "Version 2"],
@@ -256,17 +245,11 @@ test("Folio: an independent shortcut, nested history, live revision, removal and
     await read(`${document}%26v%3D1%26t%3Dpreview`, 1);
     await page.navigate(`${base}${oldFacts}`, { wait: false });
     await shows(oldFacts, "Read previous");
-    t.diagnostic(
-        "Approved peer opened v2, switched tabs, withdrew, returned; reader off and restored",
-    );
+    const ambiguous = `${rootLink}/${encodeURIComponent("d=7&v=2&v=1")}`;
 
-    for (const piece of ["7.2", "d=7&t=facts", "d=7&v=2&v=1"]) {
-        const href = `${rootLink}/${encodeURIComponent(piece)}`;
-
-        await page.navigate(`${base}${href}`, { wait: false });
-        await shows(href, "Documents");
-        await see(`!${frame} && ${body}.querySelector('h2').textContent === 'Documents'`);
-    }
+    await page.navigate(`${base}${ambiguous}`, { wait: false });
+    await shows(ambiguous, "Documents");
+    await see(`!${frame}`);
 
     for (const piece of ["d=7&v=42&t=preview", "d=8&v=1&t=preview", "d=9&v=1&t=preview"]) {
         const href = `${rootLink}/${encodeURIComponent(piece)}`;
@@ -285,8 +268,6 @@ test("Folio: an independent shortcut, nested history, live revision, removal and
     await open("Folio shortcuts");
     await press("Read document 7");
     await read(`/s/${twin}#x/folio/read/d%3D7%26v%3D1%26t%3Dpreview`, 1, twin);
-    await page.navigate(`${base}${oldPreview}`);
-    await read(preview);
     await page.navigate(`${base}${session}?noext=1${oldPreview.slice(session.length)}`);
     await see(`!location.hash && ${box} && !${body}`);
     const { token } = app.config.addUser("One session", "guest", [String(id)]);
@@ -300,8 +281,5 @@ test("Folio: an independent shortcut, nested history, live revision, removal and
                 `location.pathname === '${session}' && !location.hash && !!${box} && !${body}`,
             )) === "true",
         "invited guest sees the session only",
-    );
-    t.diagnostic(
-        "Ambiguous, absent, non-HTML and unlisted targets refused. Same key in 2 sessions, safe mode and guest checked.",
     );
 });

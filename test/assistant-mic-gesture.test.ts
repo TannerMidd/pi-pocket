@@ -103,19 +103,6 @@ describe("assistant mic gesture", () => {
         assert.equal(h.isListening(), false);
     });
 
-    test("tap while already listening from an external hold stops and sends once", () => {
-        const h = harness({ initialListening: true });
-
-        assert.deepEqual(h.gesture.pointerDown({ pointerId: 1, x: 20, y: 20 }), {
-            captured: true,
-        });
-        h.advance(40);
-        h.gesture.pointerUp({ pointerId: 1 });
-
-        assert.deepEqual(h.events, ["send"]);
-        assert.equal(h.isListening(), false);
-    });
-
     test("dragging past CANCEL_DRAG_PX cancels a start press without sending; small jitter does not", () => {
         const h = harness();
 

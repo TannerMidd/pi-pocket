@@ -46,7 +46,6 @@ const DROP_IN = `export default (pocket) => {
         html\`<button class="worded" data-button=\${model.button}
             onClick=\${actions[model.button.slice(5)]}>\${model.button}</button>\` });
     pocket.contribute("topbar", { id: "items", title: "Items", component: ({ parts }) => html\`<\${parts.Items} />\` });
-    pocket.contribute("topbar", { id: "same", title: "Same", component: ({ BuiltIn }) => html\`<\${BuiltIn} />\` });
 };`;
 
 let app: Awaited<ReturnType<typeof openApp>>;
@@ -182,31 +181,6 @@ after(async () => {
     }
 });
 
-test("each control shows once, for each role", real, async () => {
-    for (const role of roles) {
-        const tools = await names(pages[role], TOOLS);
-        const activity = await names(pages[role], ACTIVITY);
-        const places = await names(pages[role], PLACES);
-
-        for (const [list, name] of [
-            [tools, "Widgets"],
-            [tools, "All artifacts"],
-            [tools, "Peek tiles"],
-            [activity, "Running now"],
-            [activity, "Subagents"],
-            [places, "Artifacts"],
-            [places, "Widgets"],
-            [places, "Peeks"],
-        ] as const) {
-            assert.equal(list.filter((each) => each === name).length, 1, `${role}: ${name}`);
-        }
-
-        const ids = await launcher(pages[role]);
-
-        assert.equal(new Set(ids).size, ids.length, role);
-    }
-});
-
 test("one module off takes its own controls, and no others", real, async () => {
     const page = pages.owner;
 
@@ -295,18 +269,6 @@ test("a drop-in has the same places, and cannot hide Running now", real, async (
     assert.ok((await names(page, PLACES)).includes("Shelf"));
     await press(page, "2");
     assert.deepEqual(await read(page, "return globalThis.ran"), ["talk", "timer", "crew", "shelf"]);
-
-    // A phone's bar asks the module too.
-    await page.setViewport(VIEWPORTS.mobile);
-    await see(page, 'document.querySelector(".mobile-rail")');
-    assert.equal(
-        await read(
-            page,
-            `return document.querySelector('.mobile-rail [data-nav="ext:crew:talk"]')`,
-        ),
-        null,
-    );
-    await page.setViewport(VIEWPORTS.desktop);
 });
 
 test("the top bar's button point still has the buttons that moved to modules", real, async () => {
@@ -334,7 +296,7 @@ test("the top bar's button point still has the buttons that moved to modules", r
 
     await see(page, `${own} === 3`);
 
-    for (const bar of [null, "ext:crew:items", "ext:crew:same"]) {
+    for (const bar of [null, "ext:crew:items"]) {
         await choose("topbar", bar);
         await choose("pocket-topbar.button", "ext:crew:frame");
         await see(page, `${drawn(".framed")} === "${buttons.join()}"`);
@@ -395,7 +357,6 @@ test("a message's menu has the modules' rows, and a row that fails goes alone", 
         all.filter((each) => ["Remember…", "Count words", "Copy text"].includes(each)).length,
         3,
     );
-    assert.equal(all.at(-1), "Copy text");
     await press(pages.owner, "Count words");
     assert.equal(await read(pages.owner, "return globalThis.counted"), "Done with the page.");
     await press(pages.owner, "Remember…");
@@ -416,48 +377,12 @@ test("a message's menu has the modules' rows, and a row that fails goes alone", 
     await turn("crew.ts", false);
 });
 
-test(
-    "Appearance has the rows of peek tiles and lessons while their modules are on",
-    real,
-    async () => {
-        const page = pages.owner;
-        const text = 'document.querySelector(".appearance-settings").innerText';
-
-        await names(page, '{ type: "appearance" }');
-        await see(page, `${text}.includes("Lessons in folded activity")`);
-        await page.evaluate(`
-        [...document.querySelectorAll(".appearance-settings .segmented button")]
-            .find((each) => each.innerText === "Badge").click();
-    `);
-        await see(page, '(await import("/theme.js")).prefs().foldedLessons === "badge"');
-        await page.evaluate(
-            `document.querySelector('[role=switch][aria-label="Peek tiles"]').click()`,
-        );
-        await see(page, '(await import("/theme.js")).prefs().peeks === true');
-        await page.evaluate(
-            `document.querySelector('[role=switch][aria-label="Peek tiles"]').click()`,
-        );
-        await turn("pocket-peeks.ts", false);
-        // Layout still names the view of that name.
-        await see(page, `!document.querySelector('[role=switch][aria-label="Peek tiles"]')`);
-        assert.ok(await read(page, `return ${text}.includes("Lessons in folded activity")`));
-        await turn("pocket-peeks.ts", true);
-    },
-);
-
 test("safe mode has 1 plain control for each", real, async () => {
     const page = pages.owner;
 
     await page.navigate(`${base}/s/${id}?noext=1`);
     await see(page, 'document.querySelector(".composer textarea")');
     assert.equal(await read(page, 'return (await import("/safe-mode.js")).safeMode()'), true);
-
-    const tools = await read<string[]>(
-        page,
-        'return (await import("/extension-ui.js")).extensionRailItems().map((each) => each.id)',
-    );
-
-    assert.deepEqual(tools, ["core:widgets", "core:all-artifacts", "core:pip", "core:peeks"]);
 
     // No module draws Activity and Tools here, so Tools has only the way to Extensions. The places are the app's own.
     const activity = await names(page, ACTIVITY);

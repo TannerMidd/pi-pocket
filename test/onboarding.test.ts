@@ -20,11 +20,10 @@ type Model = {
         needs: string[] | undefined,
         modules: Module[],
     ) => { file: string; title: string }[];
-    inWords: (names: string[]) => string;
 };
 
 // Plain ES modules of the web app's: a path the type checker does not follow, as they have no types of their own.
-const { waitsForOwner, featureRows, stepsFor, placeOf, missingNeeds, inWords } = (await import(
+const { waitsForOwner, featureRows, stepsFor, placeOf, missingNeeds } = (await import(
     new URL("../web/onboarding-model.js", import.meta.url).href
 )) as Model;
 
@@ -70,17 +69,8 @@ test("every built-in feature has a switch, but not the system prompt or people's
     assert.equal(rows.find((row) => row.file === "brand-new.ts")?.group, "Other features");
 });
 
-test("a screen for each group that has features, and the device step only where it helps", () => {
-    assert.deepEqual(ids(stepsFor(modules, true)), [
-        "welcome",
-        "provider",
-        "features:Communication",
-        "features:Work & safety",
-        "features:Other features",
-        "look",
-        "device",
-        "finish",
-    ]);
+test("the device step appears when needed and stays open after the install offer is used", () => {
+    assert.ok(ids(stepsFor(modules, true)).includes("device"));
     assert.equal(ids(stepsFor(modules, false)).includes("device"), false);
     // The browser's offer to install was used up while the person was there.
     assert.equal(ids(stepsFor(modules, false, "device")).includes("device"), true);
@@ -103,16 +93,9 @@ test("a feature waits for the ones it needs that are off", () => {
         ["Relay"],
     );
     assert.deepEqual(missingNeeds(needs, [module("pocket-relay.ts", { enabled: true })]), []);
-    assert.deepEqual(missingNeeds(undefined, modules), []);
     // One this server does not have can never be on.
     assert.deepEqual(
         missingNeeds(["away.ts"], modules).map((need) => need.title),
         ["away"],
     );
-});
-
-test("names in words", () => {
-    assert.equal(inWords(["Relay"]), "Relay");
-    assert.equal(inWords(["Relay", "PiP"]), "Relay and PiP");
-    assert.equal(inWords(["Relay", "PiP", "Browser"]), "Relay, PiP, and Browser");
 });

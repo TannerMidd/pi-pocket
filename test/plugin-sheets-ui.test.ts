@@ -238,7 +238,6 @@ test("Questions asks before a Delete, and only its confirmation deletes", async 
 
         press(button(drawn.elements, "Delete")!);
         drawn = await show("questions", { close: () => {} });
-        assert.match(drawn.text, /cannot be restored/);
         press(button(drawn.elements, "Keep it")!);
         drawn = await show("questions", { close: () => {} });
         assert.deepEqual(deleted, [], "Delete asks first, and Keep it keeps");

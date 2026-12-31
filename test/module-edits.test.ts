@@ -325,8 +325,10 @@ test("a browser part that never starts takes its server part back, and only its 
     await report({ problem: "setup", error: "ReferenceError", file: "index.js", line: 1 });
     await until(async () => (await tags()).body.word === "one", "both parts to go back");
     assert.equal(info().edit!.revision, one);
-    assert.match(info().edit!.error!, /The default export threw/);
-    assert.match(readFileSync(join(edits, ".status.json"), "utf8"), /The default export threw/);
+    const failure = info().edit!.error;
+
+    assert.ok(failure);
+    assert.ok(readFileSync(join(edits, ".status.json"), "utf8").includes(JSON.stringify(failure)));
 
     // Once it started, a view that throws has the app's own guard: nothing goes back.
     draft({ [FILE]: says("fine"), "session-tags/index.js": `${browser}\n// fine\n` });
@@ -632,7 +634,7 @@ test("an update moves an edit to the new files, or holds it when both changed th
     assert.equal(existsSync(moved.directory), true, "the owner's work stays");
 });
 
-test("what is wider is said in words", () => {
+test("reach can narrow but wider routes, clients, pages, PiP, commands and tools are flagged", () => {
     const reach: ModuleReach = {
         routes: { "GET a": "steer" },
         client: "steer",

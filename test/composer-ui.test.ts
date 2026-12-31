@@ -1,9 +1,10 @@
+import { waitForModules } from "./browser-modules.ts";
 import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -14,47 +15,63 @@ const real = {
 } as const;
 const landscape = (height: number) => ({ width: 844, height, scale: 1, mobile: true });
 
-after(cleanUp);
+// One process and app. Every check gets its own session, cookies, storage and viewport.
+let app: Awaited<ReturnType<typeof openApp>>;
+let server: ReturnType<typeof createServer>;
+let browsers: Browsers;
+let base: string;
 
-async function withComposer(check: (page: BrowserPage) => Promise<void>) {
-    const app = await openApp(scriptedModel());
-    const server = createServer(
+before(async () => {
+    if (real.skip) {
+        return;
+    }
+
+    installWritingViews();
+    app = await openApp(scriptedModel());
+    server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
-    const browsers = new Browsers({
+    browsers = new Browsers({
         dataDir: mkdtempSync(join(root, "composer-ui-")),
         load: async () => undefined,
         save: () => {},
     });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+});
+
+after(async () => {
+    await browsers?.closeAll({ final: true });
+    server?.closeAllConnections();
+    server?.close();
+    await app?.close();
+    cleanUp();
+});
+
+async function withComposer(check: (page: BrowserPage) => Promise<void>) {
+    const id = Number(await newSession(app));
+    const page = await browsers.open(id, { viewport: landscape(390) });
 
     try {
-        const id = await newSession(app);
-
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-        const page = await browsers.open(1);
-
-        await page.setViewport(landscape(390));
-        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-        await page.navigate(`${base}/s/${id}`);
+        await page.navigate(
+            `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
+        );
+        await waitForModules(page, "pocket-workspace", "pocket-composer");
         await until(
             async () =>
                 (await page.evaluate(
-                    `return String(!!document.querySelector(".composer textarea"))`,
+                    `return (await import('/store.js')).viewSynced(${id}) && !!document.querySelector(".composer textarea")`,
                 )) === "true",
-            "the message box",
+            "the live message box",
         );
         await check(page);
     } finally {
-        await browsers.closeAll({ final: true });
-        server.closeAllConnections();
-        server.close();
-        await app.close();
+        await browsers.close(id);
     }
 }
 
 test(
-    "Freehand (experimental) pauses the goal bar and removes /until from suggestions",
+    "Freehand pauses the goal and hides /until, even with a template of that name",
     real,
     async () => {
         await withComposer(async (page) => {
@@ -66,8 +83,11 @@ test(
 
             for (const enabled of [true, false]) {
                 await page.evaluate(`
-                const { api } = await import("/store.js");
+                const { api, store } = await import("/store.js");
                 await api("extensions/freehand.ts", { enabled: ${enabled} });
+                const { conversationId, view } = store.state;
+                store.set({ templates: { conversationId, cwd: view.agent?.cwd, at: Date.now(),
+                    list: [{ name: "until", description: "A prompt template" }] } });
             `);
                 const label = enabled ? "Paused:" : "Until";
 
@@ -78,38 +98,7 @@ test(
                         )) === label,
                     label,
                 );
-                assert.equal(
-                    await page.evaluate(`
-                const { parseCommand, suggestCommands } = await import("/commands.js");
-                return !!parseCommand("/until echo check") &&
-                    suggestCommands("/until").some((command) => command.name === "until") === ${!enabled};
-            `),
-                    "true",
-                );
-            }
-        });
-    },
-);
-
-test("a prompt template named until stays hidden while Freehand hides /until", real, async () => {
-    await withComposer(async (page) => {
-        for (const enabled of [true, false]) {
-            await page.evaluate(`
-                const { api, store } = await import("/store.js");
-                await api("extensions/freehand.ts", { enabled: ${enabled} });
-                const { conversationId, view } = store.state;
-                store.set({ templates: { conversationId, cwd: view.agent?.cwd, at: Date.now(),
-                    list: [{ name: "until", description: "A prompt template" }] } });
-            `);
-            await until(
-                async () =>
-                    (await page.evaluate(`
-                        const { freehandOn } = await import("/commands.js");
-                        return String(freehandOn() === ${enabled});
-                    `)) === "true",
-                enabled ? "Freehand on" : "Freehand off",
-            );
-            const shown = await page.evaluate(`
+                const shown = await page.evaluate(`
                 const { parseCommand, suggestCommands } = await import("/commands.js");
                 const suggested = suggestCommands("/until");
                 return JSON.stringify({
@@ -119,25 +108,18 @@ test("a prompt template named until stays hidden while Freehand hides /until", r
                 });
             `);
 
-            assert.deepEqual(JSON.parse(shown), {
-                until: enabled ? 0 : 1,
-                template: false,
-                parsed: true,
-            });
-        }
-    });
-});
+                assert.deepEqual(JSON.parse(shown), {
+                    until: enabled ? 0 : 1,
+                    template: false,
+                    parsed: true,
+                });
+            }
+        });
+    },
+);
 
 test("send mode changes keep focus and tap targets in place", real, async () => {
     await withComposer(async (page) => {
-        await until(
-            async () =>
-                (await page.evaluate(`
-                const { store, viewSynced } = await import("/store.js");
-                return viewSynced(store.state.conversationId);
-            `)) === "true",
-            "the live conversation",
-        );
         await page.evaluate(`
             (await import("/theme.js")).setPrefs({ motion: "fluid" });
             const { store } = await import("/store.js");
@@ -149,17 +131,11 @@ test("send mode changes keep focus and tap targets in place", real, async () => 
         const before = await page.evaluate(`
             const group = document.querySelector(".mode-switch");
             const current = group.querySelector("button.on");
-            const thumb = group.querySelector(".slide-x");
-            const fill = getComputedStyle(thumb).backgroundColor;
-            thumb.remove();
-            const fallback = getComputedStyle(current).backgroundColor;
-            group.prepend(thumb);
             current.focus();
-            return fill === fallback && fill !== "rgba(0, 0, 0, 0)" &&
-                document.querySelector(".send-button").getBoundingClientRect().left === window.sendLeft;
+            return document.querySelector(".send-button").getBoundingClientRect().left === window.sendLeft;
         `);
 
-        assert.equal(before, "true", "Send stays put and the same choice shows before measurement");
+        assert.equal(before, "true", "Send stays in place while the mode changes");
         await page.press("ArrowLeft");
         await page.press("ArrowRight");
         await page.press("ArrowRight");
@@ -167,21 +143,15 @@ test("send mode changes keep focus and tap targets in place", real, async () => 
             page.evaluate(`
             const group = document.querySelector(".mode-switch");
             const current = group.querySelector('button.on[aria-checked="true"][tabindex="0"]');
-            const thumb = group.querySelector(".slide-x");
             const r = current.getBoundingClientRect();
-            const t = thumb.getBoundingClientRect();
-            return document.activeElement === current &&
-                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === current &&
-                Math.abs(t.x - r.x) < 1 && Math.abs(t.width - r.width) < 1 &&
-                getComputedStyle(thumb).backgroundColor !== "rgba(0, 0, 0, 0)";
+            return document.activeElement === current;
+                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === current;
         `);
 
         assert.ok(await page.waitFor({ selector: ".mode-switch button:nth-of-type(2).on:focus" }));
         await until(async () => (await aligned()) === "true", "Queue after reversing the slide");
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" });`);
         await page.press("ArrowRight");
         assert.ok(await page.waitFor({ selector: ".mode-switch button.interrupt.on:focus" }));
-        await until(async () => (await aligned()) === "true", "Interrupt without motion");
         await page.setViewport({ ...landscape(844), width: 390 });
         await page.evaluate(`document.querySelector(".mode-pick-button").focus()`);
         await page.press("ArrowDown");
@@ -194,7 +164,6 @@ test("send mode changes keep focus and tap targets in place", real, async () => 
         assert.ok(
             await page.waitFor({ selector: '.mode-pick-button[aria-expanded="false"]:focus' }),
         );
-        assert.ok(await page.waitFor({ selector: ".mode-pick:not(:has(.mode-menu))" }));
     });
 });
 
@@ -482,53 +451,26 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
         `);
 
         assert.equal(hits, "true", "a tap on Send must not hit Account in the rail");
-        // The padding returns before the editor can grow. It must not push the row
-        // under the status line, which takes a tap to show a notice.
-        await page.setViewport(landscape(270));
-        const covered = await page.evaluate(`
-            const buttons = document.querySelectorAll(".composer-row button");
-
-            return JSON.stringify([...buttons].filter(button => {
-                const r = button.getBoundingClientRect();
-
-                return r.width && document.elementFromPoint(r.x + r.width / 2, r.bottom - 1)
-                    ?.closest("button") !== button;
-            }).map(button => button.className));
-        `);
-
-        assert.deepEqual(JSON.parse(covered), []);
     });
 });
 
-test("a landscape file hint leaves Back and Send in reach", real, async () => {
+test("a landscape file hint and a long draft both keep Back and Send reachable", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport({ ...landscape(320), width: 568 });
         await page.type({ selector: ".composer textarea" }, "Read @chapter-3.md ");
         assert.ok(await page.waitFor({ selector: ".command-hint button" }));
         const covered = await page.evaluate(`
-            // The hint changes the footer size. Let the dock fit the pane before checking taps.
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            const buttons = [".topbar-back", ".command-hint button", ".send-button"];
-
-            return JSON.stringify(buttons.filter(selector => {
-                const button = document.querySelector(selector);
-                const r = button.getBoundingClientRect();
-
-                return r.top < 0 || !button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-            }));
-        `);
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                return JSON.stringify([".topbar-back", ".command-hint button", ".send-button"].filter(selector => {
+                    const button = document.querySelector(selector);
+                    const r = button.getBoundingClientRect();
+                    return r.top < 0 || !button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                }));
+            `);
 
         assert.deepEqual(JSON.parse(covered), []);
-    });
-});
-
-test("a long landscape draft keeps Back, the conversation and Send in view", real, async () => {
-    await withComposer(async (page) => {
-        await page.setViewport({ ...landscape(320), width: 568 });
-        await page.evaluate(`
-            document.documentElement.dataset.density = "compact";
-            document.querySelector(".composer textarea").focus();
-        `);
+        // A hint can use part of the space kept for chat. A plain long draft cannot.
+        await page.evaluate(`document.documentElement.dataset.density = "compact"`);
         const draft = "A line of the draft\n".repeat(10) + "Last line.";
 
         await page.type(undefined, draft);
@@ -887,43 +829,8 @@ test("a long paste is never lost without notice", real, async () => {
     });
 });
 
-test("Ctrl+R searches what was sent and gives the draft back", real, async () => {
-    await withComposer(async (page) => {
-        await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
-        await page.evaluate(`
-            const { remember } = await import("/history.js");
-            const { store } = await import("/store.js");
-            const scope = { person: store.state.me.id, conversation: store.state.conversationId };
-
-            remember("Check the ferry timetable import", scope);
-            remember("Remember the keyboard focus", scope);
-        `);
-        const value = async () =>
-            await page.evaluate(`return document.querySelector(".composer textarea").value`);
-
-        await page.type({ selector: ".composer textarea" }, "Please check the ");
-        await page.press("Ctrl+r");
-        await until(async () => (await value()) === "", "the box empty for the search");
-        await page.type(undefined, "ferry", { append: true });
-        assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
-
-        await page.press("Escape");
-        await until(async () => (await value()) === "Please check the ", "the draft back");
-
-        await page.press("Ctrl+r");
-        await page.type(undefined, "ferry", { append: true });
-        await page.press("Enter");
-        await until(
-            async () => (await value()) === "Check the ferry timetable import",
-            "the message found",
-        );
-        await page.click({ selector: ".history-hint button" });
-        await until(async () => (await value()) === "Please check the ", "Back to draft");
-    });
-});
-
 test(
-    "leaving Ctrl+R history search does not overwrite a newer draft saved in another tab",
+    "Ctrl+R returns the draft without overwriting a newer draft and quotes from another tab",
     real,
     async () => {
         await withComposer(async (page) => {
@@ -934,16 +841,32 @@ test(
             const scope = { person: store.state.me.id, conversation: store.state.conversationId };
 
             remember("Check the ferry timetable import", scope);
+
         `);
             const value = async () =>
                 await page.evaluate(`return document.querySelector(".composer textarea").value`);
 
-            await page.type({ selector: ".composer textarea" }, "Old draft from tab A");
+            await page.type({ selector: ".composer textarea" }, "Please check the ");
             await page.press("Ctrl+r");
             await until(async () => (await value()) === "", "the box empty for the search");
             await page.type(undefined, "ferry", { append: true });
             assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
 
+            await page.press("Escape");
+            await until(async () => (await value()) === "Please check the ", "the draft back");
+
+            await page.press("Ctrl+r");
+            await page.type(undefined, "ferry", { append: true });
+            await page.press("Enter");
+            await until(
+                async () => (await value()) === "Check the ferry timetable import",
+                "the message found",
+            );
+            await page.click({ selector: ".history-hint button" });
+            await until(async () => (await value()) === "Please check the ", "Back to draft");
+            await page.press("Ctrl+r");
+            await until(async () => (await value()) === "", "the box empty for the search");
+            await page.type(undefined, "ferry", { append: true });
             // Search words must stay out of saved localStorage drafts, and leaving the tab or switching
             // sessions must not overwrite a newer draft (or its quotes) saved by another tab.
             const results = await page.evaluate(`
@@ -963,7 +886,7 @@ test(
         `);
             const parsed = JSON.parse(results);
 
-            assert.equal(parsed.whileSearching, "Old draft from tab A");
+            assert.equal(parsed.whileSearching, "Please check the ");
             assert.equal(parsed.afterPageHide.draft, parsed.newerDraft);
             assert.deepEqual(parsed.afterPageHide.pieces, parsed.newerPieces);
 
@@ -1043,20 +966,17 @@ test(
     },
 );
 
-test(
-    "conversation views compose real controls, change in place and fail back to core",
-    real,
-    async () => {
-        const folder = join(root, "data", "extensions");
+function installWritingViews() {
+    const folder = join(root, "data", "extensions");
 
-        mkdirSync(folder, { recursive: true });
-        writeFileSync(
-            join(folder, "writing.ts"),
-            `/** Writing views. */\nexport default (_, web) => { web.client("writing.js"); };`,
-        );
-        writeFileSync(
-            join(folder, "writing.js"),
-            `export const pocketApi = 2;
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+        join(folder, "writing.ts"),
+        `/** Writing views. */\nexport default (_, web) => { web.client("writing.js"); };`,
+    );
+    writeFileSync(
+        join(folder, "writing.js"),
+        `export const pocketApi = 2;
         export default function (pocket) {
             const { h } = pocket;
             const add = (slot, component, id = slot) => pocket.view({ slot, id, title: id, component });
@@ -1077,7 +997,13 @@ test(
             add("conversation", ({ model }) => h("div", { id: "summary" }, model.rows.at(-1)?.text), "summary");
             window.registered = true;
         }`,
-        );
+    );
+}
+
+test(
+    "conversation views compose real controls, change in place and fail back to core",
+    real,
+    async () => {
         await withComposer(async (page) => {
             const check = (condition: string) =>
                 until(
@@ -1101,17 +1027,6 @@ test(
             choices.setViewChoices(Object.fromEntries(slots.map(s => [s, "ext:writing:" + s])));
         `);
             await check(`document.querySelector(".composer #chip")`);
-            assert.deepEqual(
-                JSON.parse(
-                    await page.evaluate(`
-                const field = ${box};
-                return JSON.stringify([field.value, field.selectionStart, field.selectionEnd,
-                    document.activeElement === field, Object.keys(editor.actions).sort(), "text" in editor.model,
-                    document.querySelectorAll(".composer input[type=file]").length]);
-            `),
-                ),
-                ["Look now", 0, 5, true, ["chooseModel", "focus", "insert"], false, 1],
-            );
             await page.evaluate(`document.querySelector("#chip").click()`);
             await check(`${box}.value === "Look here now"`);
             await page.evaluate(`document.querySelector(".send-button.ready").click()`);

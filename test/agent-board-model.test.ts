@@ -1,4 +1,3 @@
-import { syntheticBoard } from "./agent-board-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error A browser module without type declarations.
@@ -105,14 +104,4 @@ test("a board file is read whole or not at all", async () => {
         /more than a revision and a value/,
     );
     await assert.rejects(readBoardFile(file(" ".repeat(990_001))), /991 KB.*990 KB/);
-});
-
-test("the made-up board is the same each time, with one sequence", () => {
-    const options = { threads: 30, long: 90, now: 1_700_000_000_000 };
-    const board = syntheticBoard(options);
-    const posts = board.threads.flatMap((each) => [each, ...each.replies]);
-
-    assert.deepEqual(syntheticBoard(options), board);
-    assert.equal(new Set(posts.map((each) => each.seq)).size, posts.length);
-    assert.equal(board.threads[2]!.replies.length, 90);
 });

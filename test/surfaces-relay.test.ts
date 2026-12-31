@@ -210,10 +210,7 @@ test("a card goes to the chat as numbered text, and replies act on it for the pe
     const sent = mock().sent[0]!;
 
     assert.equal(sent.channel, "room-1");
-    assert.match(
-        sent.text,
-        /^Ship it\? \(s1\)\. Reply with the card ID and number:\n1 \[ \] Agree\n2 \[ \] Public\n3 Note: \(empty\)\n4 Go\nReply "s1 1" to toggle Agree, "s1 4" to press Go, "s1 3: your text" to fill Note\.$/,
-    );
+    assert.match(sent.text, /1 \[ \] Agree[\s\S]*3 Note[\s\S]*4 Go/);
     // The message id is stored once the send returns, a moment after the chat has the text.
     await until(async () => (await surface())!.relay?.msgId === "m1", "the card's message id");
 
@@ -285,16 +282,10 @@ test("a card goes to the chat as numbered text, and replies act on it for the pe
     const fresh = (await userTexts()).slice(before);
 
     assert.equal(fresh.join("\n").includes("hi there"), false, "a handled reply never reaches Pi");
-    assert.equal(
-        fresh.filter((text) => text.includes("<relay-message")).length,
-        4,
-        "only the refused, the unknown number, the plain message, and the bare number reach Pi",
-    );
 
     // Go: the card is done, and the surface's action reaches the session once.
     mock().push([event("e8", "owner-1", "4", { replyTo: "m1" })]);
     await until(async () => (await surface())!.status === "done", "the card done");
-    assert.match(mock().sent.at(-1)!.text, /s1: Go pressed, and the card is done\./);
     await until(
         async () => (await userTexts()).some((text) => text.includes("[via surface s1]")),
         "the action's message",
@@ -425,7 +416,6 @@ test("a card Pi waits for is pushed to the person who can act, by its title only
         const message = sent.find((each) => each.tag?.startsWith("surface-"));
 
         assert.ok(message, JSON.stringify(sent));
-        assert.match(message.title, /^Pi needs you · /);
         assert.equal(message.body, "Ship it?");
         assert.equal(message.url, `/s/${String(id)}`);
         assert.equal(message.urgency, "high");

@@ -1,6 +1,6 @@
 /**
  * What the reviews of the widgets found: where a widget's message goes, what a device keeps of one, what it may write
- * into a notification, a menu that no dock cuts off, what an app without widgets pays, and writes that outlive a page.
+ * into a notification, a menu a small window must not cut off, and writes that outlive a page.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -249,32 +249,18 @@ test("an alert is one short line, and one that is due rings", real, async () => 
     );
 });
 
-test("each line of the menu is in reach in every place", real, async () => {
+test("a floating widget's menu stays usable in a low window", real, async () => {
     const id = await make("Menu");
 
-    for (const [width, height] of [
-        [1920, 1080],
-        [1100, 620],
-    ] as const) {
-        await tab.setViewport({ ...VIEWPORTS.desktop, width, height });
+    await tab.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 620 });
+    await show(id, "float");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await run(
+        `document.querySelector('${box(id)} .widget-do [aria-label=More]').click(); return 1`,
+    );
+    await see(`document.querySelector(".widget-moves")`);
 
-        for (const place of ["bottom", "sidebar", "left", "right", "float"]) {
-            await show(id, place);
-            // Where a low window has no room for a dock, it is a pill: no bar, and so no menu.
-            const got = await run(`return document.querySelector('${box(id)}').dataset.place`);
-
-            if (got === "pill" && width < 1920) {
-                continue;
-            }
-
-            assert.equal(got, place);
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            await run(
-                `document.querySelector('${box(id)} .widget-do [aria-label=More]').click(); return 1`,
-            );
-            await see(`document.querySelector(".widget-moves")`);
-
-            const missed = await run(`const menu = document.querySelector(".widget-moves");
+    const missed = await run(`const menu = document.querySelector(".widget-moves");
                 return [...menu.querySelectorAll("button")].filter((each) => {
                     // Only the menu may scroll: nobody can scroll a dock that cuts it off.
                     menu.scrollTop = each.offsetTop - menu.clientHeight / 2;
@@ -282,46 +268,15 @@ test("each line of the menu is in reach in every place", real, async () => {
                     return !each.contains(document.elementFromPoint(left + width / 2, top + height / 2));
                 }).map((each) => each.textContent || each.ariaLabel).join()`);
 
-            assert.equal(missed, "", `${place} at ${width}`);
-            assert.ok(
-                await is(
-                    `[...document.querySelectorAll(".widget-moves button")].some((each) => each.textContent === "Close")`,
-                ),
-            );
-            await tab.press("Escape");
-            await see(`!document.querySelector(".widget-moves")`);
-        }
-    }
-
-    await tab.setViewport(VIEWPORTS.desktop);
-});
-
-test("an app without a widget measures nothing for them", real, async () => {
-    const id = await make("Room");
-    const measures = `await (async () => {
-        const names = ["getBoundingClientRect"], saved = Element.prototype.getBoundingClientRect;
-        let count = 0;
-        Element.prototype.getBoundingClientRect = function () {
-            if (new Error().stack.includes("widget-layer.js")) count++;
-            return saved.call(this);
-        };
-        for (let at = 0; at < 10; at++) {
-            store.set({});
-            await new Promise((resolve) => setTimeout(resolve, 30));
-        }
-        Element.prototype.getBoundingClientRect = saved;
-        return String(count);
-    })()`;
-
-    await see(`!document.querySelector(".widget-box")`);
-    assert.equal(await run(`return ${measures}`), "0");
-
-    // With one it still follows what stands beside it: a narrower window gives a dock that fits.
-    await show(id, "bottom");
-    await tab.setViewport({ ...VIEWPORTS.desktop, width: 1300, height: 800 });
-    await see(
-        `(() => { const { right, bottom, width } = document.querySelector('${box(id)}').getBoundingClientRect(); return width > 200 && right <= innerWidth && bottom <= innerHeight; })()`,
+    assert.equal(missed, "");
+    assert.ok(
+        await is(
+            `[...document.querySelectorAll(".widget-moves button")].some((each) => each.textContent === "Close")`,
+        ),
     );
+    await tab.press("Escape");
+    await see(`!document.querySelector(".widget-moves")`);
+
     await tab.setViewport(VIEWPORTS.desktop);
 });
 

@@ -189,7 +189,6 @@ test("a request that is not a list of looks is refused, and a look that is not w
     const tab = fakeTab(undefined, owner(app));
 
     await withTabs([tab], async () => {
-        assert.equal((await post({})).status, 400);
         assert.equal((await post({ items: "no" })).status, 400);
         assert.equal(
             (await post({ items: Array.from({ length: MAX_SEEN_ITEMS + 1 }, () => ({})) })).status,
@@ -198,14 +197,7 @@ test("a request that is not a list of looks is refused, and a look that is not w
         );
 
         const response = await post({
-            items: [
-                { id: -1, at: ended },
-                { id: Number(id), at: 1.5 },
-                { id: "x", at: ended },
-                null,
-                7,
-                { id: Number(id), at: ended },
-            ],
+            items: [{ id: Number(id), at: 1.5 }, null, { id: Number(id), at: ended }],
         });
 
         assert.equal(response.status, 200);

@@ -1,6 +1,7 @@
 // The app's one state object (`store`), and what it starts with. Every module of the store imports it from here; none
 // keeps a copy. `store.js` re-exports all of it.
 import { routeState } from "./back.js";
+import { inPane } from "./pane-context.js";
 import { familyIndex, recentRows } from "./session-tree.js";
 import { routeFamily } from "./family-route.js";
 
@@ -61,6 +62,26 @@ const firstReads = readChatReads();
 
 // A duplicated tab inherits sessionStorage, but its visibility must not change the original's.
 export const TAB = uid();
+
+// A document has its own TAB. Even a switch away and back in one render retires the previous visit.
+// Publish the replacement before abort: an abort listener can synchronously read the new state.
+let visit = new AbortController();
+
+export const sessionVisit = () => visit.signal;
+
+function endVisit() {
+    const previous = visit;
+
+    visit = new AbortController();
+    previous.abort();
+}
+
+addEventListener("pocket:signedOut", endVisit);
+addEventListener("pagehide", (event) => {
+    if (!event.persisted) {
+        visit.abort();
+    }
+});
 
 export const emptyView = () => ({
     conversation: null,
@@ -227,7 +248,7 @@ export const store = {
         /** Each provider's usage left, from its last response: `{ at, providers }`, for the owner only (`usage.js`). */
         usage: null,
         /** The PiP panel shows; kept per tab, like the browser's, so the reload after a live edit keeps it. */
-        pipOpen: sessionStorage.getItem("pocket.pip") === "1",
+        pipOpen: !inPane && sessionStorage.getItem("pocket.pip") === "1",
         /** PiP's conversation, while the panel shows. */
         pipView: emptyView(),
     },
@@ -239,7 +260,19 @@ export const store = {
     set(patch) {
         const change = typeof patch === "function" ? patch(this.state) : patch;
 
-        this.state = { ...this.state, ...change };
+        const before = this.state;
+
+        this.state = { ...before, ...change };
+
+        if (
+            before.conversationId !== this.state.conversationId ||
+            before.me?.id !== this.state.me?.id ||
+            before.me?.role !== this.state.me?.role ||
+            before.me?.sessions !== this.state.me?.sessions ||
+            before.missing !== this.state.missing
+        ) {
+            endVisit();
+        }
 
         for (const listener of this.listeners) {
             listener(this.state);

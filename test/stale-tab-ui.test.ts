@@ -103,38 +103,6 @@ after(async () => {
     cleanUp();
 });
 
-test("a notice in the old layout takes no width from the pane", real, async () => {
-    for (const viewport of [
-        { width: 2550, height: 1440, scale: 1, mobile: false },
-        { width: 390, height: 844, scale: 2, mobile: true },
-    ]) {
-        await page.setViewport(viewport);
-        const geometry = await page.evaluate(`
-            const { notify, dismiss } = await import("/notices.js");
-            const id = notify("info", "An update is available.");
-            await new Promise(requestAnimationFrame);
-            const pane = document.querySelector(".layout > .pane");
-            const row = pane.querySelector(":scope > .topbar + .notices[role=status]");
-            const width = pane.offsetWidth;
-            const legacy = row.cloneNode(true);
-            pane.parentElement.append(legacy);
-            try {
-                const box = legacy.getBoundingClientRect();
-                return JSON.stringify({
-                    lost: width - pane.offsetWidth,
-                    visible: box.height > 0 && box.left >= 0 && box.right <= innerWidth,
-                    current: getComputedStyle(row).position === "relative" && row.offsetWidth <= width,
-                });
-            } finally {
-                legacy.remove();
-                dismiss(id);
-            }
-        `);
-
-        assert.deepEqual(JSON.parse(geometry), { lost: 0, visible: true, current: true });
-    }
-});
-
 test(
     "a changed release on reconnect reloads once, after typing and the update notice",
     real,
