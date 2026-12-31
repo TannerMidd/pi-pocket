@@ -18,7 +18,7 @@ Omit the search for all declarations. Follow `source` for the implementation. Fo
 
 ## Main views
 
-Each is a `slot`: one view at a time. Choose it in **Appearance → Layout** or [apply the drop-in with Pi](customize.md#3-show-it-in-the-app). Turning a module on by itself does not choose a view. Choices are per person in this browser.
+Each is a `slot`: one view at a time. Choose it in **Appearance → Layout** or [apply the drop-in with Pi](customize.md#3-show-it-in-the-app). Turning a module on by itself does not choose a view. Choices start in this browser. To follow a layout on several devices, use [Saved layouts](views.md#saved-layouts).
 
 For the whole transcript, choose `conversation`. For a person's words use `message`, for Pi's answer `turn`, and for the steps between answers `activity`. To change only a [tool card](points.md#tool-cards), leave all four alone.
 
@@ -57,6 +57,7 @@ A `core:` point belongs to the app. A `<module>.<point>` needs that module and a
 
 | Target                   | Contract                                                         | Offer                       |
 | ------------------------ | ---------------------------------------------------------------- | --------------------------- |
+| `core:layout`            | [Saved layouts](views.md#saved-layouts)                          | `list` (data only)          |
 | `core:navigation-menu`   | [Navigation menus](points.md#navigation-menus)                   | `slot`                      |
 | `pocket-workspace.pane`  | [Workspace session pane](views.md#arrange-a-window-yourself)     | `slot`                      |
 | `pocket-home.welcome`    | [Welcome](views.md#home-no-session-open)                         | `slot`                      |

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { APP_ROOT } from "./api/app-root.ts";
+import type { SavedLayouts } from "./layout-profiles.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
@@ -105,6 +106,8 @@ export interface User {
     tilingOff?: boolean;
     /** Personal display choices for extension clients. Not in hello or the owner's extensionSettings. */
     extensionPreferences?: ModuleSettings;
+    /** Personal appearance snapshots. Never part of the people list or a module's settings. */
+    savedLayouts?: SavedLayouts;
 }
 
 /** Who is signed in, as `hello` says it to a tab, and as the app page carries it (`serveApp`). */

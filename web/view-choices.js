@@ -10,6 +10,8 @@ import {
     separateProviders,
 } from "./screens.js";
 import { store } from "./store-state.js";
+import { activeLayout, editLayout } from "./layout-profiles.js";
+import { portableView } from "./layout-format.js";
 import { knownFromPage } from "./view-cache.js";
 
 /** Everyone's choices who signed in here, by person: `{ [personId]: { [slot]: id } }`. */
@@ -136,13 +138,23 @@ function separated(mine) {
 
 /** The view this person chose for `slot`, or null for the app's own. */
 export function viewChoice(slot) {
-    const mine = pairOf(slot) ? separated(own()) : own();
+    const layout = activeLayout();
+    const selected = layout && portableView(slot) ? layout.views : own();
+    const mine = pairOf(slot) ? separated(layout ? { ...selected } : selected) : selected;
 
     return Object.hasOwn(mine, slot) && isView(mine[slot]) ? mine[slot] : null;
 }
 
 /** All of this person's choices, as a copy. */
-export const viewChoices = () => views(separated(own()));
+const select = (choices, portable) =>
+    Object.fromEntries(Object.entries(choices).filter(([slot]) => portableView(slot) === portable));
+
+export function viewChoices() {
+    const layout = activeLayout();
+    const mine = layout ? { ...select(own(), false), ...layout.views } : own();
+
+    return views(separated(mine));
+}
 
 /** Every choice of this person for one screen, also of what is off now: who draws it, what decides, and its layers. */
 export function screenChoicesOf(target) {
@@ -161,8 +173,23 @@ export function setViewChoices(choices) {
         return;
     }
 
+    let local = views(choices);
+
+    if (activeLayout()) {
+        editLayout({ views: select(local, true) });
+        const rest = select(local, false);
+
+        if (JSON.stringify(rest) === JSON.stringify(select(views(own()), false))) {
+            changed();
+
+            return;
+        }
+
+        local = { ...select(views(own()), true), ...rest };
+    }
+
     // As saved now: another tab can have changed someone's since this one started.
-    everyone = { ...everyone, ...saved(), [id]: views(choices) };
+    everyone = { ...everyone, ...saved(), [id]: local };
 
     try {
         localStorage.setItem(KEY, JSON.stringify(everyone));

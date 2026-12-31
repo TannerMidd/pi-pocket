@@ -2,6 +2,7 @@
 import { childViewSlots, chosenViews, screenChoices } from "./extension-ui.js";
 import { layoutItems, move, setShown, SLOTS } from "./slots.js";
 import { store } from "./store.js";
+import { layoutScope } from "./layout-profiles.js";
 import { prefs, setPrefs } from "./theme.js";
 import {
     chooseViews,
@@ -51,10 +52,10 @@ const allViews = () => Object.keys({ ...LAYOUT_VIEWS, ...moreViews() });
 
 /** This person's layout as it stands: who draws each part, what the parts hold, and the rail's pins. */
 function arrangement(slots) {
-    const { layout, railPins } = prefs();
+    const { layout, railPins, split } = prefs();
     const views = Object.fromEntries(slots.map((id) => [id, viewChoice(id)]));
 
-    return { person: store.state.me?.id, views, layout, railPins };
+    return { person: store.state.me?.id, scope: layoutScope(), views, layout, railPins, split };
 }
 
 const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
@@ -155,7 +156,7 @@ export function chooseModuleViews(module) {
     }
 
     return () => {
-        if (choice.after.person !== store.state.me?.id) {
+        if (choice.after.person !== store.state.me?.id || choice.after.scope !== layoutScope()) {
             return false;
         }
 
@@ -198,9 +199,9 @@ export function undoLayout() {
     refresh();
 
     if (undoable()) {
-        const { layout, railPins } = last.before;
+        const { layout, railPins, split } = last.before;
 
-        setPrefs({ layout, railPins });
+        setPrefs({ layout, railPins, split });
         restoreViews(last);
     }
 

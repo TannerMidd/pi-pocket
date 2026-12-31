@@ -2,7 +2,7 @@
 
 A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views are experimental since 1.0.0 ([API versions](reference/api-versions.md)).
 
-A view changes nothing by itself. In Appearance → **Layout**, each person chooses who draws each part. A module with views for 2 or more parts also shows there as a whole layout. The choice is the person's, in that browser.
+A view changes nothing by itself. In Appearance → **Layout**, each person chooses who draws each part. A module with views for 2 or more parts also shows there as a whole layout. The choice starts in that browser. [Saved layouts](#saved-layouts) let the same person follow one on other devices.
 
 When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its views in that browser, including [child slots](points.md) such as `pocket-home.welcome`. The drop-in need not replace all of Home. A new drop-in waits for the owner's tap in the conversation.
 
@@ -11,6 +11,39 @@ Views work in the web app, in any browser and as an installed app. Native Deskto
 To change the look alone, make a [theme](themes.md). To hide or move single buttons, ask Pi, use Appearance → Layout, or use [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
 
 For the body of a page, panel or sheet already in the app, use its [screen target](points.md#existing-screens) instead of opening another one.
+
+## Saved layouts
+
+**Appearance → Layout → Saved layouts → Save as…** saves a private snapshot on this Pocket server and selects it here. To use it elsewhere, sign in as the **same person** and select it there. A separate invite may make a different person. Phone and wide windows remember separate choices, so they can follow one layout, two different layouts, or neither. **This browser only** restores the original choices, including after an upgrade. Nobody else sees your list.
+
+- Included: theme and color ids, text size, width, density, sidebar, session tabs, grouping, details, tiling, peeks, pane shapes, item visibility and order, rail shortcuts and view ids. A pane shape never includes the session that fills it.
+- Not included: sessions, drafts, paths, credentials, access grants, editor choice, private keys at a module's own keyed point, pinned sessions, keyboard shortcuts, motion, wallpaper, dragged widths or theme files. A missing theme or view uses the app's fallback. Nothing here turns on a module or bypasses safe mode.
+- Changes, including choices applied with Pi, stay in this tab until **Save**. A draft survives reload in this tab when storage works. A draft inside a second interactive pane lasts only in that pane. While disconnected you can edit the last layout. Save after reconnect; no queued overwrite. Other devices using this layout follow saves live. If somebody saved while you edited, choose **Use latest** or **Save as…** with another name. **Undo save** checks the revision too. Removal needs confirmation and is permanent. Sign-out clears local copies, not the server's list. Each account has room for 12 layouts, 128 KiB in all.
+
+### Offer a preset
+
+Copy [reading-room.ts](../examples/reading-room.ts) and [reading-room.js](../examples/reading-room.js) to the drop-in folder with those names. Turn on **Reading room**. Under **Saved layouts**, review **Focus** or **Review** and select **Try preset**. Close Appearance to try Home on a wide window. Focus resumes the latest session in the built-in workspace. Review opens a session that needs you, or the oldest, beside a reader on a wide screen. **End preview** brings back the previous layout. **Save as…** keeps a snapshot you control, not a subscription to the provider. Turning the example off ends a preview. In a saved copy the built-in Home shows until the provider returns or you reset Home.
+
+A preset is a `core:layout` list contribution with `data.preset.phone`, `data.preset.wide` or both. The person reviews and saves the variant for the current window. A saved copy does not switch variants on its own. No component, callback or private profile read. For example, in a browser module:
+
+```js
+pocket.contribute("core:layout", {
+    id: "quiet",
+    title: "Quiet",
+    data: {
+        preset: {
+            phone: { density: "compact", railPins: ["core:widgets"] },
+            wide: {
+                sidebar: "rail",
+                theme: "nord",
+                layout: { topbar: { hidden: { "core:people": true } } },
+            },
+        },
+    },
+});
+```
+
+Use the fields of `PointMap["core:layout"]` in `types/pocket.d.ts`. `look` is a theme folder id; `theme` is the color id. Give `views` only registered shell views by `ext:<module>:<id>`, or `null` for the built-in view. No transcript, editor or rule. For `layout`, use [slot and item ids](reference/pocket.md#slots). Each slot accepts `order` and `hidden` (booleans by item id); personal item choices win, and fixed controls stay. `split` is `null`, a leaf with `mode: "session"` or `"reader"`, or a split with `axis: "row"` or `"column"`, `ratio` from 0.2 to 0.8 and `first` and `second` branches. Start with a session. Use at most 4 sessions and 8 leaves. Never put private content in names or ids.
 
 ## Add a view
 

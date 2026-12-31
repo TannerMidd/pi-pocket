@@ -1,5 +1,5 @@
 // Appearance → Layout: the parts of the app, each with who draws it (the app, or a view of an extension: `views.js`) and
-// the order of what it holds (`slots.js`). All of it is this person's, in this browser.
+// the order of what it holds (`slots.js`). Browser-only until this person saves a private layout.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canCustomize, startCustomizing } from "../customize.js";
 import {
@@ -16,11 +16,13 @@ import { reviewStyle } from "../review.js";
 import { behaviorSlot, layerOf } from "../screens.js";
 import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../slots.js";
 import { attempt, notify } from "../store.js";
+import { prefs, setPrefs } from "../theme.js";
 import { html, Icon, Switch } from "../ui.js";
 import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
 import { approveViews } from "../view-access.js";
 import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "../views.js";
 import { ExtensionPreferences } from "./extension-inspector.js";
+import { SavedLayouts } from "./saved-layouts.js";
 
 export function SettingRow({ title, detail, children }) {
     return html`<div class="setting-row">
@@ -65,6 +67,7 @@ export const resetAll = () =>
     change(() => {
         slots.filter(slotChanged).forEach(resetSlot);
         setLayoutViews({}, true);
+        setPrefs({ split: null });
     });
 
 // ─── Whole layouts ───────────────────────────────────────────────────────────
@@ -258,7 +261,9 @@ function stateOf({ id, view, slot }, options) {
                   : option.title;
     }
 
-    return slot !== undefined && slotChanged(slot) ? "Changed" : "";
+    return (id === "workspace" && prefs().split) || (slot !== undefined && slotChanged(slot))
+        ? "Changed"
+        : "";
 }
 
 /** The owner's: a session with a message begun, not sent, about one part of the app, or without `part`, any of it. */
@@ -284,6 +289,10 @@ function Area({ area, options, items, open, onToggle }) {
 
             if (slot !== undefined) {
                 resetSlot(slot);
+            }
+
+            if (id === "workspace") {
+                setPrefs({ split: null });
             }
         });
 
@@ -369,6 +378,7 @@ export function LayoutParts({ area }) {
                 html`<button class="button ghost small" onClick=${resetAll}>Reset all</button>`
             }
         </div>
+        <${SavedLayouts} />
         ${wholes.length > 0 && html`<${WholeLayouts} wholes=${wholes} />`}
         ${canCustomize() && html`<div class="layout-whole-actions"><${ChangeWithPi} /></div>`}
         ${wholes.length > 0 && html`<div class="label">Parts</div>`}
