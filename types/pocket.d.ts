@@ -3466,7 +3466,7 @@ export interface RecordVersion {
 }
 
 /**
- * Named managed collection. Tool names and service consumers are explicit, additional limits, not authority.
+ * Named managed collection. Tool names and service access are explicit, additional limits, not authority.
  * @since 1.0.0
  * @experimental
  */
@@ -3474,8 +3474,18 @@ export interface RecordOptions {
     readonly versions: readonly RecordVersion[];
     readonly scope?: "conversation" | "app";
     readonly grants?: boolean;
-    readonly services?: Readonly<Record<string, "read" | "edit">>;
+    readonly services?: "read" | Readonly<Record<string, "read" | "edit">>;
     readonly tools?: Readonly<Record<string, "read" | "edit">>;
+}
+
+/**
+ * An eligible full account that can receive a row grant on a protected collection.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordRecipient {
+    readonly id: string;
+    readonly name: string;
 }
 
 /**
@@ -3510,6 +3520,7 @@ export interface ConversationRecords {
             | { grant: string; user: string; access: "read" | "edit" | null }
         )[],
     ): Promise<RecordSnapshot>;
+    recipients(request: WebRequest): Promise<RecordRecipient[]>;
 }
 
 /**

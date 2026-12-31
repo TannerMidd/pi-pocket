@@ -83,7 +83,7 @@ web.conversationRoute(
 );
 ```
 
-TypeScript checks the chart against the table's declaration. Removing `counts` breaks that check. The type import vanishes before execution. As with `pocket.use<T>` in the browser, `T` says what you expect, not what is running. The [table](npm/table/fruit-table.ts) declares `services: { "fruit-chart": "read" }` and passes the original request to `fruit.read`. The host checks the caller, session and [row grants](records.md#share-individual-rows) before the table counts. No access passes with a name or a type.
+TypeScript checks the chart against the table's declaration. Removing `counts` breaks that check. The type import vanishes before execution. As with `pocket.use<T>` in the browser, `T` says what you expect, not what is running. The [table](npm/table/fruit-table.ts) declares `services: "read"` and passes the original request to `fruit.read`, without naming any consumer. The host checks the caller, session and [row grants](records.md#share-individual-rows) before the table counts. No access passes with a name, a contract or a type.
 
 - **A module provides one service**, while it loads. `web.use(name)` gives it by the module's name, while that module is on.
 - **Ask for it each time.** A reload of the other module replaces its service, and turning it off removes it. Do not keep what `use` gave you in a variable for later.

@@ -1,4 +1,4 @@
-/** Keep fruit in each session. The owner adds and shares rows; the chart counts only visible fruit. */
+/** Keep fruit in each session. The owner adds and shares rows; services count only visible fruit. */
 import type { Host, RecordSnapshot, Web } from "pi-pocket";
 import type { Table } from "@orchard/table/contract";
 
@@ -9,7 +9,7 @@ export default function setup(_host: Host, web: Web) {
         scope: "conversation",
         versions: [{ version: 1, fields: { name: "string" } }],
         grants: true,
-        services: { "fruit-chart": "read" },
+        services: "read",
     });
     const page = ({ rows, revision }: RecordSnapshot) => ({
         revision,
@@ -42,6 +42,12 @@ export default function setup(_host: Host, web: Web) {
 
             return page(await fruit.save(request, revision, [{ add: { name } }]));
         },
+        owner,
+    );
+    web.conversationRoute(
+        "GET",
+        "recipients/:id",
+        async (request) => ({ recipients: await fruit.recipients(request) }),
         owner,
     );
     web.conversationRoute("GET", "share/:id", fruit.read, owner);

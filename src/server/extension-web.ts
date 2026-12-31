@@ -22,7 +22,7 @@ import { editRefusal } from "./api/module-edits.ts";
 import type { User } from "./config.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import type { ToolCallRef } from "../../types/pocket.d.ts";
+import type { RecordRecipient, ToolCallRef } from "../../types/pocket.d.ts";
 import { declaration, SETS } from "./record-schema.ts";
 import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
 import {
@@ -447,7 +447,8 @@ type RecordCall = { access: () => ManagedAccess; close: () => void };
 
 interface Options {
     recordTool?: (api: ToolCallRef, name: string, context: Context) => RecordCall;
-    recordRecipient?: (id: string) => boolean;
+    recordRecipient?: (id: string, source?: ConversationId) => boolean;
+    recordRecipients?: (source?: ConversationId) => RecordRecipient[];
     /** Browser modules changed: each affected tab must hear which to load. */
     changed?: (access: WebAccess[] | "all") => void;
     /** Send a browser module's event to the tabs it loads in (`to`: one person's). */
@@ -975,17 +976,22 @@ export class ExtensionWebs {
         const { part: caller, source, documents, access } = this.#requests.get(request)!;
         const own = caller === part;
         const owner = user.role === "owner";
+        const serviceAccess =
+            binding.services === "read" ? "read" : binding.services?.[caller.module];
 
         if (
             (write && documents.method === "GET") ||
             (binding.reader.scope !== "app" && source === undefined) ||
             (!own &&
                 (!part.service ||
-                    !permits(binding.services?.[caller.module]) ||
+                    !permits(serviceAccess) ||
                     (!binding.reader.grants && access !== "owner")))
         ) {
             throw denied();
         }
+
+        const manage = own && owner && access === "owner";
+        const recipientScope = binding.reader.scope === "app" ? undefined : source;
 
         return {
             ...documents,
@@ -993,9 +999,13 @@ export class ExtensionWebs {
             audience: {
                 actor: user.id,
                 owner,
-                manage: own && owner && access === "owner",
-                eligible: this.#options.recordRecipient,
+                manage,
+                eligible: (id) => this.#options.recordRecipient?.(id, recipientScope) ?? false,
             },
+            recipients:
+                manage && binding.reader.grants
+                    ? () => this.#options.recordRecipients?.(recipientScope) ?? []
+                    : undefined,
         };
     }
 

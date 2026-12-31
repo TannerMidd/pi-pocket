@@ -67,7 +67,7 @@ The host's members do not change while modules reload. A new member comes only a
 ### 4. `web`
 
 - `api`, `module`, `route`, `conversationRoute` (since 0.16.0), `client`, `command`, `send`, `error`, and `onDispose`.
-- `records`, `adoptRecords`, `RecordVersion`, `RecordSnapshot`, `ConversationRecords` and `AdoptedRecords` (since 1.0.0, experimental: [Versioned records](../records.md)).
+- `records`, `adoptRecords`, `RecordVersion`, `RecordOptions`, `RecordRecipient`, `RecordSnapshot`, `ConversationRecords` and `AdoptedRecords` (since 1.0.0, experimental: [Versioned records](../records.md)).
 - `provide`, `use`, `onService`, `settings`, `setting`, and `onSettings` (experimental, since 0.22.0: [Events, services, and settings](../services-settings.md)).
 - `publicPage` and `links` (experimental, since 0.22.0): pages at `/l/<token>` for anyone with a module's link, what a page handler gets (`PublicPageRequest`), and what its answer does ([Public pages](../public-pages.md)).
 - `presentEntry` (experimental, since 0.28.0), with `PresentEntry`: how an input this module sends shows in the transcript. The model still reads that message in full ([Adding to the app](../app.md)).
