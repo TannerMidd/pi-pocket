@@ -275,6 +275,12 @@ import {
     themeDefaultStillHere,
 } from "./app/owner-settings.ts";
 import { SkillsContext } from "./app/skills-context.ts";
+import { anyDepth, DEPTH_OFF, readDepthFlags, type DepthFlags } from "./depth-flags.ts";
+import { LoaderHooks } from "./loader-hooks.ts";
+import { createOwnedStores, type OwnedStores } from "./owned-store-web.ts";
+import { createAgentFacets, type AgentFacets } from "./agent-facet-web.ts";
+import { createDepBuilder, type DepBuilder } from "./dep-npm-bridge.ts";
+import { createKnots, type Knots } from "./knot-mesh.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -539,6 +545,26 @@ const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseReco
 /** How long the start waits for folders outside Pi Pocket's own. */
 const START_LOOK_MS = 3000;
 
+/** The depth services of one app (`depth-contracts.md`): each is there only while its flag is on. */
+export interface DepthServices {
+    readonly flags: DepthFlags;
+    readonly ownedStores?: OwnedStores;
+    readonly agentFacets?: AgentFacets;
+    readonly depBuilder?: DepBuilder;
+    readonly knots?: Knots;
+}
+
+/** Each service of a flag that is on. With every flag off, none: the app is 1.0.0-beta.3. */
+function openDepth(app: PocketApp, flags: DepthFlags): DepthServices {
+    return Object.freeze({
+        flags,
+        ...(flags.ownedStores && { ownedStores: createOwnedStores(app) }),
+        ...(flags.agentFacets && { agentFacets: createAgentFacets(app) }),
+        ...(flags.depBuilder && { depBuilder: createDepBuilder(app) }),
+        ...(flags.universalKnots && { knots: createKnots(app) }),
+    });
+}
+
 export class PocketApp {
     readonly config: ConfigStore;
     /** Push subscriptions and their keys; undefined until the server opened. */
@@ -681,6 +707,10 @@ export class PocketApp {
     readonly browsers: Browsers;
     /** What extension modules add to the app: their routes, browser modules, and events (`extension-web.ts`). */
     readonly webs: ExtensionWebs;
+    /** The depth services, set as the app opens (`depth-flags.ts`); all off by default. */
+    depth: DepthServices = { flags: DEPTH_OFF };
+    /** The depth tracks' hooks of the module loader (`loader-hooks.ts`). Empty while every depth flag is off. */
+    readonly loaderHooks = new LoaderHooks((line) => this.#log(line));
     /** Core's own secrets: hidden in every session, and kept from Pi by Lancet Guard (`secrets.ts`). */
     readonly secrets: CoreSecrets;
     #websTimer: NodeJS.Timeout | undefined;
@@ -1254,6 +1284,8 @@ export class PocketApp {
                 ],
             }),
         );
+        this.depth = openDepth(this, readDepthFlags(this.dataDir));
+        this.webs.depth = this.depth;
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,
@@ -1303,6 +1335,8 @@ export class PocketApp {
             (file) => this.config.extensionChoice(file),
             {
                 webs: this.webs,
+                // None while every depth flag is off: the loader then runs no hook at all.
+                ...(anyDepth(this.depth.flags) && { hooks: this.loaderHooks }),
                 recordHistory: (module) => recordHistory(this.#storage, module),
                 edits: this.moduleEdits,
                 groups: this.#groups,
@@ -5854,6 +5888,15 @@ export class PocketApp {
                 }),
             ]);
             clearTimeout(limit);
+            // After the modules' cleanups, before the storage closes.
+            await Promise.allSettled(
+                [
+                    this.depth.ownedStores,
+                    this.depth.agentFacets,
+                    this.depth.depBuilder,
+                    this.depth.knots,
+                ].map((service) => service?.close()),
+            );
             let storageClosed = false;
 
             try {

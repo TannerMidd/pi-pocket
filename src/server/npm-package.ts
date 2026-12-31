@@ -13,6 +13,7 @@ import { fileProblem, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
 import type { RecordCall } from "./npm-records.ts";
+import { npmHooks } from "./npm-hooks.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
 import { digestsOf, type Digests } from "./staged-dropins.ts";
@@ -437,6 +438,14 @@ function libraries(
                     includePrerelease: library === "pi-pocket",
                 })
             ) {
+                // A depth hook may supply it (a machine build, `npm-hooks.ts`); with none, the refusal stays.
+                const supplied = npmHooks.library({ name, library, constraint, field, manifest });
+
+                if (supplied !== undefined) {
+                    resolved.push(supplied);
+                    continue;
+                }
+
                 throw bad(
                     `Pi Pocket does not supply the library ${library} ${constraint}. Ask the author for a self-contained release. Use piPocket.requires for extensions.`,
                 );
@@ -534,7 +543,7 @@ export async function npmPackage(
         (meta.piPocket as { browser?: unknown } | undefined)?.browser === "application";
     const packed = await get(url, application ? app.archive : NPM_LIMITS.archive);
 
-    const { entry, files, provided, browser, records } = await checkNpmArchive(packed, {
+    const { entry, files, provided, browser, records, depth } = await checkNpmArchive(packed, {
         name,
         version,
         integrity,
@@ -543,7 +552,7 @@ export async function npmPackage(
 
     files.set(`${entry.module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
 
-    return { entry, files, provided, browser, records };
+    return { entry, files, provided, browser, records, ...(depth && { depth }) };
 }
 
 /** Both a local author pack and the verified registry bytes take this path. Only the installer adds a receipt. */
@@ -577,9 +586,16 @@ export async function checkNpmArchive(
         (expected && (expected.name !== name || expected.version !== version)) ||
         Object.keys(pocket).some(
             (key) =>
-                !["module", "api", "requires", "contract", "browser", "server", "bundled"].includes(
-                    key,
-                ),
+                ![
+                    "module",
+                    "api",
+                    "requires",
+                    "contract",
+                    "browser",
+                    "server",
+                    "bundled",
+                    ...npmHooks.manifestKeys(),
+                ].includes(key),
         )
     ) {
         throw bad("Check the package name, version and piPocket fields in package.json.");
@@ -758,6 +774,9 @@ export async function checkNpmArchive(
         files: digestsOf(files),
     };
 
+    // What the depth hooks said (`npm-hooks.ts`): none while every depth flag is off.
+    const depth = npmHooks.review({ module, manifest, files });
+
     return {
         entry,
         files,
@@ -766,5 +785,6 @@ export async function checkNpmArchive(
         types,
         browser: { ...browser, large, application },
         records,
+        ...(depth && { depth }),
     };
 }

@@ -17,6 +17,15 @@ import type { Context } from "@earendil-works/chord/context";
 import type { AgentRuns, LinkedSupervision } from "pi-pocket/api/agents";
 import type { CardsApi } from "pi-pocket/api/cards";
 import type { RelayApi } from "pi-pocket/api/relay";
+import type { AgentFacetOptions, AgentRpcHandler } from "pi-pocket/api/agent-facet";
+import type {
+    KnotInterfaceSpec,
+    KnotsApi,
+    KnotSummary,
+    KnotTypeHandle,
+    KnotTypeSpec,
+} from "pi-pocket/api/knots";
+import type { OwnedQueryDef, OwnedStore, OwnedStoreSpec } from "pi-pocket/api/owned-store";
 import type {
     Api,
     ClassifierAnswer,
@@ -765,6 +774,20 @@ export interface Host {
      * @experimental
      */
     readonly folderPlaces: FolderPlaces;
+    /**
+     * Loads a prebuilt native addon of the module that `web` belongs to, after checking it against its build receipt.
+     * Present only while the depth feature `depBuilder` is on.
+     * @since unreleased
+     * @experimental
+     */
+    loadNativeAddon?<T = unknown>(web: Web, addonName: string): T;
+    /**
+     * Knots, checked against the live role of the request or tool call. Present only while the depth feature
+     * `universalKnots` is on.
+     * @since unreleased
+     * @experimental
+     */
+    readonly knots?: KnotsApi;
 }
 
 /**
@@ -4009,6 +4032,45 @@ export interface Web {
      * @experimental
      */
     onSettings(listener: () => void): () => void;
+    /**
+     * Opens the module's own SQLite store (`pi-pocket/store`). Present only while the owner turns on the depth feature
+     * `ownedStores`: check that it is there. Declare it once while the module loads.
+     * @since unreleased
+     * @experimental
+     */
+    store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
+    /**
+     * Declares the module's agent facet: a file in the module's own folder that runs in each session's agent process.
+     * Present only while the depth feature `agentFacets` is on. Declare it once while the module loads.
+     * @since unreleased
+     * @experimental
+     */
+    agentFacet?(entry: string, options?: AgentFacetOptions): void;
+    /**
+     * Answers the agent facet's `serverCall`s, by method. Present only while the depth feature `agentFacets` is on.
+     * @since unreleased
+     * @experimental
+     */
+    agentRpc?(handlers: Readonly<Record<string, AgentRpcHandler>>): void;
+    /**
+     * Declares a knot type, `<module>.<name>`. Present only while the depth feature `universalKnots` is on.
+     * @since unreleased
+     * @experimental
+     */
+    defineKnotType?<S extends KnotSummary = KnotSummary>(spec: KnotTypeSpec<S>): KnotTypeHandle<S>;
+    /**
+     * Declares a knot interface, `cap:<name>`. Present only while the depth feature `universalKnots` is on.
+     * @since unreleased
+     * @experimental
+     */
+    defineKnotInterface?(spec: KnotInterfaceSpec): void;
+    /**
+     * Knots, checked against the live role of the request or tool call. Present only while the depth feature
+     * `universalKnots` is on.
+     * @since unreleased
+     * @experimental
+     */
+    readonly knots?: KnotsApi;
 }
 
 // ─── Commands ────────────────────────────────────────────────────────────────

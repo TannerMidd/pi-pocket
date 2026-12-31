@@ -54,6 +54,7 @@ import { updatesApi } from "./updates-api.ts";
 import { backgroundApi } from "./background-api.ts";
 import { browserForCall } from "./browser-api.ts";
 import { guardApi } from "./guard-api.ts";
+import { nativeAddonLoader } from "../dep-native.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -319,5 +320,8 @@ export function createPocketHost(
                 folders.read(root, "folderInside", root, folder),
             file: (root: string, path: string) => folders.read(root, "filePlace", root, path),
         }),
+        // Depth members (`depth-flags.ts`): absent while their flags are off, as in 1.0.0-beta.3.
+        ...(app.depth.depBuilder !== undefined && { loadNativeAddon: nativeAddonLoader(app) }),
+        ...(app.depth.knots !== undefined && { knots: app.depth.knots.api }),
     };
 }

@@ -2392,6 +2392,30 @@ How this copy stands against the newest release.
 - `last`: the last update, and whether it worked.
 - `rollback`: the launcher can go back when the new version does not start.
 
+## Depth features (off by default)
+
+These members are there only while the owner turns on a depth feature (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable). With the feature off, the host has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+
+### `loadNativeAddon`
+
+```ts
+loadNativeAddon?<T = unknown>(web: Web, addonName: string): T;
+```
+
+Unreleased · Experimental
+
+Loads a prebuilt native addon of the module that `web` belongs to, after it checks the addon against the module's build receipt. Feature `depBuilder`.
+
+### `knots`
+
+```ts
+readonly knots?: KnotsApi;
+```
+
+Unreleased · Experimental
+
+Knots, checked against the live role of the request or tool call. Feature `universalKnots`.
+
 ## Host boundary
 
 The server passes one public host contract to every module. There is no additional host for bundled code. The host does not give a module raw approval, session administration or recovery services. Use the [public server imports](types.md#server-imports) and the checked operations above. An installed module is still trusted server code, not a sandbox.

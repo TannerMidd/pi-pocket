@@ -62,6 +62,7 @@ import {
     reverses,
 } from "./group-activation.ts";
 import type { GroupSpec, StagedGroup } from "./staged-groups.ts";
+import type { LoaderHooks } from "./loader-hooks.ts";
 import { hash, load } from "./staged-group-paths.ts";
 import { canPrepare, type NextRegistry } from "./group-registry.ts";
 import { preflight } from "./record-stores.ts";
@@ -443,6 +444,8 @@ export class ExtensionLoader {
     /** The import rules of each edited version's folder, kept while the server runs: old code may still import. */
     readonly #editImports = new Map<string, () => void>();
     readonly #editFailed: (file: string, revision: string, why: string) => void;
+    /** The depth tracks' hooks of staged changes (`loader-hooks.ts`). None while every depth flag is off. */
+    readonly #hooks: LoaderHooks | undefined;
 
     /**
      * `folders` are where the built-in modules and the owner's drop-ins are. `choice` says whether the owner turned a
@@ -470,6 +473,8 @@ export class ExtensionLoader {
             turnOff?: (file: string) => void;
             /** The staged changes of a shared helper with the drop-ins that use it. Without it there are none. */
             groups?: GroupStore;
+            /** The depth tracks' hooks (`loader-hooks.ts`). Without it, none run. */
+            hooks?: LoaderHooks;
         } = {},
     ) {
         this.#registry = registry;
@@ -487,6 +492,8 @@ export class ExtensionLoader {
         this.#editFailed = options.editFailed ?? (() => {});
         this.#turnOff = options.turnOff;
         this.#groups = options.groups;
+        this.#hooks = options.hooks;
+        this.#webs.loaderHooks = options.hooks;
 
         if (this.#edits) {
             // Undo of a held edit changes the choice without reloading any code.
@@ -1085,6 +1092,8 @@ export class ExtensionLoader {
             const generation = this.#generation(file);
             let put: ReturnType<typeof putLive> | undefined;
             let written = false;
+            const stage = { directory, file, module: file.replace(/\.ts$/, ""), change };
+            let rollback: (() => Promise<void>) | undefined;
 
             const swap: Swap = {
                 module,
@@ -1094,7 +1103,7 @@ export class ExtensionLoader {
                     settled(generation);
                     checkStage(directory, change);
                     written = true;
-                    put = putLive(directory, change);
+                    put = putLive(directory, change, this.#hooks?.extraDigests(stage));
 
                     const { takeBack } = put;
 
@@ -1123,6 +1132,10 @@ export class ExtensionLoader {
                     ready: async (part, tools) => {
                         options.checkService?.(part);
 
+                        if (this.#hooks !== undefined) {
+                            rollback = await this.#hooks.beforeStageActivate(stage);
+                        }
+
                         const client = this.#client(
                             module,
                             part,
@@ -1143,6 +1156,10 @@ export class ExtensionLoader {
             try {
                 await this.#build(module, generation, true, Date.now() + this.#loadLimitMs, swap);
             } catch (failure) {
+                if (rollback !== undefined) {
+                    await rollback();
+                }
+
                 if (written && first === undefined && this.#isLatest(file, generation)) {
                     // Files that were put back have other times: they are still the ones that run.
                     this.#loading.delete(file);
@@ -1172,6 +1189,10 @@ export class ExtensionLoader {
                     "warning",
                     `The staged version of ${file} runs, but its folder could not be put in order: ${describe(error)}. A restart can bring the files from before back${first === undefined ? "" : ", and turn it off"}.`,
                 );
+            }
+
+            if (this.#hooks !== undefined) {
+                await this.#hooks.afterStagePublish(stage);
             }
 
             this.#notify("info", `Applied the staged version of ${file}.`);

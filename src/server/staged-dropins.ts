@@ -15,6 +15,7 @@
  * The live files stay what a start loads. It covers what `dropInDigest` covers of the drop-in's own files: its code and
  * web files, without links. Shared helpers are inputs only: their digests stay separate, never in the write set.
  */
+import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomUUID } from "node:crypto";
 import {
     chmodSync,
@@ -67,6 +68,8 @@ export interface Staged {
     readonly first: boolean;
     /** An immutable download, not the owner's editable draft. */
     readonly fromPackage?: true;
+    /** On Undo: what the depth hooks kept with the change it takes back (`Applied.extra`, `loader-hooks.ts`). */
+    readonly recorded?: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
 }
 
 /** What `applying/` and `applied/` say of the change. The files from before are beside it, in `files/`. */
@@ -81,6 +84,8 @@ interface Applied {
     /** A local draft cannot introduce an npm receipt. Keep this distinction through Undo. */
     npm?: boolean;
     beforeNpm?: boolean;
+    /** What depth hooks keep with the change, by hook name (`LoaderHooks.extraDigests`). Absent with no hooks. */
+    extra?: Record<string, Readonly<Record<string, JsonValue>>>;
 }
 
 /** Match the receipt to the host's installed journal, not just to files named in the receipt itself.
@@ -525,7 +530,7 @@ export function readUndo(directory: string, file: string, withdrawing = false): 
         throw refuse(`There is no staged change of ${file} to take back.`);
     }
 
-    const { before, after, undo, first, sharedDigests } = parse<Applied>(
+    const { before, after, undo, first, sharedDigests, extra } = parse<Applied>(
         join(folder, "change.json"),
     );
 
@@ -539,7 +544,7 @@ export function readUndo(directory: string, file: string, withdrawing = false): 
         throw refuse(`The files from before in ${folder} changed: they are not put back.`);
     }
 
-    return staged(
+    const change = staged(
         directory,
         file,
         files,
@@ -547,6 +552,8 @@ export function readUndo(directory: string, file: string, withdrawing = false): 
         { undo: true, first: first === true, withdrawing },
         sharedDigests,
     );
+
+    return extra === undefined ? change : { ...change, recorded: extra };
 }
 
 function staged(
@@ -662,6 +669,7 @@ export function checkStage(directory: string, change: Staged): void {
 export function putLive(
     directory: string,
     change: Staged,
+    extra?: Applied["extra"],
 ): { done: () => void; takeBack: () => void } {
     const { file, files, digests, base, changes, undo, first } = change;
 
@@ -708,6 +716,7 @@ export function putLive(
                 undo,
                 ...npmOrigin(directory, change),
                 ...(first && !undo ? { first } : {}),
+                ...(extra === undefined ? {} : { extra }),
             } satisfies Applied),
         );
         // The copies took a moment: another program can have saved a file since.

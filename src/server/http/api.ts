@@ -40,6 +40,9 @@ import { conversationRoutes } from "./conversation-routes.ts";
 import { createEventStreams, keptPart } from "./events.ts";
 import { extensionRoute } from "./extension-routes.ts";
 import { extensionRecordRoutes } from "./record-routes.ts";
+import { depRoutes } from "./dep-routes.ts";
+import { knotRoutes } from "./knot-routes.ts";
+import { ownedStoreRoutes } from "./owned-store-routes.ts";
 import { isIconColors, storeIconColors } from "../icon-store.ts";
 import {
     type ApiRequest,
@@ -1470,6 +1473,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
         // Host-managed record sharing and live record watches (`record-routes.ts`).
         if (first === "extension-records" && second !== undefined) {
             return extensionRecordRoutes(route, parts.slice(1));
+        }
+
+        // Depth routes (`depth-contracts.md`): each only while its flag is on, else as in 1.0.0-beta.3.
+        if (first === "extension-stores" && app.depth.ownedStores !== undefined) {
+            return ownedStoreRoutes(route, parts.slice(1), app.depth.ownedStores);
+        }
+
+        if (first === "extensions" && second === "build" && app.depth.depBuilder !== undefined) {
+            return depRoutes(route, parts.slice(2), app.depth.depBuilder);
+        }
+
+        if (first === "knots" && app.depth.knots !== undefined) {
+            return knotRoutes(route, parts.slice(1), app.depth.knots);
         }
 
         // Fetch the LANCET model Lancet Guard needs. Answers at once; the download goes on and shows in the guard's status.

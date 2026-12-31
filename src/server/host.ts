@@ -1088,6 +1088,10 @@ export interface PocketHost {
     toolNames(): string[];
     /** Places inside a session's folder (`folder-places.ts`), looked at in a helper. @experimental @since 1.0.0 */
     readonly folderPlaces: FolderPlaces;
+    /** Depth, `depBuilder` on only (`dep-native.ts`): a module's checked native addon; `web` names the module. */
+    loadNativeAddon?: import("../../types/pocket.d.ts").Host["loadNativeAddon"];
+    /** Depth, `universalKnots` on only (`knot-mesh.ts`). */
+    readonly knots?: import("../../types/pocket.d.ts").Host["knots"];
 }
 
 /**
@@ -1346,6 +1350,15 @@ export interface ExtensionWeb {
     setting(name: string): SettingValue | undefined;
     /** Hear when the owner changes the module's settings. Returns how to stop; it stops when this version goes. */
     onSettings(listener: () => void): () => void;
+    /** Depth, `ownedStores` on only (`owned-store-web.ts`). Absent while the flag is off. */
+    store?: import("../../types/pocket.d.ts").Web["store"];
+    /** Depth, `agentFacets` on only (`agent-facet-web.ts`). Absent while the flag is off. */
+    agentFacet?: import("../../types/pocket.d.ts").Web["agentFacet"];
+    agentRpc?: import("../../types/pocket.d.ts").Web["agentRpc"];
+    /** Depth, `universalKnots` on only (`knot-web.ts`). Absent while the flag is off. */
+    defineKnotType?: import("../../types/pocket.d.ts").Web["defineKnotType"];
+    defineKnotInterface?: import("../../types/pocket.d.ts").Web["defineKnotInterface"];
+    knots?: import("../../types/pocket.d.ts").Web["knots"];
 }
 
 /** The shape of every module in `src/server/extensions/`: a default export building one or more extensions. */

@@ -8,6 +8,7 @@ import type { ExtensionActivation, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import type { WebPart } from "./extension-web.ts";
 import { checkNpmCode } from "./npm-code.ts";
+import { npmHooks } from "./npm-hooks.ts";
 import { recordReview } from "./npm-records.ts";
 import { pocketPackage } from "./versions.ts";
 import {
@@ -456,6 +457,7 @@ export async function prepareNpm(
             ? [`Provides ${serviceKey(item.contract)} contract ${item.contract.version}.`]
             : []),
         ...(release?.provided ?? []),
+        ...npmHooks.lines(release?.depth),
         ...(!remove && !Object.keys(item.requires).length ? ["No other extensions required."] : []),
         `Files: ${Object.keys(item.files).join(", ")}`,
     ].join("\n");
@@ -522,6 +524,8 @@ export async function prepareNpm(
                 );
             }
         }
+
+        npmHooks.checkPart(file, part, release?.depth);
     }
 
     return { preview, change, still, target, checkService };

@@ -10,6 +10,7 @@ import { WEB_FILE_TYPES } from "./extension-web.ts";
 import { LIMITS } from "./gallery/entry.ts";
 import { importProblems } from "./gallery/share.ts";
 import { recordCall, type RecordCall } from "./npm-records.ts";
+import { npmHooks } from "./npm-hooks.ts";
 import { cssReferences, themeFile } from "./themes/css.ts";
 
 const bad = (message: string) => new HttpError(400, message);
@@ -148,6 +149,15 @@ export function checkNpmCode(
         const text = bytes.toString("utf8");
         const browser = name !== helper && /\.m?js$/i.test(name);
         const code = parseCode(name, text, 400);
+
+        npmHooks.reviewCode({
+            module,
+            path: name,
+            text,
+            program: code.program,
+            helper: name === helper,
+            browser,
+        });
 
         if (browser) {
             workers ||= code.workers;

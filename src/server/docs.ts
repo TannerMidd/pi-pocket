@@ -1484,3 +1484,6 @@ export const RecallIndexDoc = defineDoc<RecallIndexState>({
         providers: [],
     }),
 });
+
+// The documents of owned stores (Track 2, depth): one barrel line, so that Track 2 never edits this file.
+export * from "./owned-store-docs.ts";

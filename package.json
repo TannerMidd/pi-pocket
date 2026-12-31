@@ -17,6 +17,7 @@
             "types": "./types/pocket.d.ts"
         },
         "./api/*": "./src/server/api/*.ts",
+        "./store": "./src/server/api/owned-store-entry.ts",
         "./package.json": "./package.json"
     },
     "license": "MIT",

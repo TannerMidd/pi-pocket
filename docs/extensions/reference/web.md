@@ -454,6 +454,70 @@ Since 0.14.0 · Stable
 
 Runs `dispose` when this version of the module goes: an edit replaces it, the owner turns it off, or the server stops. The reason is `"reload"` for a replacement or discarded load, `"off"` when turned off or removed, and `"stop"` when the server stops. Older servers give no reason. Stop timers and close connections there. `dispose` can return a promise. [Cleanups](../cleanups.md) tells you how long a stopping server waits for it.
 
+## Depth features (off by default)
+
+These members are there only while the owner turns on a depth feature (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable). With the feature off, `web` has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+
+### `store`
+
+```ts
+store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
+```
+
+Unreleased · Experimental
+
+Opens the module's own SQLite store, with tables and queries from `pi-pocket/store`. Feature `ownedStores`.
+
+### `agentFacet`
+
+```ts
+agentFacet?(entry: string, options?: AgentFacetOptions): void;
+```
+
+Unreleased · Experimental
+
+Declares the module's agent facet, a file in the module's own folder that runs in each session's agent process. Feature `agentFacets`.
+
+### `agentRpc`
+
+```ts
+agentRpc?(handlers: Readonly<Record<string, AgentRpcHandler>>): void;
+```
+
+Unreleased · Experimental
+
+Answers the agent facet's server calls, by method. Feature `agentFacets`.
+
+### `defineKnotType`
+
+```ts
+defineKnotType?<S extends KnotSummary = KnotSummary>(spec: KnotTypeSpec<S>): KnotTypeHandle<S>;
+```
+
+Unreleased · Experimental
+
+Declares a knot type, `<module>.<name>`. Feature `universalKnots`.
+
+### `defineKnotInterface`
+
+```ts
+defineKnotInterface?(spec: KnotInterfaceSpec): void;
+```
+
+Unreleased · Experimental
+
+Declares a knot interface, `cap:<name>`. Feature `universalKnots`.
+
+### `knots`
+
+```ts
+readonly knots?: KnotsApi;
+```
+
+Unreleased · Experimental
+
+Knots, checked against the live role of the request or tool call. Feature `universalKnots`.
+
 ## Requests
 
 ### `WebHandler`

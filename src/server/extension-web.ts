@@ -71,6 +71,33 @@ import {
 } from "./extension-settings.ts";
 import type { PublicLinks } from "./public-links.ts";
 import { checkComponentSpec, type RegisteredComponent } from "./surfaces/components.ts";
+import { DEPTH_OFF, type DepthFlags } from "./depth-flags.ts";
+import type { LoaderHooks } from "./loader-hooks.ts";
+import { registerOwnedStoreOnWeb, type OwnedStores } from "./owned-store-web.ts";
+import { registerAgentFacetOnWeb, type AgentFacets } from "./agent-facet-web.ts";
+import { registerKnotsOnWeb } from "./knot-web.ts";
+import type { Knots } from "./knot-mesh.ts";
+
+/** The depth services that add to `web` (`depth-contracts.md`). One is there only while its flag is on. */
+export interface DepthWebServices {
+    readonly flags: DepthFlags;
+    readonly ownedStores?: OwnedStores;
+    readonly agentFacets?: AgentFacets;
+    readonly knots?: Knots;
+}
+
+/** What a depth registration (`registerOwnedStoreOnWeb`, ...) gets of the module version that loads. */
+export interface DepthWebPart {
+    readonly module: string;
+    readonly file: string;
+    readonly directory: string;
+    /** The loading version: what it registers goes with it. Keep a track's own state in `part.depth`. */
+    readonly part: WebPart;
+    /** Throws unless the module still loads and has a web name: call it first in each registering member. */
+    open(what: string): void;
+    /** The registry of web parts, for request checks (`request`, `identity`). */
+    readonly webs: ExtensionWebs;
+}
 
 /**
  * The version of the extension API: the server's `web` and the app's `pocket`. It goes up only when something modules
@@ -433,6 +460,8 @@ export class WebPart {
     readonly warned = new Set<string>();
     /** This second's sending, for the limit on events. */
     sending = { second: 0, events: 0, bytes: 0 };
+    /** What the depth tracks registered for this version, by track (`DepthWebPart`). Empty while every flag is off. */
+    readonly depth = new Map<string, unknown>();
 
     constructor(
         file: string,
@@ -462,7 +491,8 @@ export class WebPart {
             this.preferences === undefined &&
             this.commands.length === 0 &&
             this.presentations.length === 0 &&
-            this.surfaceComponents.length === 0
+            this.surfaceComponents.length === 0 &&
+            this.depth.size === 0
         );
     }
 }
@@ -545,6 +575,10 @@ export class ExtensionWebs {
     readonly #staged = new Set<WebPart>();
     /** Cleanups that wait, still running (of a version replaced or turned off): the server stopping waits for them. */
     readonly #settling = new Set<Promise<void>>();
+    /** Set by the app: the depth services, each only while its flag is on (`depth-flags.ts`). */
+    depth: DepthWebServices = { flags: DEPTH_OFF };
+    /** Set by the loader: the depth tracks' hooks (`loader-hooks.ts`). None while every flag is off. */
+    loaderHooks: LoaderHooks | undefined;
 
     constructor(options: Options = {}) {
         this.#options = options;
@@ -920,9 +954,27 @@ export class ExtensionWebs {
             },
         };
 
+        this.#depthOnWeb(web, { module: part.module, file, directory, part, open, webs: this });
         this.#identities.set(web, part);
 
         return { part, web: Object.freeze(web) };
+    }
+
+    /** The depth members of `web`, each only while its flag is on: with all off, `web` is as in 1.0.0-beta.3. */
+    #depthOnWeb(web: ExtensionWeb, seam: DepthWebPart): void {
+        const { flags, ownedStores, agentFacets, knots } = this.depth;
+
+        if (flags.ownedStores && ownedStores !== undefined) {
+            registerOwnedStoreOnWeb(web, seam, ownedStores);
+        }
+
+        if (flags.agentFacets && agentFacets !== undefined) {
+            registerAgentFacetOnWeb(web, seam, agentFacets);
+        }
+
+        if (flags.universalKnots && knots !== undefined) {
+            registerKnotsOnWeb(web, seam, knots);
+        }
     }
 
     /** The loader, not the caller's fields, identifies this version. Available while registering, too. */
@@ -2691,6 +2743,10 @@ export class ExtensionWebs {
             .splice(0)
             .reverse()
             .map((dispose) => runDispose(dispose, part, this.#options.log));
+
+        if (this.loaderHooks !== undefined) {
+            running.push(this.loaderHooks.moduleDisposed(part.module, part.file, reason));
+        }
 
         return this.#track(Promise.allSettled(running).then(() => {}));
     }
