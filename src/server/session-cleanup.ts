@@ -26,6 +26,7 @@ import {
     SessionsDoc,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
+import { SharingDoc } from "./sharing-docs.ts";
 import { folders } from "./folders.ts";
 import { git } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
@@ -1341,6 +1342,7 @@ export class SessionCleanup {
             }
 
             delete sessions.items[String(id)];
+            delete (await tx.doc(SharingDoc)).sessions[String(id)];
             const record: RemovedSession = {
                 ...(meta.title === undefined ? {} : { title: meta.title }),
                 cwd: meta.cwd,

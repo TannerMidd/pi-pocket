@@ -605,7 +605,7 @@ Calls `run` with the data of each `event` that the module sends with `web.send`.
 ```ts
 shareRecord(target: {
     collection: string;
-    row: string;
+    row?: string;
     label?: string;
     conversationId?: number;
 }): boolean;
@@ -613,7 +613,7 @@ shareRecord(target: {
 
 Since 1.0.0 · Experimental
 
-Opens the host's sharing sheet for one row of a [`web.records`](web.md#records) collection with `grants: true` declared by this module. Show the button only to the owner. Pass the row's `id`. Give `conversationId` for a conversation collection and omit it for an app collection.
+Opens the host's sharing sheet for one row of a [`web.records`](web.md#records) collection with `grants: true` declared by this module. Pass the row's `id` only for the owner. Omit `row` for the [sharing tree](../records.md#sharing-trees), including the controls for a scoped manager. Give `conversationId` for a conversation collection and omit it for an app collection.
 
 ```js
 pocket.shareRecord({ collection: "tasks", row: task.id, label: task.fields.title, conversationId });

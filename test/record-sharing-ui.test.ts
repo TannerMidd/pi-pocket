@@ -13,7 +13,7 @@ import {
 import { waitForModules } from "./browser-modules.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -22,7 +22,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { TurnsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
-import type { RecordSnapshot } from "../types/pocket.d.ts";
+import type { RecordSharingView, RecordSnapshot } from "../types/pocket.d.ts";
 
 const tabs = new Browsers({
     dataDir: join(root, "record-tabs"),
@@ -172,7 +172,7 @@ async function setup(t: TestContext, folder: string) {
         return page;
     };
 
-    return { app, api, base, id, guest, other, provider, list, first, hidden, save, tab };
+    return { app, api, base, id, guest, other, provider, list, first, hidden, save, tab, install };
 }
 
 test("only the declaring module's owner can share, with the right scope, turn and revision", async (t) => {
@@ -301,6 +301,134 @@ async function openChart(page: BrowserPage, expected = "Empty") {
     await page.evaluate(`chart.openPage("bars")`);
     await bars(page, expected);
 }
+
+test(
+    "a phone shares a placed record, then revokes the last inherited chart row",
+    browser,
+    async (t) => {
+        const { app, api, id, guest, other, first, tab } = await setup(t, "places");
+        const page = await tab(1, app.config.ownerToken);
+        const member = await tab(2, guest.token);
+        const outsider = await tab(3, other.token);
+        const tree = `extension-records/inventory/items/sharing?conversationId=${id}`;
+
+        const edit = async (selector: string, value: string) => {
+            await see(page, `document.querySelector('${selector}')?.disabled === false`);
+            await page.select({ selector }, value);
+        };
+
+        await openChart(member);
+        await openChart(outsider);
+        assert.equal(
+            await page.evaluate(
+                `inventory.shareRecord({ collection: "items", row: "${first}", conversationId: ${id} })`,
+            ),
+            "true",
+        );
+        await see(page, `!!document.querySelector('.widget-form [aria-expanded=false]')`);
+        await clickNavigation(page, { selector: ".widget-form [aria-expanded=false]" });
+        await see(page, `!!document.querySelector('input[aria-label="Name"]')`);
+        await page.type({ selector: 'input[aria-label="Name"]' }, "Studio");
+        await clickNavigation(page, { selector: ".widget-form .widget-form .button.primary" });
+        const role = 'select[aria-label="Role for Ada"]';
+
+        await see(page, `!!document.querySelector('${role}')`);
+        const workspace = (await api<RecordSharingView>(tree)).places[0]!.id;
+
+        await edit(role, "read");
+        await see(
+            page,
+            `document.querySelector('${role}')?.value === "read" && document.querySelector('.widget-form').textContent.includes('read · Studio')`,
+        );
+        await edit('select[aria-label="Record location"]', workspace);
+        await bars(member, "Pear");
+        await bars(outsider, "Empty");
+        await see(
+            page,
+            `document.querySelector('.widget-form').scrollWidth <= document.querySelector('.widget-form').clientWidth`,
+        );
+        await edit(role, "");
+        await bars(member, "Empty");
+        assert.equal(await outsider.evaluate("JSON.stringify(changes)"), "[]");
+        assert.deepEqual(
+            [page, member, outsider].flatMap((tab) =>
+                tab.logs().filter((entry) => entry.level === "error"),
+            ),
+            [],
+        );
+    },
+);
+
+test(
+    "a replacement roster page can go away; native People keeps enforcing its session rule",
+    browser,
+    async (t) => {
+        const { app, api, id, guest, other, tab, install } = await setup(t, "fallback");
+        const path = "extension-records/spaces";
+        const update = async (change: object) =>
+            api<RecordSharingView>(path, {
+                revision: (await api<RecordSharingView>(path)).revision,
+                change,
+            });
+        const team = (await update({ create: "group", name: "Cast" })).groups[0]!.id;
+        const show = (await update({ create: "workspace", name: "Show" })).places[0]!.id;
+
+        await update({ grant: show, group: team, access: "edit" });
+        await update({ session: Number(id), place: show });
+        const example = (extension: string) =>
+            readFileSync(new URL(`../docs/examples/roster.${extension}`, import.meta.url), "utf8");
+
+        await install(
+            "roster",
+            example("ts"),
+            example("js").replace(
+                "function setup(pocket) {",
+                "function setup(pocket) { globalThis.roster = pocket;",
+            ),
+        );
+        const page = await tab(1, app.config.ownerToken);
+
+        await see(page, "!!globalThis.roster");
+        await page.evaluate(`roster.openPage("roster")`);
+        const toggle = `.widget-form button[aria-pressed]`;
+
+        await see(page, `document.querySelector('${toggle}')?.innerText.includes('Ada')`);
+        await clickNavigation(page, { selector: toggle });
+        await see(page, `document.querySelector('${toggle}')?.innerText.includes('On stage')`);
+        assert.equal(app.canSee(guest.user, id), true);
+        assert.equal(app.canSee(other.user, id), false);
+        const member = fakeTab(id, guest.user);
+
+        await app.attach(member.client);
+        t.after(() => app.detach(member.client));
+        await app.setExtensionEnabled(owner(app), "roster.ts", false);
+        await see(page, `!document.querySelector('${toggle}')`);
+        assert.equal(app.canSee(other.user, id), false);
+        await page.evaluate(`(await import('/store.js')).openSheet({type:'people'})`);
+        await see(
+            page,
+            `[...document.querySelectorAll('.sheet button')].some(b => b.innerText.includes('Workspaces'))`,
+        );
+        await page.evaluate(
+            `[...document.querySelectorAll('.sheet button')].find(b => b.innerText.includes('Workspaces')).click()`,
+        );
+        const picker = 'select[aria-label="Workspaces, projects & groups"]';
+
+        await see(page, `!!document.querySelector('${picker}')`);
+        await page.select({ selector: picker }, team);
+        const remove = '[aria-label="Member: Ada"]';
+
+        await see(page, `document.querySelector('${remove}')?.innerText === 'Remove'`);
+        await clickNavigation(page, { selector: remove });
+        await until(() => member.client.conversationId === undefined, "evicted on revocation");
+        assert.equal(app.canSee(guest.user, id), false);
+        assert.ok(!app.sessions(guest.user).some((session) => session.id === Number(id)));
+        assert.deepEqual(
+            page.logs().filter((entry) => entry.level === "error"),
+            [],
+        );
+    },
+);
 
 test(
     "row sharing: conflicts, chart privacy and the order of grants on linked collections",

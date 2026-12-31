@@ -49,6 +49,7 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import { inheritSharing } from "./sharing-docs.ts";
 import { fromOutside } from "./inbox.ts";
 import { noteLinkedInput } from "./app/owner-input.ts";
 import {
@@ -3122,6 +3123,7 @@ export class LinkedSessions {
                             linkedFrom: { id: Number(source) },
                             ...(worktree === undefined ? {} : { worktree }),
                         };
+                        await inheritSharing(tx, source, child.id);
                         receipt.conversationId = Number(child.id);
                         receipt.by = user.id;
 

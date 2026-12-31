@@ -2818,11 +2818,16 @@ function pocketFor(record) {
             const { collection, conversationId } = recordTarget("shareRecord", target);
             const { row } = target;
 
-            if (typeof row !== "string" || !RECORD_ROW_ID.test(row)) {
+            if (row !== undefined && (typeof row !== "string" || !RECORD_ROW_ID.test(row))) {
                 throw new Error("pocket.shareRecord: give a valid row id");
             }
 
-            if (store.state.me?.role !== "owner" || !paired(record) || !change()) {
+            if (
+                (row !== undefined && store.state.me?.role !== "owner") ||
+                store.state.me?.sessions !== undefined ||
+                !paired(record) ||
+                !change()
+            ) {
                 return false;
             }
 
