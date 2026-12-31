@@ -9,6 +9,7 @@ import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
 import {
     afterLabel,
+    type ExtensionActivation,
     isValidWorktreeCleanupDelayHours,
     type User,
     WORKTREE_CLEANUP_DELAY_CHOICES,
@@ -104,6 +105,7 @@ export async function setExtensionEnabled(
     file: string,
     enabled: boolean,
     source?: "customization",
+    activation?: ExtensionActivation,
 ): Promise<void> {
     const module = app.loader.list().find((each) => each.file === file);
 
@@ -119,7 +121,7 @@ export async function setExtensionEnabled(
         return;
     }
 
-    app.config.setExtensionEnabled(file, enabled);
+    app.config.setExtensionEnabled(file, enabled, activation);
     app.customizations.switched(file);
 
     /** Whether this module is the one that provides a feature now. */
@@ -177,7 +179,7 @@ export async function setExtensionEnabled(
         enabled ? "info" : "warning",
         `${user.name} turned ${module.title} ${enabled ? "on" : "off"}.`,
         undefined,
-        enabled && source === "customization" ? user.id : undefined,
+        source === "customization" ? user.id : undefined,
     );
 }
 

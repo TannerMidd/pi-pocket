@@ -3,7 +3,7 @@ import { readdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { PocketApp } from "./app.ts";
-import type { User } from "./config.ts";
+import type { ExtensionActivation, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import {
     compatible,
@@ -107,7 +107,11 @@ function installed(directory: string) {
 }
 
 /** Owner-only inspector details. Even a damaged provider can still have active dependents. */
-export function npmDetails(app: PocketApp, modules = app.loader.list()) {
+export function npmDetails(
+    app: PocketApp,
+    modules = app.loader.list(),
+    leaving?: ReadonlySet<string>,
+) {
     const details = new Map<string, { npm?: string; dependents?: string[] }>();
     const active = new Map<string, Receipt>();
 
@@ -126,6 +130,10 @@ export function npmDetails(app: PocketApp, modules = app.loader.list()) {
     }
 
     for (const item of active.values()) {
+        if (leaving?.has(item.module + ".ts")) {
+            continue;
+        }
+
         for (const [name, need] of Object.entries(item.requires)) {
             const provider =
                 typeof need === "string" ? active.get(name)?.module : need.contract.name;
@@ -399,7 +407,12 @@ export async function applyNpm(
     user: User,
     plan: Awaited<ReturnType<typeof prepareNpm>>,
     digest: unknown,
-    trial?: { still(): void; attempt(client: StagedClient): Promise<void>; published(): void },
+    trial?: {
+        still(): void;
+        attempt(client: StagedClient): Promise<void>;
+        published(): void;
+        activation?(): ExtensionActivation;
+    },
 ) {
     const { change, preview, target } = plan;
     const { file } = change;
@@ -436,7 +449,9 @@ export async function applyNpm(
             still,
             attempt: trial?.attempt,
             release: change,
-            ...(change.first ? { first: { change, turnOn: () => turnOn(app, change) } } : {}),
+            ...(change.first
+                ? { first: { change, turnOn: () => turnOn(app, change, trial?.activation?.()) } }
+                : {}),
         });
         app.customizations.switched(file);
         trial?.published();
@@ -454,16 +469,21 @@ export async function applyNpm(
 }
 
 /** Called by the staged transaction after all its checks. Restore a former off choice on rollback. */
-export function turnOn(app: PocketApp, { file }: Pick<Staged, "file">) {
+export function turnOn(
+    app: PocketApp,
+    { file }: Pick<Staged, "file">,
+    activation?: ExtensionActivation,
+) {
     const before = app.config.extensionChoice(file) === true;
+    const previous = app.config.extensionActivations[file];
 
-    if (!before) {
-        app.config.setExtensionEnabled(file, true);
+    if (!before || activation) {
+        app.config.setExtensionEnabled(file, true, activation);
     }
 
     return () => {
-        if (!before) {
-            app.config.setExtensionEnabled(file, false);
+        if (!before || activation) {
+            app.config.setExtensionEnabled(file, before, previous);
         }
     };
 }

@@ -637,6 +637,7 @@ export interface Host {
         context: Context,
         summary?: string,
         id?: string,
+        transformation?: string,
     ): Promise<string>;
     /**
      * Ask the owner to install, update or remove an npm extension. Never installs its peers automatically.
@@ -646,6 +647,18 @@ export interface Host {
     npmExtension?(
         spec: string,
         action: "install" | "update" | "remove",
+        call: ToolCallRef,
+        context: Context,
+        transformation?: string,
+    ): Promise<string>;
+    /**
+     * List installed drop-ins or ask the owner to turn off an exact set. Only actual activations join a transformation.
+     * @since 1.0.0
+     * @experimental
+     */
+    manageExtensions?(
+        action: "list" | "disable",
+        target: { members?: readonly string[]; transformation?: string },
         call: ToolCallRef,
         context: Context,
     ): Promise<string>;
@@ -1118,6 +1131,8 @@ export type CustomizationChange = { summary: string } & (
           kind: "extension";
           /** A drop-in, or one of Pi Pocket's own modules with a draft of the owner's edit. */
           file: string;
+          /** On activation only: a new name, or the exact key returned for a previous member. */
+          transformation?: string;
           /** On apply only: `view:<local-id>` requests one mount check in the submitting owner's tab. */
           id?: string;
           /** Take back an edit of one of Pi Pocket's own modules: 1 version, or to the installed one. */

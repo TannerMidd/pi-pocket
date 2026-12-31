@@ -1219,6 +1219,11 @@ export class ExtensionLoader {
         return running;
     }
 
+    /** Pin a switch even when no version runs: a failed load, reload or uninstall changes this number. */
+    loadGeneration(file: string): number | undefined {
+        return this.#generations.get(file);
+    }
+
     /** The installed revision stays the same during a private trial, but not across a reload or off/on. */
     runningVersion(file: string): string | undefined {
         return this.#running.get(file)?.graph?.version;

@@ -1203,7 +1203,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(409, "Reload Pi Pocket to answer this approval.");
             }
 
-            // Only the card that turns a drop-in on says so, and only its tab hears what to show.
+            // Only the customization card says so, and only its tab hears what to show.
             if (body.source === "app" && body.allow === true && body.customization === true) {
                 return json(response, 200, {
                     ok: true,
@@ -1568,10 +1568,23 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 enabled?: unknown;
                 undo?: unknown;
                 npmUndo?: unknown;
+                disableUndo?: unknown;
+                connection?: unknown;
                 dependents?: unknown;
                 edit?: unknown;
                 revision?: unknown;
             }>(request);
+
+            if (body.disableUndo !== undefined) {
+                await app.customizations.undoDisable(
+                    user,
+                    second,
+                    body.disableUndo,
+                    body.connection,
+                );
+
+                return json(response, 200, await app.extensions(user));
+            }
 
             if (body.npmUndo !== undefined) {
                 await app.customizations.undoNpm(user, second, body.npmUndo);

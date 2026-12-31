@@ -249,15 +249,28 @@ export function createPocketHost(
 
             return app.customizations.check(file, call, context);
         },
-        stageExtension: async (file, action, call, context, summary, id) => {
+        stageExtension: async (file, action, call, context, summary, id, transformation) => {
             await requireLiveTask(app, call, context);
 
-            return app.customizations.stage(file, action, call, context, summary, id);
+            return app.customizations.stage(
+                file,
+                action,
+                call,
+                context,
+                summary,
+                id,
+                transformation,
+            );
         },
-        npmExtension: async (spec, action, call, context) => {
+        manageExtensions: async (action, target, call, context) => {
             await requireLiveTask(app, call, context);
 
-            return app.customizations.npm(spec, action, call, context);
+            return app.customizations.manage(action, target, call, context);
+        },
+        npmExtension: async (spec, action, call, context, transformation) => {
+            await requireLiveTask(app, call, context);
+
+            return app.customizations.npm(spec, action, call, context, transformation);
         },
         ...(!canPrepare(registry)
             ? {}

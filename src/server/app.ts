@@ -75,7 +75,14 @@ import { workerCardPolicy } from "./team-tool-policy.ts";
 import { scopedGuard } from "./app/guard-api.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
-import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
+import {
+    APP_ROOT,
+    ConfigStore,
+    type ExtensionActivation,
+    helloUser,
+    modulesWith,
+    type User,
+} from "./config.ts";
 import {
     ArtifactsDoc,
     AuthorsDoc,
@@ -4860,7 +4867,12 @@ export class PocketApp {
 
         // A plain Allow (from a notification, an embedder, or an older page) never turns code on.
         if (allow && request.customization !== undefined && !turnedOn) {
-            throw new HttpError(409, "Open the session in Pi Pocket to turn this on.");
+            throw new HttpError(
+                409,
+                request.customization.disable
+                    ? "Open the session in Pi Pocket to review what turns off."
+                    : "Open the session in Pi Pocket to turn this on.",
+            );
         }
 
         const refused = allow && !turnedOn ? this.cannotAllow(current, request) : undefined;
@@ -5357,8 +5369,9 @@ export class PocketApp {
         file: string,
         enabled: boolean,
         source?: "customization",
+        activation?: ExtensionActivation,
     ): Promise<void> {
-        return setExtensionEnabled(this, this.#owner, user, file, enabled, source);
+        return setExtensionEnabled(this, this.#owner, user, file, enabled, source, activation);
     }
 
     /** After a drop-in went on with its first staged version (`customizations.ts`). */
