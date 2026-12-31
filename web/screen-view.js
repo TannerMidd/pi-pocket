@@ -264,6 +264,7 @@ export function screenBody(
                       style: { display: "contents", gap: "inherit" },
                       onClickCapture: view.onClickCapture,
                       onInputCapture: replacement ? view.onInputCapture : undefined,
+                      "data-screen-body": replacement ? info.target : undefined,
                   },
                   node,
               )
@@ -440,6 +441,45 @@ export function screenRows(name, rows, publish, draw, says) {
         find: (id) => byId.get(id),
         name: says && rowNames(Array.from(byId, ([id, row]) => [id, ...says(row)])),
     };
+}
+
+/** A replacement can omit or reorder any result. Never infer a press from the host's index.
+ * Follow the mounted buttons in document order and leave activation to a focused button. */
+export function moveInBody(event, list, input, dialog = null) {
+    if (
+        !list ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.isComposing ||
+        event.keyCode === 229
+    ) {
+        return;
+    }
+
+    const field = event.target === input || event.target === list || event.target === dialog;
+    const down = event.key === "ArrowDown" || (field && event.key === "Enter");
+
+    if (!down && event.key !== "ArrowUp") {
+        return;
+    }
+
+    const buttons = [...list.querySelectorAll("button:enabled")].filter(
+        (button) =>
+            !button.closest(
+                '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], .screen-layer, [data-search-tools]',
+            ) &&
+            button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+            button.offsetWidth > 0 &&
+            button.offsetHeight > 0,
+    );
+    const at = buttons.indexOf(event.target);
+
+    if (field || at >= 0) {
+        event.preventDefault();
+        const next = at < 0 ? (down ? 0 : buttons.length - 1) : at + (down ? 1 : -1);
+
+        (buttons[next] ?? input)?.focus();
+    }
 }
 
 /** Only a selected replacement may take over controls outside the first contract's rows. */

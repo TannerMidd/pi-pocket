@@ -13,7 +13,14 @@ import { useDragToClose } from "./gestures.js";
 import { actionKeys, keyNames } from "./keys.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { openWalkthrough } from "./onboarding.js";
-import { listRow, replaces, screenBody, screenRows, useScreenIds } from "./screen-view.js";
+import {
+    listRow,
+    moveInBody,
+    replaces,
+    screenBody,
+    screenRows,
+    useScreenIds,
+} from "./screen-view.js";
 import { behaviorSlot, screenInfo } from "./screens.js";
 import { finishedUnseen } from "./seen.js";
 import { openActions } from "./session-actions.js";
@@ -1297,17 +1304,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
         // With a new result list the host's highlighted item may not even be present. Walk
         // the actual controls; let Enter press only a focused button, never a hidden command.
         if (replacement) {
-            const buttons = [...list.current.querySelectorAll("button:not(:disabled)")];
-            const at = buttons.indexOf(event.target);
-            const field = onDialog || event.target === input.current;
-            const down = key === "ArrowDown" || (field && key === "Enter");
-
-            if ((field || at >= 0) && (down || key === "ArrowUp") && buttons.length) {
-                event.preventDefault();
-                const next = at === -1 ? (down ? 0 : buttons.length - 1) : at + (down ? 1 : -1);
-
-                (buttons[next] ?? input.current).focus();
-            }
+            moveInBody(event, list.current, input.current, onDialog ? event.target : null);
 
             return;
         }

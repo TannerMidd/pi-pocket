@@ -79,8 +79,9 @@ test("a public command palette, version table and independent host reviews on ph
                 });
             }});
             contribute("screen:core:sheet:model", { id: "models", title: "Model list", contract: 2,
-                component({ model, actions }) {
-                    return model.models.filter(row => row.usable).map(row => h("button", { class: "probe-model", onClick: () => actions.choose(row.id) }, row.provider));
+                component({ model, actions, parts }) {
+                    return [h(parts.Search), h("button", {style: {visibility: "hidden"}}, "hidden"),
+                        model.models.filter(row => row.usable).map(row => h("button", { class: "probe-model", onClick: () => actions.choose(row.id) }, row.provider))];
                 }
             });
             contribute("screen:core:sheet:folder", { id: "folders", title: "Folder list", contract: 2,
@@ -88,7 +89,8 @@ test("a public command palette, version table and independent host reviews on ph
                     model.entries.map(row => h("button", { class: "probe-dir", onClick: () => actions.select(row.id) }, row.label))); }
             });
             contribute("screen:core:sheet:find", { id: "find", title: "Find words", contract: 2,
-                component({model, actions}) { return h("div", null,
+                component({model, actions, parts}) { return h("div", null,
+                    h(parts.Search), h("button", {disabled: true}, "disabled"),
                     h("input", {id: "probe-query", value: model.query, onInput: e => actions.input(e.target.value)}),
                     model.results.map(row => h("button", {class: "probe-hit", onClick: () => actions.jump(row.id)}, row.snippet)));
                 } });
@@ -204,9 +206,14 @@ test("a public command palette, version table and independent host reviews on ph
 
     await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
     await allow("screen:core:sheet:model", "Model list");
-    await show("model");
+    await page.evaluate(`${host}.openSheet({type:'model', query:'faux'})`);
     await see(`document.querySelector('.probe-model')?.innerText === 'faux'`);
-    await press(".probe-model");
+    await see(
+        `document.querySelector('.probe-model').checkVisibility({visibilityProperty:true, opacityProperty:true})`,
+    );
+    await press(".pop-menu-search input");
+    await see(`document.activeElement.matches('.probe-model')`);
+    await page.press("Enter");
     await see(`!${host}.store.state.sheet`);
     await allow("pocket-files.picker", "File list");
     const files = `(await import('/points.js')).serviceOf('pocket-files')`;
@@ -260,10 +267,17 @@ test("a public command palette, version table and independent host reviews on ph
     assert.deepEqual(observed.at(-1).slice(1), [["close", "visit"], []]);
     assert.doesNotMatch(JSON.stringify(observed), /pending.ts|Review this layout/);
     await press(".approval .deny");
-    await see(`!document.querySelector('.approval')`);
+    await see(`!document.querySelector('.approval') && !${host}.store.state.view.live?.busy`);
     await pick({ "behavior:core:panel:review": choices["behavior:core:panel:review"] });
     await page.evaluate(
         `${host}.store.set({auth: {flowId:'test',providerName:'Example', events:[],prompt:{type:'secret',id:'test',message:'Example key'}}})`,
+    );
+    // AuthDialog clears the prior prompt in a passive effect. Start typing only after that reset.
+    await see(
+        `document.querySelector('[data-review="signin"] input[type="password"]')?.checkVisibility({opacityProperty:true})`,
+    );
+    await page.evaluate(
+        "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))",
     );
     await type('[data-review="signin"] input[type="password"]', "private-field-849");
     assert.doesNotMatch(
@@ -275,7 +289,16 @@ test("a public command palette, version table and independent host reviews on ph
     await show("find");
     await type("#probe-query", "Compare");
     await see(`document.querySelector('.probe-hit')?.textContent.includes('alternative')`);
-    await press(".probe-hit");
+    await see(
+        `document.querySelector('.probe-hit').checkVisibility({visibilityProperty:true, opacityProperty:true})`,
+    );
+    await press(".find-input");
+    await see(`document.activeElement.matches('.probe-hit')`);
+    await page.press("ArrowUp");
+    await see(`document.activeElement.matches('.find-input')`);
+    await page.press("ArrowDown");
+    await see(`document.activeElement.matches('.probe-hit')`);
+    await page.press("Enter");
     await see(`!${host}.store.state.sheet`);
     await pick({ "behavior:core:panel:review": "ext:probe:bad", [review]: null });
     await show("spend");
