@@ -140,7 +140,17 @@ Since 1.0.0 · Experimental
 - `version`: the next integer from 1.
 - `fields`: the complete map of field names to [RecordField](#recordfield) declarations.
 - `migrate` (after 1): a literal default for each new required field, and no others. Add a reference as optional; a fixed id cannot work in every scope.
-- `earlier` (after 1): `"project"` allows earlier code to edit its own fields; `"refuse"` requires this version or later once written.
+- `ops` (after 1, managed only): a list of [RecordOp](#recordop) declarations **instead of** `migrate`.
+- `earlier` (after 1): `"project"` allows earlier code to edit its own fields through additions and renames; `"refuse"` requires this version or later once written.
+
+### `RecordOp`
+
+Since 1.0.0 · Experimental
+
+- `{ add: name, default: value }` (omit `default` for optional fields), `{ rename: name, to: name }` or `{ drop: name }`.
+- `{ convert: name }`: use the next required scalar type. A string source requires a typed `fallback`.
+- `{ split: name, to: names, separator: string, fallback?: string }` or `{ join: names, to: name, separator: string }`.
+- Only `add` and `rename` support `earlier: "project"`. See [operations and recovery](../records.md#change-a-schema). No callbacks.
 
 ### `RecordRecipient`
 

@@ -1,6 +1,7 @@
-/** Closed, declarative migrations. A transition must work for every valid old row, without running module code. */
+/** Closed, declarative migrations. No code from an extension runs against a record here. */
 import type { RecordOptions, RecordVersion } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
+import { applyOps, checkOps, migrationDefaults, plainArray, projectFields } from "./record-ops.ts";
 import {
     exact,
     plain,
@@ -52,10 +53,7 @@ export function history(
         invalid("give one stable name and up to 32 versions starting at 1");
     }
 
-    if (
-        Object.keys(versions).length !== versions.length ||
-        Reflect.ownKeys(versions).length !== versions.length + 1
-    ) {
+    if (!plainArray(versions)) {
         invalid("give an array of versions without other properties");
     }
 
@@ -70,15 +68,20 @@ export function history(
         }
 
         const { fields, migrate, earlier } = step;
+        const ops = Object.hasOwn(step, "ops");
         const keys = ["version", "fields"];
 
+        if (ops && adoption) {
+            invalid("use only additive migrate defaults on the adoption bridge", "adopt");
+        }
+
         if (version > 1) {
-            keys.push("migrate", "earlier");
+            keys.push(ops ? "ops" : "migrate", "earlier");
         }
 
         if (!exact(step, keys) || !plain(fields)) {
             invalid(
-                `version ${version} needs fields${version === 1 ? " only" : ", migrate and earlier"}`,
+                `version ${version} needs fields${version === 1 ? " only" : ", migrate or ops, and earlier"}`,
             );
         }
 
@@ -98,6 +101,21 @@ export function history(
             }
 
             next[key] = type;
+        }
+
+        if (ops) {
+            if (earlier !== "project" && earlier !== "refuse") {
+                invalid(`version ${version}: earlier must be project or refuse`);
+            }
+
+            ordered.push({
+                version,
+                fields: next,
+                ops: checkOps(step.ops, prior, next, earlier),
+                earlier,
+            });
+            prior = next;
+            continue;
         }
 
         if (Object.keys(prior).some((key) => !next[key] || !sameField(next[key]!, prior[key]!))) {
@@ -166,6 +184,11 @@ export function history(
 
     if (Buffer.byteLength(JSON.stringify(checked)) > SIZE) {
         invalid(`the history exceeds ${SIZE} bytes of JSON`);
+    }
+
+    // Defaults must also stay bounded after a split, conversion or join.
+    if (Buffer.byteLength(JSON.stringify(migrationDefaults(ordered))) > SIZE) {
+        invalid(`the resulting defaults exceed ${SIZE} bytes of JSON`);
     }
 
     return checked;
@@ -254,7 +277,7 @@ export function compatible(candidate: History | undefined, stored: History): His
         if (next === undefined) {
             if (step.earlier !== "project") {
                 invalid(
-                    `stored version ${step.version} needs newer code; restore its history`,
+                    `stored version ${step.version} needs newer code; restore its history${stored.mode ? "" : " or turn the extension off and review Recover records in Extensions"}`,
                     stored.mode,
                 );
             }
@@ -305,11 +328,9 @@ export function checkFields(value: unknown, versions: RecordVersion[], stored: b
 
     const charged = { ...copy };
 
-    for (const { migrate } of versions) {
-        for (const [key, item] of Object.entries(migrate ?? {})) {
-            if (copy[key] === item) {
-                delete charged[key];
-            }
+    for (const [key, item] of Object.entries(migrationDefaults(versions))) {
+        if (copy[key] === item) {
+            delete charged[key];
         }
     }
 
@@ -322,21 +343,17 @@ export function checkFields(value: unknown, versions: RecordVersion[], stored: b
 
 /** Forward from a verified version. A writer using an older projection changes only fields it can see. */
 export function advance(fields: Fields, from: number, full: History): Fields {
-    const next = { ...fields };
+    let next = { ...fields };
 
-    for (const { migrate } of full.versions.slice(from)) {
-        Object.assign(next, migrate);
+    for (const step of full.versions.slice(from)) {
+        applyOps(next, step);
+
+        if (step.ops) {
+            next = checkFields(next, full.versions.slice(0, step.version), true);
+        }
     }
 
     return next;
 }
 
-export function project(fields: Fields, reader: History, full = reader): Fields {
-    const schema = full.versions[reader.versions.length - 1]!.fields;
-
-    return Object.fromEntries(
-        Object.keys(schema)
-            .filter((key) => Object.hasOwn(fields, key))
-            .map((key) => [key, fields[key]!]),
-    );
-}
+export { projectFields as project };

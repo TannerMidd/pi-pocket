@@ -3,7 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ConversationRecords, RecordSnapshot } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
-import { optional, reference, rowId } from "./record-fields.ts";
+import { reference, rowId } from "./record-fields.ts";
+import { replaceFields } from "./record-ops.ts";
 import {
     advance,
     checkFields,
@@ -356,13 +357,7 @@ export function applyChanges(
         }
 
         if ("replace" in change) {
-            const merged = { ...old, ...change.fields };
-
-            for (const [key, field] of Object.entries(reader.versions.at(-1)!.fields)) {
-                if (optional(field) && !Object.hasOwn(change.fields, key)) {
-                    delete merged[key];
-                }
-            }
+            const merged = replaceFields(old, change.fields, reader, full);
 
             rows[id] = checkFields(merged, full.versions, false);
         } else {

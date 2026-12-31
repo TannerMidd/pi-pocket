@@ -96,6 +96,7 @@ export const PAGES = {
         "WebSession",
         "ConversationWebRequest",
         "RecordField",
+        "RecordOp",
         "RecordBatch",
         "RecordVersion",
         "RecordOptions",
