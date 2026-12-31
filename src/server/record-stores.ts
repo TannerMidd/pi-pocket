@@ -83,12 +83,12 @@ function unavailable(): never {
     );
 }
 
-function encode(sets: History[]) {
+export function encode(sets: History[]) {
     // Keep the original format for a single declaration, including the adoption bridge.
     return JSON.stringify(sets.length === 1 ? sets[0] : sets);
 }
 
-function decode(doc: unknown, module: string): History[] {
+export function decode(doc: unknown, module: string): History[] {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
@@ -193,7 +193,7 @@ export function preflight(bindings: RecordBinding[] = [], stored: History[] = []
 }
 
 // A fresh marker is private to this call. It cannot be mistaken for a stored malformed or empty document.
-function ledgerDocument(module: string) {
+export function ledgerDocument(module: string) {
     const fresh = randomUUID();
     const ledger = defineDoc({
         kind: ledgerKind(module),

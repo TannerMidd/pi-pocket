@@ -3466,8 +3466,26 @@ export type RecordField =
     | { readonly ref: string; readonly optional?: true };
 
 /**
- * One complete, closed schema in the history of a drop-in's records. After v1, supply a default
- * for each added required field. Opt in to projection only for independent additions.
+ * One declarative change to a managed collection. The complete next schema supplies the target types.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordOp =
+    | { readonly add: string; readonly default?: string | number | boolean }
+    | { readonly rename: string; readonly to: string }
+    | { readonly drop: string }
+    | { readonly convert: string; readonly fallback?: number | boolean }
+    | {
+          readonly split: string;
+          readonly to: readonly string[];
+          readonly separator: string;
+          readonly fallback?: string;
+      }
+    | { readonly join: readonly string[]; readonly to: string; readonly separator: string };
+
+/**
+ * One complete, closed schema in the history of a drop-in's records. After v1, supply migrate
+ * defaults or (for managed collections) ops. Only additions and renames permit projection.
  * @since 1.0.0
  * @experimental
  */
@@ -3475,6 +3493,7 @@ export interface RecordVersion {
     readonly version: number;
     readonly fields: Readonly<Record<string, RecordField>>;
     readonly migrate?: Readonly<Record<string, string | boolean | number>>;
+    readonly ops?: readonly RecordOp[];
     readonly earlier?: "project" | "refuse";
 }
 
