@@ -417,7 +417,12 @@ test("a replayed call finds its version; another call of the same task makes the
     const task = 820_000 + (calls += 1);
     const one = await inlineCall(id, task, "script/1")({ content: "<p>a</p>" });
     const two = await inlineCall(id, task, "script/2")({ content: "<p>b</p>" });
-    const text = (result: typeof first) => (result.output![0] as { text: string }).text;
+
+    const text = (result: typeof first | typeof one) => {
+        assert.ok("output" in result, "expected a tool result");
+
+        return (result.output![0] as { text: string }).text;
+    };
 
     assert.doesNotMatch(text(first), /codemode/i);
     assert.match(text(one), /codemode/i, "nested calls explain why they have no card");

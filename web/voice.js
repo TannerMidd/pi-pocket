@@ -333,7 +333,7 @@ export function useDictation(box, onText, { top = false, place = null, conversat
                 // the person is.
                 let moving = false;
 
-                const focused = () => document.activeElement === element;
+                const focused = () => document.activeElement === (element.field ?? element);
                 const selected = () => [element.selectionStart, element.selectionEnd];
 
                 const rebase = () => {

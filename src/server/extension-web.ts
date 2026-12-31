@@ -22,7 +22,12 @@ import { editRefusal } from "./api/module-edits.ts";
 import type { User } from "./config.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import type { ConversationRecords, RecordRecipient, ToolCallRef } from "../../types/pocket.d.ts";
+import type {
+    ConversationRecords,
+    RecordFields,
+    RecordRecipient,
+    ToolCallRef,
+} from "../../types/pocket.d.ts";
 import { declaration, SETS } from "./record-schema.ts";
 import { linkedCollections } from "./record-references.ts";
 import { adoption, RawWrites, trackPrimary } from "./record-adoption.ts";
@@ -621,7 +626,8 @@ export class ExtensionWebs {
                 // Keep the original methods even if the module decorates its own handle.
                 this.#recordHandles.set(binding, { ...handle });
 
-                return handle;
+                // declaration() checked and detached the exact schema from which the author type is inferred.
+                return handle as ConversationRecords<RecordFields<typeof versions>>;
             },
             saveRecords: (input, batch) =>
                 this.stores.save(part.module, part.records ?? [], batch, (set, write) =>

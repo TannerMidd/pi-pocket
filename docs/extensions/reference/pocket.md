@@ -623,6 +623,18 @@ The optional `label` helps the owner recognize the row. The sheet shows it as pl
 
 Returns `false` if the browser cannot open the sheet. Opening it grants nothing. The host checks access, lists eligible people and saves the owner's choice of read, edit or no access. If the list changed, review the current access before trying again. If a link blocks the change, the sheet names the collection to check first. For example, share a project before its tasks and revoke access to the tasks before the project. [Share button example](../records.md#share-individual-rows).
 
+### `useRecordQuery`
+
+```ts
+useRecordQuery<T = unknown>(path: string, targets: readonly Parameters<Pocket["onRecords"]>[0][]): {
+    loading: boolean; data?: T; error?: Error; refresh(): void;
+};
+```
+
+Since 1.0.0 · Experimental
+
+Subscribe to 1–64 [`onRecords`](#onrecords) targets, then GET this module's own route. Call as a hook in a component. List **every** collection the route depends on, including the target of a join. Visible changes, a provider switch and reconnect cause a fresh read. The hook aborts superseded requests, clears stale results, and stops listening on unmount. It does not grant access. [Live dashboard](../records.md#query-a-table).
+
 ### `onRecords`
 
 ```ts
@@ -1643,6 +1655,12 @@ type TopbarSpec = Action &
 Since 0.19.0 · Experimental
 
 A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a rail button. A button that opens a page or a panel shows when it is open, and a second tap closes it.
+
+### `ComposerEditor`
+
+Since 1.0.0 · Experimental
+
+The active session's [editor](../views.md#replace-the-editor) at `core:composer-editor` (web only). A module needs the `editor` grant in `web.client` and the person's own choice in Layout. Its field can edit the draft, move the selection, focus, use the file picker, and submit from a real press. It cannot choose a destination, run a separate delivery, or read upload paths. See [the exact type](../../../types/pocket.d.ts).
 
 ### `ComposerFrame`
 

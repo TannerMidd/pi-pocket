@@ -54,6 +54,7 @@ const fixed = {
     "core:schedules-status": slot("Scheduled messages status"),
     "core:webhooks": slot("Webhooks and watches"),
     "core:watch-bar": slot("Pull request watch"),
+    "core:composer-editor": slot("Message editor", { layout: true }),
     "core:suggest-mentions": slot("Suggest what @ can mean", { runs: true, layout: true }),
     "core:pip-box": slot("PiP message box", { follows: "pip" }),
     "core:pip-mark": slot("PiP mark in the corner", { follows: "pip" }),

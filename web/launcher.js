@@ -1113,7 +1113,9 @@ export function Launcher({ leaving, returnTo, over = null }) {
             const back =
                 opener && opener !== document.body
                     ? opener
-                    : document.querySelector(".pane .composer textarea, .splash-launcher");
+                    : document.querySelector(
+                          ".pane .composer :is(textarea, [data-composer-input]), .splash-launcher",
+                      );
 
             // A new launcher or a destination that already took focus keeps it.
             if (
