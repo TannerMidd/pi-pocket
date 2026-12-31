@@ -44,6 +44,7 @@ import {
     switchCode,
     type SwitchTarget,
     transformationKey,
+    turnOnReview,
 } from "./extension-switches.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
@@ -279,6 +280,8 @@ type Asked = {
         result?: Promise<string>;
     };
     check?: ViewCheck;
+    /** What the depth hooks said on the card (`LoaderHook.reviewLines`), one per line: the tap checks it again. */
+    review?: string;
     /** `file` is the journal key. Bind a fresh card to its owner, call and exact visit. */
     group?: {
         binding: string;
@@ -1270,9 +1273,15 @@ export class Customizations {
         const still = () => this.#still(id, by, signal);
         let trial;
         let changes: readonly string[];
+        // No card: a drop-in that is on takes its staged versions with no yes. What it declares goes in the answer.
+        let lines: string[] = [];
 
         try {
             let release: Staged | undefined;
+
+            if (action === "apply" && !this.#app.loaderHooks.empty) {
+                lines = this.#reviewLines(readStage(realpathSync.native(this.#folder), file));
+            }
 
             if (from?.appTab) {
                 const directory = realpathSync.native(this.#folder);
@@ -1308,7 +1317,10 @@ export class Customizations {
 
         await this.#app.moduleChanged();
 
-        const live = `${action === "undo" ? "The version from before the last staged change" : "The staged version"} of ${file} is live, in one step: ${changes.join(", ")}.`;
+        const live = [
+            `${action === "undo" ? "The version from before the last staged change" : "The staged version"} of ${file} is live, in one step: ${changes.join(", ")}.`,
+            ...lines,
+        ].join("\n");
 
         if (client === undefined) {
             return `${live}\nIts server part loaded. It has no browser part.${action === "undo" ? "" : " Staged undo restores files, not data."}`;
@@ -1482,11 +1494,20 @@ export class Customizations {
             live: Promise.withResolvers(),
         };
         const key = transformationKey(this.#app, file, transformation);
+        const lines = this.#reviewLines(change);
         const refusal = await this.#askToChange(
-            { file, digest: versionOf(change), first, check, transformation: key },
+            {
+                file,
+                digest: versionOf(change),
+                first,
+                check,
+                transformation: key,
+                ...(lines.length > 0 && { review: lines.join("\n") }),
+            },
             {
                 title: name,
                 line,
+                lines,
                 reason: `It runs in Pi Pocket with your rights. Later direct saves go live. The tab that asked tries it first: it stays off when that fails.${Object.keys(change.base).length > 0 && change.changes.length > 0 ? " Its new files take the place of the old ones." : ""}`,
             },
             api,
@@ -1505,6 +1526,22 @@ export class Customizations {
         }
 
         return live.said + this.#receipt(file, key);
+    }
+
+    /** The depth hooks' lines for the card of a staged version (`LoaderHook.reviewLines`); none with every flag off. */
+    #reviewLines(change: Staged): string[] {
+        const hooks = this.#app.loaderHooks;
+
+        if (hooks.empty) {
+            return [];
+        }
+
+        return hooks.reviewLines({
+            directory: realpathSync.native(this.#folder),
+            file: change.file,
+            module: change.file.replace(/\.ts$/, ""),
+            change,
+        });
     }
 
     /** One with a browser script needs the tab that asked. Said before its server's part runs for nothing. */
@@ -1565,7 +1602,11 @@ export class Customizations {
                 // Changed too.
             }
 
-            if (change === undefined || versionOf(change) !== digest) {
+            if (
+                change === undefined ||
+                versionOf(change) !== digest ||
+                (asked.review ?? "") !== this.#reviewLines(change).join("\n")
+            ) {
                 throw new Error(CHANGED);
             }
 
@@ -2355,13 +2396,21 @@ export class Customizations {
         }
 
         const key = transformationKey(this.#app, file, transformation);
+        const lines = turnOnReview(this.#app, file);
         const refusal = await this.#askToChange(
-            { file, digest: dropInDigest(this.#folder, file), check, transformation: key },
+            {
+                file,
+                digest: dropInDigest(this.#folder, file),
+                check,
+                transformation: key,
+                ...(lines.length > 0 && { review: lines.join("\n") }),
+            },
             {
                 title: module.title,
                 line: [npmSource(this.#folder, file), summaryLine(summary)]
                     .filter(Boolean)
                     .join("\n"),
+                lines,
                 reason: "It runs in Pi Pocket with your rights, and later edits of it go live.",
             },
             api,
@@ -2637,7 +2686,18 @@ export class Customizations {
     /** Bind the owner-only card to one proposal. What Pi hears when the owner declined, else none. */
     async #askToChange(
         asked: Asked,
-        { title, line, reason }: { title: string; line: string; reason: string },
+        {
+            title,
+            line,
+            reason,
+            lines = [],
+        }: {
+            title: string;
+            line: string;
+            reason: string;
+            /** More lines for the card, after `line` (`LoaderHook.reviewLines`). */
+            lines?: readonly string[];
+        },
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         by: string,
         context: Context,
@@ -2667,7 +2727,7 @@ export class Customizations {
                     customization: {
                         file,
                         title,
-                        summary: line,
+                        summary: [line, ...lines].join("\n"),
                         ...(asked.npm ? { npm: { action: asked.npm, digest: asked.digest } } : {}),
                         ...(asked.disable ? { disable: { digest: asked.digest } } : {}),
                         ...(asked.build
@@ -2966,7 +3026,10 @@ export class Customizations {
 
         const same = () => {
             try {
-                return dropInDigest(this.#folder, file) === asked.digest;
+                return (
+                    dropInDigest(this.#folder, file) === asked.digest &&
+                    (asked.review ?? "") === turnOnReview(app, file).join("\n")
+                );
             } catch {
                 return false;
             }

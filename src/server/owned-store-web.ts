@@ -31,6 +31,7 @@ import {
     type StoreOpLedgerDoc,
 } from "./api/owned-store.ts";
 import type { PocketApp } from "./app.ts";
+import { dropInStoreLines } from "./dropin-store-review.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { DepthWebPart, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb } from "./host.ts";
@@ -469,6 +470,7 @@ class OwnedStoresService implements OwnedStores {
     #hooks(): LoaderHook {
         return {
             onBeforeStageActivate: (stage) => this.#beforeActivate(stage),
+            reviewLines: (stage) => dropInStoreLines(this.#app.dataDir, stage),
             extraDigests: (stage) => {
                 const binding = this.#activating.get(stage.module);
 
