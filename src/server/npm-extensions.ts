@@ -4,13 +4,23 @@ import { join } from "node:path";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { HttpError } from "./errors.ts";
-import { npmPackage, packageSpec, type Receipt, receipt, semver } from "./npm-package.ts";
+import {
+    compatible,
+    contract,
+    npmPackage,
+    packageSpec,
+    type Receipt,
+    type Requirement,
+    receipt,
+    semver,
+} from "./npm-package.ts";
 import type { StagedClient } from "./reload.ts";
 import {
     differences,
     digestsOf,
     packageStage,
     read,
+    recordedNpm,
     type Staged,
     versionOf,
 } from "./staged-dropins.ts";
@@ -21,26 +31,44 @@ const conflict = (message: string) => new HttpError(409, message);
 const changed = () =>
     conflict("The npm release, installed files or requirements changed. Review a new preview.");
 
+const rangeOf = (need: Requirement) => (typeof need === "string" ? need : need.version);
+const namesPeer = (item: Receipt, name: string, need: Requirement) =>
+    item.name === name || (typeof need !== "string" && need.contract.name === item.module);
+
+function installedAt(directory: string, module: string) {
+    try {
+        const bytes = load(join(directory, module + ".npm.json"));
+        const item = receipt(bytes);
+
+        if (item.module === module && recordedNpm(directory, module, hash(bytes))) {
+            return item;
+        }
+    } catch {
+        // Unrelated or damaged local files are not evidence of an install. checkFree protects them.
+    }
+
+    return undefined;
+}
+
 /** Source information for the owner's ordinary Installed inspector and turn-on prompt. */
 export function npmSource(directory: string, file: string): string | undefined {
     if (!/^[a-z0-9][a-z0-9_-]{1,63}\.ts$/.test(file)) {
         return;
     }
 
-    try {
-        const module = file.slice(0, -3);
-        const item = receipt(load(join(realpathSync.native(directory), module + ".npm.json")));
+    const item = installedAt(realpathSync.native(directory), file.slice(0, -3));
 
-        if (item.module !== module) {
-            return;
-        }
-
-        const needs = Object.entries(item.requires).map(([name, range]) => name + " " + range);
-
-        return `npm · ${item.name}@${item.version}${needs.length ? ". Requires " + needs.join(", ") : ""}`;
-    } catch {
+    if (!item) {
         return;
     }
+
+    const needs = Object.entries(item.requires).map(([name, need]) =>
+        typeof need === "string"
+            ? name + " " + need
+            : `${name} ${need.version} (service ${need.contract.name} ${need.contract.version})`,
+    );
+
+    return `npm · ${item.name}@${item.version}${needs.length ? ". Requires " + needs.join(", ") : ""}`;
 }
 
 /** Look up by publisher's exact package name, never just the local file name. */
@@ -52,16 +80,13 @@ function installed(directory: string) {
             continue;
         }
 
-        let item: Receipt;
+        const item = installedAt(directory, path.slice(0, -".npm.json".length));
 
-        try {
-            item = receipt(load(join(directory, path)));
-        } catch {
-            // An unrelated local file is not evidence of an install. checkFree still protects it.
+        if (!item) {
             continue;
         }
 
-        if (`${item.module}.npm.json` !== path || list.has(item.name)) {
+        if (list.has(item.name)) {
             throw conflict(`Check the npm receipts for ${item.name} in the extensions folder.`);
         }
 
@@ -69,6 +94,38 @@ function installed(directory: string) {
     }
 
     return list;
+}
+
+/** Dependents are advisory. Read their declarations once, even if a provider is no longer healthy. */
+export function npmDependents(directory: string, enabled: ReadonlySet<string>) {
+    const result = new Map<string, string[]>();
+    const items = [...enabled]
+        .filter((file) => /^[a-z0-9][a-z0-9_-]{1,63}\.ts$/.test(file))
+        .map((file) => installedAt(directory, file.slice(0, -3)))
+        .filter((item) => item !== undefined);
+
+    for (const item of items) {
+        for (const [name, need] of Object.entries(item.requires)) {
+            const provider =
+                typeof need === "string"
+                    ? items.find((each) => each.name === name)?.module
+                    : need.contract.name;
+            const file = provider + ".ts";
+
+            if (!provider || !enabled.has(file)) {
+                continue;
+            }
+
+            const names = result.get(file) ?? [];
+
+            if (!names.includes(item.name)) {
+                names.push(item.name);
+                result.set(file, names.sort());
+            }
+        }
+    }
+
+    return result;
 }
 
 function unchanged(directory: string, item: Receipt) {
@@ -87,6 +144,74 @@ function unchanged(directory: string, item: Receipt) {
     return digests;
 }
 
+/** An alternate provider is useful only under the name the dependent actually calls with web.use().
+ * Never fall back from a damaged or incompatible install of the named package to a local claim. */
+function resolvePeer(
+    app: PocketApp,
+    directory: string,
+    list: Map<string, Receipt>,
+    name: string,
+    need: Requirement,
+) {
+    const service = typeof need === "string" ? undefined : need.contract;
+    const named = list.get(name);
+    const module = service?.name ?? named?.module;
+
+    if (!module) {
+        throw conflict("not installed. Install a compatible version first.");
+    }
+
+    const file = module + ".ts";
+    const peer = named ?? [...list.values()].find((item) => item.module === module);
+    let source: string;
+    let digests;
+
+    if (peer) {
+        if (peer.module !== module) {
+            throw conflict(`ambiguous provider. ${name} uses ${peer.module}.ts, not ${file}.`);
+        }
+
+        if (!compatible(name, need, peer)) {
+            throw conflict(
+                `found ${peer.name}@${peer.version}${service ? ` with ${module} contract ${peer.contract?.version ?? "missing"} (need ${service.version})` : ""}. Install a compatible version first.`,
+            );
+        }
+
+        digests = unchanged(directory, peer);
+        source =
+            (peer === named ? peer.version : peer.name + "@" + peer.version) +
+            (service ? ` · ${module} contract ${peer.contract!.version}` : "");
+    } else {
+        const files = read(directory, file);
+        const bytes = files.get(module + ".contract.json");
+
+        if (!service || !bytes || files.has(module + ".npm.json")) {
+            throw conflict(
+                `not installed. Install a compatible version or provide ${module} contract ${service?.version} locally.`,
+            );
+        }
+
+        const offered = contract(JSON.parse(bytes.toString()), module);
+
+        if (!semver.satisfies(offered.version, service.version)) {
+            throw conflict(
+                `local ${module} contract ${offered.version} does not satisfy ${service.version}.`,
+            );
+        }
+
+        digests = digestsOf(files);
+        source = `local ${module} contract ${offered.version}, not npm`;
+    }
+
+    if (service && app.webs.provider(module) !== module) {
+        throw conflict(`turn on ${file} and check that it provides the ${module} service.`);
+    }
+
+    const revision = app.loader.checkPeer(file, digests, !peer);
+
+    return { pin: hash(JSON.stringify([revision, digests])), source: `${source} (${file}) is on.` };
+}
+
 /** The same check runs again just before the loader starts and before publication. No implicit installs. */
 function peers(
     app: PocketApp,
@@ -100,28 +225,17 @@ function peers(
     const missing: string[] = [];
 
     if (!remove) {
-        for (const [name, range] of Object.entries(item.requires)) {
-            const peer = list.get(name);
-            const label = `${name} ${range}`;
-
-            if (!peer || !semver.satisfies(peer.version, range)) {
-                missing.push(
-                    `${label}: ${peer ? `found ${peer.version}. Update` : "not installed. Install"} a compatible version first.`,
-                );
-                continue;
-            }
-
-            const file = `${peer.module}.ts`;
+        for (const [name, need] of Object.entries(item.requires)) {
+            const label = `${name} ${rangeOf(need)}`;
 
             try {
-                const digests = unchanged(directory, peer);
+                const resolved = resolvePeer(app, directory, list, name, need);
 
-                app.loader.checkPeer(file, digests);
-                pins.push(hash(JSON.stringify(digests)));
-                lines.push(`Requires ${label}: ${peer.version} (${file}) is on.`);
-            } catch {
+                pins.push(resolved.pin);
+                lines.push(`Requires ${label}: ${resolved.source}`);
+            } catch (error) {
                 missing.push(
-                    `${label}: turn on ${file} and check that the installed version ${peer.version} loads unchanged.`,
+                    `${label}: ${error instanceof HttpError ? error.message : "check the provider's contract and installed files."}`,
                 );
             }
         }
@@ -134,12 +248,12 @@ function peers(
     }
 
     for (const other of list.values()) {
-        const range = Object.hasOwn(other.requires, item.name) && other.requires[item.name];
-
-        if (range && (remove || !semver.satisfies(item.version, range))) {
-            lines.push(
-                `${other.name}@${other.version} needs ${item.name} ${range} and may stop working.`,
-            );
+        for (const [name, need] of Object.entries(other.requires)) {
+            if (namesPeer(item, name, need) && (remove || !compatible(name, need, item))) {
+                lines.push(
+                    `${other.name}@${other.version} needs ${name} ${rangeOf(need)} and may stop working.`,
+                );
+            }
         }
     }
 

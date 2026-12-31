@@ -78,6 +78,52 @@ interface Applied {
     undo: boolean;
     /** It also turned the drop-in on, which was new or off. */
     first?: true;
+    /** A local draft cannot introduce an npm receipt. Keep this distinction through Undo. */
+    npm?: boolean;
+    beforeNpm?: boolean;
+}
+
+/** Match the receipt to the host's installed journal, not just to files named in the receipt itself.
+ * Older releases wrote the same before/after hashes without the source flags. */
+export function recordedNpm(
+    directory: string,
+    module: string,
+    digest: string,
+    before = false,
+): boolean {
+    try {
+        const folder = safeFolder(directory, [FOLDER, module, "applied"]);
+        const applied: Applied = JSON.parse(load(join(folder, "change.json")).toString());
+        const path = `${module}.npm.json`;
+
+        return (
+            applied.schema === 1 &&
+            (before
+                ? applied.beforeNpm !== false && applied.before[path] === digest
+                : applied.npm !== false && applied.after[path] === digest)
+        );
+    } catch {
+        return false;
+    }
+}
+
+function npmOrigin(directory: string, change: Staged) {
+    const module = nameOf(change.file);
+    const path = `${module}.npm.json`;
+    const before = change.base[path];
+    const after = change.digests[path];
+    const beforeNpm = !!before && recordedNpm(directory, module, before);
+
+    return {
+        ...(before && { beforeNpm }),
+        ...(after && {
+            npm:
+                change.fromPackage === true ||
+                (change.undo
+                    ? recordedNpm(directory, module, after, true)
+                    : beforeNpm && before === after),
+        }),
+    };
 }
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -660,6 +706,7 @@ export function putLive(
                 after: digests,
                 sharedDigests: change.sharedDigests,
                 undo,
+                ...npmOrigin(directory, change),
                 ...(first && !undo ? { first } : {}),
             } satisfies Applied),
         );
