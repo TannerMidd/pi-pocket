@@ -41,6 +41,7 @@ export const SIDEBAR = [
             ["docs/extensions/ui-points.md", "UI extension points"],
             ["docs/extensions/points.md", "Points and services"],
             ["docs/extensions/views.md", "Views"],
+            ["docs/extensions/screen-replacements.md", "Replace a screen"],
             ["docs/extensions/file-viewers.md", "File viewers"],
             ["docs/extensions/commands.md", "Slash commands"],
             ["docs/extensions/mentions.md", "Sources for @"],
