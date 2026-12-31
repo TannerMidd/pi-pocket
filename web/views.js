@@ -47,7 +47,9 @@ export function viewOptions(slot) {
             moduleTitle: pocket.title,
             failed: failed.has(spec),
         }))
-        .filter(({ review }) => slot !== "core:composer-editor" || review);
+        .filter(
+            ({ review }) => !review?.unavailable && (slot !== "core:composer-editor" || review),
+        );
 }
 
 function active(slot) {

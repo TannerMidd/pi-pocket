@@ -20,6 +20,7 @@ const grants = () => {
 
 // Cache only the lookup, not permission: a module can be held over while the next version loads.
 const clients = new WeakMap();
+const transcriptProviders = new WeakSet();
 
 function clientOf(record) {
     const list = store.state.server?.ui;
@@ -50,8 +51,16 @@ export function reviewOf(slot, view, exact = false) {
     const kind = editor ? "editor" : "transcript";
     const { me } = store.state;
 
+    if (client?.transcript) {
+        transcriptProviders.add(view.record);
+    }
+
     if (!client?.[kind] || !me || me.sessions !== undefined) {
-        return;
+        // A previous version can stay installed while the new one loads, or after it fails.
+        // Do not offer or draw a sensitive provider as if it were an ordinary legacy view.
+        return !editor && transcriptProviders.has(view.record)
+            ? { unavailable: true, granted: false }
+            : undefined;
     }
 
     const key =
