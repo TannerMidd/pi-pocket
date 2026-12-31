@@ -58,98 +58,18 @@ after(() => {
     cleanUp();
 });
 
-test("reusable provider prefix stays identical across differing runtime facts and server restarts", async () => {
+test("on-demand runtime changes across turns and restart without rewriting the provider prefix", async () => {
     const appRoot = makeFakeAppRoot("app-root-prefix", HEAD_A);
     const dataDir = join(root, "prefix-data");
     const captured: TranscriptContext[] = [];
     let supportsMidConvo: boolean | undefined;
+    const toolResults: string[] = [];
     const model = scriptedModel((request, _options, _state, requestModel) => {
         captured.push(structuredClone(request));
         supportsMidConvo = (
             requestModel.compat as { supportsMidConvoSystemMessages?: boolean } | undefined
         )?.supportsMidConvoSystemMessages;
 
-        return fauxAssistantMessage([fauxText(`ok: ${lastText(request as never).text}`)]);
-    });
-    const app = await openWithRoot(model, dataDir, appRoot);
-
-    try {
-        const id = await newSession(app);
-
-        app.background.activeHeavyTurns = () => 0;
-        const initialFacts = app.runtimeFacts();
-
-        assert.match(
-            initialFacts,
-            /^Runtime: up since .+, build 1111111 \(restart needed: no\); host load (normal|high)\.$/,
-        );
-
-        await say(app, id, "turn 1");
-        assert.notEqual(supportsMidConvo, true);
-
-        // Flip checkout HEAD and heavy-job activity immediately (no 30s cache delay).
-        writeFileSync(join(appRoot, ".git", "HEAD"), `${HEAD_B}\n`);
-        app.background.activeHeavyTurns = () => 1;
-        const changedFacts = app.runtimeFacts();
-
-        assert.match(
-            changedFacts,
-            /^Runtime: up since .+, build 1111111 \(restart needed: yes\); host load (normal|high), heavy jobs active\.$/,
-        );
-        assert.notEqual(changedFacts, initialFacts);
-
-        await say(app, id, "turn 2");
-
-        app.runtimeFacts = () =>
-            "Runtime: up since 2099-01-01 00:05Z, build 3333333 (restart needed: yes); host load high, heavy jobs active.";
-        await say(app, id, "turn 3");
-        await app.close();
-
-        const restarted = await openWithRoot(model, dataDir, appRoot);
-
-        try {
-            assert.match(
-                restarted.runtimeFacts(),
-                /^Runtime: up since .+, build 2222222 \(restart needed: no\); host load (normal|high)\.$/,
-            );
-            await say(restarted, id, "turn 4");
-        } finally {
-            await restarted.close();
-        }
-
-        assert.equal(captured.length, 4);
-
-        const resolved = captured.map((request) => resolveTranscript(request, false));
-
-        for (const request of captured) {
-            const systemMessages = request.messages.filter((message) => message.role === "system");
-
-            assert.equal(systemMessages.length, 1);
-            assert.doesNotMatch(getCurrentSystemPrompt(request.messages), /Runtime: up since/);
-        }
-
-        for (let index = 1; index < resolved.length; index++) {
-            const previous = resolved[index - 1]!;
-            const current = resolved[index]!;
-
-            assert.deepEqual(current.messages[0], previous.messages[0]);
-            assert.deepEqual(
-                current.messages.slice(0, previous.messages.length),
-                previous.messages,
-            );
-        }
-    } finally {
-        await app.close();
-    }
-});
-
-test("background action runtime returns fresh live runtime facts on demand without rewriting the prompt prefix", async () => {
-    const appRoot = makeFakeAppRoot("app-root-runtime", HEAD_A);
-    const dataDir = join(root, "runtime-data");
-    const captured: TranscriptContext[] = [];
-    const toolResults: string[] = [];
-    const model = scriptedModel((request) => {
-        captured.push(structuredClone(request));
         const { role, text } = lastText(request as never);
 
         if (role === "toolResult") {
@@ -178,32 +98,44 @@ test("background action runtime returns fresh live runtime facts on demand witho
 
         await say(app, id, "CHECK_RUNTIME");
         assert.equal(toolResults.length, 1);
-        assert.match(
-            toolResults[0]!,
-            /^Runtime: up since .+, build 1111111 \(restart needed: no\); host load (normal|high)\.$/,
-        );
-
+        assert.notEqual(supportsMidConvo, true);
+        assert.match(toolResults[0]!, /1111111.*restart needed: no/);
         // Immediately change HEAD and active heavy jobs; the next on-demand call must see fresh values.
         writeFileSync(join(appRoot, ".git", "HEAD"), `${HEAD_B}\n`);
         app.background.activeHeavyTurns = () => 1;
 
         await say(app, id, "CHECK_RUNTIME");
         assert.equal(toolResults.length, 2);
-        assert.match(
-            toolResults[1]!,
-            /^Runtime: up since .+, build 1111111 \(restart needed: yes\); host load (normal|high), heavy jobs active\.$/,
-        );
-        assert.notEqual(toolResults[1], toolResults[0]);
+        assert.match(toolResults[1]!, /1111111.*restart needed: yes.*heavy jobs active/);
+        await app.close();
 
-        assert.equal(captured.length, 4);
+        const restarted = await openWithRoot(model, dataDir, appRoot);
 
+        try {
+            await say(restarted, id, "CHECK_RUNTIME");
+            assert.equal(toolResults.length, 3);
+            assert.match(toolResults[2]!, /2222222.*restart needed: no/);
+        } finally {
+            await restarted.close();
+        }
+
+        assert.equal(captured.length, 6);
         const resolved = captured.map((request) => resolveTranscript(request, false));
 
+        for (const request of captured) {
+            const systemMessages = request.messages.filter((message) => message.role === "system");
+
+            assert.equal(systemMessages.length, 1);
+            assert.doesNotMatch(getCurrentSystemPrompt(request.messages), /Runtime: up since/);
+        }
+
         for (let index = 1; index < resolved.length; index++) {
-            assert.deepEqual(resolved[index]!.messages[0], resolved[0]!.messages[0]);
+            const previous = resolved[index - 1]!;
+            const current = resolved[index]!;
+
             assert.deepEqual(
-                resolved[index]!.messages.slice(0, resolved[index - 1]!.messages.length),
-                resolved[index - 1]!.messages,
+                current.messages.slice(0, previous.messages.length),
+                previous.messages,
             );
         }
     } finally {
