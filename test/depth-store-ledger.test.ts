@@ -5,9 +5,9 @@
 import { cleanUp, until } from "./helpers.ts";
 import { gate, openWorld, type OwnedStoresSeam } from "./fixtures/depth-kit.ts";
 import type { DepthWorld } from "./fixtures/depth-kit.ts";
+import type { OwnedStoreSnapshotManifest } from "../src/server/api/owned-store.ts";
 import {
     durable,
-    logCounts,
     restore,
     snapshot,
     startEvents,
@@ -33,16 +33,28 @@ async function setUp(t: TestContext): Promise<{ world: DepthWorld; seam?: OwnedS
     return { world, seam: storeSeam(t, world) };
 }
 
-/** Start `withDurable` of `op` and hold it after Step 1 until the returned `release` runs. */
-async function heldAfterStep1(world: DepthWorld, seam: OwnedStoresSeam, op: string) {
+/**
+ * Take a snapshot while `op` is pending: its Step 1 commits before the snapshot starts, and Step 3 waits until the
+ * snapshot captured it, so the op is in the snapshot's `_pocket_intents`. Its Step 2 commits `after-capture` (after
+ * `VACUUM INTO`, before the pins register) or `during-capture` (while the snapshot is in flight). The FIFO queue puts
+ * the pin registration after Step 2 in both cases, so the op is pinned through `recent`; `awaitingPin` is only a
+ * defensive path (lead decision) and the tests do not assert it.
+ */
+async function snapshotAround(
+    world: DepthWorld,
+    seam: OwnedStoresSeam,
+    op: string,
+    step2: "after-capture" | "during-capture",
+): Promise<OwnedStoreSnapshotManifest> {
     const reached = gate();
-    const release = gate();
+    const go = gate();
     const committed = gate();
+    const captured = gate();
     const out = [
         seam.pauseAt(STORE_MODULE, "after-step-1", async (at) => {
             if (at.op === op) {
                 reached.open();
-                await release.promise;
+                await go.promise;
             }
         }),
         seam.pauseAt(STORE_MODULE, "after-step-2", (at) => {
@@ -50,20 +62,41 @@ async function heldAfterStep1(world: DepthWorld, seam: OwnedStoresSeam, op: stri
                 committed.open();
             }
         }),
+        seam.pauseAt(STORE_MODULE, "before-step-3", async (at) => {
+            if (at.op === op) {
+                await captured.promise;
+            }
+        }),
+        seam.pauseAt(STORE_MODULE, "snapshot-captured", async () => {
+            captured.open();
+
+            if (step2 === "after-capture") {
+                go.open();
+                await committed.promise;
+            }
+        }),
     ];
-    const done = durable(world, [op]);
 
-    await reached.promise;
+    try {
+        const done = durable(world, [op]);
 
-    return {
-        done,
-        /** Let Step 2 go on, and wait until it committed. */
-        async release() {
-            release.open();
+        await reached.promise;
+
+        const taking = snapshot(world);
+
+        if (step2 === "during-capture") {
+            go.open();
             await committed.promise;
-        },
-        remove: () => out.forEach((take) => take()),
-    };
+        }
+
+        const manifest = await taking;
+
+        await done;
+
+        return manifest;
+    } finally {
+        out.forEach((take) => take());
+    }
 }
 
 /**
@@ -95,43 +128,25 @@ test("Undo to snapshots past the 1,024-op window never applies an op again", asy
             return;
         }
 
-        // S0: op-old-1 is pending (Step 1 only) while the snapshot is taken and registered: it waits in awaitingPin,
-        // and its Step 2 then moves it to pinned.
-        const old = await heldAfterStep1(world, seam, "op-old-1");
-        const s0 = await snapshot(world);
+        // S0: op-old-1's Step 1 commits before the capture, its Step 2 after it. S1, the race: op-race-1's Step 2
+        // commits while the snapshot is in flight. Both are in the snapshot pending, and both end pinned at once.
+        const s0 = await snapshotAround(world, seam, "op-old-1", "after-capture");
+        const s1 = await snapshotAround(world, seam, "op-race-1", "during-capture");
         let ledger = (await seam.state(STORE_MODULE)).ledger;
 
-        assert.deepEqual(
-            s0.pendingIntentOps.map(({ op }) => op),
-            ["op-old-1"],
-        );
-        assert.ok(ledger.awaitingPin[s0.id]?.some(({ op }) => op === "op-old-1"));
-        await old.release();
-        await old.done;
-        old.remove();
-        ledger = (await seam.state(STORE_MODULE)).ledger;
-        assert.ok(ledger.pinned[s0.id]?.some(({ op }) => op === "op-old-1"));
-        assert.equal(ledger.awaitingPin[s0.id]?.length ?? 0, 0);
-
-        // S1, the race: op-race-1's Step 2 commits after VACUUM INTO captured it pending, before the pins register.
-        const race = await heldAfterStep1(world, seam, "op-race-1");
-        const unhook = seam.pauseAt(STORE_MODULE, "snapshot-captured", async () => {
-            await race.release();
-        });
-        const s1 = await snapshot(world);
-
-        unhook();
-        await race.done;
-        race.remove();
-        assert.deepEqual(
-            s1.pendingIntentOps.map(({ op }) => op),
-            ["op-race-1"],
-        );
-        ledger = (await seam.state(STORE_MODULE)).ledger;
-        assert.ok(
-            ledger.pinned[s1.id]?.some(({ op }) => op === "op-race-1"),
-            "backfilled at once",
-        );
+        for (const [manifest, op] of [
+            [s0, "op-old-1"],
+            [s1, "op-race-1"],
+        ] as const) {
+            assert.deepEqual(
+                manifest.pendingIntentOps.map((each) => each.op),
+                [op],
+            );
+            assert.ok(
+                ledger.pinned[manifest.id]?.some((each) => each.op === op),
+                `${op} pinned`,
+            );
+        }
 
         // Both ops leave the window.
         await many(world, seam, "op", AFTER);
@@ -149,6 +164,8 @@ test("Undo to snapshots past the 1,024-op window never applies an op again", asy
         );
 
         // Case 1 on both restores: found in pinned, never applied again, and the intent is gone.
+        const applied = ledger.lastDurableSeq;
+
         for (const [id, op] of [
             [s0.id, "op-old-1"],
             [s1.id, "op-race-1"],
@@ -163,7 +180,7 @@ test("Undo to snapshots past the 1,024-op window never applies an op again", asy
 
             assert.deepEqual(state.pendingIntents, [], id);
             assert.deepEqual(state.quarantinedIntents, [], id);
-            assert.equal((await logCounts(world))[op], 1, `${op} applied once`);
+            assert.equal(state.ledger.lastDurableSeq, applied, `${op} not applied again`);
         }
     } finally {
         await world.close();
@@ -178,16 +195,13 @@ test("an untracked backup's aged-out op is quarantined and never applied again",
             return;
         }
 
-        const held = await heldAfterStep1(world, seam, "op-lost-1");
-        const backup = await snapshot(world);
+        const backup = await snapshotAround(world, seam, "op-lost-1", "after-capture");
 
-        await held.release();
-        await held.done;
-        held.remove();
         // Without its pins the snapshot is like a backup that the owner copied in from elsewhere (Case 4).
         await seam.forgetPins(STORE_MODULE, backup.id);
         await many(world, seam, "op", AFTER);
 
+        const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
         const result = await restore(world, backup.id);
         const state = await seam.state(STORE_MODULE);
 
@@ -198,7 +212,7 @@ test("an untracked backup's aged-out op is quarantined and never applied again",
             state.quarantinedIntents.map(({ op, reason }) => ({ op, reason })),
             [{ op: "op-lost-1", reason: "aged_out" }],
         );
-        assert.equal((await logCounts(world))["op-lost-1"], 1, "applied once");
+        assert.equal(state.ledger.lastDurableSeq, applied, "not applied again");
     } finally {
         await world.close();
     }
@@ -214,9 +228,11 @@ test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
 
         const ops = Array.from({ length: 8 }, (_, index) => `op-par-${index}`);
 
+        const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
+
         await Promise.all(ops.map((op) => durable(world, [op])));
 
-        const { recent } = (await seam.state(STORE_MODULE)).ledger;
+        const { recent, lastDurableSeq } = (await seam.state(STORE_MODULE)).ledger;
         const ours = recent.filter(({ op }) => ops.includes(op));
 
         assert.equal(ours.length, ops.length);
@@ -229,10 +245,7 @@ test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
             );
         }
 
-        assert.deepEqual(
-            Object.values(await logCounts(world)).filter((count) => count !== 1),
-            [],
-        );
+        assert.equal(lastDurableSeq, applied + ops.length, "each op applied once");
     } finally {
         await world.close();
     }

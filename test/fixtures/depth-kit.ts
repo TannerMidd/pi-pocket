@@ -2,11 +2,11 @@
 // drop-ins that go live, staged changes with Undo, and a skip that names the track a test still waits for.
 //
 // The tests use the Day 0 contracts (`depth-contracts.md`) and the design's routes. Where the contracts give no way to
-// observe or drive a step (a pause inside the intent protocol, a Place grant of "participate"), the test uses one of the
+// observe or drive a step (a pause inside the intent protocol, a stand-in for npm), the test uses one of the
 // seams below. Each seam is a request to the track that owns it; until the track lands it, the test skips and says so.
 import { type App, openApp, owner, root, scriptedModel } from "../helpers.ts";
 import type { TestContext } from "node:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -161,7 +161,26 @@ export async function openWorld(
         },
         enable: (file, on) => app.setExtensionEnabled(owner(app), file, on),
         async applyStaged(file, files) {
-            write(files, beginStage(folder, file).folder);
+            // A refused change leaves its draft. As the owner would, move it away and stage again.
+            const begin = () => {
+                try {
+                    return beginStage(folder, file).folder;
+                } catch (error) {
+                    const left = /^(.*) already has changes that are not live/.exec(
+                        (error as Error).message,
+                    )?.[1];
+
+                    if (left === undefined) {
+                        throw error;
+                    }
+
+                    rmSync(left, { recursive: true, force: true });
+
+                    return beginStage(folder, file).folder;
+                }
+            };
+
+            write(files, begin());
 
             return app.loader.applyStaged(file, { still: () => {} });
         },
@@ -229,12 +248,16 @@ export interface StorePause {
 /** What a module's store holds, read by the host with no extension code (also while the module is off). */
 export interface OwnedStoreState {
     readonly ledger: StoreOpLedgerDoc & {
+        /** Track 2: counts the ledger commits that applied an op. */
+        readonly lastDurableSeq: number;
         readonly awaitingPin: Readonly<
             Record<string, readonly { readonly op: string; readonly opSeq: number }[]>
         >;
     };
     /** `pocket.store-mirror.<module>`, the target of `kv.patch`. */
-    readonly mirror: Readonly<Record<string, JsonValue>>;
+    readonly mirror: {
+        readonly namespaces: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
+    };
     readonly pendingIntents: readonly { readonly op: string; readonly opSeq: number }[];
     readonly quarantinedIntents: readonly {
         readonly op: string;
@@ -271,23 +294,6 @@ export function seamOf<T extends object>(
 }
 
 export const OWNED_STORES_SEAM = ["state", "pauseAt", "forgetPins"] as const;
-
-/** A KnotRolesDoc entry (design §4.3). */
-export interface KnotRoleOverlay {
-    readonly placeId: string;
-    readonly subjectKind: "user" | "group";
-    readonly subjectId: string;
-    readonly role: "participate";
-    readonly edgeStamp: string;
-}
-
-/** Track 5: test-facing member of `Knots` (`knot-mesh.ts`). */
-export interface KnotsSeam {
-    /** The stored KnotRolesDoc overlays now, stale ones too. */
-    overlays(): Promise<readonly KnotRoleOverlay[]>;
-}
-
-export const KNOTS_SEAM = ["overlays"] as const;
 
 /** Track 4: test-facing member of `DepBuilder` (`dep-npm-bridge.ts`). */
 export interface DepBuilderSeam {
