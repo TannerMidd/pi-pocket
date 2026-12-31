@@ -117,6 +117,7 @@ Each track evolves its own types in its `src/server/api/*.ts` file; `pocket.d.ts
 interface StageEvent { directory: string; file: string; module: string; change: Staged }
 interface LoaderHook {
     extraDigests?(stage): Readonly<Record<string, JsonValue>> | undefined; // kept in applied/change.json extra.<name>
+    reviewLines?(stage): readonly string[]; // lines on a drop-in's approval card (turn on, staged first activation)
     onBeforeStageActivate?(stage): void | StageRollback | Promise<void | StageRollback>; // throw to refuse
     onAfterStagePublish?(stage): void | Promise<void>;
     onStageUndo?(stage): void | Promise<void>; // stage.change.recorded = what extraDigests kept
@@ -128,8 +129,14 @@ app.loaderHooks.register(name: string, hook: LoaderHook): () => void;
 Order in `ExtensionLoader.applyStaged`: setup runs from memory → `checkService` → `onBeforeStageActivate` → files go live
 (`putLive`, with `extraDigests`) → `onAfterStagePublish` → on Undo, `onStageUndo`. When the change fails after
 `onBeforeStageActivate`, its rollbacks run. `onModuleDispose` runs for every module version that goes
-(`ExtensionWebs.#dispose`). Not covered: staged group changes (shared helpers, `staged-groups.ts`) and the withdrawal of
-a first activation (`withdrawStaged`).
+(`ExtensionWebs.#dispose`).
+
+Staged group changes (`ExtensionLoader.applyGroup`): `onBeforeStageActivate` for each member before the group goes live
+(rollbacks in reverse order when it fails), `extraDigests` for each member in the group journal (`extra.<file>.<name>`;
+its Undo gives it back as `recorded`), and `onAfterStagePublish` for each member once it is live. The withdrawal of a
+first activation (`withdrawStaged`) runs `onBeforeStageActivate` with the Undo change (`recorded` set) after the module
+goes off and before the files from before come back, then `onStageWithdraw`. `LoaderHooks.reviewLines` joins the lines
+of every hook; a drop-in's card shows them, and the tap checks them again.
 
 ### npm hooks (`npm-hooks.ts`)
 

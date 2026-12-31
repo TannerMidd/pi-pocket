@@ -1658,6 +1658,14 @@ export class ExtensionLoader {
             let live = false;
             let phase: GroupPhase = "server-load";
             let member: string | undefined;
+            // Each member as the depth hooks see it, and how to take back what they did before it went live.
+            const stages = group.stages.map((change) => ({
+                directory,
+                file: change.file,
+                module: change.file.replace(/\.ts$/, ""),
+                change,
+            }));
+            const rollbacks: (() => Promise<void>)[] = [];
 
             for (const [file, generation] of own) {
                 this.#loading.set(file, generation);
@@ -1733,6 +1741,23 @@ export class ExtensionLoader {
 
                 phase = "records";
 
+                // Stored data first: an owned store migrates (or an Undo puts its snapshot back) before anything goes live.
+                if (this.#hooks !== undefined) {
+                    for (const stage of stages) {
+                        member = stage.file;
+
+                        const rollback = await this.#hooks.beforeStageActivate(stage);
+
+                        if (rollback !== undefined) {
+                            rollbacks.push(rollback);
+                        }
+
+                        latest();
+                    }
+
+                    member = undefined;
+                }
+
                 // Every place in the queues at once, so that 2 groups never wait for each other.
                 if (this.#recordHistory !== undefined) {
                     const turns = held.map(({ part }) => this.#webs.stores.reserve(part.module));
@@ -1803,11 +1828,28 @@ export class ExtensionLoader {
                 member = undefined;
                 registry = this.#nextRegistry(held);
                 phase = "commit";
-                put = store.putGroup(directory, group, () => {
-                    allowed();
-                    this.#checkGroup(directory, group, own);
-                    written = true;
-                });
+
+                const extra =
+                    this.#hooks === undefined
+                        ? undefined
+                        : Object.fromEntries(
+                              stages.flatMap((stage) => {
+                                  const kept = this.#hooks!.extraDigests(stage);
+
+                                  return kept === undefined ? [] : [[stage.file, kept]];
+                              }),
+                          );
+
+                put = store.putGroup(
+                    directory,
+                    group,
+                    () => {
+                        allowed();
+                        this.#checkGroup(directory, group, own);
+                        written = true;
+                    },
+                    extra,
+                );
 
                 const sources = held.map(({ module, version, change, used, part }) => {
                     member = module.file;
@@ -1833,6 +1875,13 @@ export class ExtensionLoader {
                     this.#reversible.set(group, own);
                 }
             } catch (failure) {
+                if (!live) {
+                    // What the hooks did, last member first: a store goes back to its snapshot.
+                    for (const rollback of rollbacks.splice(0).reverse()) {
+                        await rollback();
+                    }
+                }
+
                 if (live) {
                     // It is not to be reached: nothing after `done` can fail. The registry must not stay shut for it.
                     registry!.tell(() => {});
@@ -1886,6 +1935,12 @@ export class ExtensionLoader {
 
                 this.#syncWatches();
                 this.#tellStatus();
+            }
+
+            if (this.#hooks !== undefined) {
+                for (const stage of stages) {
+                    await this.#hooks.afterStagePublish(stage);
+                }
             }
 
             this.#notify(
@@ -2116,20 +2171,36 @@ export class ExtensionLoader {
                 throw new HttpError(409, `${file} is still on.`);
             }
 
+            const stage = { directory, file, module: file.replace(/\.ts$/, ""), change };
+            let rollback: (() => Promise<void>) | undefined;
+
+            // Before the files from before come back: a store that the withdrawn version migrated goes back to its
+            // snapshot (`recorded` is what the hooks kept with that change). With no hooks, nothing waits here.
+            if (this.#hooks !== undefined) {
+                try {
+                    rollback = await this.#hooks.beforeStageActivate(stage);
+                    options.still();
+                } catch (error) {
+                    await rollback?.();
+                    await off;
+
+                    throw error;
+                }
+            }
+
             try {
                 putLive(directory, change).done();
+            } catch (error) {
+                await rollback?.();
+
+                throw error;
             } finally {
                 this.#syncWatches();
                 this.#tellStatus();
                 await off;
             }
 
-            await this.#hooks?.withdrawn({
-                directory,
-                file,
-                module: file.replace(/\.ts$/, ""),
-                change,
-            });
+            await this.#hooks?.withdrawn(stage);
         };
 
         // A manual first-activation Undo has no candidate to preflight: it can remove the only

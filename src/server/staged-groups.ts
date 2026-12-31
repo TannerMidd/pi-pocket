@@ -37,6 +37,7 @@ import {
     statesOf,
     type Base,
     type Change,
+    type GroupExtra,
 } from "./staged-group-sources.ts";
 
 export { groupKey } from "./staged-group-paths.ts";
@@ -378,6 +379,7 @@ export function putGroup(
     directory: string,
     group: StagedGroup,
     recheck: () => void,
+    extra?: GroupExtra,
 ): { done(): void; takeBack(): void } {
     const { root, base, live, next, group: fresh } = proposed(directory, group, group.undo);
 
@@ -390,6 +392,7 @@ export function putGroup(
         undo: fresh.undo,
         version: fresh.version,
         transaction: randomUUID(),
+        ...(extra !== undefined && Object.keys(extra).length > 0 && { extra }),
     };
     const paths = writes(record, live.files, next.files);
     const applying = join(root, "applying");

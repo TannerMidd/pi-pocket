@@ -16,6 +16,7 @@ import {
     siblingOf,
     stageHelpers,
     type Digests,
+    type Staged,
 } from "./staged-dropins.ts";
 import {
     checkGroupOverlap,
@@ -54,7 +55,12 @@ export interface Change extends Base {
     version: string;
     /** Unique per write attempt. id identifies the consented operation, even when an attempt is retried. */
     transaction: string;
+    /** What depth hooks keep with each member's change, by member file (`LoaderHooks.extraDigests`). Absent with none. */
+    extra?: GroupExtra;
 }
+
+/** By member file, then by hook name: what an Undo of the group gives each member's hooks as `recorded`. */
+export type GroupExtra = Record<string, NonNullable<Staged["recorded"]>>;
 
 const state = (digest: string | undefined): FileState =>
     digest === undefined ? { kind: "absent" } : { kind: "present", digest };
@@ -506,6 +512,8 @@ export function proposed(
             first: false,
             shared: next.shared,
             sharedDigests: next.inputs.shared,
+            // An Undo gives each member's hooks what they kept when the group went live.
+            ...(applied?.extra?.[file] && { recorded: applied.extra[file] }),
         })),
     };
 
