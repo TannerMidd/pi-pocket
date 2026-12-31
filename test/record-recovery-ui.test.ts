@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { checkpointDocuments } from "../src/server/record-checkpoint.ts";
-import type { RecordSnapshot } from "../types/pocket.d.ts";
+import { placedList, placedRecords } from "./records/recovery.ts";
 
 after(cleanUp);
 
@@ -21,13 +21,10 @@ test("phone: review the session recovery point, go Back without saving, then exp
 
     const file = "trip.ts";
     const folder = join(root, "data", "extensions");
-    const code = readFileSync(
-        new URL("./records/checklist-v2.ts", import.meta.url),
-        "utf8",
-    ).replace('earlier: "project"', 'earlier: "refuse"');
+    const code = placedList(2);
 
     mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, file), code);
+    writeFileSync(join(folder, file), placedList(1));
     const { app, id, page, base, see } = await screenBrowser(t, scriptedModel());
     const url = `${base}/api/x/trip/list/${id}`;
     const headers = {
@@ -37,15 +34,28 @@ test("phone: review the session recovery point, go Back without saving, then exp
     };
     const point = () => app.harness.snapshot(checkpointDocuments("trip").records, id, context);
 
-    await app.setExtensionEnabled(owner(app), file, true);
-    const { revision } = (await (await fetch(url, { headers })).json()) as RecordSnapshot;
-    const written = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ revision, title: "Key", packed: true, carrier: "Alex" }),
+    const { edit, save } = placedRecords(async <T>(body?: object) => {
+        const response = await fetch(url, {
+            headers,
+            ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+        });
+
+        assert.equal(response.status, 200);
+
+        return (await response.json()) as T;
     });
 
-    assert.equal(written.status, 200);
+    await app.setExtensionEnabled(owner(app), file, true);
+    const group = (await edit({ create: "group", name: "Crew" })).groups[0]!.id;
+    const { rows } = await save(...Array.from({ length: 6 }, () => ({ add: { title: "Key" } })));
+    const grants = (access: "edit" | null) =>
+        rows.map(({ id: grant }) => ({ grant, group, access }));
+
+    await save(...grants("edit"));
+    writeFileSync(join(folder, file), code);
+    await app.loader.reload(file);
+    await save(...grants(null), { add: { title: "Later", packed: true } });
+    await edit({ remove: group });
     await app.setExtensionEnabled(owner(app), file, false);
     const saved = await point();
 
@@ -76,9 +86,19 @@ test("phone: review the session recovery point, go Back without saving, then exp
     );
     await click(`${scope} button`);
     await see(`${text}?.includes('Remove 1')`);
-    assert.match(await page.evaluate(text), /departure/);
+    const preview = await page.evaluate(text);
+
+    assert.match(preview, /departure/);
+    assert.match(preview, /Recovery will remove 6 invalid access grants/);
+    assert.ok(preview.includes(`Missing group (edit): ${group}`));
+    assert.ok(!preview.includes(rows[5]!.id));
+    await click(`${scope} .small div button`);
+    await see(`${text}?.includes('${rows[5]!.id}')`);
+    await see(
+        `document.querySelector('${scope}').scrollWidth <= document.querySelector('${scope}').clientWidth`,
+    );
     await click(recover);
-    await see(`document.querySelector('${dialog}')?.textContent.includes("Discard")`);
+    await see(`document.querySelector('${dialog}')?.textContent.includes("invalid access grants")`);
     assert.equal(await page.evaluate(`document.activeElement.innerText`), "Cancel");
     await page.evaluate("history.back()");
     await see(`document.querySelector('${recover}') && !document.querySelector('${dialog}')`);

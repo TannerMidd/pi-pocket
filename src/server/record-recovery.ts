@@ -11,7 +11,7 @@ import { beforeRewrite } from "./record-rewrite.ts";
 import { digest, openRows, type SavedRows } from "./record-rows.ts";
 import type { History } from "./record-schema.ts";
 import { readSharing, writeSharing } from "./record-sharing.ts";
-import type { RecordSharing } from "./record-roles.ts";
+import { groupFits, type RecordSharing, type Tree } from "./record-roles.ts";
 import { decode, documents, encode, ledgerDocument } from "./record-stores.ts";
 
 type Point = Awaited<ReturnType<typeof unseal>>;
@@ -106,6 +106,36 @@ function rollbackVersion(set: History, item: Entry) {
     const first = set.versions.slice(from, item.after).find((step) => step.earlier === "refuse");
 
     return first ? Math.min(item.before, first.version - 1) : item.before;
+}
+
+type RemovedAccess =
+    | { row: string; place: string }
+    | { row: string; group: string; access: "read" | "edit"; reason: "missing" | "scope" };
+
+/** Only edit the detached, verified copy from unseal. Preview, link checks and commit use the same rows. */
+function removeStaleAccess(original: SavedRows | null, tree: Tree) {
+    const removed: RemovedAccess[] = [];
+
+    for (const [row, grant] of Object.entries(original?.grants ?? {})) {
+        if (grant.place && !tree.places[grant.place]) {
+            removed.push({ row, place: grant.place });
+            delete grant.place;
+        }
+
+        for (const [group, access] of Object.entries(grant.groups ?? {})) {
+            if (!groupFits(tree, group, grant.place)) {
+                removed.push({
+                    row,
+                    group,
+                    access,
+                    reason: tree.groups[group] ? "scope" : "missing",
+                });
+                delete grant.groups![group];
+            }
+        }
+    }
+
+    return removed;
 }
 
 function impact(
@@ -258,8 +288,11 @@ export async function recoverRecords(
                     unsafe();
                 }
 
+                const removedAccess = removeStaleAccess(item.original, graph.tree);
+
                 changes.push({
                     collection: set.name,
+                    removedAccess,
                     current: data.version,
                     restoreVersion: item.original?.version ?? 0,
                     ledgerVersion: version,
