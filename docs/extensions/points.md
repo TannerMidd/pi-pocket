@@ -1,48 +1,47 @@
 # Points and services
 
-A browser module can let other modules extend it. It defines a **point**: a place with a name. Any module can contribute to it. A module can also offer a **service**: an object that other modules call. Pi Pocket's own modules use the same functions as yours. All of this is experimental since 1.0.0 ([API versions](reference/api-versions.md)).
+Mesh Architecture has two ways for modules to work together. **Contribute to a point** to add to a place or replace a drawing. **Use a service** to call another module. You do not import its code. The same calls work inside a shipped module and a drop-in. These APIs are experimental since 1.0.0 ([API versions](reference/api-versions.md)).
 
-## An app of named views
-
-For a page, workspace or panel with several replaceable views, the web package includes `contrib/app-parts/`. Copy `app-parts.js` and `app-parts.d.ts` into your browser folder. Its README shows how an app and a separate contribution share typed models, actions and parts. Each named view is an ordinary `slot` point. `definePage` adds an app-owned codec for [pages with an address](browser-modules.md#pages-with-an-address), not another router.
+| What you want                  | What to write                                                                                                                                                                                                                                              |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Change an existing part        | Find the [target](customize.md#find-the-owner-first), then `pocket.contribute(target, { id, title, component })`. For a whole [view](views.md), a child like `pocket-home.welcome` or a [screen](#existing-screens), only the target and its props change. |
+| Let other modules add to yours | `pocket.definePoint` gives you the component to draw. Anyone can contribute, including you.                                                                                                                                                                |
+| Call a service                 | Ask with `pocket.use(name)` each time. The other module calls `pocket.provide(object)`. On the [server](services-settings.md#services), use `web` instead of `pocket`.                                                                                     |
 
 ## Define a point
+
+Here the Tasks module offers a row and a place for actions. It needs no lookup or loop to draw either:
 
 ```js
 export default function setup(pocket) {
     const { html } = pocket;
-
-    pocket.definePoint("row", { mode: "slot", title: "Task row", default: Row });
-    pocket.definePoint("action", { mode: "list", title: "Task action" });
-    pocket.page({ id: "tasks", title: "Tasks", component: Tasks });
-
-    function Row({ task }) {
-        return html`<p>${task.name}</p>`;
-    }
+    const { Component: Row } = pocket.definePoint("row", {
+        mode: "slot",
+        title: "Task row",
+        default: ({ task }) => html`<p>${task.name}</p>`,
+    });
+    const { Component: Actions } = pocket.definePoint("action", {
+        mode: "list",
+        title: "Task actions",
+    });
 
     function Tasks() {
-        const TaskRow = pocket.usePoint("tasks.row");
-        const actions = pocket.usePoint("tasks.action");
         const task = { id: 1, name: "Write the docs" };
 
-        return html`
-            <${TaskRow} task=${task} />
-            ${actions.map(
-                (each) =>
-                    html`<button key=${each.id} onClick=${() => each.run(task)}>
-                        ${each.title}
-                    </button>`,
-            )}
-        `;
+        return html`<${Row} task=${task} /><${Actions} task=${task} />`;
     }
+
+    pocket.page({ id: "tasks", title: "Tasks", component: Tasks });
 }
 ```
 
-The app adds the module's name: `row` in the module `tasks` is `tasks.row`. The mode says how many contributions the point draws:
+The app adds the module name: the returned `id` for `row` is `tasks.row`. Define the point once during setup. Draw its `Component` with the props you want others to see:
 
-- **`slot`** draws one. `usePoint` gives a component. It is the one that the person chose, or else the point's `default`.
-- **`list`** draws all, in the order of the modules. `usePoint` gives an array. `before` and `after` in a contribution move it.
-- **`keyed`** draws one for each key, such as a file type. `usePoint` gives `get(key)`, `all(key)`, and, in the point's own module, `choose(key, id)`.
+- **`slot`** draws one: the person's choice or the point's `default`.
+- **`list`** draws all components, in module order. `before` and `after` can move one. A contribution with only data or a function has no drawing.
+- **`keyed`** draws the choice for one key, or the owner's contribution for it: `h(Cell, { forKey: "text", task })`. The point consumes `forKey`; the component gets `task`.
+
+Pass `fallback` for a missing drawing. In a list it also stands in for each failed component. For your own ordering, tabs, buttons that call `run`, or a key picker, read the same point with [`pocket.usePoint(id)`](reference/pocket.md#usepoint) in a component. It gives a component for a slot, entries for a list, or `get(key)`, `all(key)` and (for the owner) `choose(key, id)`. This older path still works. If you also support older hosts, check that the definition has `Component` before using it.
 
 A `default` is a component, or the name of a contribution: `"ext:<module>:<id>"`. Turning a module on never changes what a `slot` draws. Only the person's choice, or the point's owner, does that. While a chosen view of a `slot` is there, Appearance → **Layout** lists the point by its title, with **Reset**. The same is true for the app's own selectable `core:` slots and for each tool whose [card](#tool-cards) was chosen. A point with no such choice is not in the list.
 
@@ -54,9 +53,10 @@ When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization`
 
 ```js
 pocket.contribute("tasks.action", {
-    id: "done",
-    title: "Done",
-    run: (task) => pocket.notify("info", `${task.name} is done`),
+    id: "show",
+    title: "Show task",
+    component: ({ task }) =>
+        pocket.html`<button onClick=${() => pocket.notify("info", task.name)}>Show task</button>`,
 });
 ```
 
@@ -66,6 +66,43 @@ pocket.contribute("tasks.action", {
 - The app's own [views](views.md) are points too: `pocket.contribute("home", spec)` does the same as `pocket.view({ slot: "home", ...spec })`.
 
 `contribute` returns `{ update, remove }`. When the module goes, all that it added goes.
+
+## Share a contract
+
+A literal target gives the editor its props through [`PointMap`](reference/pocket.md#pointmap). For example, `pocket.contribute("pocket-sessions.row", …)` supplies `session`. To do the same for your point, publish the props in a declaration file. The module name here is `tasks`:
+
+```ts
+// The tasks publisher's contract.d.ts
+import type { ContributionSpec } from "pi-pocket";
+
+export type TaskProps = { task: { id: number; name: string } };
+
+declare module "pi-pocket" {
+    interface PointMap {
+        "tasks.action": ContributionSpec<TaskProps>;
+    }
+}
+```
+
+Use `TaskProps` with `definePoint<TaskProps>` in a typed source. Expose the declaration to the consumer's editor, not to the browser. In a checked JavaScript consumer, with the publisher's types available during development:
+
+```js
+/** @import { TaskProps } from "@example/tasks/contract" */
+/** @param {import("pi-pocket").Pocket} pocket */
+export default function setup(pocket) {
+    pocket.contribute("tasks.action", {
+        id: "number",
+        title: "Task number",
+        component: ({ task }) => pocket.h("span", null, task.id),
+    });
+}
+```
+
+If the publisher removes `id`, `tsc --checkJs` reports that use. The import is a comment. No other module's script runs. This is an editor check, not a live compatibility check. Keep `validate` for runtime requirements. For an unknown or dynamic name, the existing explicit `contribute<TaskProps>` still works.
+
+## An app of named views
+
+For a page, workspace or panel with several replaceable views, the web package includes `contrib/app-parts/`. Copy `app-parts.js` and `app-parts.d.ts` into your browser folder. Its README shows how an app and a separate contribution share typed models, actions and parts. Each named view is an ordinary `slot` point. `definePage` adds an app-owned codec for [pages with an address](browser-modules.md#pages-with-an-address), not another router.
 
 ## Agent Board
 

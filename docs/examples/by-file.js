@@ -81,7 +81,7 @@ export default function setup(pocket) {
         </aside>`;
     }
 
-    pocket.view({ slot: "activity", id: "files", title: "Activity by file", component: ByFile });
+    pocket.contribute("activity", { id: "files", title: "Activity by file", component: ByFile });
     pocket.contribute("pocket-transcript.tool", {
         id: "file-card",
         title: "File detail",

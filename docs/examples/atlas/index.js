@@ -14,7 +14,7 @@ const FOCUS = "M4 5h16v14H4zM9 9h6v6H9z";
 
 export default function setup(pocket) {
     // An app from before views and personal preferences: nothing to add, and nothing to break.
-    if (typeof pocket.view !== "function" || typeof pocket.preferences !== "function") {
+    if (typeof pocket.contribute !== "function" || typeof pocket.preferences !== "function") {
         return;
     }
 
@@ -282,9 +282,9 @@ export default function setup(pocket) {
         ];
     }
 
-    pocket.view({ id: "workspace", slot: "workspace", title: "Atlas", component: Workspace });
-    pocket.view({ id: "sessions", slot: "sessions", title: "Atlas projects", component: Sessions });
-    pocket.view({ id: "home", slot: "home", title: "Atlas board", component: Home });
+    pocket.contribute("workspace", { id: "workspace", title: "Atlas", component: Workspace });
+    pocket.contribute("sessions", { id: "sessions", title: "Atlas projects", component: Sessions });
+    pocket.contribute("home", { id: "home", title: "Atlas board", component: Home });
 
     void read();
     pocket.onPreferences(read);

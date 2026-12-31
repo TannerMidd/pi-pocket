@@ -17,7 +17,7 @@ if (typeof host.on !== "function" || typeof web.provide !== "function") {
 | `session.created`  | A session is made: by a person, a fork, a linked start, or a resend.                 |
 | `session.renamed`  | A session gets a new title.                                                          |
 | `session.archived` | A session is archived, or brought back.                                              |
-| `session.accepted` | A lead accepted the finished work of a session that it started (since 1.0.0).       |
+| `session.accepted` | A lead accepted the finished work of a session that it started (since 1.0.0).        |
 | `session.removed`  | The owner removed an archived session from the app (since 0.30.0).                   |
 | `message.sent`     | A person sends Pi a message, a steer or a queued one too.                            |
 | `run.started`      | Pi starts to work in a session or a subagent.                                        |
@@ -53,14 +53,32 @@ web.provide({
 type Machines = { list(): { id: string; name: string }[]; sshArguments(id: string): string[] };
 
 const machines = () => {
-    const service = web.use("machines") as Partial<Machines> | undefined;
+    const service = web.use<Machines>("machines");
 
-    return typeof service?.list === "function" ? (service as Machines) : undefined;
+    return typeof service?.list === "function" ? service : undefined;
 };
 
 web.route("GET", "machines", () => machines()?.list() ?? []);
 web.onService("machines", () => web.send("machines-changed"));
 ```
+
+For independent publishers, keep the type in one place. The table publisher exports a type-only `./contract` file and uses `web.provide({ counts } satisfies Table)`. A chart author adds that package as a development dependency:
+
+```ts
+import type { Table } from "@orchard/table/contract";
+
+web.route("GET", "chart/:id", async (request) => {
+    const table = web.use<Table>("fruit-table");
+
+    if (typeof table?.counts !== "function") {
+        throw web.error(409, "Turn on the fruit table to see this chart.");
+    }
+
+    return table.counts(request);
+});
+```
+
+TypeScript checks the chart against the table's declaration. Removing `counts` breaks that check. The type import vanishes before execution. As with `pocket.use<T>` in the browser, `T` says what you expect, not what is running. The table still checks the original caller and session. No access passes with a name or a type.
 
 - **A module provides one service**, while it loads. `web.use(name)` gives it by the module's name, while that module is on.
 - **Ask for it each time.** A reload of the other module replaces its service, and turning it off removes it. Do not keep what `use` gave you in a variable for later.

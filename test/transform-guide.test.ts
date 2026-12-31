@@ -53,15 +53,14 @@ test("the playbook is in the package, and its links lead to files that are there
     assert.match(first!, /^The playbook[\s\S]*\]\(\.\.\/src\/server\/guides\/transform\.md\)/);
 });
 
-test("the playbook names every slot, and only members that the public API has", () => {
-    const views = readFileSync(join(ROOT, "web/views.js"), "utf8");
+test("the playbook names every slot, and only members that the public API has", async () => {
+    const { VIEW_SLOTS } = await import(new URL("../web/points.js", import.meta.url).href);
     const types = readFileSync(join(ROOT, "types/pocket.d.ts"), "utf8");
-    const slots = /VIEW_SLOTS = Object\.freeze\(\{([\s\S]*?)\}\)/.exec(views)![1]!;
     const listed = /The slots, from large to small: (.*)/.exec(guide)![1]!;
     const names = (text: string, pattern: RegExp) =>
         [...text.matchAll(pattern)].map(([, name]) => name!).sort();
 
-    assert.deepEqual(names(listed, /`([a-z]+)`/g), names(slots, /\b([a-z]+): ["']/g));
+    assert.deepEqual(names(listed, /`([a-z]+)`/g), Object.keys(VIEW_SLOTS).sort());
 
     // Read the two public interfaces, including generic methods such as toolCall<A = Record<string, unknown>>.
     const source = ts.createSourceFile("pocket.d.ts", types, ts.ScriptTarget.Latest);
@@ -153,15 +152,17 @@ test("the example fits the points as they are, and does what the playbook says",
             checkPoint({ ...spec, id });
             points.set(`desk.${id}`, { ...spec, id });
 
-            return { id: `desk.${id}` };
+            return {
+                id: `desk.${id}`,
+                Component: (props: object) =>
+                    given.get(`desk.${id}`)?.map(({ component }) => ({ type: component, props })),
+            };
         },
         contribute(name: string, spec: Spec) {
             checkContribution(spec);
             assert.ok(points.has(name) || defined(name), `no point ${name}`);
             given.set(name, [...(given.get(name) ?? []), spec]);
         },
-        usePoint: (name: string) =>
-            given.get(name)?.map(({ id, component }) => ({ id, Component: component })),
     });
 
     const drawn = (tree: unknown): Node[] =>

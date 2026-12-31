@@ -4,7 +4,7 @@ import "../../bin/strip-types.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { readStatus } from "./discover-status.mjs";
 import { CORE_POINTS } from "../../web/points.js";
-import { DEFAULTS, SESSION_PARTS } from "../../web/shipped-points.js";
+import { DEFAULTS } from "../../web/shipped-points.js";
 import { CORE_SCREENS, PROTECTED_SHEETS, screenInfo, screenTarget } from "../../web/screens.js";
 
 const { shippedPlugins } = await import("../../src/server/plugin-metadata.ts");
@@ -17,25 +17,22 @@ const points = [];
 const screens = [];
 const modules = [];
 const unexposed = [];
-const views = read("web/views.js").split("VIEW_SLOTS = Object.freeze({")[1].split("});")[0];
-const titles = Object.fromEntries(
-    [...views.matchAll(/(\w+): "([^"]+)"/g)].map(([, id, title]) => [id, title]),
-);
 
-// The shipped default is not the user's choice. In particular, not every core slot has its own picker.
-for (const target of new Set([...Object.keys(DEFAULTS), ...Object.keys(CORE_POINTS)])) {
-    const spec = CORE_POINTS[target];
-    const owner = DEFAULTS[target]?.split(":")[1] ?? "core";
-
+// Read the same definitions as the runtime. A default names an implementation, never a new target.
+for (const { id: target, title, mode, runs, selectable, follows, shell } of Object.values(
+    CORE_POINTS,
+)) {
     points.push({
         target,
-        owner,
-        title: spec?.title ?? titles[target],
-        mode: spec?.mode ?? "slot",
-        run: spec?.runs,
-        selectable: !spec || spec.selectable === true,
-        source: spec ? "web/points.js" : "web/shipped-points.js",
-        contract: spec ? "docs/extensions/points.md" : `types/pocket.d.ts ViewMap["${target}"]`,
+        type: `PointMap["${target}"]`,
+        owner: DEFAULTS[target]?.split(":")[1] ?? "core",
+        title,
+        mode,
+        run: runs,
+        follows,
+        selectable: selectable === true,
+        source: "web/points.js",
+        contract: shell ? `types/pocket.d.ts ViewMap["${target}"]` : "docs/extensions/points.md",
     });
 }
 
@@ -50,16 +47,6 @@ function inspect(owner, path) {
         const [, id, mode, title] = match;
 
         points.push({ target: `${owner}.${id}`, owner, mode, title, source: at(match) });
-    }
-
-    // The session list uses a helper to define its slots. The app names them for older views too.
-    for (const target of Object.values(SESSION_PARTS)) {
-        const [module, id] = target.split(".");
-        const match = module === owner && new RegExp(`\\bslot\\("${id}", "([^"]+)"`).exec(js);
-
-        if (match) {
-            points.push({ target, owner, mode: "slot", title: match[1], source: at(match) });
-        }
     }
 
     const registration =

@@ -18,21 +18,18 @@ export default function setup(pocket) {
         default: createText(pocket),
     });
 
-    pocket.view({
-        slot: "conversation",
+    pocket.contribute("conversation", {
         id: "page",
         title: "Conversation",
         component: createPage(pocket),
     });
-    pocket.view({
-        slot: "message",
+    pocket.contribute("message", {
         id: "message",
         title: "Message",
         component: createMessage(pocket),
     });
-    pocket.view({ slot: "turn", id: "answer", title: "Answer", component: createAnswer(pocket) });
-    pocket.view({
-        slot: "activity",
+    pocket.contribute("turn", { id: "answer", title: "Answer", component: createAnswer(pocket) });
+    pocket.contribute("activity", {
         id: "activity",
         title: "Activity",
         component: createActivity(pocket),

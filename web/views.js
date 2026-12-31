@@ -10,35 +10,7 @@ import { behaviorSlot, drawingSlot, layerSlot } from "./screens.js";
 import { store } from "./store-state.js";
 import { viewChoice } from "./view-choices.js";
 
-export const VIEW_SLOTS = Object.freeze({
-    workspace: "Workspace",
-    sessions: "Session list",
-    navigation: "Navigation",
-    topbar: "Top bar",
-    home: "Home",
-    conversation: "Conversation",
-    message: "Messages",
-    turn: "Turns",
-    activity: "Activity groups",
-    composer: "Message box",
-    pip: "PiP",
-    assistant: "Assistant mode",
-    work: "Work bar",
-    links: "Linked sessions",
-    running: "Running now",
-    subagents: "Subagents board",
-    peeks: "Peek tiles",
-});
-
-// Independent menu and action choices use the same picker, but keep their own point validation.
-const choices = Object.values(CORE_POINTS).filter(
-    (point) => point.id === "core:navigation-menu" || (point.runs && point.selectable),
-);
-
-export const LAYOUT_VIEWS = Object.freeze({
-    ...VIEW_SLOTS,
-    ...Object.fromEntries(choices.map(({ id, title }) => [id, title])),
-});
+export { VIEW_SLOTS, LAYOUT_VIEWS } from "./points.js";
 
 let source;
 const failed = new WeakSet();
@@ -74,17 +46,6 @@ export function viewOptions(slot) {
         }));
 }
 
-/**
- * Places that go with another one: whoever the person chose there draws this one too, when it has a view for it.
- * Without one, the place's default stays.
- */
-const GOES_WITH = Object.freeze({
-    "core:session-index": "sessions",
-    "core:pip-box": "pip",
-    "core:pip-mark": "pip",
-    "core:assistant-home": "assistant",
-});
-
 function active(slot) {
     const keyed = source?.keyed?.(slot, failed);
 
@@ -99,7 +60,9 @@ function active(slot) {
         return view;
     }
 
-    const lead = Object.hasOwn(GOES_WITH, slot) ? active(GOES_WITH[slot]) : null;
+    // A companion such as the session index follows the chosen list when it can.
+    const follows = CORE_POINTS[slot]?.follows;
+    const lead = follows ? active(follows) : null;
     const own = ({ pocket, spec }) => pocket.module === lead.pocket.module && !failed.has(spec);
 
     return (lead && source.list(slot).find(own)) || null;

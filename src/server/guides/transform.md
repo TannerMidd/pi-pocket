@@ -83,7 +83,9 @@ Start from how the app is, and change what the wish names. Then:
 
 ## 5. Build from what is there
 
-The app is modules that fill **places**. A module adds to a place with `pocket.contribute(place, { id, title, component })`. There are 4 kinds:
+In **Mesh Architecture**, use the same call for a whole view, a child, or an existing screen: `pocket.contribute(target, { id, title, component })`. Use the exact target from discovery. The name tells the editor the props through `PointMap`. To let others extend your module, use `definePoint` and draw its `Component`. For a callable service use `provide` and `use`. Do not import another module's code.
+
+Where to contribute:
 
 - **The app's own**, for its big parts. The slots, from large to small: `workspace` (how the whole window is put together), `navigation` (the rail, and the bar on a phone), `sessions`, `topbar`, `home`, `conversation` (the transcript as a whole), `turn` (Pi's words), `message` (a person's words), `activity` (a group of Pi's steps), `composer` (the message box), `work` (the bar over it), `links` (a session's lead and linked sessions), `running` and `subagents` (the 2 boards), `peeks` (other sessions beside the open one), `pip` (inside the PiP panel) and `assistant` (the voice screen). `pocket.view({ slot, … })` is the same call under its older name.
 - **The app's smaller ones**, named `core:…`: the lists, viewer, and cards of [artifacts and widgets](../../../docs/extensions/points.md#artifacts-and-widgets), background commands, schedules, and watches, PiP's message box and mark, and plans, checks, summaries, and lessons. [points.md](../../../docs/extensions/points.md) has each one.
@@ -119,7 +121,15 @@ export const pocketApi = 2;
 export default function setup(pocket) {
     const { html } = pocket;
 
-    if (typeof pocket.contribute !== "function") {
+    // A place of its own, "desk.card": this module fills it, and any other can.
+    const { id, Component: Cards } =
+        pocket.definePoint?.("card", {
+            mode: "list",
+            title: "Desk card",
+            validate: ({ draws }) => draws || "a card needs a component",
+        }) ?? {};
+
+    if (!Cards) {
         pocket.notify("warning", "Desk needs a newer Pi Pocket.");
 
         return;
@@ -127,21 +137,9 @@ export default function setup(pocket) {
 
     pocket.style("style.css");
 
-    // A place of its own, "desk.card": this module fills it, and any other can.
-    const card = pocket.definePoint("card", {
-        mode: "list",
-        title: "Desk card",
-        validate: ({ draws }) => draws || "a card needs a component",
-    });
-
     // The cards, then the app's own welcome, which keeps all that it does.
     function Welcome({ model, actions, BuiltIn }) {
-        const cards = (pocket.usePoint(card.id) ?? []).map(
-            ({ id, Component }) =>
-                html`<${Component} key=${id} model=${model} actions=${actions} />`,
-        );
-
-        return html`${cards}<${BuiltIn} />`;
+        return html`<${Cards} model=${model} actions=${actions} /><${BuiltIn} />`;
     }
 
     function Waiting({ model, actions }) {
@@ -163,7 +161,7 @@ export default function setup(pocket) {
     const review = (path) => pocket.insertText(`Review ${path}. What would you change first?`);
 
     pocket.contribute("pocket-home.welcome", { id: "welcome", title: "Desk", component: Welcome });
-    pocket.contribute(card.id, { id: "waiting", title: "Needs you", component: Waiting });
+    pocket.contribute(id, { id: "waiting", title: "Needs you", component: Waiting });
     pocket.contribute("pocket-files.action", {
         id: "review",
         title: "Ask for a review",

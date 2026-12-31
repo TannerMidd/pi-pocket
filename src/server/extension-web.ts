@@ -716,13 +716,13 @@ export class ExtensionWebs {
 
                 part.service = service;
             },
-            use: (module) => {
+            use: <T = unknown>(module: string) => {
                 if (typeof module !== "string") {
                     throw new Error("web.use: name a module");
                 }
 
                 // Only a version that is on: one still loading, or replaced, offers nothing.
-                return part.disposed ? undefined : this.serviceOf(module);
+                return part.disposed ? undefined : (this.serviceOf(module) as T | undefined);
             },
             onService: (module, listener) => {
                 if (typeof module !== "string" || typeof listener !== "function") {

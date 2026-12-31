@@ -85,9 +85,6 @@ export default function setup(pocket) {
     }
 
     function Bar({ model, actions, parts }) {
-        const Heading = pocket.usePoint(`${pocket.module}.title`);
-        const SessionButton = pocket.usePoint(`${pocket.module}.button`);
-
         return html`
             <${Heading}
                 model=${model}
@@ -110,7 +107,16 @@ export default function setup(pocket) {
         `;
     }
 
-    pocket.definePoint("title", { mode: "slot", title: "Session title", default: Title });
-    pocket.definePoint("button", { mode: "slot", title: "Session button", default: Button });
-    pocket.view({ slot: "topbar", id: "bar", title: "Top bar", component: Bar });
+    const { Component: Heading } = pocket.definePoint("title", {
+        mode: "slot",
+        title: "Session title",
+        default: Title,
+    });
+    const { Component: SessionButton } = pocket.definePoint("button", {
+        mode: "slot",
+        title: "Session button",
+        default: Button,
+    });
+
+    pocket.contribute("topbar", { id: "bar", title: "Top bar", component: Bar });
 }

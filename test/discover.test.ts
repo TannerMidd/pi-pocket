@@ -72,7 +72,14 @@ test("discovery reads the package, not a person's choices or permissions", () =>
     assert.ok(!screens.some((row) => row.target === "screen:antigravity:sheet:models"));
     assert.equal(modules.find((row) => row.owner === "guard")?.edit, "unavailable");
 
-    // A public point, a slot declared by a helper, and the button that only opens the picker.
+    // A whole view, a child part, and the button that only opens the picker.
+    const home = points.find((row) => row.target === "home")!;
+
+    assert.equal(home.title, "Home");
+    assert.equal(home.owner, "pocket-home");
+    assert.equal(home.source, "web/points.js");
+    assert.ok(!points.some((row) => row.target?.startsWith("behavior:")));
+
     const owner = (id: string) => points.find((row) => row.target === id)?.owner;
 
     assert.equal(owner("browser.start"), "browser");
@@ -122,7 +129,7 @@ test("discovery reads the package, not a person's choices or permissions", () =>
         const lines = readFileSync(new URL(path, root), "utf8").split("\n");
 
         for (const [index, line] of lines.entries()) {
-            if (/\bpocket\.(page|sheet|panel)\(|\b(definePoint|slot)\("/.test(line)) {
+            if (/\bpocket\.(page|sheet|panel|definePoint)\(/.test(line)) {
                 const key = `${path}:${index + 1}`;
 
                 assert.ok(declarations.has(key), key);

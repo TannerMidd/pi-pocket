@@ -12,12 +12,12 @@ import {
     viewChoice,
     viewChoices,
 } from "./view-choices.js";
-import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "./views.js";
+import { LAYOUT_VIEWS, viewOptions } from "./views.js";
 
 /** Layout lists the shell. A request for one module also takes its first usable view of each child slot and tool key. */
 export function moduleLayouts(requested) {
     const modules = new Map();
-    const slots = requested ? { ...VIEW_SLOTS, ...childViewSlots(requested) } : LAYOUT_VIEWS;
+    const slots = requested ? childViewSlots(requested) : LAYOUT_VIEWS;
 
     for (const [slot, label] of Object.entries(slots)) {
         for (const option of viewOptions(slot)) {

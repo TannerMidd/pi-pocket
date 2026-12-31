@@ -48,7 +48,11 @@ export function makeToolbar(pocket) {
         </button>`;
     }
 
-    pocket.definePoint("model", { mode: "slot", title: "Model button", default: Model });
+    const { Component: ModelButton } = pocket.definePoint("model", {
+        mode: "slot",
+        title: "Model button",
+        default: Model,
+    });
 
     function Places({ model, actions }) {
         const { places, news } = model;
@@ -94,7 +98,6 @@ export function makeToolbar(pocket) {
     }
 
     return function Toolbar({ model, actions, parts }) {
-        const ModelButton = pocket.usePoint(`${pocket.module}.model`);
         const row = useRef(null);
         const [grown, setGrown] = useState(false);
         const [fonts, setFonts] = useState(0);

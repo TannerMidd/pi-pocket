@@ -3606,11 +3606,12 @@ export interface Web {
      */
     provide(service: object, options?: { capability: string }): void;
     /**
-     * The service that a module that is on offers now, or `undefined`. Ask again each time that you need it: a reload replaces it.
+     * The service a module offers now. Ask again each time: a reload replaces it. `T` is your expectation, not a runtime check.
      * @since 0.22.0
      * @experimental
      */
     use(module: string): unknown;
+    use<T>(module: string): T | undefined;
     /**
      * Calls `listener` when a module's service comes, changes, or goes. Returns how to stop. It stops when this version of the module goes.
      * @since 0.22.0
@@ -7167,6 +7168,127 @@ export interface ContributionSpec<P extends object = object, D = unknown, I = un
     data?: D;
 }
 
+type Drawings<Map> = {
+    [K in keyof Map]: ContributionSpec<Map[K] & object>;
+};
+type SheetPoints = {
+    [K in keyof CoreScreens as `screen:core:sheet:${K}`]: ContributionSpec<
+        CoreScreens[K],
+        K extends "find" ? FindRule : unknown
+    >;
+};
+type SessionPart = ContributionSpec<Pick<ViewMap["sessions"], "model" | "actions">>;
+type FileAction = {
+    readonly file: FileViewerProps["file"] & {
+        readonly display: string;
+        readonly kind: "text" | "image" | "binary" | "folder" | "other";
+    };
+    leave(): void;
+};
+
+/**
+ * What each named point accepts. A publisher can extend this interface in a type-only contract.
+ * These names guide the editor, not the loader: a point may not be present in this tab.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationViews>, SheetPoints {
+    "screen:core:panel:launcher": ContributionSpec<LauncherScreen, CommandBindings>;
+    "core:session-index": ContributionSpec<{
+        readonly model: ViewMap["sessions"]["model"] & { readonly scope: string | number };
+        readonly actions: ViewMap["sessions"]["actions"] & { back(): void };
+    }>;
+    "core:navigation-menu": ContributionSpec<
+        ViewData<
+            {
+                type: "tools" | "account" | "activity";
+                conversationId: number | null;
+                routes: readonly string[];
+                custom: boolean;
+                hidden: readonly string[];
+                pinned: readonly string[];
+                rows: readonly Readonly<{
+                    id: string;
+                    title: string;
+                    panelPlace: string | null;
+                    here: boolean;
+                }>[];
+                places: readonly string[];
+            },
+            { open(id: string): void; pin(id: string): void; prefetch(): void },
+            string
+        >
+    >;
+    "browser.start": ContributionSpec<{ readonly steer: boolean }>;
+    "core:open-file": ContributionSpec<object, unknown, OpenFileInput>;
+    "core:suggest-mentions": ContributionSpec<object, unknown, SuggestMentionsInput>;
+    "core:pip-box": ContributionSpec<PipBox>;
+    "core:pip-mark": ContributionSpec<PipMark>;
+    "core:pip-strip": ContributionSpec<PipStrip>;
+    "core:assistant-home": ContributionSpec<object, { hold?: boolean }, void>;
+    "core:assistant-setup": ContributionSpec<AssistantSetup>;
+    "core:passage": ContributionSpec<PassageAction>;
+    "core:settings": ContributionSpec<SettingsRow>;
+    "core:message": ContributionSpec<MessageRow>;
+    "core:plan-bar": ContributionSpec<PlanBar>;
+    "core:plan-draft": ContributionSpec<PlanDraft>;
+    "core:goal-bar": ContributionSpec<GoalBar>;
+    "core:context-summary": ContributionSpec<ContextSummary>;
+    "core:memory": ContributionSpec<MemorySheet>;
+    "pocket-home.welcome": ContributionSpec<Pick<ViewMap["home"], "model" | "actions">>;
+    "pocket-sessions.header": SessionPart;
+    "pocket-sessions.search": SessionPart;
+    "pocket-sessions.tabs": SessionPart;
+    "pocket-sessions.rows": SessionPart;
+    "pocket-sessions.row": ContributionSpec<{ readonly session: SessionFacts }>;
+    "pocket-composer.model": ContributionSpec<{
+        readonly model: Pick<
+            ComposerFrame["model"],
+            "model" | "shortModel" | "thinking" | "unavailable"
+        >;
+        readonly actions: Pick<ComposerFrame["actions"], "chooseModel">;
+    }>;
+    "pocket-topbar.title": ContributionSpec<
+        Pick<ViewMap["topbar"], "model" | "actions"> & {
+            readonly parts: Pick<ViewMap["topbar"]["parts"], "Open" | "Worktree" | "Label">;
+        }
+    >;
+    "pocket-topbar.button": ContributionSpec<
+        ViewData<
+            ViewMap["topbar"]["model"] & { button: string },
+            ViewMap["topbar"]["actions"],
+            string
+        >
+    >;
+    "pocket-transcript.text": ContributionSpec<{
+        readonly text: string;
+        readonly actions: Pick<ViewMap["message"]["actions"], "file" | "widget">;
+    }>;
+    "pocket-transcript.tool": ContributionSpec<TranscriptTool>;
+    "pocket-transcript.thought": ContributionSpec<TranscriptThought>;
+    "pocket-transcript.step-extra": ContributionSpec<TranscriptExtra>;
+    "pocket-workspace.pane": ContributionSpec<WorkspacePane>;
+    "pocket-files.action": ContributionSpec<
+        FileAction,
+        { icon?: string; iconPath?: string; extensions?: string[] },
+        FileAction
+    >;
+    "pocket-files.viewer": ContributionSpec<
+        Pick<FileViewerProps, "bytes"> & { readonly file: FileAction["file"] },
+        { reads: "text" | "bytes" }
+    >;
+    "pocket-running.work-row": ContributionSpec<ViewMap["work"] & { readonly item: WorkItem }>;
+    "pocket-running.row": ContributionSpec<{
+        readonly row: RunningRow;
+        readonly actions: ViewMap["running"]["actions"];
+    }>;
+    "pocket-peeks.tile": ContributionSpec<{
+        readonly tile: PeekFacts;
+        readonly actions: ViewMap["peeks"]["actions"];
+        readonly parts: Readonly<Partial<Record<"Call" | "Answer", FunctionComponent>>>;
+    }>;
+}
+
 /**
  * A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
  * @since 1.0.0
@@ -9460,7 +9582,12 @@ export interface Pocket {
     definePoint<P extends object = object, D = unknown>(
         id: string,
         spec: PointSpec<P, D>,
-    ): Added<PointSpec<P, D>> & { readonly id: string };
+    ): Added<PointSpec<P, D>> & {
+        readonly id: string;
+        readonly Component: FunctionComponent<
+            P & { fallback?: ComponentChildren; forKey?: string }
+        >;
+    };
     /**
      * Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a
      * point that is not there yet.
@@ -9468,17 +9595,13 @@ export interface Pocket {
      * @experimental
      */
     contribute(
-        point: "core:open-file",
-        spec: ContributionSpec<object, unknown, OpenFileInput>,
-    ): Added<ContributionSpec<object, unknown, OpenFileInput>>;
-    contribute(
-        point: "core:suggest-mentions",
-        spec: ContributionSpec<object, unknown, SuggestMentionsInput>,
-    ): Added<ContributionSpec<object, unknown, SuggestMentionsInput>>;
-    contribute(
         point: "screen:core:sheet:session",
         spec: SessionMenuBehavior,
     ): Added<SessionMenuBehavior>;
+    contribute<Name extends keyof PointMap>(
+        point: Name,
+        spec: PointMap[Name],
+    ): Added<PointMap[Name]>;
     contribute<P extends object = object, D = unknown, I = unknown>(
         point: string,
         spec: ContributionSpec<P, D, I>,

@@ -169,6 +169,7 @@ export const PAGES = {
         "ViewProps",
         "ViewSpec",
         "PointMode",
+        "PointMap",
         "PointSpec",
         "PointCandidate",
         "ContributionSpec",

@@ -121,14 +121,6 @@ async function inspect(root, name, packed = false) {
             );
         }
 
-        if (/\.ts$/.test(pin.name)) {
-            for (const match of source.matchAll(
-                /\bweb\.(?:use|onService)\(\s*["']([^"'\n]+)["']/g,
-            )) {
-                uses.add(match[1]);
-            }
-        }
-
         // --check on a .ts path depends on the enclosing package. Check the exact bytes as ESM.
         let input = text;
 
@@ -137,6 +129,15 @@ async function inspect(root, name, packed = false) {
                 input = strip(text);
             } catch (error) {
                 throw new Error(`${pin.name}: ${error.message}`);
+            }
+        }
+
+        // Read the same lookup with or without a type argument, e.g. web.use<Table>("fruit-table").
+        if (/\.ts$/.test(pin.name)) {
+            for (const match of stripComments(input).matchAll(
+                /\bweb\.(?:use|onService)\s*\(\s*["']([^"'\n]+)["']/g,
+            )) {
+                uses.add(match[1]);
             }
         }
 

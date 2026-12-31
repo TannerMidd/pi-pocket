@@ -83,7 +83,10 @@ test("test the starter, pack only checked files, update then restore through the
     writeFileSync(
         source,
         original
-            .replace("web.client(", `web.use("cap:no-such-peer");\n    web.client(`)
+            .replace(
+                "web.client(",
+                `web.use<{ read(): void }>("cap:no-such-peer");\n    web.client(`,
+            )
             .replace("snippet(last", `"New: " + snippet(last`),
     );
     writeFileSync(

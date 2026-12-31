@@ -1953,28 +1953,6 @@ function check(kind, spec, module) {
     }
 
     if (kind === "contribution") {
-        if (Object.hasOwn(VIEW_SLOTS, spec.point) || screenAddress(spec.point)) {
-            text("title");
-
-            // A few screens take data in its place: the screen's own point says which.
-            const onlyData =
-                spec.component === undefined &&
-                spec.data !== undefined &&
-                screenAddress(spec.point);
-
-            const decides = spec.behavior !== undefined && screenAddress(spec.point);
-
-            if (typeof spec.component !== "function" && !onlyData && !decides) {
-                throw new Error(
-                    `${name} ${spec.id}: give it a Preact component, not a rendered node`,
-                );
-            }
-        } else if (!isPointName(spec.point)) {
-            throw new Error(
-                `${name} ${spec.id}: choose a point: <module>.<id>, or one of the app's: ${Object.keys(VIEW_SLOTS).join(", ")}`,
-            );
-        }
-
         checkContribution(spec);
 
         return;
@@ -2834,8 +2812,9 @@ function pocketFor(record) {
         // ─── Points and services, which any module can offer another (`points.js`) ───
         definePoint(id, spec) {
             const handle = add("point", { ...spec, id }, "definePoint");
+            const name = pointName(record.module, id);
 
-            return Object.freeze({ id: pointName(record.module, id), ...handle });
+            return Object.freeze({ id: name, Component: pointComponent(record, name), ...handle });
         },
         contribute: (point, spec) => add("contribution", { ...spec, point }, "contribute"),
         /** An addition beside the body of each screen that it names. It takes no view's place, and knows no other. */
@@ -5622,7 +5601,7 @@ function onItsWay(module) {
 const stands = (record, spec) =>
     ((spec.behavior === undefined && slotOf(spec) !== commandSlot) ||
         store.state.me?.role === "owner") &&
-    (Object.hasOwn(VIEW_SLOTS, spec.point) || points.takes(spec.point, record, spec));
+    points.takes(spec.point, record, spec);
 
 /** A contribution by the id that choices and defaults have. */
 function registration(id) {
@@ -5916,6 +5895,36 @@ function keyedPoint(name, owner, asker) {
     });
 }
 
+/** A definition draws its current selection, or each drawing in order. Use the same live entries,
+ * guards and subscription as a module that needs to lay them out itself. No second registration. */
+function pointComponent(record, name) {
+    return function Point(props) {
+        const value = usePoint(record, name);
+        const fallback = props.fallback ?? null;
+
+        if (!value || !liveRecord(record) || record.retiring) {
+            return fallback;
+        }
+
+        if (typeof value === "function") {
+            return h(value, props);
+        }
+
+        if (Array.isArray(value)) {
+            const drawings = value.filter((each) => each.Component);
+
+            return drawings.length
+                ? drawings.map(({ id, Component }) => h(Component, { ...props, key: id }))
+                : fallback;
+        }
+
+        const { forKey, ...rest } = props;
+        const Selected = forKey === undefined ? null : value.get(forKey);
+
+        return Selected ? h(Selected, rest) : fallback;
+    };
+}
+
 /** `pocket.usePoint`: what a point holds now, drawing its component again when that changes. Null when it is not there. */
 function usePoint(record, name) {
     const [, again] = useReducer((n) => n + 1, 0);
@@ -5937,7 +5946,7 @@ function usePoint(record, name) {
         return store.subscribe(look);
     }, []);
 
-    if (!isPointName(name)) {
+    if (!isPointName(name) || Object.hasOwn(VIEW_SLOTS, name)) {
         throw new Error("pocket.usePoint: name a point: <module>.<id>");
     }
 

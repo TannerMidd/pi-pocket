@@ -12,8 +12,6 @@ export default function setup(pocket) {
     const { html } = pocket;
     const kit = createKit(pocket);
     const { Header, IndexHeader, Search, Tabs, FilterNote } = createParts(pocket, kit);
-    const slot = (id, title, component) =>
-        pocket.definePoint(id, { mode: "slot", title, default: component }).id;
     // A row is a button: a mark or a few words, and nothing to press.
     const row = pocket.definePoint("row", {
         mode: "list",
@@ -21,16 +19,28 @@ export default function setup(pocket) {
         validate: ({ draws }) => draws || "a row needs a component",
     }).id;
     const Rows = createRows(pocket, kit, row);
-    const parts = [
-        slot("header", "Session list: name and New", Header),
-        slot("search", "Session list: search", Search),
-        slot("tabs", "Session list: tabs", Tabs),
-        slot("rows", "Session list: rows", Rows),
-    ];
+    const { Component: Top } = pocket.definePoint("header", {
+        mode: "slot",
+        title: "Session list: name and New",
+        default: Header,
+    });
+    const { Component: Find } = pocket.definePoint("search", {
+        mode: "slot",
+        title: "Session list: search",
+        default: Search,
+    });
+    const { Component: Views } = pocket.definePoint("tabs", {
+        mode: "slot",
+        title: "Session list: tabs",
+        default: Tabs,
+    });
+    const { Component: All } = pocket.definePoint("rows", {
+        mode: "slot",
+        title: "Session list: rows",
+        default: Rows,
+    });
 
     function List({ model, actions, BuiltIn }) {
-        const [Top, Find, Views, All] = parts.map((part) => pocket.usePoint(part));
-
         // The app's own says that the sessions are on their way.
         if (!model.loaded) {
             return html`<${BuiltIn} />`;

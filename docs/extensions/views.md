@@ -18,9 +18,8 @@ For the body of a page, panel or sheet already in the app, use its [screen targe
 export default function setup(pocket) {
     const { html } = pocket;
 
-    pocket.view?.({
+    pocket.contribute("workspace", {
         id: "right",
-        slot: "workspace",
         title: "List on the right",
         component: ({ model, parts, BuiltIn }) =>
             model.wide
@@ -43,7 +42,7 @@ The component is an ordinary component, so hooks work in it. It gets:
 - **`BuiltIn`**: the whole built-in part, as a component with no props.
 - **`pocket`** and **`slot`**.
 
-`pocket.view` returns `{ update, remove }`. `update` takes `title` and `component`.
+`pocket.contribute` returns `{ update, remove }`. The older `pocket.view({ slot, ...spec })` also works. Keep the same slot and id to keep a saved choice.
 
 ## Rules
 
@@ -238,8 +237,7 @@ For an open group, `steps[index]` describes `items[index]`. A visible, settled r
 For example, show only the failures next to the summary. A tap opens the real step:
 
 ```javascript
-pocket.view?.({
-    slot: "activity",
+pocket.contribute("activity", {
     id: "checks",
     title: "Failed steps first",
     component({ model, actions, parts }) {
@@ -439,4 +437,4 @@ Pi Pocket's own are 2 modules, `pocket-running` and `pocket-peeks`. When one is 
 ## See also
 
 - [Changing the app with Pi](customize.md): how to make one, show it in the open app, and undo it.
-- [The reference](reference/pocket.md#view).
+- [The reference](reference/pocket.md#contribute).

@@ -16,118 +16,88 @@ const CONTRIBUTION = new RegExp(`^ext:${PART}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`
 const KEY = /^\S{1,128}$/;
 const KEYS_MAX = 32;
 
-const selectable = (id, title) => Object.freeze({ id, title, mode: "slot", selectable: true });
-
-/** The app's own points outside the view picker. A `runs` point answers an action instead of drawing. */
-export const CORE_POINTS = Object.freeze({
-    "core:artifacts": selectable("core:artifacts", "Artifact lists"),
-    "core:artifact-viewer": selectable("core:artifact-viewer", "Artifact viewer"),
-    "core:artifact-card": selectable("core:artifact-card", "Artifact cards"),
-    "core:widgets": selectable("core:widgets", "Widget library"),
-    "core:widget-card": selectable("core:widget-card", "Widget cards"),
-    "core:widget-panel": selectable("core:widget-panel", "Widget controls"),
-    "core:navigation-menu": selectable("core:navigation-menu", "Navigation menus"),
-    "core:session-index": Object.freeze({
-        id: "core:session-index",
-        mode: "slot",
-        title: "Session index",
-    }),
-    "core:open-file": Object.freeze({
-        id: "core:open-file",
-        mode: "slot",
-        title: "Open a file",
+// Declare each fixed point once. The host mounts shell views, and Layout lists them first. Smaller
+// points can opt in to Layout or follow a larger view. Neither a module nor a contribution sets these flags.
+const slot = (title, options) => ({ mode: "slot", title, selectable: true, ...options });
+const shell = (title) => slot(title, { shell: true, layout: true });
+const list = (title, validate) => ({ mode: "list", title, validate });
+const fixed = {
+    workspace: shell("Workspace"),
+    sessions: shell("Session list"),
+    navigation: shell("Navigation"),
+    topbar: shell("Top bar"),
+    home: shell("Home"),
+    conversation: shell("Conversation"),
+    message: shell("Messages"),
+    turn: shell("Turns"),
+    activity: shell("Activity groups"),
+    composer: shell("Message box"),
+    pip: shell("PiP"),
+    assistant: shell("Assistant mode"),
+    work: shell("Work bar"),
+    links: shell("Linked sessions"),
+    running: shell("Running now"),
+    subagents: shell("Subagents board"),
+    peeks: shell("Peek tiles"),
+    "core:artifacts": slot("Artifact lists"),
+    "core:artifact-viewer": slot("Artifact viewer"),
+    "core:artifact-card": slot("Artifact cards"),
+    "core:widgets": slot("Widget library"),
+    "core:widget-card": slot("Widget cards"),
+    "core:widget-panel": slot("Widget controls"),
+    "core:navigation-menu": slot("Navigation menus", { layout: true }),
+    "core:session-index": slot("Session index", { follows: "sessions", selectable: false }),
+    "core:open-file": slot("Open a file", { runs: true, layout: true }),
+    "core:background": slot("Background commands"),
+    "core:background-status": slot("Background status"),
+    "core:schedules": slot("Scheduled messages"),
+    "core:schedules-status": slot("Scheduled messages status"),
+    "core:webhooks": slot("Webhooks and watches"),
+    "core:watch-bar": slot("Pull request watch"),
+    "core:suggest-mentions": slot("Suggest what @ can mean", { runs: true, layout: true }),
+    "core:pip-box": slot("PiP message box", { follows: "pip" }),
+    "core:pip-mark": slot("PiP mark in the corner", { follows: "pip" }),
+    "core:assistant-home": slot("Assistant home-screen shortcut", {
         runs: true,
-        selectable: true,
+        follows: "assistant",
+        selectable: false,
     }),
-    "core:background": selectable("core:background", "Background commands"),
-    "core:background-status": selectable("core:background-status", "Background status"),
-    "core:schedules": selectable("core:schedules", "Scheduled messages"),
-    "core:schedules-status": selectable("core:schedules-status", "Scheduled messages status"),
-    "core:webhooks": selectable("core:webhooks", "Webhooks and watches"),
-    "core:watch-bar": selectable("core:watch-bar", "Pull request watch"),
-    "core:suggest-mentions": Object.freeze({
-        id: "core:suggest-mentions",
-        mode: "slot",
-        title: "Suggest what @ can mean",
-        runs: true,
-        selectable: true,
-    }),
-    "core:pip-box": Object.freeze({
-        id: "core:pip-box",
-        mode: "slot",
-        title: "PiP message box",
-        selectable: true,
-    }),
-    "core:pip-mark": Object.freeze({
-        id: "core:pip-mark",
-        mode: "slot",
-        title: "PiP mark in the corner",
-        selectable: true,
-    }),
-    "core:assistant-home": Object.freeze({
-        id: "core:assistant-home",
-        mode: "slot",
-        title: "Assistant home-screen shortcut",
-        runs: true,
-    }),
-    "core:assistant-setup": selectable("core:assistant-setup", "Assistant setup"),
-    "core:passage": Object.freeze({
-        id: "core:passage",
-        mode: "list",
-        title: "Passage actions",
-    }),
-    "core:settings": Object.freeze({
-        id: "core:settings",
-        mode: "list",
-        title: "Settings rows",
-        validate: ({ keys, draws }) =>
+    "core:assistant-setup": slot("Assistant setup"),
+    "core:passage": list("Passage actions"),
+    "core:settings": list(
+        "Settings rows",
+        ({ keys, draws }) =>
             (draws && keys.length > 0 && !keys.includes("*")) ||
             "give a component and name the section in key",
-    }),
-    "core:message": Object.freeze({
-        id: "core:message",
-        mode: "list",
-        title: "A message's menu",
-        validate: ({ draws }) => draws || "a message's row needs a component",
-    }),
-    "core:pip-strip": Object.freeze({
-        id: "core:pip-strip",
-        mode: "list",
-        title: "PiP strips",
-    }),
-    // Drawings of saved work and of what waits: they stay when the feature that made it is off. A person can choose
-    // another one for each (`selectable`). What decides (Approve) is a part that each must show.
-    "core:plan-bar": Object.freeze({
-        id: "core:plan-bar",
-        mode: "slot",
-        title: "Plan mode bar",
-        selectable: true,
-    }),
-    "core:plan-draft": Object.freeze({
-        id: "core:plan-draft",
-        mode: "slot",
-        title: "Plan review",
-        selectable: true,
-    }),
-    "core:goal-bar": Object.freeze({
-        id: "core:goal-bar",
-        mode: "slot",
-        title: "Done when bar",
-        selectable: true,
-    }),
-    "core:context-summary": Object.freeze({
-        id: "core:context-summary",
-        mode: "slot",
-        title: "Context summary",
-        selectable: true,
-    }),
-    "core:memory": Object.freeze({
-        id: "core:memory",
-        mode: "slot",
-        title: "Memory",
-        selectable: true,
-    }),
-});
+    ),
+    "core:message": list(
+        "A message's menu",
+        ({ draws }) => draws || "a message's row needs a component",
+    ),
+    "core:pip-strip": list("PiP strips"),
+    "core:plan-bar": slot("Plan mode bar"),
+    "core:plan-draft": slot("Plan review"),
+    "core:goal-bar": slot("Done when bar"),
+    "core:context-summary": slot("Context summary"),
+    "core:memory": slot("Memory"),
+};
+
+export const CORE_POINTS = Object.freeze(
+    Object.fromEntries(
+        Object.entries(fixed).map(([id, spec]) => [id, Object.freeze({ id, ...spec })]),
+    ),
+);
+const titles = (flag) =>
+    Object.freeze(
+        Object.fromEntries(
+            Object.values(CORE_POINTS)
+                .filter((spec) => spec[flag])
+                .map(({ id, title }) => [id, title]),
+        ),
+    );
+
+export const VIEW_SLOTS = titles("shell");
+export const LAYOUT_VIEWS = titles("layout");
 
 export const pointName = (module, id) => `${module}.${id}`;
 export const isPointName = (name) =>
@@ -268,6 +238,24 @@ export function checkContribution(spec) {
 
     if (!isText(spec.title)) {
         throw refuse("give it a title");
+    }
+
+    // Reject impossible host registrations at setup, even when their page is not open. A module's
+    // point, or the exact contract of a screen, can arrive later and is checked by its definition.
+    const screen = screenAddress(spec.point);
+    const rule = screen && (spec.behavior !== undefined || spec.data !== undefined);
+
+    if (
+        (Object.hasOwn(VIEW_SLOTS, spec.point) || (screen && !rule)) &&
+        !isFunction(spec.component)
+    ) {
+        throw refuse("give it a Preact component, not a rendered node");
+    }
+
+    if (Object.hasOwn(spec, "point") && !screen && !isPointName(spec.point)) {
+        throw refuse(
+            `choose a point: <module>.<id>, or one of the app's: ${Object.keys(VIEW_SLOTS).join(", ")}`,
+        );
     }
 
     for (const field of ["component", "run"]) {
@@ -417,11 +405,12 @@ export function createPoints({ records, record, added, rejected }) {
             }
 
             const { behavior, readData } = info;
-            const spec = selectable(name, source.title ?? id);
+            const spec = slot(source.title ?? id);
 
             screens.set(source, {
                 record: owner,
                 spec: Object.freeze({
+                    id: name,
                     ...spec,
                     ...(readData && { readData }),
                     ...(behavior && { behavior: true }),

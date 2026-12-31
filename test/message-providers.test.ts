@@ -169,10 +169,10 @@ test("PiP resolves the current artifact policy at wrap time and never enables in
             clients.push(args);
         },
         settings() {},
-        use(name) {
+        use<T>(name: string) {
             assert.equal(name, "cap:artifacts");
 
-            return provider;
+            return provider as T | undefined;
         },
     };
     const wrap = createPip(host, web as Web).wraps![0]!;

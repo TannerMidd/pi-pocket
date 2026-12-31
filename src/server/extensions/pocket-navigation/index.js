@@ -6,7 +6,7 @@ export default function setup(pocket) {
     const { html, Icon, useMemo, useLayoutEffect, useRef, useState, useScrollMore } = pocket;
     const { RailTiles, RailEdge } = indicators(pocket);
 
-    pocket.view({ id: "rail", title: "Navigation", slot: "navigation", component: Rail });
+    pocket.contribute("navigation", { id: "rail", title: "Navigation", component: Rail });
     pocket.contribute("core:navigation-menu", {
         id: "menus",
         title: "Navigation menus",

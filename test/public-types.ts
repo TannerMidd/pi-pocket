@@ -159,6 +159,50 @@ export const sessionsBack = (types: Sessions): RealSessions => types;
 export const compaction = (real: RealCompaction): Compaction => real;
 export const compactionBack = (types: Compaction): RealCompaction => types;
 
+// A literal name supplies the props for a whole view, a child point and a screen. Old generic
+// arguments and an unknown name still work. The same is true of untyped service lookups.
+export function mesh(pocket: Pocket, web: Web) {
+    const spec = { id: "mine", title: "Mine" };
+
+    pocket.contribute("home", { ...spec, component: ({ model }) => model.user });
+    pocket.contribute("pocket-sessions.row", {
+        ...spec,
+        component: ({ session }) => {
+            // @ts-expect-error No private session messages.
+            session.messages;
+
+            return session.title;
+        },
+    });
+    pocket.contribute("pocket-files.action", { ...spec, run: ({ file }) => file.display });
+    pocket.contribute("screen:core:sheet:find", {
+        ...spec,
+        component: ({ actions }) => {
+            // @ts-expect-error The view has no authority to set the query.
+            actions.search("missing");
+
+            return null;
+        },
+    });
+    const { Component } = pocket.definePoint<{ label: string }>("row", {
+        mode: "list",
+        title: "Row",
+    });
+
+    pocket.h(Component, { label: "green" });
+    // @ts-expect-error A point accepts only the props its owner declared.
+    pocket.h(Component, { label: 1 });
+    const service = web.use<{ read(): number }>("reader");
+
+    service?.read();
+    // @ts-expect-error The peer can be absent.
+    service.read();
+    // @ts-expect-error A service without an explicit type is unknown, even with context.
+    const unsafe: { read(): number } | undefined = web.use("reader");
+
+    return unsafe;
+}
+
 // `pocket` has no types in the code, so what an author writes against them is checked here to compile as it should.
 export const across = ({ model }: ViewProps<"navigation">): boolean => model.across;
 // @ts-expect-error nothing can follow a rename

@@ -16,7 +16,7 @@ export default async function setup(pocket) {
         return;
     }
 
-    const welcome = pocket.definePoint("welcome", {
+    const { Component: Welcome } = pocket.definePoint("welcome", {
         mode: "slot",
         title: "Welcome",
         default: createWelcome(pocket, kit),
@@ -24,7 +24,6 @@ export default async function setup(pocket) {
 
     function Page({ model, actions, parts, BuiltIn }) {
         const { beside } = kit.useHome();
-        const Welcome = pocket.usePoint(welcome.id);
 
         if (beside) {
             return html`<${Welcome}

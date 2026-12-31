@@ -909,7 +909,10 @@ Hides or reorders the items of a slot, the app's own too, in the tabs that load 
 definePoint<P extends object = object, D = unknown>(
     id: string,
     spec: PointSpec<P, D>,
-): Added<PointSpec<P, D>> & { readonly id: string };
+): Added<PointSpec<P, D>> & {
+    readonly id: string;
+    readonly Component: FunctionComponent<P & { fallback?: ComponentChildren; forKey?: string }>;
+};
 ```
 
 Since 1.0.0 · Experimental
@@ -920,17 +923,10 @@ Defines a place that other modules contribute to. Its full name is `<module>.<id
 
 ```ts
 contribute(
-    point: "core:open-file",
-    spec: ContributionSpec<object, unknown, OpenFileInput>,
-): Added<ContributionSpec<object, unknown, OpenFileInput>>;
-contribute(
-    point: "core:suggest-mentions",
-    spec: ContributionSpec<object, unknown, SuggestMentionsInput>,
-): Added<ContributionSpec<object, unknown, SuggestMentionsInput>>;
-contribute(
     point: "screen:core:sheet:session",
     spec: SessionMenuBehavior,
 ): Added<SessionMenuBehavior>;
+contribute<Name extends keyof PointMap>(point: Name, spec: PointMap[Name]): Added<PointMap[Name]>;
 contribute<P extends object = object, D = unknown, I = unknown>(
     point: string,
     spec: ContributionSpec<P, D, I>,
@@ -1739,6 +1735,12 @@ type PointMode = "slot" | "list" | "keyed";
 Since 1.0.0 · Experimental
 
 How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
+
+### `PointMap`
+
+Since 1.0.0 · Experimental
+
+The [types file](../../../types/pocket.d.ts) maps point names to the `ContributionSpec` they take. A literal name such as `"pocket-home.welcome"` gives the component its props. An independent module can [publish a type-only contract](../points.md#share-a-contract). This neither registers a point nor loads another module. An unknown name still accepts an explicit `ContributionSpec`.
 
 ### `PointSpec`
 

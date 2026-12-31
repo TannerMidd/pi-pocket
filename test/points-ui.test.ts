@@ -29,25 +29,27 @@ const host = (version: number) => `export default (pocket) => {
 	const { h } = pocket;
 	const Row = ({ name }) => h("i", null, "own " + name + " v${version}");
 
-	pocket.definePoint("row", { mode: "slot", title: "Row", default: Row });
+	const { Component: TaskRow } = pocket.definePoint("row", { mode: "slot", title: "Row", default: Row });
 	pocket.definePoint("note", { mode: "slot", title: "Task note", default: () => "own note" });
 	pocket.definePoint("action", { mode: "list", title: "Action" });
-	pocket.definePoint("cell", { mode: "keyed", title: "Cell" });
+	const { Component: Cell } = pocket.definePoint("cell", { mode: "keyed", title: "Cell" });
+	const { id, Component: Marks } = pocket.definePoint("mark", { mode: "list", title: "Marks" });
+	pocket.contribute(id, { id: "own", title: "Stock", component: () => "own" });
 	pocket.contribute("tasks.cell", { id: "text", title: "Text", key: "text", component: () => "text" });
 	pocket.provide({ version: ${version} });
 	pocket.page({ id: "tasks", title: "Tasks", component: function Tasks() {
-		const TaskRow = pocket.usePoint("tasks.row");
 		const TaskNote = pocket.usePoint("tasks.note");
 		const actions = pocket.usePoint("tasks.action");
 		const cells = pocket.usePoint("tasks.cell");
-		const Cell = cells.get("text");
 
 		globalThis.cells = cells;
 
 		return h("div", { class: "tasks" },
 			h("p", { class: "row" }, h(TaskRow, { name: "one" })),
 			h("p", { class: "note" }, h(TaskNote)),
-			h("p", { class: "cell" }, h(Cell)),
+			h("p", { class: "cell" }, h(Cell, { forKey: "text" })),
+			h("p", { class: "missing" }, h(Cell, { forKey: "image", fallback: "none" })),
+			h("p", { class: "marks" }, h(Marks, { name: "one" })),
 			actions.map(({ id, title, run }) => h("button", { key: id, onClick: () => run("one") }, title)));
 	} });
 	globalThis.tasksPocket = pocket;
@@ -65,6 +67,8 @@ const GUEST = `export default (pocket) => {
 	pocket.contribute("tasks.note", { id: "note", title: "Short", component: () => "short note" });
 	pocket.contribute("tasks.action", { id: "done", title: "Done", run: (name) => { globalThis.did = name; } });
 	pocket.contribute("tasks.cell", { id: "cell", title: "Cell", key: ["text", "csv"], component: () => "theirs" });
+	pocket.contribute("tasks.mark", { id: "mark", title: "Extra", after: "ext:tasks:own", component: ({ name }) => " + " + name });
+	pocket.contribute("tasks.mark", { id: "metadata", title: "No drawing", data: {} });
 	globalThis.heard = [];
 	pocket.onService("tasks", () => globalThis.heard.push(pocket.use("tasks")?.version ?? null));
 };
@@ -152,6 +156,8 @@ test(
         // Turning a module on takes over nothing.
         await shows(".tasks .row", "own one v1");
         await shows(".tasks .cell", "text");
+        await shows(".tasks .missing", "none");
+        await shows(".tasks .marks", "own + one");
         await shows(".tasks button", "Done");
         await inPage(`document.querySelector(".tasks button").click(); return "null"`);
         assert.equal(await inPage(`return JSON.stringify(globalThis.did)`), "one");
@@ -174,6 +180,19 @@ test(
         await shows(".tasks .row", "bold one own one v2");
         assert.equal(await inPage(`return JSON.stringify(globalThis.heard.at(-1))`), 2);
 
+        // Change the independent drawing in place, then restore the exact source. The selected
+        // slot and key stay put, and the host does not reload.
+        for (const [code, expected] of [
+            [GUEST.replace('" + " + name', '" / " + name'), "own / one"],
+            [GUEST, "own + one"],
+        ] as const) {
+            writeFileSync(join(dropIns, "guest.js"), code);
+            await app.loader.reload("guest.ts");
+            await shows(".tasks .marks", expected);
+            await shows(".tasks .cell", "theirs");
+            await shows(".tasks .row", "bold one own one v2");
+        }
+
         // One that throws falls back to the default, and the page stays.
         await inPage(
             `globalThis.breakRow = true; (await import("/store.js")).store.set((s) => ({ extensionsRev: s.extensionsRev + 1 })); return "null"`,
@@ -184,6 +203,7 @@ test(
         // Without its module, a choice gives way to the point's own.
         await app.setExtensionEnabled(owner(app), "guest.ts", false);
         await shows(".tasks .cell", "text");
+        await shows(".tasks .marks", "own");
         assert.equal(
             await inPage(`return JSON.stringify(document.querySelector(".tasks button"))`),
             null,

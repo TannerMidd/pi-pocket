@@ -222,11 +222,12 @@ An optional `capability` lets peers find a service independently of its file nam
 
 ```ts
 use(module: string): unknown;
+use<T>(module: string): T | undefined;
 ```
 
 Since 0.22.0 · Experimental
 
-The service that a module offers now, by the module's name, or `undefined` while that module is off, still loading, or offers none. Ask again each time that you need it, and do not keep it: a reload replaces it. Check its shape before you call it, since another version of the module may offer another one.
+The service that a module offers now, by the module's name, or `undefined` while that module is off, still loading, or offers none. Ask again each time that you need it, and do not keep it: a reload replaces it. As with `pocket.use<Table>("fruit-table")` in the browser, `web.use<Table>("fruit-table")` tells the editor what you expect. It does not check a live provider. Without a type argument the result is `unknown`. Check its shape before you call it, since another version of the module may offer another one.
 
 ### `onService`
 

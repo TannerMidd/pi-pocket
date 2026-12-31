@@ -1287,6 +1287,7 @@ export interface ExtensionWeb {
     provide(service: object, options?: { capability: string }): void;
     /** The service a module that is on offers now, or undefined. Ask again each time: a reload replaces it. */
     use(module: string): unknown;
+    use<T>(module: string): T | undefined;
     /** Hear when a module's service comes, changes, or goes. Returns how to stop; it stops when this version goes. */
     onService(module: string, listener: () => void): () => void;
     /**
