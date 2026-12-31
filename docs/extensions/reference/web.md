@@ -80,9 +80,9 @@ Since 1.0.0 · Experimental
 - `versions`: the complete array of `RecordVersion` declarations.
 - `scope`: `"conversation"` (default) or `"app"` (one list for the server).
 - `grants`: `true` for [owner-managed row grants](../records.md#share-individual-rows), otherwise off.
-- `services`: map of exact **consumer module** names to `"read"` or `"edit"`. Use the original live route request. Without row grants, the consumer needs an owner-only route.
+- `services`: `"read"` to let any live consumer module read through this module's `web.provide` service without naming consumers, or a map of up to 32 exact **consumer module** names to `"read"` or `"edit"`. Use the original live route request. Without row grants, the consumer needs an owner-only route.
 - `tools`: map of this module's tool names to `"read"` or `"edit"`. Pass the actual `api` in `execute`. Without row grants, a private owner session is required. See [tools and session audiences](../records.md#use-records-in-a-tool).
-- Both maps default to no access. Neither grants a person any rights.
+- Both default to no access. Neither grants a person any rights or grants access from a contract declaration alone.
 
 ### `adoptRecords`
 
@@ -116,6 +116,13 @@ Since 1.0.0 · Experimental
 - `migrate` (after 1): a literal default for each new field, and no others.
 - `earlier` (after 1): `"project"` allows earlier code to edit its own fields; `"refuse"` requires this version or later once written.
 
+### `RecordRecipient`
+
+Since 1.0.0 · Experimental
+
+- `id`: eligible full account id for `{ grant: rowId, user: id, access }`.
+- `name`: that account's display name.
+
 ### `RecordSnapshot`
 
 Since 1.0.0 · Experimental
@@ -129,8 +136,9 @@ Since 1.0.0 · Experimental
 
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all declared fields each time. The host makes ids.
+- `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.
 - A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant or add protected rows. A reader cannot write. An editor can replace or remove that item.
-- Pass the original `ConversationWebRequest` (`WebRequest` also works for app scope) or a permitted tool's `api`. A route save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside a commit.
+- Pass the original `ConversationWebRequest` (`WebRequest` also works for app scope) or a permitted tool's `api` (for `read`/`save`, not `recipients`). A route save needs a non-GET route with `"steer"` or `"owner"` access. Never nest a record operation inside a commit.
 
 ### `client`
 

@@ -6,6 +6,7 @@ import type {
     AdoptedRecords,
     ConversationRecords,
     ConversationWebRequest,
+    RecordRecipient,
     ToolCallRef,
     WebRequest,
 } from "../../types/pocket.d.ts";
@@ -48,6 +49,7 @@ export type ManagedAccess = Omit<RecordAccess, "source"> & {
     source?: ConversationId;
     audience: Audience;
     authorize?: () => Promise<void>;
+    recipients?: () => RecordRecipient[];
 };
 export type RecordBinding = RecordPolicy & {
     reader: History;
@@ -507,6 +509,15 @@ export class RecordStores {
 
                     return snapshot(data, reader, source, load, audience);
                 }),
+            recipients: async (request) => {
+                const { recipients } = access(request, false);
+
+                if (!recipients) {
+                    throw new HttpError(403, "This call cannot use these records.");
+                }
+
+                return recipients();
+            },
         };
     }
 }

@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createHandler } from "../src/server/http.ts";
-import type { RecordSnapshot } from "../types/pocket.d.ts";
+import type { RecordRecipient, RecordSnapshot } from "../types/pocket.d.ts";
 
 after(cleanUp);
 
@@ -338,34 +338,241 @@ test("the live tool uses the real requester and whole session audience, includin
 });
 
 test("the npm chart counts only granted fruit, not hidden names, ids or totals", async (t) => {
-    const { first, api, guest, install } = await setup(t, "orchard");
+    const { app, first, second, api, guest, install } = await setup(t, "orchard");
+    const viewer = app.config.addUser("Viewer", "viewer");
+    const limited = app.config.addUser("Limited", "guest", [String(first)]);
 
-    for (const name of ["table", "chart"]) {
-        await install(
-            `fruit-${name}`,
-            readFileSync(
-                new URL(`../docs/extensions/npm/${name}/fruit-${name}.ts`, import.meta.url),
-                "utf8",
-            ),
-        );
-    }
+    app.config.addInvite("pending-invite", {
+        role: "guest",
+        expiresAt: Date.now() + 60_000,
+        createdBy: owner(app).id,
+    });
+    const tableSource = readFileSync(
+        new URL("../docs/extensions/npm/table/fruit-table.ts", import.meta.url),
+        "utf8",
+    );
+
+    assert.doesNotMatch(tableSource, /fruit-chart/);
+    await install("fruit-table", tableSource);
+    await install(
+        "fruit-chart",
+        readFileSync(
+            new URL("../docs/extensions/npm/chart/fruit-chart.ts", import.meta.url),
+            "utf8",
+        ),
+    );
+    await install(
+        "fruit-summary",
+        `export const pocketApi = 2;
+        export default (_, web) => {
+            web.conversationRoute("GET", "summary/:id", (r) => web.use("fruit-table").counts(r), {
+                conversation: "id",
+                access: "view",
+            });
+        };`,
+    );
 
     const rows = `fruit-table/rows/${first}`;
     const share = `fruit-table/share/${first}`;
+    const recipients = `fruit-table/recipients/${first}`;
     const chart = `fruit-chart/chart/${first}`;
+    const summary = `fruit-summary/summary/${first}`;
+
+    assert.deepEqual(await api<{ recipients: RecordRecipient[] }>(recipients), {
+        recipients: [
+            { id: guest.user.id, name: guest.user.name },
+            { id: viewer.user.id, name: viewer.user.name },
+        ],
+    });
+    await api(recipients, undefined, guest.token, 404);
+    await api(recipients, undefined, viewer.token, 404);
+    await api(recipients, undefined, limited.token, 404);
 
     for (const fruit of ["plum", "plum", "pear"]) {
         await api(rows, { fruit });
     }
 
     assert.deepEqual(await api(chart), { bars: ["plum ▇▇", "pear ▇"] });
+    assert.deepEqual(await api(summary), { plum: 2, pear: 1 });
     assert.deepEqual(await api(chart, undefined, guest.token), { bars: [] });
+    assert.deepEqual(await api(summary, undefined, guest.token), {});
     const page = await api(share);
     const grant = { row: page.rows[0]!.id, user: guest.user.id };
     const allowed = await api(share, { revision: page.revision, ...grant, access: "read" });
 
     assert.deepEqual(await api(chart, undefined, guest.token), { bars: ["plum ▇"] });
+    assert.deepEqual(await api(summary, undefined, guest.token), { plum: 1 });
+    assert.deepEqual(await api(`fruit-summary/summary/${second}`, undefined, guest.token), {});
     assert.deepEqual(await api(rows, undefined, guest.token), { rows: ["plum"] });
     await api(share, { revision: allowed.revision, ...grant, access: null });
     assert.deepEqual(await api(chart, undefined, guest.token), { bars: [] });
+    assert.deepEqual(await api(summary, undefined, guest.token), {});
+    app.config.removeUser(viewer.user.id);
+    assert.deepEqual(await api<{ recipients: RecordRecipient[] }>(recipients), {
+        recipients: [{ id: guest.user.id, name: guest.user.name }],
+    });
+});
+
+test("open read-only services and recipient discovery keep request, grant, scope and revocation boundaries", async (t) => {
+    const s = await setup(t, "open-service");
+    const { first, second, api, guest, install, reload, tool } = s;
+    const viewer = s.app.config.addUser("Viewer", "viewer");
+    const openLists = lists
+        .replace(
+            'web.records("local", versions)',
+            'web.records("local", {versions, services:"read"})',
+        )
+        .replace('scope:"app", versions', 'scope:"app", versions, grants:true, services:"read"')
+        .replace('services:{reader:"read", editor:"edit"}', 'services:"read"')
+        .replace(
+            "web.provide({read: fruit.read, save: save(fruit)});",
+            `let staleOwner;
+            web.conversationRoute("GET", "rec/:id", (r) => ((staleOwner = r), fruit.recipients(r)), {conversation:"id"});
+            web.conversationRoute("GET", "rec-view/:id", fruit.recipients, view);
+            web.route("GET", "rec-unbound", fruit.recipients);
+            web.conversationRoute("GET", "rec-plain/:id", local.recipients, {conversation:"id"});
+            web.conversationRoute("GET", "rec-copy/:id", (r) => fruit.recipients({...r}), {conversation:"id"});
+            web.conversationRoute("GET", "rec-stale/:id", () => fruit.recipients(staleOwner), {conversation:"id"});
+            web.route("GET", "app-rec", library.recipients);
+            web.provide({
+                read: fruit.read, save: save(fruit), readLocal: local.read, saveLocal: save(local),
+                readApp: library.read, recipients: fruit.recipients,
+            });`,
+        )
+        .replace(
+            'const page = await fruit.read(action === "copy" ? {...api} : api);',
+            `if (action === "recipients") { await fruit.recipients(api); }
+            const page = await fruit.read(api);`,
+        );
+    const alt = consumer.replace(
+        /\n};$/,
+        `
+    let stale;
+    web.conversationRoute("GET", "capture/:id", (r) => ((stale = r), service().read(r)), {conversation:"id"});
+    web.conversationRoute("GET", "stale/:id", () => service().read(stale), {conversation:"id", access:"view"});
+    web.route("GET", "unbound", (r) => service().read(r));
+    web.conversationRoute("GET", "local/:id", (r) => service().readLocal(r), {conversation:"id"});
+    web.conversationRoute("GET", "local-view/:id", (r) => service().readLocal(r), {conversation:"id", access:"view"});
+    web.conversationRoute("POST", "local/:id", (r) => service().saveLocal(r), {conversation:"id"});
+    web.route("GET", "app", (r) => service().readApp(r), {access:"view"});
+    web.conversationRoute("GET", "rec/:id", (r) => service().recipients(r), {conversation:"id"});
+    web.conversationRoute("GET", "noservice/:id", (r) => web.use("relay").call(r), {conversation:"id"});
+};`,
+    );
+
+    await install("lists", openLists);
+    await install(
+        "relay",
+        `export default (_, web) => {
+            let fn;
+            web.provide({ register(f) { fn = f; }, call(r) { return fn(r); } });
+        };`,
+    );
+    await install(
+        "noservice",
+        `export default (_, web) => {
+            const x = web.records("x", {versions:[{version:1, fields:{name:"string"}}], grants:true, services:"read"});
+            web.conversationRoute("GET", "own/:id", x.read, {conversation:"id"});
+            web.use("relay").register(x.read);
+        };`,
+    );
+    await install("alt", alt);
+
+    await assert.rejects(
+        reload(openLists.replace('services:"read"', 'services:"edit"')),
+        /give "read" or up to 32 service consumers/,
+    );
+    await assert.rejects(
+        reload(openLists.replace('tools:{sample_list:"edit"}', 'tools:"read"')),
+        /give up to 32 tool names/,
+    );
+    assert.deepEqual((await api(`noservice/own/${first}`)).rows, []);
+    await api(`alt/noservice/${first}`, undefined, undefined, 403);
+    assert.match(await tool("recipients", owner(s.app)), /cannot use these records/);
+
+    const limited = s.app.config.addUser("Limited", "guest", [String(first)]);
+
+    s.app.config.addInvite("invite-secret", {
+        role: "guest",
+        expiresAt: Date.now() + 60_000,
+        createdBy: owner(s.app).id,
+    });
+    const manage = `lists/manage/${first}`;
+    const openRows = await api(manage, save(await api(manage), add("plum"), add("secret")));
+    const [openId] = openRows.rows.map((row) => row.id) as [string, string];
+    const localPath = `lists/local/${first}`;
+
+    await api(localPath, save(await api(localPath), add("plain")));
+    const appRows = await api(
+        "lists/library",
+        save(await api("lists/library"), add("shared-doc"), add("hidden-doc")),
+    );
+    const [appId] = appRows.rows.map((row) => row.id) as [string, string];
+
+    // Alternate consumer reads granted/ungranted/app collections with actor, scope and read-only limits.
+    const ownerAlt = await api(`alt/list/${first}`);
+
+    assert.equal(ownerAlt.rows.length, 2);
+    assert.equal("grants" in ownerAlt.rows[0]!, false);
+    assert.deepEqual((await api(`alt/list/${first}`, undefined, guest.token)).rows, []);
+    const granted = await api(manage, save(openRows, grant(openId, guest.user.id, "edit")));
+    const guestAlt = await api(`alt/list/${first}`, undefined, guest.token);
+
+    assert.deepEqual(guestAlt.rows, [{ id: openId, fields: { name: "plum" } }]);
+    assert.deepEqual((await api(`alt/list/${second}`, undefined, guest.token)).rows, []);
+    await api(`alt/list/${first}`, save(guestAlt, change(openId, "no")), guest.token, 403);
+    await api(`alt/list/${first}`, save(ownerAlt, add("no")), undefined, 403);
+    await api("alt/unbound", undefined, undefined, 403);
+    assert.equal((await api(`alt/local/${first}`)).rows[0]?.fields.name, "plain");
+    await api(`alt/local-view/${first}`, undefined, undefined, 403);
+    await api(`alt/local-view/${first}`, undefined, guest.token, 403);
+    await api(
+        `alt/local/${first}`,
+        save(await api(`alt/local/${first}`), add("no")),
+        undefined,
+        403,
+    );
+    await api("lists/library", save(appRows, grant(appId, guest.user.id, "read")));
+    assert.deepEqual((await api("alt/app", undefined, guest.token)).rows, [
+        { id: appId, fields: { name: "shared-doc" } },
+    ]);
+    assert.deepEqual((await api("alt/app", undefined, viewer.token)).rows, []);
+
+    // Stale and forged requests fail closed.
+    await api(`alt/capture/${first}`);
+    await api(`alt/stale/${first}`, undefined, guest.token, 409);
+    await api(`alt/copy/${first}`, undefined, undefined, 403);
+
+    // Owner-only recipient discovery, denied to guests, non-owner routes, consumers and unprotected sets.
+    const expected = [
+        { id: guest.user.id, name: guest.user.name },
+        { id: viewer.user.id, name: viewer.user.name },
+    ];
+
+    assert.deepEqual(await api<RecordRecipient[]>(`lists/rec/${first}`), expected);
+    assert.deepEqual(await api<RecordRecipient[]>("lists/app-rec"), expected);
+    await api(`lists/rec/${first}`, undefined, guest.token, 404);
+    await api(`lists/rec/${first}`, undefined, limited.token, 404);
+    await api("lists/app-rec", undefined, guest.token, 404);
+    await api(`lists/rec-view/${first}`, undefined, guest.token, 403);
+    await api(`lists/rec-view/${first}`, undefined, undefined, 403);
+    await api("lists/rec-unbound", undefined, undefined, 403);
+    await api(`lists/rec-plain/${first}`, undefined, undefined, 403);
+    await api(`lists/rec-copy/${first}`, undefined, undefined, 403);
+    await api(`lists/rec-stale/${first}`, undefined, undefined, 409);
+    await api(`alt/rec/${first}`, undefined, undefined, 403);
+
+    // Revocation: row grant, account removal, session scoping and provider opt-out.
+    await api(manage, save(granted, grant(openId, guest.user.id, null)));
+    assert.deepEqual((await api(`alt/list/${first}`, undefined, guest.token)).rows, []);
+    s.app.config.removeUser(viewer.user.id);
+    assert.deepEqual(await api<RecordRecipient[]>(`lists/rec/${first}`), [
+        { id: guest.user.id, name: guest.user.name },
+    ]);
+    s.app.config.updateUser(guest.user.id, { sessions: [String(first)] });
+    assert.deepEqual(await api<RecordRecipient[]>(`lists/rec/${first}`), []);
+    assert.deepEqual(await api<RecordRecipient[]>("lists/app-rec"), []);
+    await api(`alt/list/${first}`, undefined, guest.token, 404);
+    await reload(openLists.replace('services:"read", tools', "tools"));
+    await api(`alt/list/${first}`, undefined, undefined, 403);
 });

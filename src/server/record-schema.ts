@@ -215,12 +215,16 @@ export function declaration(name: string, input: readonly RecordVersion[] | Reco
         invalid("check the record options, scope and grants");
     }
 
-    function permissions(value: unknown) {
+    function permissions(value: unknown, kind: "service" | "tool") {
         const result: Record<string, "read" | "edit"> = Object.create(null);
 
         if (value !== undefined) {
             if (!plain(value) || Object.keys(value).length > WIDTH) {
-                invalid("give up to 32 service consumers or tool names");
+                invalid(
+                    kind === "service"
+                        ? 'give "read" or up to 32 service consumers'
+                        : "give up to 32 tool names",
+                );
             }
 
             for (const [key, access] of Object.entries(value)) {
@@ -243,8 +247,9 @@ export function declaration(name: string, input: readonly RecordVersion[] | Reco
             scope: input.scope,
             grants: input.grants,
         }),
-        services: permissions(input.services),
-        tools: permissions(input.tools),
+        services:
+            input.services === "read" ? ("read" as const) : permissions(input.services, "service"),
+        tools: permissions(input.tools, "tool"),
     };
 }
 

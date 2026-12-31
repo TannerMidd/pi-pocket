@@ -65,6 +65,8 @@ import type {
     PublicLinkRequest,
     PublicLinks,
     PublicPageRequest,
+    RecordRecipient,
+    ToolCallRef,
     Web,
     WebRequest,
     ModelScreen,
@@ -201,6 +203,24 @@ export function mesh(pocket: Pocket, web: Web) {
     const unsafe: { read(): number } | undefined = web.use("reader");
 
     return unsafe;
+}
+
+export function recordsPolicy(web: Web, req: WebRequest, api: ToolCallRef) {
+    const open = web.records("open", {
+        versions: [{ version: 1, fields: { name: "string" } }],
+        grants: true,
+        services: "read",
+    });
+    const list: Promise<RecordRecipient[]> = open.recipients(req);
+
+    // @ts-expect-error Open service access is read-only.
+    web.records("bad-service", { versions: [], services: "edit" });
+    // @ts-expect-error Tools must be named explicitly.
+    web.records("bad-tool", { versions: [], tools: "read" });
+    // @ts-expect-error Tools cannot list grant recipients.
+    open.recipients(api);
+
+    return list;
 }
 
 // `pocket` has no types in the code, so what an author writes against them is checked here to compile as it should.

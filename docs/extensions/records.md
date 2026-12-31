@@ -72,14 +72,14 @@ For a new collection, opt into `grants: true`. Each new row starts private to th
 const fruit = web.records("fruit", {
     versions: [{ version: 1, fields: { name: "string" } }],
     grants: true,
-    services: { "fruit-chart": "read" },
+    services: "read",
     tools: { orchard_count: "read" },
 });
 
 web.conversationRoute("GET", "rows/:id", fruit.read, { conversation: "id", access: "view" });
 ```
 
-Only an **owner-only route of the declaring module** can create or share protected rows. In that route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
+Only an **owner-only route of the declaring module** can create or share protected rows, or call `fruit.recipients(request)` to list eligible full accounts as `{ id, name }[]` (scoped to the bound conversation or the app, excluding the owner, session-invite accounts, pending invites and inaccessible users). Non-owner routes, tools and other modules cannot discover that list. In the declaring module's owner-only route, `row.grants` maps account ids to `"read"` or `"edit"`. Use an existing full account's id, not its display name, token or a session invite. The original request's `user.id` identifies the signed-in person. A target id in a body never selects who acts.
 
 ```ts
 // In an owner-only POST, after validating the input. Use null instead of "edit" to revoke.
@@ -92,15 +92,21 @@ await fruit.save(request, revision, [{ grant: rowId, user: accountId, access: "e
 
 ### Pass a request to a service
 
-`services` names the allowed **consumers**, not the provider. The [table](npm/table/fruit-table.ts) provides `counts(request)`; the [chart](npm/chart/fruit-chart.ts) calls it from its own conversation route. The table calls `fruit.read(request)` with that same object and counts only those rows. A copied request, another module or an expired handler has no authority. The host checks the original actor, route, method, source and both live module versions. Request properties cannot change them.
+`services` opts into delegated access through the provider's `web.provide(...)` service:
 
-`"read"` cannot save. `"edit"` allows an authorized save but cannot manage grants or create protected rows. Without grants, delegated calls require an owner-only route. Keep additional application rules in the provider. `web.use` and a type or package name alone grant nothing.
+- `services: "read"` lets any live consumer module read through the provider's service without naming consumers ahead of time.
+- A map such as `services: { "fruit-chart": "read", "fruit-editor": "edit" }` limits delegated access to those exact **consumer** module names, and is the only way to allow `"edit"`.
 
-For example, in a browser module for the table, an owner can select a row and an account and then confirm a share. Send the revision the owner saw, not a new one:
+In the sample, the [table](npm/table/fruit-table.ts) declares `services: "read"` and provides `counts(request)`; the [chart](npm/chart/fruit-chart.ts) or any other consumer calls it from its own conversation route. The table calls `fruit.read(request)` with that same object and counts only those rows. A copied request, an expired handler, a provider without `web.provide(...)` or an unlisted consumer when using a map has no authority. The host checks the original actor, route, method, source and both live module versions. Request properties cannot change them.
+
+`"read"` cannot save, add rows, manage grants or list recipients. `"edit"` (named consumers only) allows an authorized save but cannot manage grants, list recipients or create protected rows. Without grants, delegated calls require an owner-only route. Keep additional application rules in the provider. `web.use` and a type or package name alone grant nothing.
+
+For example, in a browser module for the table, an owner can fetch rows and eligible recipients (`GET recipients/:id` returns `{ recipients: [{ id, name }] }`), select a row and an account, and then confirm a share. Send the revision the owner saw, not a new one:
 
 ```js
 const page = await pocket.api(`share/${sessionId}`);
-// After the owner selects row and user, then confirms:
+const { recipients } = await pocket.api(`recipients/${sessionId}`);
+// After the owner selects row and a recipient id from recipients, then confirms:
 await pocket.api(`share/${sessionId}`, { revision: page.revision, row, user, access: "read" });
 ```
 

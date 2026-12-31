@@ -971,14 +971,23 @@ export class PocketApp {
             },
             log: (line) => this.#log(line),
         });
+        const eligibleRecordRecipient = (user: User, source?: ConversationId) =>
+            user.role !== "owner" &&
+            mayUse(user, "view") &&
+            (source === undefined || this.canSee(user, source));
+
         this.webs = new ExtensionWebs({
             recordTool: (api, name, context) =>
                 recordTool(this, api, name, context, this.#restoredThrough),
-            recordRecipient: (id) => {
+            recordRecipient: (id, source) => {
                 const user = this.config.userById(id);
 
-                return !!user && user.role !== "owner" && mayUse(user, "view");
+                return !!user && eligibleRecordRecipient(user, source);
             },
+            recordRecipients: (source) =>
+                this.config.users
+                    .filter((user) => eligibleRecordRecipient(user, source))
+                    .map(({ id, name }) => ({ id, name })),
             changed: (access) => this.#websChanged(access),
             deliver: (part, access, event, data, to) => {
                 for (const client of this.#clients) {
