@@ -73,9 +73,6 @@ test("Find switches preserve the search across mouse, touch, keyboard and a brok
     await app.commands.reset(id, owner(app), "Start again");
     await say(app, id, "İİ İstanbul: open the port");
 
-    const read = async <T>(script: string) =>
-        JSON.parse(await page.evaluate(`JSON.stringify(${script})`)) as T;
-
     const click = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);
         await page.evaluate(`document.querySelector('${selector}').click()`);
@@ -96,12 +93,10 @@ test("Find switches preserve the search across mouse, touch, keyboard and a brok
         await see("!document.querySelector('.sheet-host')");
     };
 
-    // A click or a tap goes to where the switch was when it was measured. On a phone the sheet slides up for 410 ms,
-    // so wait until it stands still: a slow runner otherwise presses the gap below the switch.
+    // On a phone the sheet slides up for 410 ms: a click or a tap waits until the switch stands still.
     const openFind = async () => {
         await open("Find in this session");
         await see(`document.activeElement.matches('${field}')`);
-        await see("document.querySelector('.sheet').getAnimations().length === 0");
     };
 
     /** The results as they show: who, and what is marked. */
@@ -135,14 +130,11 @@ test("Find switches preserve the search across mouse, touch, keyboard and a brok
 
     const same = async () => assert.equal(await page.evaluate("same()"), "true");
 
+    // Where the browser's own click would press: at the switch once it stands still.
     const tap = async (selector: string) => {
-        const point = await read<{ x: number; y: number }>(`(() => {
-            const { x, y, width, height } = document.querySelector('${selector}').getBoundingClientRect();
+        const { x, y } = await page.locate({ selector });
 
-            return { x: x + width / 2, y: y + height / 2 };
-        })()`);
-
-        await touch("touchStart", [point]);
+        await touch("touchStart", [{ x, y }]);
         await touch("touchEnd", []);
     };
 
