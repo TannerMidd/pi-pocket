@@ -3,7 +3,7 @@ import { cleanUp, lastText, newSession, owner, root, scriptedModel, until } from
 import { appendTurns, assistantTurn, toolResultTurn, userTurn } from "./recall-helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -168,6 +168,9 @@ export default (_, web) => {
                 const button = `[...document.querySelectorAll('.approval button')].find(b => b.innerText.trim() === '${label}')`;
 
                 await see(button);
+                await see(
+                    `["_scale.ts", "amber.ts", "blue.ts"].every(name => document.querySelector('.approval').innerText.includes(name))`,
+                );
                 await page.evaluate(`${button}.click()`);
             }
 
@@ -210,10 +213,9 @@ export default (_, web) => {
 
         assert.ok(clients().every((entry) => !("groupId" in entry)));
         assert.match(await ask("begin"), /Copied _scale/);
-        writeFileSync(
-            join(folder, ".staged", ".groups", helper, "draft", "files", helper),
-            "export const scale = 2;",
-        );
+        const draft = join(folder, ".staged", ".groups", helper, "draft", "files", helper);
+
+        writeFileSync(draft, "export const scale = 2;");
         const applying = ask("apply");
 
         await wait(page, "imports.length === 2 && setups.amber === 2");
@@ -360,6 +362,23 @@ export default (_, web) => {
         await wait(slow, "calls.length === 4");
         assert.equal(await other.evaluate("await oldCall()"), "false");
         assert.equal(posts, 16, "only successful current versions reached the server");
+
+        // Unlike an already-live failure in another tab, a refused trial must replace neither member.
+        await until(
+            async () =>
+                (await app.loader.probe("amber.ts")).state === "current" &&
+                (await app.loader.probe("blue.ts")).state === "current",
+            "the restored group",
+        );
+        const source = readFileSync(join(folder, helper), "utf8");
+
+        assert.match(await ask("begin"), /Copied _scale/);
+        writeFileSync(draft, "export const scale = 3;");
+        await page.evaluate("window.failBlue = true");
+        assert.match(await ask("apply"), /blue\.ts: .*threw/);
+        assert.deepEqual((await inspect(page)).pair, [3, 3]);
+        assert.equal(readFileSync(join(folder, helper), "utf8"), source);
+        assert.ok(clients().every((entry) => entry.groupId === idAfter));
 
         // A separate direct save is not a new group and does not wait for or retry the failed member.
         writeFileSync(join(folder, "amber.js"), client("amber") + "\n// direct save");
