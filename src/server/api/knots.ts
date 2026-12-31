@@ -52,7 +52,10 @@ export interface KnotCapabilitySpec {
 }
 
 export interface KnotActionContext {
-    readonly request: KnotCaller;
+    /** The module's request or the running tool call; absent when the app's own route or sheet calls. */
+    readonly request?: KnotCaller;
+    /** Who acts: a person, or an agent for the people of a session. */
+    readonly principal: "people" | "agents";
     readonly actorId: string;
     readonly role: KnotRole;
     readonly capabilities: ReadonlySet<string>;
