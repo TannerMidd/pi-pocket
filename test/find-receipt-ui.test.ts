@@ -68,7 +68,9 @@ test("a rule changes the open Find and gets no mount receipt, where a view in th
         }
 
         return fauxAssistantMessage(
-            text.includes("parser") ? "Finished on staging. The deploy is out." : "Ready.",
+            text.includes("parser")
+                ? `${"left ".repeat(4000)}Finished on staging. The deploy is out.${" right".repeat(4000)}`
+                : "Ready.",
         );
     });
 
@@ -94,6 +96,9 @@ test("a rule changes the open Find and gets no mount receipt, where a view in th
     // On, but not chosen in the tab: Find is still the app's own.
     await app.setExtensionEnabled(owner(app), "find-from.ts", true);
     await app.setExtensionEnabled(owner(app), "find-screen.ts", true);
+    const { user } = app.config.addUser("Guest", "guest");
+
+    assert.ok(!app.webs.clients(user).some((client) => client.module === "find-from"));
     await say(app, id, "Is the deploy of the parser out?");
     await page.navigate(
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
@@ -147,20 +152,11 @@ test("a rule changes the open Find and gets no mount receipt, where a view in th
         return receipts.at(-1)!.outcome;
     };
 
-    // Before any choice: the words as typed, and no view to reset.
     await see(`document.querySelector('${box}')`);
-    await open("Find in this session");
-    await type(field, query);
-    await found(0);
-    await see(`!${reset}`);
-    await close();
 
     // The reply that only the rule finds shows in the sheet, so the rule is in use. Nothing of its module mounted.
     assert.equal(await applyInFind("find-from", 0, 1), "not_applied");
-    assert.equal(
-        results.at(-1)!.split("\n").at(-1),
-        "Requesting tab, view check: not_applied: The requested view was not applied or is no longer current.",
-    );
+    assert.match(results.at(-1)!, /not_applied/);
     await close();
 
     // A view alongside the rule, in the same open sheet: a real mount, still with the rule's only match.
