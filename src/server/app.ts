@@ -1853,6 +1853,25 @@ export class PocketApp {
         }, 100);
     }
 
+    /**
+     * The sharing graph changed: Knots (flag `universalKnots`) checks its roles again. An error is reported and never
+     * reaches the commit path. Optional while Knots has no `sharingChanged` (Track 5).
+     */
+    #knotsSharingChanged(): void {
+        const knots = this.depth.knots as { sharingChanged?: () => Promise<void> } | undefined;
+
+        if (knots?.sharingChanged === undefined) {
+            return;
+        }
+
+        // After the commit, and an error thrown at once is caught as well as a rejection.
+        void Promise.resolve()
+            .then(() => knots.sharingChanged?.())
+            .catch((error: unknown) => {
+                console.error("Knots could not apply a sharing change:", error);
+            });
+    }
+
     /** A document changed: the views that show it update. True when the session list changed too. */
     #documentCommitted(
         change: Extract<DocumentCommitChange, { type: "document" }>,
@@ -1903,6 +1922,8 @@ export class PocketApp {
                 this.#peopleChanged();
                 sessionsChanged = true;
             }
+
+            this.#knotsSharingChanged();
         }
 
         if (kind === ThingsDoc.definition.kind) {
@@ -4172,6 +4193,8 @@ export class PocketApp {
                 modelAutoCompactAt: { ...this.config.modelAutoCompactAt },
                 // The most hours a run waits for a provider's limit to clear; 0: it does not wait (`limit-gate.ts`).
                 limitWaitHours: this.config.limitWaitHours,
+                // The depth feature flags this run opened with (`depth-flags.ts`); the page carries the same ones.
+                depth: this.depth.flags,
             },
             // Read after the guard's wait, so a connecting device does not replace a live update with an older list.
             folderFavorites: await this.folderFavorites.list(user),

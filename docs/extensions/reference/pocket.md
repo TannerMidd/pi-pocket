@@ -660,6 +660,24 @@ Tells a view to refresh when its visible records change, including a grant or re
 
 Omit `module` to watch your own collection. For another module, give its name or the same `cap:` name you use with [`web.use`](web.md#use). The selected provider must allow the caller through the collection's `services` policy. A change of provider also invalidates the chart. Give `conversationId` only for conversation scope. For a collection without `grants: true`, only the owner can listen. This does not watch an adoption bridge. [Live chart example](../records.md#keep-a-chart-live).
 
+### `watchQuery`
+
+```ts
+watchQuery?<F = RecordValues>(
+    target: {
+        module?: string;
+        collection: string;
+        conversationId?: number;
+        query: RecordQueryV2<F>;
+    },
+    onChange: (current: RecordQueryResultV2<F> | undefined, error?: Error) => void,
+): PocketQueryWatchHandle<F>;
+```
+
+Unreleased · Experimental
+
+Keeps a record query live. `onChange` gets the first result, then each change: the host sends only the rows that entered, changed, or left the query's window. A gap or a reset reads the query again in full. When access ends, `onChange` gets `undefined` and an error with status 403. The handle gives `watchId`, the `current` result, and `stop()`. The host also stops the query when this version of the module goes away. A tab watches up to 32 queries. `target` is as for [`onRecords`](#onrecords). Feature `recordsV2`: check that it is there.
+
 ### `settings`
 
 ```ts

@@ -50,6 +50,16 @@ function world() {
     };
 }
 
+test("with the depth flag universalKnots off, there are no knot points", async () => {
+    const { isPointName } = await load("points.js");
+    const { KNOT_POINTS } = await load("knot-points.js");
+
+    for (const name of Object.keys(KNOT_POINTS)) {
+        assert.equal(Object.hasOwn(CORE_POINTS, name), false, name);
+        assert.equal(isPointName(name), false, name);
+    }
+});
+
 test("shell views, core points and module points use the same registry", () => {
     const { module, ids, points } = world();
 

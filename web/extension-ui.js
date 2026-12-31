@@ -115,6 +115,8 @@ import {
 import { askPipFrom, withTyped } from "./pip.js";
 import "./pip-service.js";
 import { recordsReady, useRecordQuery, watchRecords } from "./record-live.js";
+import { watchQuery as watchRecordQuery } from "./record-watch.js";
+import { DEPTH } from "./depth-flags.js";
 import { HtmlPreview } from "./rich.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
@@ -2955,6 +2957,77 @@ function pocketFor(record) {
 
             return stop;
         },
+        // A live record query, only while the depth flag `recordsV2` is on (`record-watch.js`).
+        ...(DEPTH.recordsV2 && {
+            watchQuery(target, onChange) {
+                tick(record);
+                const { collection, conversationId } = recordTarget("watchQuery", target);
+                const { module = record.module, query } = target;
+
+                if (
+                    typeof module !== "string" ||
+                    (!RECORD_MODULE.test(module) && !CAPABILITY_MODULE.test(module))
+                ) {
+                    throw new Error("pocket.watchQuery: give a valid module or capability name");
+                }
+
+                if (query === null || typeof query !== "object" || Array.isArray(query)) {
+                    throw new Error("pocket.watchQuery: give a query object");
+                }
+
+                if (typeof onChange !== "function") {
+                    throw new Error("pocket.watchQuery: give a function");
+                }
+
+                const { signal } = record.lifetime;
+                let stopped = false;
+                let watch;
+
+                const stop = () => {
+                    stopped = true;
+                    signal.removeEventListener("abort", stop);
+                    watch?.stop();
+                };
+
+                whenLive(record, () => {
+                    if (stopped || signal.aborted) {
+                        return;
+                    }
+
+                    const spec = {
+                        consumer: record.module,
+                        module,
+                        collection,
+                        conversationId,
+                        query,
+                    };
+
+                    watch = watchRecordQuery(spec, (current, error) => {
+                        if (!live() || !paired(record)) {
+                            return;
+                        }
+
+                        try {
+                            onChange(current, error);
+                        } catch (failure) {
+                            console.error(`${record.title}: a watchQuery listener failed`, failure);
+                        }
+                    });
+                    signal.addEventListener("abort", stop, { once: true });
+                });
+
+                // A version on trial starts its query once it is live: until then, no id and no result.
+                return Object.freeze({
+                    get watchId() {
+                        return watch?.watchId;
+                    },
+                    get current() {
+                        return watch?.current;
+                    },
+                    stop,
+                });
+            },
+        }),
         /** Hear an event the module sends (`web.send` on the server); returns how to stop. */
         on(event, run) {
             tick(record);

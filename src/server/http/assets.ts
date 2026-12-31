@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { APP_ROOT, modulesWith } from "../config.ts";
+import { anyDepth, type DepthFlags } from "../depth-flags.ts";
 import { HttpError } from "../errors.ts";
 import { type FileHead, fileHead, fileParts } from "../files.ts";
 import { FolderSilent } from "../folders.ts";
@@ -261,12 +262,14 @@ function preloads(imports: Record<string, string>): string[] {
  * The app page, with its content security policy, and the modules it loads listed for the browser to fetch at once.
  * `facts`, when the request is signed in, is who and which build (`{ user, build }`, as `hello` says them): the page
  * carries them so a tab can check a session the device kept before `/api/me` answers. Absent when signed out or
- * device caching is off.
+ * device caching is off. `depth`, when a depth flag is on, is every flag (`depth-flags.ts`): the browser modules read
+ * them as they load (`web/depth-flags.js`). With every flag off, the page is as in 1.0.0-beta.3.
  */
 export function serveApp(
     response: ServerResponse,
     icon: string | null = null,
     facts?: { user: unknown; build: string },
+    depth?: DepthFlags,
 ): void {
     let body: string;
 
@@ -299,6 +302,16 @@ export function serveApp(
         // The static boot screen must not flash before IndexedDB has its chance. `start` reveals the root once it
         // has either a checked view to paint or no copy (then the normal boot screen, while `/api/me` answers).
         body = body.replace('<div id="app">', '<div id="app" hidden>');
+    }
+
+    // The depth flags, for the modules that read them as they load: JSON in a script the policy allows by hash.
+    if (depth !== undefined && anyDepth(depth)) {
+        const json = JSON.stringify(depth);
+
+        body = body.replace(
+            '<meta charset="utf-8" />',
+            (meta) => `${meta}<script type="application/json" id="pocket-depth">${json}</script>`,
+        );
     }
 
     // The policy is of the page as it is served: the facts above are a script, allowed by their hash.
