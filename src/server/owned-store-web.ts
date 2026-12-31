@@ -117,8 +117,10 @@ export class StoreBinding implements StoreBindingLike {
 /** `OwnedStores.state`. */
 export interface OwnedStoreState {
     readonly ledger: StoreOpLedgerDoc;
-    /** The namespaces of `pocket.store-mirror.<module>` (`kv.patch`). */
-    readonly mirror: Readonly<Record<string, JsonValue>>;
+    /** `pocket.store-mirror.<module>`, the target of `kv.patch`. */
+    readonly mirror: {
+        readonly namespaces: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
+    };
     readonly pendingIntents: readonly { readonly op: string; readonly opSeq: number }[];
     readonly quarantinedIntents: readonly {
         readonly op: string;
@@ -327,7 +329,7 @@ class OwnedStoresService implements OwnedStores {
 
         return {
             ledger,
-            mirror: mirror?.namespaces ?? {},
+            mirror: { namespaces: mirror?.namespaces ?? {} },
             pendingIntents: rows<{ op: string; opSeq: number }>(
                 (table) => `SELECT op, opSeq FROM ${table("_pocket_intents")} ORDER BY opSeq, op`,
             ).map(({ op, opSeq }) => ({ op, opSeq: Number(opSeq) })),

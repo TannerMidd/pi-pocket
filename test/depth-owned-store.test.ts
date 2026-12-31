@@ -2,15 +2,8 @@
 // migration that fails is caught at activation and nothing is lost, even writes made meanwhile; Undo across a finished
 // migration brings the store back; an op cut off by a crash inside `withDurable` is finished by the host alone, with the
 // extension off, and applied exactly once. The design's timings (indexed page < 5 ms) are Track 2's benchmarks.
-import { cleanUp, root } from "./helpers.ts";
-import {
-    gate,
-    openWorld,
-    OWNED_STORES_SEAM,
-    type OwnedStoresSeam,
-    seamOf,
-    type StorePause,
-} from "./fixtures/depth-kit.ts";
+import { cleanUp, root, until } from "./helpers.ts";
+import { gate, openWorld, type StorePause } from "./fixtures/depth-kit.ts";
 import {
     durable,
     eventsModule,
@@ -38,9 +31,7 @@ test("a write past the quota is refused before it commits, and the store stays o
     const world = await openWorld(["ownedStores"]);
 
     try {
-        if (!(await startEvents(t, world))) {
-            return;
-        }
+        await startEvents(t, world);
 
         await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ids("a", 20), pad: 1024 } }));
         await ok(
@@ -69,22 +60,15 @@ test("a failing migration rolls back at activation with no write lost; Undo reve
     const world = await openWorld(["ownedStores"]);
 
     try {
-        if (!(await startEvents(t, world))) {
-            return;
-        }
+        await startEvents(t, world);
 
-        // The table version is read through Track 2's test seam; without it, only that part skips.
-        const seam = seamOf<OwnedStoresSeam>(world.app.depth.ownedStores, OWNED_STORES_SEAM);
-        const version = (expected: number, when: string) =>
-            t.test(`the store's table is at v${expected} ${when}`, async (part) => {
-                if (seam === undefined) {
-                    part.skip("Track 2 has not landed OwnedStores.state (depth-kit.ts)");
-
-                    return;
-                }
-
-                assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, expected);
-            });
+        const seam = storeSeam(t, world);
+        const version = async (expected: number, when: string) =>
+            assert.equal(
+                (await seam.state(STORE_MODULE)).tableVersions.events,
+                expected,
+                `the store's table is at v${expected} ${when}`,
+            );
 
         const before = ids("v1", 200);
 
@@ -137,15 +121,9 @@ test("the intent is kept until the Durable commit is checkpointed", async (t) =>
     const world = await openWorld(["ownedStores"]);
 
     try {
-        if (!(await startEvents(t, world))) {
-            return;
-        }
+        await startEvents(t, world);
 
         const seam = storeSeam(t, world);
-
-        if (seam === undefined) {
-            return;
-        }
 
         const seen: StorePause[] = [];
         const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
@@ -154,6 +132,11 @@ test("the intent is kept until the Durable commit is checkpointed", async (t) =>
             seen.push(at);
         });
         await durable(world, ["op-barrier"]);
+        // Step 3 runs after the call returned: the caller has its answer once Step 2 committed.
+        await until(
+            async () => (await seam.state(STORE_MODULE)).pendingIntents.length === 0,
+            "Step 3",
+        );
 
         const at = seen.find((each) => each.op === "op-barrier");
 
@@ -178,25 +161,22 @@ test("an op cut off by a crash is finished by the host alone, with the extension
     let open = true;
 
     try {
-        if (!(await startEvents(t, world, eventsModule({ marker })))) {
-            return;
-        }
+        await startEvents(t, world, eventsModule({ marker }));
 
         const seam = storeSeam(t, world);
-
-        if (seam === undefined) {
-            return;
-        }
 
         const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
         const config = join(data, "config.json");
         const loads = () =>
             existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n").length : 0;
 
-        for (const [index, [point, op]] of (
+        // Each crash point twice: with a `kv.patch`, and with a Tier A row through the records executor.
+        for (const [index, [point, op, record]] of (
             [
-                ["after-step-1", "op-crash-1"],
-                ["after-step-2", "op-crash-2"],
+                ["after-step-1", "op-crash-1", false],
+                ["after-step-2", "op-crash-2", false],
+                ["after-step-1", "op-crash-3", true],
+                ["after-step-2", "op-crash-4", true],
             ] as const
         ).entries()) {
             await world.close();
@@ -208,7 +188,13 @@ test("an op cut off by a crash is finished by the host alone, with the extension
 
             const child = spawn(
                 process.execPath,
-                [join(import.meta.dirname, "fixtures", "depth-store-child.ts"), data, point, op],
+                [
+                    join(import.meta.dirname, "fixtures", "depth-store-child.ts"),
+                    data,
+                    point,
+                    op,
+                    record ? "record" : "kv",
+                ],
                 { env: { ...process.env, TMPDIR: tmp }, stdio: ["ignore", "pipe", "inherit"] },
             );
             const paused = gate();
@@ -245,7 +231,7 @@ test("an op cut off by a crash is finished by the host alone, with the extension
             await world.restart(["ownedStores"]);
             open = true;
 
-            const state = await storeSeam(t, world)!.state(STORE_MODULE);
+            const state = await storeSeam(t, world).state(STORE_MODULE);
 
             assert.equal(loads(), loadsBefore, `${point}: no extension code ran during recovery`);
             assert.deepEqual(state.pendingIntents, [], point);
@@ -257,7 +243,10 @@ test("an op cut off by a crash is finished by the host alone, with the extension
             );
 
             // The Durable side was applied exactly once: rolled forward after Step 1, not again after Step 2.
-            assert.equal(state.mirror.namespaces.ops?.[op], true, point);
+            if (!record) {
+                assert.equal(state.mirror.namespaces.ops?.[op], true, point);
+            }
+
             assert.equal(
                 state.ledger.lastDurableSeq,
                 applied + index + 1,
@@ -265,6 +254,10 @@ test("an op cut off by a crash is finished by the host alone, with the extension
             );
             await world.enable(STORE_FILE, true);
             assert.ok((await rowIds(world)).includes(`d-${op}`), point);
+
+            if (record) {
+                assert.equal((await logCounts(world))[op], 1, `${point}: one Tier A row`);
+            }
         }
     } finally {
         if (open) {
@@ -277,17 +270,9 @@ test("a record.applyChanges op is applied once in Tier A", async (t) => {
     const world = await openWorld(["ownedStores", "recordsV2"]);
 
     try {
-        if (!(await startEvents(t, world))) {
-            return;
-        }
+        await startEvents(t, world);
 
         const reply = await durableRecord(world, ["op-record"]);
-
-        if (reply.status === 501) {
-            t.skip("Track 1 executor: record.applyChanges has no host records executor yet");
-
-            return;
-        }
 
         assert.equal(reply.status, 200, reply.text);
         assert.deepEqual(await logCounts(world), { "op-record": 1 });

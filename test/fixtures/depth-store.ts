@@ -8,14 +8,7 @@ import type {
     OwnedStoreRestoreResult,
     OwnedStoreSnapshotManifest,
 } from "../../src/server/api/owned-store.ts";
-import {
-    type DepthWorld,
-    landed,
-    OWNED_STORES_SEAM,
-    type OwnedStoresSeam,
-    seamOf,
-    startDropIn,
-} from "./depth-kit.ts";
+import { type DepthWorld, OWNED_STORES_SEAM, type OwnedStoresSeam, seamOf } from "./depth-kit.ts";
 import type { TestContext } from "node:test";
 
 export const STORE_FILE = "events.ts";
@@ -103,6 +96,15 @@ export default (_host: any, web: any) => {
     web.route("POST", "durable", async (request: any) => {
         const { ops, record } = request.body;
 
+        // The records executor applies changes to a collection with stored history only: save one row first.
+        if (record === true) {
+            const { revision, rows } = await log.read(request);
+
+            if (rows.length === 0) {
+                await log.save(request, revision, [{ add: { op: "seed" } }]);
+            }
+        }
+
         for (const op of ops) {
             await store.withDurable(
                 op,
@@ -119,7 +121,9 @@ export default (_host: any, web: any) => {
         const counts: Record<string, number> = {};
 
         for (const each of (await log.read(request)).rows) {
-            counts[each.fields.op] = (counts[each.fields.op] ?? 0) + 1;
+            if (each.fields.op !== "seed") {
+                counts[each.fields.op] = (counts[each.fields.op] ?? 0) + 1;
+            }
         }
 
         return counts;
@@ -128,27 +132,23 @@ export default (_host: any, web: any) => {
 `;
 }
 
-/** Turn `events.ts` on. Returns false (and skips) while Track 2 has not landed `web.store`. */
+/** Turn `events.ts` on; it must load. */
 export async function startEvents(
-    t: TestContext,
+    _t: TestContext,
     world: DepthWorld,
     source = eventsModule(),
-): Promise<boolean> {
-    return startDropIn(
-        t,
-        world,
-        { [STORE_FILE]: source },
-        STORE_FILE,
-        2,
-        "web.store (owned-store-web.ts)",
-    );
+): Promise<true> {
+    await world.dropIn({ [STORE_FILE]: source }, STORE_FILE);
+    assert.equal(world.error(STORE_FILE), undefined, "events.ts loads");
+
+    return true;
 }
 
-/** Track 2's test seam, or a skip. */
-export function storeSeam(t: TestContext, world: DepthWorld): OwnedStoresSeam | undefined {
+/** Track 2's test seam of `OwnedStores` (`owned-store-web.ts`). */
+export function storeSeam(_t: TestContext, world: DepthWorld): OwnedStoresSeam {
     const seam = seamOf<OwnedStoresSeam>(world.app.depth.ownedStores, OWNED_STORES_SEAM);
 
-    landed(t, 2, seam !== undefined, "OwnedStores.state, pauseAt and forgetPins (depth-kit.ts)");
+    assert.ok(seam, "OwnedStores has state, pauseAt and forgetPins");
 
     return seam;
 }
@@ -165,11 +165,11 @@ export async function ok<T>(reply: Promise<{ status: number; body: T; text: stri
 export const durable = (world: DepthWorld, ops: readonly string[]) =>
     ok(world.call(`x/${STORE_MODULE}/durable`, { body: { ops } }));
 
-/** The same with `record.applyChanges`: the raw reply, as it is 501 until Track 1's executor is there. */
+/** The same with `record.applyChanges` (Track 1's records executor): the raw reply. */
 export const durableRecord = (world: DepthWorld, ops: readonly string[]) =>
     world.call(`x/${STORE_MODULE}/durable`, { body: { ops, record: true } });
 
-/** How many times the `record` Durable side of each op was applied (Track 1 executor). */
+/** How many times the `record` Durable side of each op was applied (the seed row left out). */
 export const logCounts = (world: DepthWorld) =>
     ok(world.call<Record<string, number>>(`x/${STORE_MODULE}/log`));
 
