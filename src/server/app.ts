@@ -282,6 +282,7 @@ import { createOwnedStores, type OwnedStores } from "./owned-store-web.ts";
 import { createAgentFacets, type AgentFacets } from "./agent-facet-web.ts";
 import { createDepBuilder, type DepBuilder } from "./dep-npm-bridge.ts";
 import { createKnots, type Knots } from "./knot-mesh.ts";
+import { knotIntentExecutor } from "./knot-intents.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -1293,6 +1294,16 @@ export class PocketApp {
             "record.applyChanges",
             recordApplyChangesExecutor(this.webs.stores),
         );
+
+        // And knot summaries and retirements, while knots are on (`knot-intents.ts`).
+        const knots = this.depth.knots;
+
+        if (knots !== undefined) {
+            for (const kind of ["knot.upsertSummary", "knot.retire"] as const) {
+                this.depth.ownedStores?.ops.register(kind, knotIntentExecutor(knots, kind));
+            }
+        }
+
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,

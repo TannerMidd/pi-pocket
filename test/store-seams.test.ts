@@ -1,0 +1,387 @@
+// The seams of owned stores (depth seam batch 2): knot ops of a store's intent journal, the store disclosure on the
+// approval cards of drop-ins, and owned stores through staged group changes and the withdrawal of a first activation.
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {
+    cleanUp,
+    lastText,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+    type App,
+} from "./helpers.ts";
+
+process.env.PI_POCKET_DEPTH_OWNED_STORES = "1";
+process.env.PI_POCKET_DEPTH_UNIVERSAL_KNOTS = "1";
+
+const { beginStage, readFirst } = await import("../src/server/staged-dropins.ts");
+const groupStore = await import("../src/server/staged-groups.ts");
+const { KnotCatalogDoc, storeOpLedgerDoc } = await import("../src/server/docs.ts");
+const { newKnotId } = await import("../src/server/knot-catalog.ts");
+const { storeFile } = await import("../src/server/owned-store-paths.ts");
+
+test.after(cleanUp);
+
+const model = scriptedModel((request) => {
+    const { role, text } = lastText(request as never);
+    const args = role === "user" ? /apply (\{.*\})$/.exec(text)?.[1] : undefined;
+
+    return args === undefined
+        ? fauxAssistantMessage([fauxText(`echo: ${text}`)])
+        : fauxAssistantMessage([fauxToolCall("apply_customization", JSON.parse(args))], {
+              stopReason: "toolUse",
+          });
+});
+
+const write = (folder: string, files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(folder, path)), { recursive: true });
+        writeFileSync(join(folder, path), text);
+    }
+};
+
+/** A drop-in with an owned store `events`. Version 2 adds a column; its data step throws at the row `throwAt`. */
+const storeModule = (name: string, version: 1 | 2, throwAt = "", helper = false) => `
+import { evolveTable, int, str, table } from "pi-pocket/store";
+${helper ? 'import { w } from "./_words.ts";' : "const w = 0;"}
+
+const EventsV1 = table("events", { version: 1, columns: { id: str(), at: int() }, key: ["id"] });
+${
+    version === 1
+        ? "const Events = EventsV1;"
+        : `const Events = evolveTable(EventsV1, (t) =>
+    t.add("weight", int({ default: 0 })).rows((row) => {
+        if (row.id === ${JSON.stringify(throwAt)}) {
+            throw new Error("the data step threw");
+        }
+
+        return { weight: row.at };
+    }),
+);`
+}
+
+export default (_host, web) => {
+    const store = web.store({ optIn: true, purpose: "Events of ${name}.", tables: [Events] });
+
+    (globalThis.storeSeams ??= {})["${name}:${version}"] = { store, Events, w };
+
+    return [];
+};
+`;
+
+type Probe = {
+    store: {
+        tx(
+            fn: (tx: { put(table: unknown, row: unknown): void }) => Promise<unknown>,
+        ): Promise<unknown>;
+    };
+    Events: unknown;
+};
+
+const probe = (name: string, version: 1 | 2) =>
+    (globalThis as { storeSeams?: Record<string, Probe> }).storeSeams![`${name}:${version}`]!;
+
+/** Rows of the module's store file, by id, read on a read-only connection. */
+function rows(app: App, module: string): string[] {
+    const db = new DatabaseSync(storeFile(app.dataDir, module), { readOnly: true });
+
+    try {
+        return (
+            db.prepare(`SELECT id FROM "pocket.ext.${module}.store:events" ORDER BY id`).all() as {
+                id: string;
+            }[]
+        ).map(({ id }) => id);
+    } finally {
+        db.close();
+    }
+}
+
+async function fill(app: App, name: string, version: 1 | 2, ids: string[]): Promise<void> {
+    await until(() => app.depth.ownedStores!.liveBinding(name) !== undefined, `${name}'s store`);
+    await probe(name, version).store.tx(async (tx) => {
+        for (const [at, id] of ids.entries()) {
+            tx.put(probe(name, version).Events, { id, at });
+        }
+    });
+}
+
+const served = (app: App, name: string) =>
+    app.depth.ownedStores!.liveBinding(name)?.spec.tables[0]?.version;
+
+test("a knot op of a store's journal applies once with its module off, and a refused one writes nothing", async (t) => {
+    const app = await openApp(model, join(root, "knot-intents"));
+
+    t.after(() => app.close());
+
+    const stores = app.depth.ownedStores!;
+    const own = newKnotId();
+    const other = newKnotId();
+    const row = (id: string, module: string) => ({
+        id,
+        type: `${module}.note`,
+        schemaVersion: 1,
+        name: id,
+        ownerId: owner(app).id,
+        createdAt: 1,
+        updatedAt: 1,
+        revision: 1,
+        summary: { words: 1 },
+        storageRef: { mode: "store" as const, module, key: id },
+        grants: {},
+        groupGrants: {},
+    });
+    const knot = async (id: string) =>
+        (await app.harness.snapshot(KnotCatalogDoc, context))?.items[id];
+
+    await app.harness.commit(async (tx) => {
+        const doc = await tx.doc(KnotCatalogDoc);
+
+        doc.items[own] = row(own, "notes");
+        doc.items[other] = row(other, "other");
+    }, context);
+
+    // No module `notes` exists: the store opens with the host's own object only.
+    const entry = stores.registry.entry("notes");
+
+    await entry.gate.exclusive(() => entry.openFiles());
+
+    // What a crash right after step 1 leaves: the intent in the store, nothing in Durable.
+    const leave = (op: string, opSeq: number) =>
+        entry.live().self.tx(async (tx) => {
+            tx.put(entry.live().reserved.intents, {
+                op,
+                opSeq,
+                at: Date.now(),
+                opKind: "knot.upsertSummary",
+                payload: {
+                    kind: "knot.upsertSummary",
+                    knotId: own,
+                    summary: { words: 3 },
+                } as never,
+            });
+        }, context);
+    const reopen = () =>
+        entry.gate.exclusive(async () => {
+            await entry.close();
+            await entry.openFiles();
+        });
+
+    await leave("op-1", 1);
+    await reopen();
+    assert.deepEqual(entry.lastReconcile?.rolledForwardOps, ["op-1"]);
+    assert.deepEqual((await knot(own))?.summary, { words: 3 });
+    assert.equal((await knot(own))?.revision, 2);
+
+    // The same intent again (an old snapshot holds it): Durable has the op, so it is not applied twice.
+    await leave("op-1", 1);
+    await reopen();
+    assert.deepEqual(entry.lastReconcile?.alreadyAppliedOps, ["op-1"]);
+    assert.equal((await knot(own))?.revision, 2);
+
+    // A knot of another module: refused before step 1, so nothing is written anywhere.
+    let wrote = false;
+
+    await assert.rejects(
+        entry.journal.run(
+            "op-2",
+            { kind: "knot.upsertSummary", knotId: other, summary: { words: 9 } },
+            async () => {
+                wrote = true;
+            },
+        ),
+        /cannot change knot/,
+    );
+    await assert.rejects(
+        async () =>
+            entry.journal.run("op-3", { kind: "knot.retire", knotId: "knt_nope" }, async () => {
+                wrote = true;
+            }),
+        /names a knot by its id/,
+    );
+    assert.equal(wrote, false);
+    assert.deepEqual((await knot(other))?.summary, { words: 1 });
+    assert.equal(
+        (await app.harness.snapshot(storeOpLedgerDoc("notes"), context))?.recent.some(
+            (each) => each.op === "op-2",
+        ),
+        false,
+    );
+
+    // A retirement through the whole protocol.
+    await entry.journal.run("op-4", { kind: "knot.retire", knotId: own }, (intent) =>
+        entry.live().self.tx(async (tx) => {
+            tx.put(entry.live().reserved.intents, { ...intent, payload: intent.payload as never });
+        }, context),
+    );
+    assert.equal(await knot(own), undefined);
+    assert.ok(await knot(other));
+});
+
+test("a drop-in with a store shows the store disclosure on its approval cards", async (t) => {
+    const app = await openApp(model, join(root, "store-cards"));
+    const dropIns = join(app.dataDir, "extensions");
+
+    t.after(() => app.close());
+
+    const id = await newSession(app);
+
+    const card = async (args: object) => {
+        // It ends once the card is answered.
+        const said = say(app, id, `apply ${JSON.stringify(args)}`);
+
+        await until(() => app.approvals.forConversation(id)[0] !== undefined, "the card");
+
+        const request = app.approvals.forConversation(id)[0]!;
+
+        app.approvals.answer(request.id, { allow: false, by: "test", userId: owner(app).id });
+        await said;
+
+        return request.customization!.summary;
+    };
+
+    // A new drop-in, staged: the card shows its store before any of its code runs.
+    write(beginStage(dropIns, "delta.ts", true).folder, { "delta.ts": storeModule("delta", 1) });
+
+    const staged = await card({
+        kind: "extension_staged",
+        file: "delta.ts",
+        action: "apply",
+        summary: "delta events",
+    });
+
+    assert.match(staged, /^delta events\nOwned SQLite store — delta\n/);
+    assert.match(staged, /Purpose \(declared by extension\): "Events of delta\."/);
+    assert.match(staged, /Tables: events v1 \(new\) · Quota: 256 MiB/);
+
+    // One that is off, turned on with its live files.
+    write(dropIns, { "epsilon.ts": storeModule("epsilon", 2) });
+    await until(() => app.loader.list().some((each) => each.file === "epsilon.ts"), "epsilon");
+
+    const turnOn = await card({ kind: "extension", file: "epsilon.ts", summary: "epsilon events" });
+
+    assert.match(turnOn, /Owned SQLite store — epsilon/);
+    assert.match(turnOn, /Tables: events v2 \(new\)/);
+
+    // One with no store: no line more.
+    write(dropIns, { "plain.ts": "export default () => [];\n" });
+    await until(() => app.loader.list().some((each) => each.file === "plain.ts"), "plain");
+    assert.equal(await card({ kind: "extension", file: "plain.ts", summary: "plain" }), "plain");
+});
+
+test("a group whose migration fails is refused and every store goes back; its Undo restores the stores", async (t) => {
+    const app = await openApp(model, join(root, "store-group"));
+    const dropIns = join(app.dataDir, "extensions");
+    const spec = { helper: "_words.ts", members: ["alpha.ts", "beta.ts"] };
+
+    t.after(() => app.close());
+    write(dropIns, {
+        "_words.ts": "export const w = 1;\n",
+        "alpha.ts": storeModule("alpha", 1, "", true),
+        "beta.ts": storeModule("beta", 1, "", true),
+    });
+
+    for (const file of spec.members) {
+        await until(() => app.loader.list().some((each) => each.file === file), file);
+        await app.setExtensionEnabled(owner(app), file, true);
+    }
+
+    const ids = Array.from({ length: 20 }, (_, at) => `e${String(at).padStart(3, "0")}`);
+
+    await fill(app, "alpha", 1, ids);
+    await fill(app, "beta", 1, ids);
+
+    const draft = groupStore.beginGroup(dropIns, spec).folder;
+
+    const apply = (undo = false) => {
+        const group = app.loader.readGroup(spec.helper, undo);
+
+        return app.loader.applyGroup(spec.helper, {
+            consent: app.loader.groupConsent(group, "test"),
+            binding: "test",
+            undo,
+            still: () => {},
+        });
+    };
+
+    // alpha migrates first; beta's data step throws: the group is refused, and alpha's store goes back too.
+    write(draft, {
+        "_words.ts": "export const w = 2;\n",
+        "alpha.ts": storeModule("alpha", 2, "", true),
+        "beta.ts": storeModule("beta", 2, "e010", true),
+    });
+    await assert.rejects(apply(), /migration of the store of beta failed/);
+
+    for (const name of ["alpha", "beta"]) {
+        assert.equal(served(app, name), 1, `${name} runs version 1`);
+        assert.deepEqual((await app.depth.ownedStores!.state(name)).tableVersions, { events: 1 });
+        assert.deepEqual(rows(app, name), ids);
+    }
+
+    // Mended: both migrate, and the group's Undo puts both stores back to their snapshots.
+    write(draft, { "beta.ts": storeModule("beta", 2, "", true) });
+    await apply();
+    assert.equal(served(app, "alpha"), 2);
+    assert.equal(served(app, "beta"), 2);
+    await probe("alpha", 2).store.tx(async (tx) =>
+        tx.put(probe("alpha", 2).Events, { id: "v2-row", at: 1, weight: 2 }),
+    );
+
+    await apply(true);
+
+    for (const name of ["alpha", "beta"]) {
+        assert.equal(served(app, name), 1, `${name} runs version 1 again`);
+        assert.deepEqual((await app.depth.ownedStores!.state(name)).tableVersions, { events: 1 });
+        assert.deepEqual(rows(app, name), ids);
+    }
+});
+
+test("withdrawing a first activation that migrated puts the store back", async (t) => {
+    const app = await openApp(model, join(root, "store-withdraw"));
+    const dropIns = join(app.dataDir, "extensions");
+    const file = "gamma.ts";
+
+    t.after(() => app.close());
+    write(dropIns, { [file]: storeModule("gamma", 1) });
+    await until(() => app.loader.list().some((each) => each.file === file), file);
+    await app.setExtensionEnabled(owner(app), file, true);
+
+    const ids = ["a", "b", "c"];
+
+    await fill(app, "gamma", 1, ids);
+    await app.setExtensionEnabled(owner(app), file, false);
+
+    // Off, then a new version turned on in one step: it migrates the store after a snapshot.
+    write(beginStage(dropIns, file).folder, { [file]: storeModule("gamma", 2) });
+    await app.loader.applyStaged(file, {
+        first: {
+            change: readFirst(dropIns, file),
+            turnOn: () => {
+                app.config.setExtensionEnabled(file, true);
+
+                return () => app.config.setExtensionEnabled(file, false);
+            },
+        },
+        still: () => {},
+    });
+    assert.equal(served(app, "gamma"), 2);
+    await probe("gamma", 2).store.tx(async (tx) =>
+        tx.put(probe("gamma", 2).Events, { id: "v2-row", at: 1, weight: 2 }),
+    );
+
+    await app.loader.withdrawStaged(file, {
+        still: () => {},
+        turnOff: () => app.setExtensionEnabled(owner(app), file, false),
+    });
+    assert.equal(app.loader.enabled(file), false);
+    assert.deepEqual((await app.depth.ownedStores!.state("gamma")).tableVersions, { events: 1 });
+    assert.deepEqual(rows(app, "gamma"), ids);
+});

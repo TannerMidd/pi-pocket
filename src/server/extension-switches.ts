@@ -1,12 +1,13 @@
 /** Activation receipts and owner review for switching drop-ins off. No edits, installs or file restores. */
 import { randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { PocketApp } from "./app.ts";
 import type { ExtensionActivation } from "./config.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import { quoted } from "./fence.ts";
 import { npmDetails } from "./npm-extensions.ts";
+import { digestsOf, read } from "./staged-dropins.ts";
 
 export const DROP_IN_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.ts$/;
 export type SwitchTarget = { members?: readonly string[]; transformation?: string };
@@ -66,6 +67,37 @@ export function listDropIns(app: PocketApp): string {
 
 export function switchCode(app: PocketApp, file: string) {
     return { entry: entry(app, file), digest: dropInDigest(join(app.dataDir, "extensions"), file) };
+}
+
+/**
+ * The depth hooks' lines for the card that turns a drop-in on with its live files (`LoaderHook.reviewLines`): an owned
+ * store it declares. None while every depth flag is off, and then nothing is read.
+ */
+export function turnOnReview(app: PocketApp, file: string): string[] {
+    if (app.loaderHooks.empty) {
+        return [];
+    }
+
+    const directory = realpathSync.native(join(app.dataDir, "extensions"));
+    const files = read(directory, file);
+    const digests = digestsOf(files);
+
+    return app.loaderHooks.reviewLines({
+        directory,
+        file,
+        module: file.slice(0, -3),
+        change: {
+            file,
+            files,
+            digests,
+            base: digests,
+            shared: new Map(),
+            sharedDigests: {},
+            changes: [],
+            undo: false,
+            first: true,
+        },
+    });
 }
 
 /** Resolve again at the tap. The tool supplies no display text and can never extend a saved set by inference. */

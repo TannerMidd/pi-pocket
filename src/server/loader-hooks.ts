@@ -32,6 +32,11 @@ export interface LoaderHook {
      */
     extraDigests?(stage: StageEvent): Readonly<Record<string, JsonValue>> | undefined;
     /**
+     * Lines for the owner's approval card of a drop-in version (turn on, staged first activation), before any of its
+     * code runs: what it declares that the owner must see (an owned store). They go into the card, and so its digest.
+     */
+    reviewLines?(stage: StageEvent): readonly string[];
+    /**
      * The new version's setup ran from memory and passed its checks; its files are not live yet. Throw to refuse the
      * change (the owner sees the message). Return how to take back what it did, if a later step fails.
      */
@@ -89,6 +94,17 @@ export class LoaderHooks {
         }
 
         return extra;
+    }
+
+    /** The lines of every hook, in the order the hooks were registered. A hook that throws refuses the card. */
+    reviewLines(stage: StageEvent): string[] {
+        const lines: string[] = [];
+
+        for (const hook of this.#hooks.values()) {
+            lines.push(...(hook.reviewLines?.(stage) ?? []));
+        }
+
+        return lines;
     }
 
     /** Runs every `onBeforeStageActivate`; when one throws, takes back those before it and throws. */
