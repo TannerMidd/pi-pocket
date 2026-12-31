@@ -753,6 +753,16 @@ test("the npm chart counts only granted fruit, not hidden names, ids or totals",
     );
 
     assert.doesNotMatch(tableSource, /fruit-chart/);
+
+    for (const name of ["table", "chart"]) {
+        const client = `fruit-${name}.js`;
+
+        writeFileSync(
+            join(app.dataDir, "extensions", client),
+            readFileSync(new URL(`../docs/extensions/npm/${name}/${client}`, import.meta.url)),
+        );
+    }
+
     await install("fruit-table", tableSource);
     await install(
         "fruit-chart",

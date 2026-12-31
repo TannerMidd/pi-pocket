@@ -57,9 +57,23 @@ function example(which: "table" | "chart", version = "1.0.0", extra = "") {
     const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8"));
     const files: Record<string, string> = {};
 
+    // Keep the original server-only, named service lifecycle separate from the capability examples.
+    const contract =
+        which === "table"
+            ? manifest.piPocket.contract
+            : manifest.piPocket.requires[orchard].contract;
+
+    contract.name = "fruit-table";
+    delete contract.capability;
+    manifest.files = manifest.files.filter((path: string) => !path.endsWith(".js"));
+
     for (const path of manifest.files) {
-        files[path] =
-            readFileSync(join(folder, path), "utf8") + (path.endsWith(".d.ts") ? "" : extra);
+        const code = readFileSync(join(folder, path), "utf8")
+            .replace(/^ +web\.client\(.*$/m, "")
+            .replace('web.provide(table, { capability: "fruit-table" })', "web.provide(table)")
+            .replace('"cap:fruit-table"', '"fruit-table"');
+
+        files[path] = code + (path.endsWith(".d.ts") ? "" : extra);
     }
 
     const script = `node -e "require('fs').writeFileSync('${marker.replaceAll("\\", "/")}', 'script')"`;
@@ -343,6 +357,8 @@ test("CLI and conversation share verified releases, consent and the live table/c
     assert.ok(!existsSync(marker));
     example("table");
     await good(npm("install", orchard, table.digest));
+    assert.equal(app.webs.provider("fruit-table"), "fruit-table");
+    assert.equal(app.webs.provider("cap:fruit-table"), undefined);
     const rows = `x/fruit-table/rows/${id}`;
     const chart = `x/fruit-chart/chart/${id}`;
 

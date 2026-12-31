@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 
@@ -28,6 +28,7 @@ function run(folder: string, exit = 0, ...args: string[]) {
             encoding: "utf8",
             env: {
                 ...process.env,
+                PATH: join(source, "node_modules/.bin") + delimiter + process.env.PATH,
                 HOME: home,
                 USERPROFILE: home,
                 TMPDIR: temp,
@@ -55,6 +56,17 @@ test("the owner shares a book with only the first guest, then revokes it", real,
     const output = run(join(source, "docs/examples/plugin-sharing"));
 
     assert.match(output, /current: plugin.test.mjs passed[\s\S]*Browser actions passed/);
+});
+
+test("the paired table and chart follow a grant and revoke in the open session", real, () => {
+    const folder = join(source, "docs/extensions/npm");
+    const output = run(join(folder, "chart"), 0, join(folder, "table"), "--pack", "chart.tgz");
+
+    assert.match(
+        output,
+        /TypeScript passed[\s\S]*current: plugin.test.mjs passed[\s\S]*Browser actions passed/,
+    );
+    assert.ok(existsSync(join(root, "chart.tgz")));
 });
 
 test(
