@@ -574,7 +574,15 @@ export class RecordStores {
                 });
 
                 checkReferences(after, rows, changed);
-                await checkpointRecords(tx, module, scope, before, after, originals);
+                await checkpointRecords(
+                    tx,
+                    module,
+                    scope,
+                    before,
+                    after,
+                    originals,
+                    bindings.map(({ reader }) => reader),
+                );
                 authorizeBatch(bindings, entries, access);
 
                 for (const { binding, name, data, audience, edits } of results) {

@@ -23,7 +23,7 @@ import { beginStage, readFirst, versionOf } from "../src/server/staged-dropins.t
 import type { RecordSnapshot } from "../types/pocket.d.ts";
 import { sidecar } from "../src/server/record-adoption.ts";
 import { checkpointDocuments } from "../src/server/record-checkpoint.ts";
-import type { SavedRows } from "../src/server/record-rows.ts";
+import { digest, type SavedRows } from "../src/server/record-rows.ts";
 import { recordHistory } from "../src/server/record-stores.ts";
 import { history, compatible } from "../src/server/record-schema.ts";
 
@@ -622,6 +622,199 @@ test("owner recovery restores the exact batch, grants and ledger after restart; 
     assert.deepEqual(recovered.items.rows, old.items.rows);
     assert.deepEqual(recovered.tags.rows, old.tags.rows);
     await s.call({ items: batch(old.items.revision, grant(null)) }, "owner", 409);
+});
+
+const orchardCode = (version: number, fruitVersion = version) => `export default (_, web) => {
+    const list = (name, extra, end) => web.records(name, {grants:true, versions:[
+        {version:1, fields:{name:"string",legacy:"string",...extra}},
+        {version:2, fields:{name:"string",...extra},earlier:"refuse",ops:[{drop:"legacy"}]},
+        {version:3, fields:{name:"string",...extra,note:{type:"string",optional:true}},earlier:"project",migrate:{}},
+    ].slice(0,end)});
+    const orchards = list("orchards", {}, ${version});
+    const fruit = list("fruit", {orchard:{ref:"orchards"}}, ${fruitVersion});
+    const bound = {conversation:"id"};
+    web.conversationRoute("GET","list/:id",async r=>({orchards:await orchards.read(r),fruit:await fruit.read(r)}),bound);
+    web.conversationRoute("POST","list/:id",r=>web.saveRecords(r,r.body),bound);
+}`;
+
+type Garden = { orchards: RecordSnapshot; fruit: RecordSnapshot };
+
+test("separate incompatible saves restore both orchards and fruit before reopening version 1", async (t) => {
+    const s = await setup("separate", orchardCode(1));
+
+    t.after(s.stop);
+    const read = () => s.call<Garden>();
+    const target = { conversationId: s.first };
+    const user = s.app.config.users.find((each) => each.name === "Jay")!.id;
+    const empty = await read();
+    const created = await s.call<Garden>({
+        orchards: batch(empty.orchards.revision, {
+            add: { name: "Hill", legacy: "East" },
+            as: "hill",
+        }),
+        fruit: batch(empty.fruit.revision, {
+            add: { name: "Pear", legacy: "Green", orchard: "@hill" },
+        }),
+    });
+    const orchard = created.orchards.rows[0]!.id;
+    const pear = created.fruit.rows[0]!.id;
+    const grant = (id: string) => ({ grant: id, user, access: "read" });
+    const original = await s.call<Garden>({
+        orchards: batch(created.orchards.revision, grant(orchard)),
+        fruit: batch(created.fruit.revision, grant(pear)),
+    });
+    const other = await s.call<Garden>(undefined, "owner", 200, s.second);
+
+    await s.call(
+        { orchards: batch(other.orchards.revision, { add: { name: "River", legacy: "North" } }) },
+        "owner",
+        200,
+        s.second,
+    );
+    const rows = () => s.app.harness.snapshot(rowsFor("trip.fruit"), s.first, context);
+    const before = await s.raw();
+    const fruit = await rows();
+
+    await s.load(orchardCode(2));
+    await s.call({
+        orchards: batch((await read()).orchards.revision, {
+            replace: orchard,
+            fields: { name: "West" },
+        }),
+    });
+    await s.enabled(false);
+    const first = await s.recover(target);
+
+    await s.enabled(true);
+    await s.call({
+        fruit: batch((await read()).fruit.revision, { grant: pear, user, access: null }),
+    });
+    await s.enabled(false);
+    const combined = await s.point();
+
+    await s.recover({ ...target, confirm: first.revision }, 409);
+    assert.deepEqual(await s.point(), combined);
+    assert.equal(await s.point(s.second), undefined);
+    const preview = await s.recover(target);
+
+    assert.equal(preview.at, first.at);
+    assert.equal(preview.changes[1].sharing[0].read, 1);
+
+    await s.recover({ ...target, confirm: preview.revision });
+    await s.boot(orchardCode(1));
+    await s.enabled(true);
+    const restored = await read();
+
+    assert.deepEqual(
+        preview.changes.map((item: { collection: string }) => item.collection),
+        ["orchards", "fruit"],
+    );
+    assert.deepEqual(restored.orchards.rows, original.orchards.rows);
+    assert.deepEqual(restored.fruit.rows, original.fruit.rows);
+    assert.deepEqual(await s.raw(), before);
+    assert.deepEqual(await rows(), fruit);
+    assert.equal(await s.point(), undefined);
+});
+
+test("an overlapping batch keeps the first absence across restart and a project step", async (t) => {
+    const s = await setup("overlap", orchardCode(2));
+
+    t.after(s.stop);
+    const read = () => s.call<Garden>();
+    const target = { conversationId: s.first };
+    const before = await s.raw();
+    const created = await s.call<Garden>({
+        orchards: batch((await read()).orchards.revision, { add: { name: "Hill" } }),
+    });
+    const orchard = created.orchards.rows[0]!.id;
+    const original = await s.point();
+    const one = await s.raw();
+
+    await s.boot(orchardCode(3));
+    const page = await read();
+    const change = (id: string) => ({
+        orchards: batch(page.orchards.revision, { replace: orchard, fields: { name: "Lake" } }),
+        fruit: batch(page.fruit.revision, { add: { name: "Pear", orchard: id } }),
+    });
+
+    await s.call(change("00000000-0000-4000-8000-000000000000"), "owner", 409);
+    assert.deepEqual(await s.point(), original);
+    assert.deepEqual(await s.raw(), one);
+    await s.call(change(orchard));
+    const point = JSON.parse((await s.point())!.payload);
+    const initial = JSON.parse(original!.payload);
+
+    assert.equal(point.generation, initial.generation);
+    assert.deepEqual(point.entries[0], initial.entries[0]);
+    assert.equal(point.entries.length, 2);
+    await s.enabled(false);
+    const preview = await s.recover(target);
+
+    assert.deepEqual(
+        preview.changes.map((change: { ledgerVersion: number }) => change.ledgerVersion),
+        [0, 0],
+    );
+    await s.recover({ ...target, confirm: preview.revision });
+    assert.deepEqual(await s.raw(), before);
+    assert.equal(await s.app.harness.snapshot(rowsFor("trip.fruit"), s.first, context), undefined);
+});
+
+test("a refusal first declared in a later upgrade replaces the earlier point even on a different list", async (t) => {
+    const s = await setup("later", orchardCode(2, 1));
+
+    t.after(s.stop);
+    const read = () => s.call<Garden>();
+    const target = { conversationId: s.first };
+    const created = await s.call<Garden>({
+        orchards: batch((await read()).orchards.revision, { add: { name: "Hill" } }),
+    });
+    const orchard = created.orchards.rows[0]!.id;
+    const earlier = JSON.parse((await s.point())!.payload);
+    const before = await s.raw();
+
+    await s.load(orchardCode(2));
+    await s.call({
+        fruit: batch((await read()).fruit.revision, { add: { name: "Pear", orchard } }),
+    });
+    assert.notEqual(JSON.parse((await s.point())!.payload).generation, earlier.generation);
+    await s.enabled(false);
+    const preview = await s.recover(target);
+
+    assert.equal(preview.changes.length, 1);
+    assert.equal(preview.changes[0].collection, "fruit");
+    await s.recover({ ...target, confirm: preview.revision });
+    assert.deepEqual(await s.raw(), before);
+    assert.equal(await s.point(), undefined);
+});
+
+test("a sealed point from before target tracking can still grow and recover", async (t) => {
+    const s = await setup("legacy-point", orchardCode(2));
+
+    t.after(s.stop);
+    const read = () => s.call<Garden>();
+    const target = { conversationId: s.first };
+    const before = await s.raw();
+    const created = await s.call<Garden>({
+        orchards: batch((await read()).orchards.revision, { add: { name: "Hill" } }),
+    });
+    const orchard = created.orchards.rows[0]!.id;
+
+    await s.app.harness.commit(async (tx) => {
+        const doc = await tx.doc(checkpointDocuments("trip").records, s.first);
+        const { generation, at, origin, entries } = JSON.parse(doc.payload);
+
+        doc.payload = JSON.stringify({ generation, at, origin, entries });
+        doc.seal = digest(["trip", doc.payload]);
+    }, context);
+    await s.call({
+        fruit: batch((await read()).fruit.revision, { add: { name: "Fig", orchard } }),
+    });
+    await s.enabled(false);
+    const preview = await s.recover(target);
+
+    assert.equal(preview.changes.length, 2);
+    await s.recover({ ...target, confirm: preview.revision });
+    assert.deepEqual(await s.raw(), before);
 });
 
 test("app-wide recovery ignores session confirmations and leaves the session collection unchanged", async (t) => {

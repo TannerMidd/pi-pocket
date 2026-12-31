@@ -81,7 +81,7 @@ test("phone: review the session recovery point, go Back without saving, then exp
         new RegExp(`Session ${id}.*Saved.*departure.*Install compatible code`, "s"),
     );
     await click(recover);
-    await see(`${text}?.includes('Discard all writes since')`);
+    await see(`${text}?.includes('Discard all writes since each list was added to this point?')`);
     assert.equal(await page.evaluate(`document.activeElement.innerText`), "Cancel");
     assert.equal(
         await page.evaluate(

@@ -116,7 +116,7 @@ function ScopeRecovery({ module, conversationId, label }) {
                 }}
             >
                 <strong>${module} · ${label}</strong>
-                <span>Discard all writes since ${new Date(result.at).toLocaleString()} to ${result.changes.map((item) => item.collection).join(", ")}? This includes the migration and later sharing changes. People may regain access. This consumes the recovery point and cannot be undone.</span>
+                <span>Recovery point started ${new Date(result.at).toLocaleString()}: ${result.changes.map((item) => item.collection).join(", ")}. Discard all writes since each list was added to this point? This includes the migration and later sharing changes. People may regain access. This consumes the recovery point and cannot be undone.</span>
                 <div class="sheet-actions">
                     <button class="button" ref=${cancel} onClick=${back}>Cancel</button>
                     <button class="button primary" onClick=${() => run(result.revision)}>
