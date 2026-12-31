@@ -194,6 +194,7 @@ test("@ sources get only the query; editing a sent mention stays with its messag
     await page.setViewport(VIEWPORTS.desktop);
     await type("");
     await say(app, target, "@zzz");
+
     const edit = async (id: number) => {
         await page.evaluate(`(await import("/store.js")).navigate(${id})`);
         await see(`location.pathname === "/s/${id}" && !!document.querySelector(".prompt")`);

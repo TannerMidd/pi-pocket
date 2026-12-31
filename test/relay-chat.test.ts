@@ -588,6 +588,7 @@ for (const connector of [telegram, matrix]) {
         async (t) => {
             let polls = 0;
             let waits = 0;
+
             let entered: () => void = () => {};
 
             const polling = new Promise<void>((resolve) => {
@@ -624,16 +625,20 @@ for (const connector of [telegram, matrix]) {
                 { apiUrl: mock.url, homeserver: mock.url, token: "fake" },
                 { offset: 1, since: "old" },
             );
+
             fake.context.sleep = async () => {
                 waits++;
             };
+
             const running = connector.run!(fake.context);
             const settled = running.catch(() => {});
 
             await polling;
+
             try {
                 assert.equal(waits, 2, "empty polls must not spin");
                 const before = fake.saves.length;
+
                 fake.controller.abort();
                 await settled;
                 assert.equal(fake.saves.length, before, "abort cannot advance the cursor");

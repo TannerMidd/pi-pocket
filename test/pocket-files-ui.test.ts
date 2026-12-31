@@ -146,10 +146,12 @@ before(async () => {
     }
 
     mkdirSync(repo, { recursive: true });
+
     for (const file of ["app.md", "my notes/a b.md", "src/app.test.ts", "src/server/app.ts"]) {
         mkdirSync(dirname(join(repo, file)), { recursive: true });
         writeFileSync(join(repo, file), "one\n");
     }
+
     writeFileSync(join(repo, "notes.log"), "one\ntwo\nthree");
     writeFileSync(join(repo, "main.ts"), "const one = 1;\nconst two = 2;\n");
 
@@ -482,6 +484,7 @@ test(
                         ),
                         false,
                     );
+
                     if (user.role === "guest") {
                         await type("@main");
                         await shows(["[main].ts |"]);
@@ -494,6 +497,7 @@ test(
                             null,
                         );
                     }
+
                     await tap("notes.log");
 
                     if (user.role === "guest") {

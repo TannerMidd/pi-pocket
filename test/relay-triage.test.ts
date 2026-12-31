@@ -530,6 +530,7 @@ test("a reply to a message from an owner is never screened; a reply to anyone el
 test("with no classifier chosen nothing is screened; the shared choice and a module's own setting are used as named", async () => {
     let shared: string | undefined;
     const { host, asked } = fakeHost(() => false);
+
     Object.assign(host, { classifierModel: () => shared });
     const { web, values, offer, triage, outbound, routes } = fakeWeb({});
 
@@ -568,6 +569,7 @@ test("a classifier that keeps failing raises one notice, and an answer clears it
     let fail = true;
     const notices: string[] = [];
     const { host } = fakeHost(() => fail);
+
     Object.assign(host, {
         classifierModel: () => "shared/jev",
         notice: (_level: string, message: string) => notices.push(message),

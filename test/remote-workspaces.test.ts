@@ -90,6 +90,7 @@ test("a remote session runs only in its provider and fails closed after restart 
         remove();
         await app.close();
     }
+
     const reopened = await openApp(runs("pwd"), app.dataDir);
     const tab = fakeTab(id, owner(reopened));
 

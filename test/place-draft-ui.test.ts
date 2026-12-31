@@ -169,6 +169,7 @@ async function start(t: TestContext, modules: Record<string, string>) {
         writeFileSync(join(folder, `${name}.ts`), server(name, "one"));
         writeFileSync(join(folder, `${name}.js`), text);
     }
+
     mkdirSync(join(folder, "inbox"), { recursive: true });
     copyFileSync(
         new URL("../contrib/app-parts/app-parts.js", import.meta.url),
@@ -181,9 +182,11 @@ async function start(t: TestContext, modules: Record<string, string>) {
     );
     const got = await screenBrowser(t, scriptedModel());
     const { app, id, base, page, see } = got;
+
     for (const name of [...Object.keys(modules), "inbox"]) {
         await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
     }
+
     const reload = async () => {
         await page.navigate(
             `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
@@ -557,11 +560,13 @@ async function panels({ app, id, base, browsers }: Fixture) {
     const page = await browsers.open(2);
     const see = (condition: string) =>
         until(async () => (await page.evaluate(`Boolean(${condition})`)) === "true", condition);
+
     const type = async (selector: string, text: string) => {
         await page.evaluate(`document.querySelector('${selector}').focus()`);
         await page.type(undefined, text);
         await see(`document.activeElement.value === ${JSON.stringify(text)}`);
     };
+
     const field = ".ext-panel-body input";
     const save = (source: string) => writeFileSync(join(folder, "notes-test.js"), source);
     const next = await newSession(app);

@@ -90,6 +90,7 @@ async function separateTab(context?: string) {
     await send("Page.enable");
     await send("Runtime.enable");
     await emulate("dark");
+
     const close = async () => {
         cdp.unlisten(sessionId);
         await cdp.send("Target.disposeBrowserContext", { browserContextId });

@@ -168,6 +168,7 @@ test("speech preserves technical values, omits code and caps long replies", () =
         ["Here is the fix: ```js\nx();\n``` Done.", "Here is the fix: a code block Done."],
         ["   \u0000\u0007  ", ""],
     ];
+
     for (const [input, expected] of cases) {
         assert.equal(normalizeSpeechText(input), expected, `input: ${JSON.stringify(input)}`);
     }

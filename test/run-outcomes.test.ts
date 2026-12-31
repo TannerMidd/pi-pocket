@@ -171,6 +171,7 @@ test("a shared answer gets one verdict, hidden values are redacted, and uncertai
 
     assert.ok(sent.startsWith("AAAA") && sent.endsWith("Which target?") && sent.length < 4_200);
     const before = seen.length;
+
     try {
         assert.deepEqual(
             await Promise.all([
@@ -299,6 +300,7 @@ for (const [path, mode] of parentCases) {
 
             return choice("needs_input", 1);
         });
+
         try {
             await local.setExtensionEnabled(owner(local), "run-outcomes.ts", true);
             await local.setExtensionSettings(owner(local), "run-outcomes", {

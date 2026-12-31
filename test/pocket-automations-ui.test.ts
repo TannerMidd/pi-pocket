@@ -105,6 +105,7 @@ test(
             load: async () => undefined,
             save: () => {},
         });
+
         t.after(() => browsers.closeAll({ final: true }));
 
         for (const role of ["owner", "guest", "viewer"] as const) {
@@ -112,6 +113,7 @@ test(
                 role === "owner"
                     ? app.config.ownerToken
                     : app.config.addUser(role, role, [String(session)]).token;
+
             try {
                 const page = await browsers.open(1);
                 const run = (script: string) => page.evaluate(script);

@@ -511,6 +511,7 @@ test(
 
         await app.attach(tab.client);
         tab.events.length = 0;
+
         try {
             await click('.sidebar .session-tabs [data-tab="priority"]');
             await present(rowIn("ready", id), "the finished session to read");

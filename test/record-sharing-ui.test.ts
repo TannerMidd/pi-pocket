@@ -29,6 +29,7 @@ const tabs = new Browsers({
     load: async () => undefined,
     save: () => {},
 });
+
 after(async () => {
     await tabs.closeAll({ final: true });
     cleanUp();
@@ -380,6 +381,7 @@ test(
         const orders = `x/inventory/orders/${id}`;
         const created = await api(orders, { revision: (await api(orders)).revision, item: first });
         const order = created.rows[0]!.id;
+
         const shareRow = async (collection: string, row: string) => {
             const target = { collection, row, conversationId: id };
 

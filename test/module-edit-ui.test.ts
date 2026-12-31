@@ -22,6 +22,7 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { BoardDoc } from "../src/server/extensions/agent-board-starter.ts";
 
 const undo = ".notice:not([hidden]):not(.leaving):has(.notice-action)";
+
 type Screen = Awaited<ReturnType<typeof screenBrowser>>;
 
 after(cleanUp);
@@ -31,6 +32,7 @@ test(
     { skip: !findBrowser() && "no Chromium-based browser" },
     async (t) => {
         let gate = Promise.resolve();
+
         const defer = (step: TestContext) => {
             const pending = Promise.withResolvers<void>();
 
@@ -39,6 +41,7 @@ test(
 
             return pending.resolve;
         };
+
         const model = scriptedModel(async (request) => {
             const { role, text } = lastText(request);
 
@@ -334,6 +337,7 @@ async function tags(
 
     await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 800 });
     const release = defer();
+
     posts.length = 0;
     await ask(second);
     assert.deepEqual(posts, [`/api/c/${id}/submit`]);
