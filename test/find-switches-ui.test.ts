@@ -96,9 +96,12 @@ test("Find switches preserve the search across mouse, touch, keyboard and a brok
         await see("!document.querySelector('.sheet-host')");
     };
 
+    // A click or a tap goes to where the switch was when it was measured. On a phone the sheet slides up for 410 ms,
+    // so wait until it stands still: a slow runner otherwise presses the gap below the switch.
     const openFind = async () => {
         await open("Find in this session");
         await see(`document.activeElement.matches('${field}')`);
+        await see("document.querySelector('.sheet').getAnimations().length === 0");
     };
 
     /** The results as they show: who, and what is marked. */
