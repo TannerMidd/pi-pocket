@@ -122,6 +122,8 @@ export interface DurableIntentExecutor {
     precheck?(harness: Harness, module: string, op: DurableIntentOp): Promise<void>;
     /** Applies the op inside the ledger's commit (step 2). It must not throw for an op that passed its checks. */
     apply(tx: DurableTx, module: string, op: DurableIntentOp): Promise<void>;
+    /** After the commit of `apply` settled: drop caches, tell live watches. A throw is only logged. */
+    committed?(module: string, op: DurableIntentOp): void;
 }
 
 /** The executors by op kind. `kv.patch` is built in; the knots and records tracks add theirs. */
@@ -779,7 +781,7 @@ export class IntentJournal {
     ): Promise<{ applied: boolean; durableSeq: number }> {
         const executor = this.#ops.require(intent.opKind);
 
-        return harness.commit(async (tx) => {
+        const result = await harness.commit(async (tx) => {
             const ledger = await tx.doc(storeOpLedgerDoc(this.module));
             const found = ledgerEntry(ledger, intent.op);
 
@@ -796,6 +798,16 @@ export class IntentJournal {
 
             return { applied: true, durableSeq: entry.durableSeq };
         }, context);
+
+        if (result.applied) {
+            try {
+                executor.committed?.(this.module, intent.payload);
+            } catch (error) {
+                this.#log(`${this.module}: after op ${intent.op}: ${describe(error)}`);
+            }
+        }
+
+        return result;
     }
 
     /** Steps 2.5 and 3, after the caller has its answer. A failure leaves the intent for the next open. */
