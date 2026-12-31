@@ -87,11 +87,14 @@ These checks do not prove safety. They do not follow aliases, evaluate generated
 
 ### Test a service and its consumer
 
-In a copy of `docs/extensions/npm`, give the consumer first and the required peer folders after it:
+Give the consumer's project first. For each required extension, give **a local project folder or a `.tgz` file**. You can mix them on one command. In a copy of `docs/extensions/npm`, try the first command. If you have the table publisher's release archive instead of the source folder, use the second:
 
 ```sh
 pi-pocket plugin test chart table --pack chart.tgz
+pi-pocket plugin test chart ./orchard-table-1.0.0.tgz --pack chart.tgz
 ```
+
+Use a new output name for each run. `plugin check` accepts the same peers without running their code. Get a trusted archive from the publisher and verify it before testing. For a package on public npm, you can download an exact release separately with `npm pack @publisher/name@1.0.0 --ignore-scripts`. A regular package folder you already have, such as `./node_modules/@publisher/name`, also works as a local project. A live drop-in, a receipt or a link is not a package. The runner never searches an installed profile or downloads missing peers.
 
 The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d.ts) through [package.json](npm/table/package.json) as `exports["./contract"].types` and declares `piPocket.contract` with the service's module name and exact version. The [chart](npm/chart/fruit-chart.ts) imports only `Table` from `@orchard/table/contract`. Its [manifest](npm/chart/package.json) declares the package and service versions it can use:
 
@@ -110,4 +113,22 @@ The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d
 
 A string such as `"@orchard/table": "^1.0.0"` requires that package. Add a contract only when another provider of that service is acceptable. Neither form grants access. Look up the service on every call with `web.use<Table>("fruit-table")` and pass the original request. A provider can go away.
 
-The command packs both folders. It resolves the public type export from the packed table, not a private source file. Change `table.counts(request)` to `table.counts(42)`: `pi-pocket plugin check chart table` fails before either module loads. Restore the call to run the [paired test](npm/chart/plugin.test.mjs). It checks that a guest cannot add a row. The owner adds two plums and sees `plum ▇▇`. The chart reads authorized rows through the service and stores no copy. Only the chart goes into `chart.tgz`. The examples are not public releases.
+The command packs project folders and reads supplied archives as-is. It checks each archive with the installer's rules. Supply one compatible version of each required peer, including any peers it needs. The type check uses the public export from the packed table, not a private source file. Change `table.counts(request)` to `table.counts(42)`: `pi-pocket plugin check chart table` fails before either module loads. Restore the call to run the [paired test](npm/chart/plugin.test.mjs). It checks that a guest cannot add a row. The owner adds two plums and sees `plum ▇▇`. The chart reads authorized rows through the service and stores no copy. Only the chart goes into `chart.tgz`. The examples are not public releases.
+
+### Try an npm update and Undo
+
+Keep a previous release, change the project and increase its version in `package.json`. Use the same npm name and `piPocket.module`:
+
+```sh
+pi-pocket plugin test my-title --from my-title.tgz --pack my-title-next.tgz
+```
+
+The runner uses the npm installer in **one disposable app**. Its only releases are the archives you give it and the projects it just packed. If either version requires peers, give them after the project as above. The same peers must work with both releases.
+
+The current project's [server test](authoring.md#the-test-contract) runs 3 times:
+
+1. `before`: the previous release runs. Write a sample record here.
+2. `current`: the staged update runs. Check the old record and write another one. `--browser` checks this phase only.
+3. `restored`: staged Undo puts back the previous files and npm receipt. Check that the old code can still read both records.
+
+**Undo does not restore data or reverse direct effects.** Read both releases, the peers and the test before you run them. If setup fails, the runner checks the earlier release still running. If a test fails after the update, the runner still tries Undo. The host can refuse Undo, for example after a write that [needs newer code](records.md#add-a-field). A failed trial exits nonzero and writes no pack.

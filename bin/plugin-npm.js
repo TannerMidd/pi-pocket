@@ -1,12 +1,16 @@
 /** The author builds locally. Validate and test exactly what npm pack emits, never the source tree instead. */
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
-import { lstat, mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { dropInCompilerOptions } from "../src/server/dropin-config.ts";
 import { LIMITS } from "../src/server/gallery/entry.ts";
+import { openNoFollow } from "../src/server/no-follow.ts";
+import { applyNpm, prepareNpm } from "../src/server/npm-extensions.ts";
 import { npmCommand } from "../src/server/npm-install.ts";
-import { checkNpmArchive, compatible } from "../src/server/npm-package.ts";
+import { checkNpmArchive, compatible, receipt, semver } from "../src/server/npm-package.ts";
+import { differences, digestsOf, read, recordedNpm } from "../src/server/staged-dropins.ts";
 
 /** No project scripts, npm configuration, plugins, shell arguments from a manifest or network access by npm. */
 function tool(cwd, command, args) {
@@ -31,6 +35,44 @@ function tool(cwd, command, args) {
     }
 }
 
+/** Snapshot a local tarball once. Never unpack it on disk or give its path to npm. */
+async function archive(path) {
+    const invalid = () =>
+        new Error(`Use a regular .tgz file within the package size limit: ${path}`);
+
+    if (!path.endsWith(".tgz") || !(await lstat(path)).isFile()) {
+        throw invalid();
+    }
+
+    const file = await openNoFollow(path);
+    let bytes;
+
+    try {
+        const stat = await file.stat();
+
+        if (!stat.isFile() || stat.size > LIMITS.index) {
+            throw invalid();
+        }
+
+        bytes = Buffer.alloc(stat.size);
+
+        if (
+            (await file.read(bytes)).bytesRead !== stat.size ||
+            (await file.stat()).size !== stat.size
+        ) {
+            throw new Error(`${path} changed while checking it. Try again.`);
+        }
+    } finally {
+        await file.close();
+    }
+
+    const release = await checkNpmArchive(bytes);
+
+    console.log(`${release.entry.name}@${release.entry.version}: npm archive and imports checked.`);
+
+    return { ...release, bytes };
+}
+
 async function packed(root) {
     if (!(await lstat(root)).isDirectory() || !(await lstat(join(root, "package.json"))).isFile()) {
         throw new Error(`Use a regular project folder and package.json: ${root}`);
@@ -47,19 +89,13 @@ async function packed(root) {
         "--ignore-scripts",
         "--no-update-notifier",
     ]);
-    const archive = (await readdir(cwd)).find((name) => name.endsWith(".tgz"));
-    const path = archive && join(cwd, archive);
+    const archives = (await readdir(cwd)).filter((name) => name.endsWith(".tgz"));
 
-    if (!path || (await lstat(path)).size > LIMITS.index) {
+    if (archives.length !== 1) {
         throw new Error("npm pack must produce one archive within the package size limit.");
     }
 
-    const bytes = await readFile(path);
-    const release = await checkNpmArchive(bytes);
-
-    console.log(`${release.entry.name}@${release.entry.version}: npm archive and imports checked.`);
-
-    return { ...release, bytes };
+    return archive(join(cwd, archives[0]));
 }
 
 /** Resolve public types from this installation and only the published type exports of the supplied peers. */
@@ -104,45 +140,172 @@ async function checkTypes(projects, modules) {
     console.log("TypeScript passed on the packed sources and their public type imports.");
 }
 
-export async function inspectNpm(root, options, modules) {
-    if (options.from) {
-        throw new Error("--from takes a Gallery pack, not an npm project.");
+/** Check the whole fixed set before any setup. As in the installer, the named package takes priority. */
+function requiredPeers(current, previous, supplied) {
+    const peers = new Map();
+    const order = new Set();
+    const visiting = new Set();
+
+    function visit(entry) {
+        for (const [name, need] of Object.entries(entry.requires)) {
+            const peer =
+                supplied.find((p) => p.entry.name === name) ??
+                (typeof need !== "string" &&
+                    supplied.find((p) => p.entry.module === need.contract.name));
+
+            if (!peer) {
+                throw new Error(
+                    `Add the project folder or .tgz for ${name} required by ${entry.name}@${entry.version}. No peers are installed automatically.`,
+                );
+            }
+
+            if (!compatible(name, need, peer.entry)) {
+                const range =
+                    typeof need === "string"
+                        ? need
+                        : `${need.version}, ${need.contract.name} contract ${need.contract.version}`;
+
+                throw new Error(
+                    `${peer.entry.name}@${peer.entry.version} is not a compatible required extension for ${entry.name}@${entry.version} (${name} ${range}).`,
+                );
+            }
+
+            if (peers.has(name) && peers.get(name) !== peer) {
+                throw new Error(`Use one provider for ${name} throughout the trial.`);
+            }
+
+            peers.set(name, peer);
+
+            if (visiting.has(peer)) {
+                throw new Error(`Circular npm extension requirement: ${name}.`);
+            }
+
+            if (!order.has(peer)) {
+                visiting.add(peer);
+                visit(peer.entry);
+                visiting.delete(peer);
+                order.add(peer);
+            }
+        }
     }
 
-    const current = await packed(root);
-    const requirements = Object.entries(current.entry.requires);
-    const peers = new Map();
-    const names = new Set([current.entry.module]);
+    visit(current.entry);
 
-    for (const folder of options.peers) {
-        const candidate = await packed(resolve(folder));
-        const { entry } = candidate;
-        const match = requirements.find(([name, need]) => compatible(name, need, entry));
+    if (previous) {
+        visit(previous.entry);
+    }
+
+    for (const peer of supplied) {
+        if (!order.has(peer)) {
+            throw new Error(`${peer.entry.name} is not a required extension.`);
+        }
+    }
+
+    return { peers, order };
+}
+
+export async function inspectNpm(root, options, modules) {
+    const current = await packed(root);
+    const previous = options.from ? await archive(resolve(options.from)) : undefined;
+    const { name, version, module } = current.entry;
+
+    if (
+        previous &&
+        (previous.entry.name !== name ||
+            previous.entry.module !== module ||
+            !semver.gt(version, previous.entry.version))
+    ) {
+        throw new Error(
+            `--from needs an older release of ${name} with the same module (${module}).`,
+        );
+    }
+
+    const supplied = [];
+
+    for (const input of options.peers) {
+        const path = resolve(input);
+        const peer = (await lstat(path)).isDirectory() ? await packed(path) : await archive(path);
 
         if (
-            !match ||
-            peers.has(match[0]) ||
-            names.has(entry.module) ||
-            entry.name === current.entry.name
+            [current, ...supplied].some(
+                ({ entry }) => entry.name === peer.entry.name || entry.module === peer.entry.module,
+            )
         ) {
             throw new Error(
-                `${entry.name}@${entry.version} is not a distinct, compatible required extension.`,
+                `Use distinct package and module names: ${peer.entry.name} (${peer.entry.module}).`,
             );
         }
 
-        names.add(entry.module);
-        peers.set(match[0], candidate);
+        supplied.push(peer);
     }
 
-    for (const [name] of requirements) {
-        if (!peers.has(name)) {
-            throw new Error(
-                `Add the project folder for ${name} after ${root}. No peers are installed automatically.`,
-            );
+    const { peers, order } = requiredPeers(current, previous, supplied);
+
+    await checkTypes([current, ...order], modules);
+
+    return { ...current, previous, peers, order };
+}
+
+/** Only the throwaway app gets this registry. Its entire contents are the exact checked bytes. */
+export async function installNpmTrial(app, owner, current) {
+    const registry = new Map();
+    const base = "https://registry.npmjs.org";
+
+    const releases = [...current.order, current];
+
+    if (current.previous) {
+        releases.push(current.previous);
+    }
+
+    for (const { entry, bytes } of releases) {
+        const { name, version, integrity } = entry;
+        const tarball = `${base}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
+
+        registry.set(
+            `${base}/${name.replace("/", "%2f")}/${version}`,
+            JSON.stringify({ name, version, dist: { tarball, integrity } }),
+        );
+        registry.set(tarball, bytes);
+    }
+
+    app.gallery.fetch = async (address) => {
+        if (!registry.has(address)) {
+            throw new Error("Only the supplied npm releases are available in this trial.");
         }
+
+        return new Response(registry.get(address));
+    };
+
+    const apply = async (action, { entry }) => {
+        const plan = await prepareNpm(app, action, `${entry.name}@${entry.version}`);
+
+        await applyNpm(app, owner, plan, plan.preview.digest);
+    };
+
+    for (const peer of current.order) {
+        await apply("install", peer);
     }
 
-    await checkTypes([current, ...peers.values()], modules);
+    await apply("install", current.previous ?? current);
 
-    return { ...current, peers };
+    return () => apply("update", current);
+}
+
+/** The installed files and the journaled receipt must both match, including after staged Undo. */
+export function checkNpmTrial(directory, entry) {
+    const files = read(directory, `${entry.module}.ts`);
+    const path = `${entry.module}.npm.json`;
+    const digests = digestsOf(files);
+    const digest = digests[path];
+
+    delete digests[path];
+
+    if (
+        !digest ||
+        !recordedNpm(directory, entry.module, digest) ||
+        !isDeepStrictEqual(receipt(files.get(path)), entry) ||
+        differences(entry.files, digests).length
+    ) {
+        throw new Error(`Trial files or npm receipt do not match ${entry.name}@${entry.version}.`);
+    }
 }
