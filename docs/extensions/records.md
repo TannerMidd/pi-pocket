@@ -252,11 +252,56 @@ Now add and replace with all 3 fields. Existing rows have `carrier: ""` until so
 - `"project"`: earlier code can still edit what it knows. Version 1 sees `title` and `packed`. Replacing an item preserves its carrier; adding gives the default; removing deletes the **whole item**. Choose this only if an old edit is safe. For example, an old title change might invalidate a new approval. The host cannot check meaning.
 - `"refuse"`: once this version writes anywhere, older code that lacks this step cannot load, even in another conversation. Use this if the new fields affect what an earlier writer may do.
 
-The running code can lag behind storage only when **every** missing step says `project`. This is not a downgrade. No rename, type change, removal or rewrite of history. Keep field meanings, the drop-in filename, set name, scope and grants mode stable. Every committed collection must stay declared, in any order. Returning to code that omits a committed collection is not a compatible rollback. To change how callers reach a list, edit the route, tool or service policy; it is not part of the stored schema.
+The running code can lag behind storage only when **every** missing step says `project`. This is not a downgrade. Never rewrite history. Keep the drop-in filename, set name, scope and grants mode stable. Every committed collection must stay declared, in any order. Returning to code that omits a committed collection is not a compatible rollback. To change how callers reach a list, edit the route, tool or service policy; it is not part of the stored schema.
+
+## Change a schema
+
+For managed records, use `ops` **instead of** `migrate` when a step needs more than defaults. For example, replace version 2 above with this step **before it has ever been saved**, or append a new step with the correct number and fields:
+
+```ts
+const list = web.records("departure", [
+    { version: 1, fields: { title: "string", packed: "boolean" } },
+    {
+        version: 2,
+        fields: { label: "string", packed: "boolean", carrier: "string" },
+        ops: [
+            { rename: "title", to: "label" },
+            { add: "carrier", default: "" },
+        ],
+        earlier: "project",
+    },
+]);
+```
+
+Version 1 reads `label` as `title`. A version 1 edit updates `label`, not `carrier`. A version 1 addition gets an empty carrier. The row id and sharing stay with the row. Only choose `project` when the old **meaning** still fits.
+
+Give 1 to 32 literal operations in order. Each operation uses names from the preceding result. Together they must produce exactly the declared `fields` and change the schema or its mapping. No callbacks, regular expressions, computed defaults or per-row code. Only `add` and `rename` support `project`; for the rest, set `earlier: "refuse"`.
+
+- `{ add: "count", default: 0 }` creates a field. Give a matching default for a required field. For an optional field omit `default`; the key starts absent. A new reference must be optional.
+- `{ rename: "title", to: "label" }` moves an existing field to a free name without changing its declaration. Rename before conversion. An absent optional field stays absent.
+- `{ drop: "legacy" }` removes a field and all its values.
+- `{ convert: "cost", fallback: 0 }` changes between different **required** string, number or boolean types. The new declaration gives the destination type. A string source requires a fallback of that type; other sources forbid it. Text is trimmed. Numbers accept finite decimal values with optional sign and exponent; negative zero becomes zero. Boolean text accepts `true`, `yes`, `1`, `false`, `no` or `0`, ignoring case. Other text uses the fallback. Zero becomes false and other numbers true; booleans become 1 or 0. String output uses ordinary JavaScript `String`.
+- `{ split: "name", to: ["given", "family"], separator: " ", fallback: "" }` takes a required string. The last part gets the rest, including further separators. Missing parts get `fallback` (default `""`); an empty part stays empty. You can then convert a part.
+- `{ join: ["given", "family"], to: "name", separator: " " }` replaces required scalars with a single string, in the order given. Split and join take 2 to 32 distinct part names and a literal separator of at most 64 UTF-8 bytes. Only join allows an empty separator.
+
+Check sizes with representative rows, including long text. The [record limits](reference/limits.md#versioned-records) still apply after transformation. A bad declaration stops loading. Reading a row that cannot migrate fails without changing storage; a failed save commits **none** of its changes.
+
+## Recover records
+
+**Source Undo never restores data.** Before a save crosses a step that refuses older code, Pi Pocket takes one recovery point for this module and scope. This includes a first save that binds such a version in an empty scope. It saves the prior rows, ids, revisions, sharing and history positions for **all collections in that save**, including which lists did not yet exist. The point and the save commit together, or neither does. The snapshot payload must fit in 16 MiB of compact UTF-8 JSON. A read, a failed save, a compatible upgrade or another save at the same version does not replace it.
+
+Only the latest such point is kept per module per session, plus a separate one for app-wide records. A later incompatible save in that scope **replaces** it, even for a different collection. A fork inherits the session point with the current records. This is not a backup or a change log. There is no point for migrations already committed before the feature was installed.
+
+1. Keep the current files and prepare code that declares the original histories. Keep a separate copy of any later work you need. To recover a session, open that session first.
+2. As owner, open **Extensions**, select the drop-in and turn it off. Open **Recover records**, then **Check recovery point** for the session or for app-wide records.
+3. Check the scope, time, collections, row changes, restored or revoked access and required versions. **Recover records…** opens a second confirmation. Cancel or go Back to keep the data. **Discard later writes** removes the migration and **all later writes to the listed collections in that scope**, including sharing changes. This can give people access again. It consumes the point and cannot be undone.
+4. Files and other scopes stay unchanged. Leave the extension off. Restore compatible code before turning it on. Keep every other committed declaration. Another session or fork can still require a newer version: keep that history or review that session separately. Enabling newer code can migrate the data again on the next save.
+
+The host rechecks the point, records, links, grants, ledger and owner at recovery. If the preview is stale, review again. If the host cannot verify a safe restore, it changes nothing. Keep the extension off and repair the cause rather than editing host documents.
 
 ## Keep an existing list
 
-Use `web.adoptRecords` **instead of** `web.records` only for a list that your drop-in already owns. This bridge stays exclusive: one conversation list, the module's own routes, no managed grants. The original document stays the sole source of rows, order and version 1 fields. No import, marker or change to its definition. The host keeps only the added fields by id and verification metadata in a second conversation document (the sidecar).
+Use `web.adoptRecords` **instead of** `web.records` only for a list that your drop-in already owns. This bridge stays exclusive: one conversation list, the module's own routes, no managed grants. Use required scalar fields and additive `migrate` only. The bridge rejects `ops`, optional fields, enums and references. It has no managed recovery point; keep your existing backup and recovery procedure. The original document stays the sole source of rows, order and version 1 fields. No import, marker or change to its definition. The host keeps only the added fields by id and verification metadata in a second conversation document (the sidecar).
 
 **Before the first save:** tell the owner that it binds the module across conversations. Afterward, the original code without the bridge cannot load, even through staged Undo. Undo of a first activation can still turn the module off and restore its old files, but it cannot make those files loadable. Do not downgrade to a host that lacks this check. Prepare a version with the bridge and just the version 1 declaration as a way back. Choose `project` only for independent additions. If you need unmodified original writers, do not adopt.
 
@@ -299,7 +344,7 @@ If a previously saved id is missing, the primary vanished, or a document is unre
 
 ## What stays
 
-- A load, a read, a staged check and Undo never migrate records. The first successful save of a new version binds its complete declaration for this drop-in and updates **only that collection in the addressed scope** in one Pi Durable commit. Until a save, new steps are not recorded. Untouched conversations can still have older rows. A fork starts with the current list; there is no rewind history for it.
+- A load, a read, a staged check and Undo never migrate records. The first successful save of a new version binds its complete declaration for this drop-in and updates **only the collections saved in the addressed scope** in one Pi Durable commit. Until a save, new steps are not recorded. Untouched conversations can still have older rows. A fork starts with the current list; there is no rewind history for it.
 - Re-enabling the same file needs the same history. The app-wide ledger holds schema metadata, not rows. App-wide rows have their own documents and do not fork or disappear with a conversation. Turning off or removing the module does not reset it. Conversation rows follow ordinary conversation storage; do not assume that cleanup removes schema metadata or erases old bytes. A module is trusted server code, not isolated from other modules. Keep secrets out.
 - An incompatible change fails before the switch. A [staged](customize.md#change-several-files-as-one) refusal leaves the live sources in place. An ordinary bad save can leave incompatible code on disk. The old version keeps running **until restart**; then this module fails. Restore the matching declaration and save again. Undo never takes back a committed change to data.
 

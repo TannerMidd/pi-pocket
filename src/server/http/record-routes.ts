@@ -3,6 +3,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { HttpError } from "../errors.ts";
 import { ExtensionRequest } from "../extension-request.ts";
 import type { WebRequest } from "../host.ts";
+import { recoverRecords } from "../record-recovery.ts";
 import { rowId } from "../record-rows.ts";
 import { exact, plain, SIZE } from "../record-schema.ts";
 import { MAX_RECORD_WATCHES, type RecordWatchSpec } from "../record-watch.ts";
@@ -87,6 +88,43 @@ export async function extensionRecordRoutes(
     }
 
     const [module, collection, rows, row, action] = parts;
+
+    if (parts.length === 2 && collection === "recovery" && method === "POST") {
+        if (user.role !== "owner" || user.sessions !== undefined) {
+            throw new HttpError(403, "Only the owner can recover records.");
+        }
+
+        const body = await readJson<Record<string, unknown>>(request);
+
+        if (
+            !module ||
+            !MODULE_NAME.test(module) ||
+            !plain(body) ||
+            Object.keys(body).some((key) => key !== "conversationId" && key !== "confirm") ||
+            (body.confirm !== undefined &&
+                (typeof body.confirm !== "string" || !/^[a-f0-9]{64}$/.test(body.confirm)))
+        ) {
+            throw new HttpError(
+                400,
+                "Give the recovery scope and, to restore it, its confirmation.",
+            );
+        }
+
+        const source = conversation(body.conversationId);
+        const scope = new ExtensionRequest(app, user.id, "owner", source);
+
+        response.once("close", scope.close);
+
+        try {
+            return json(
+                response,
+                200,
+                await recoverRecords(app, scope, module, source, body.confirm),
+            );
+        } finally {
+            scope.close();
+        }
+    }
 
     if (
         parts.length !== 5 ||

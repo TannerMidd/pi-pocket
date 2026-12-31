@@ -2101,7 +2101,40 @@ export class ExtensionLoader {
             }
         };
 
-        const next = (this.#swaps.get(file) ?? Promise.resolve()).then(run, run);
+        // A manual first-activation Undo has no candidate to preflight: it can remove the only
+        // installed copy of the code the data needs. Check after pending saves, then keep the
+        // record fence through run's synchronous source checks, switch and file change.
+        const guarded = async () => {
+            if (options.expected !== undefined || options.removal || !this.#recordHistory) {
+                return run();
+            }
+
+            const module = file.replace(/\.ts$/, "");
+            const turn = this.#webs.stores.reserve(module);
+
+            try {
+                await turn.ready;
+                const stored = await this.#recordHistory(module);
+
+                if (
+                    stored?.some(
+                        (set) =>
+                            !set.mode && set.versions.some((step) => step.earlier === "refuse"),
+                    )
+                ) {
+                    throw new HttpError(
+                        409,
+                        "These records need newer code. Turn the extension off and review Recover records in Extensions before Undo.",
+                    );
+                }
+
+                return run();
+            } finally {
+                turn.release();
+            }
+        };
+
+        const next = (this.#swaps.get(file) ?? Promise.resolve()).then(guarded, guarded);
 
         this.#swaps.set(file, next);
 

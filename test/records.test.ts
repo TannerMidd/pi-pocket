@@ -19,9 +19,10 @@ import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { type ConversationId, defineDoc, type Storage } from "@earendil-works/pi-durable";
 import { createHandler } from "../src/server/http.ts";
-import { beginStage } from "../src/server/staged-dropins.ts";
+import { beginStage, readFirst, versionOf } from "../src/server/staged-dropins.ts";
 import type { RecordSnapshot } from "../types/pocket.d.ts";
 import { sidecar } from "../src/server/record-adoption.ts";
+import { checkpointDocuments } from "../src/server/record-checkpoint.ts";
 import type { SavedRows } from "../src/server/record-rows.ts";
 import { recordHistory } from "../src/server/record-stores.ts";
 import { history, compatible } from "../src/server/record-schema.ts";
@@ -125,6 +126,28 @@ async function setup(dir: string, source = v1, module = "trip") {
         get app() {
             return app;
         },
+        async recover(body: object, status = 200, who: keyof typeof people = "owner") {
+            const response = await fetch(
+                new URL(`/api/extension-records/${module}/recovery`, base),
+                {
+                    method: "POST",
+                    headers: {
+                        authorization: `Bearer ${people[who]}`,
+                        "x-pocket": "1",
+                        "content-type": "application/json",
+                    },
+                    body: JSON.stringify(body),
+                },
+            );
+            const text = await response.text();
+
+            assert.equal(response.status, status, text);
+
+            return JSON.parse(text);
+        },
+        enabled: (on: boolean) => app.setExtensionEnabled(owner(app), file, on),
+        point: (id = first) =>
+            app.harness.snapshot(checkpointDocuments(module).records, id, context),
         async boot(next: string) {
             await stop();
             writeFileSync(path, next);
@@ -135,6 +158,29 @@ async function setup(dir: string, source = v1, module = "trip") {
             await app.loader.reload(file);
         },
         disk: () => readFileSync(path, "utf8"),
+        async activate() {
+            const change = readFirst(folder, file);
+
+            await app.loader.applyStaged(file, {
+                first: {
+                    change,
+                    turnOn: () => {
+                        app.config.setExtensionEnabled(file, true);
+
+                        return () => app.config.setExtensionEnabled(file, false);
+                    },
+                },
+                still: () => {},
+            });
+
+            return versionOf(change);
+        },
+        withdraw: (expected?: string) =>
+            app.loader.withdrawStaged(file, {
+                ...(expected === undefined ? {} : { expected }),
+                still: () => {},
+                turnOff: () => app.setExtensionEnabled(owner(app), file, false),
+            }),
         stage: () => {
             const draft = join(beginStage(folder, file).folder, file);
 
@@ -362,6 +408,471 @@ test("a first write while the staged Undo waits for a tab invalidates the earlie
     assert.equal(s.disk(), next);
 });
 
+test("a staged project rename preserves the new fields on old reads and writes after Undo", async (t) => {
+    const s = await setup("rename");
+
+    t.after(s.stop);
+    const named = v2
+        .replace(
+            'fields: { title: "string", packed: "boolean", carrier: "string" }',
+            'fields: { label: "string", packed: "boolean", carrier: "string" }',
+        )
+        .replace(
+            'migrate: { carrier: "" }',
+            'ops: [{rename:"title", to:"label"}, {add:"carrier", default:""}]',
+        )
+        .replace("add: { title, packed, carrier }", "add: { label: title, packed, carrier }");
+    const one = await s.call({ revision: (await s.call()).revision, title: "Bag", packed: false });
+    const id = one.rows[0]!.id;
+    const before = await s.raw();
+
+    s.stage()(named);
+    await s.apply();
+    const two = await s.call();
+
+    assert.deepEqual(two.rows, [{ id, fields: { label: "Bag", packed: false, carrier: "" } }]);
+    assert.deepEqual(await s.raw(), before);
+    await s.call({ revision: two.revision, id, carrier: "Leo" });
+    const bound = await s.raw();
+
+    await s.apply(true);
+    assert.deepEqual(await s.raw(), bound);
+    assert.deepEqual((await s.call()).rows, one.rows);
+    await s.call({ revision: one.revision, id, title: "Stale", packed: true }, "owner", 409);
+    const changed = await s.call(
+        { revision: (await s.call()).revision, id, title: "Pack", packed: true },
+        "guest",
+    );
+
+    await s.call({ revision: changed.revision, title: "Key", packed: false });
+    await s.boot(named);
+    const reopened = await s.call();
+
+    assert.deepEqual(reopened.rows[0], {
+        id,
+        fields: { label: "Pack", packed: true, carrier: "Leo" },
+    });
+    assert.deepEqual(reopened.rows[1]!.fields, { label: "Key", packed: false, carrier: "" });
+    assert.equal(await s.point(), undefined);
+});
+
+test("only manual first-activation Undo is fenced after committing a refused step", async (t) => {
+    const s = await setup("first-undo");
+    const code = v2.replace('earlier: "project"', 'earlier: "refuse"');
+
+    t.after(s.stop);
+    await s.enabled(false);
+    s.stage()(code);
+    await s.activate();
+    await s.withdraw(); // Just declaring a refusal does not block Undo.
+    assert.equal(s.disk(), v1);
+    s.stage()(code);
+    const expected = await s.activate();
+    const result = await s.call({
+        revision: (await s.call()).revision,
+        title: "Ticket",
+        packed: false,
+        carrier: "Sam",
+    });
+    const before = await s.raw();
+    const point = await s.point();
+
+    await assert.rejects(s.withdraw(), /Recover records in Extensions/);
+    assert.equal(s.disk(), code);
+    assert.equal(s.app.loader.enabled(s.file), true);
+    assert.deepEqual(await s.call(), result);
+    assert.deepEqual(await s.raw(), before);
+    assert.deepEqual(await s.point(), point);
+    await s.withdraw(expected); // Failed startup still withdraws the exact candidate and leaves data intact.
+    assert.equal(s.disk(), v1);
+    assert.equal(s.app.loader.enabled(s.file), false);
+    assert.deepEqual(await s.raw(), before);
+    assert.deepEqual(await s.point(), point);
+});
+
+const batch = (revision: string, ...changes: unknown[]) => ({ revision, changes });
+const protectedLists = (upgrade = false) => `export default (_,web) => {
+    const versions = [{version:1, fields:{pair:"string",cost:"string",note:"string"}}];
+    ${
+        upgrade
+            ? `versions.push({version:2,fields:{name:"string",surname:"string",cost:"number"},earlier:"refuse",
+        ops:[{split:"pair",to:["name","surname"],separator:" "},{convert:"cost",fallback:0},{drop:"note"}]});`
+            : ""
+    }
+    const items = web.records("items", {versions,grants:true});
+    const tags = web.records("tags",{versions:[{version:1, fields:{item:{ref:"items"},title:"string"}}],grants:true});
+    web.conversationRoute("GET","list/:id",async r => ({items:await items.read(r),tags:await tags.read(r)}),{conversation:"id"});
+    web.conversationRoute("POST","list/:id",r=>web.saveRecords(r,r.body),{conversation:"id"});
+}`;
+
+type Lists = { items: RecordSnapshot; tags: RecordSnapshot };
+const item = { pair: "Ann Brown", cost: "4", note: "private" };
+const upgraded = { name: "Anne", surname: "Brown", cost: 8 };
+
+test("owner recovery restores the exact batch, grants and ledger after restart; stale and cross-scope confirmations cannot write", async (t) => {
+    const s = await setup("recover", protectedLists());
+
+    t.after(s.stop);
+    const read = (id = s.first) => s.call<Lists>(undefined, "owner", 200, id);
+    const guest = s.app.config.users.find((user) => user.name === "Jay")!.id;
+    const empty = await read();
+    const created = await s.call<Lists>({
+        items: batch(empty.items.revision, { add: item, as: "one" }),
+        tags: batch(empty.tags.revision, { add: { item: "@one", title: "early" } }),
+    });
+    const id = created.items.rows[0]!.id;
+    const tag = created.tags.rows[0]!.id;
+    const grant = (access: "edit" | null) => ({ grant: id, user: guest, access });
+    const edit = (name: string) => ({ replace: id, fields: { ...upgraded, name } });
+    const changeTag = { replace: tag, fields: { item: id, title: "later" } };
+    const target = { conversationId: s.first };
+
+    await s.call({ items: batch(created.items.revision, grant("edit")) });
+    await s.call(
+        { items: batch((await read(s.second)).items.revision, { add: item }) },
+        "owner",
+        200,
+        s.second,
+    );
+    const old = await read();
+    const tags = () => s.app.harness.snapshot(rowsFor("trip.tags"), s.first, context);
+    const oldTags = await tags();
+    const before = await s.raw();
+
+    s.stage()(protectedLists(true));
+    await s.apply();
+    const page = await read();
+
+    assert.deepEqual(page.items.rows[0]!.fields, { name: "Ann", surname: "Brown", cost: 4 });
+    assert.deepEqual(await s.raw(), before);
+    await s.call(
+        {
+            items: batch(page.items.revision, edit("Bad")),
+            tags: batch(old.tags.revision, changeTag),
+        },
+        "owner",
+        409,
+    );
+    await s.call(
+        {
+            items: batch(page.items.revision, edit("Bad")),
+            tags: batch(
+                page.tags.revision,
+                { ...changeTag, fields: { item: id, title: "bad" } },
+                { remove: id },
+            ),
+        },
+        "owner",
+        404,
+    );
+    assert.equal(await s.point(), undefined);
+    assert.deepEqual(await s.raw(), before);
+    await s.call({
+        items: batch(page.items.revision, edit("Anne"), grant(null)),
+        tags: batch(page.tags.revision, changeTag),
+    });
+    const point = await s.point();
+
+    assert.ok(point?.seal);
+    assert.equal(await s.point(s.second), undefined);
+    await assert.rejects(s.apply(true), /needs newer code/);
+    assert.equal(s.disk(), protectedLists(true));
+    await s.recover(target, 409);
+    await s.enabled(false);
+    await s.recover(target, 403, "guest");
+    await s.recover(target, 403, "viewer");
+    await s.recover({ ...target, confirm: true }, 400);
+    const first = await s.recover(target);
+
+    assert.equal(first.available, true);
+    assert.equal(first.changes.length, 2);
+    assert.equal(
+        first.changes.find((entry: { collection: string }) => entry.collection === "items")
+            .sharing[0].edit,
+        1,
+    );
+    assert.doesNotMatch(JSON.stringify(first), /Ann Brown|private|later/);
+    await s.recover({ conversationId: s.second, confirm: first.revision }, 409);
+    await s.recover({ confirm: first.revision }, 409);
+    await s.enabled(true);
+    await s.call({ items: batch((await read()).items.revision, edit("Later")) });
+    assert.deepEqual(await s.point(), point);
+    await s.enabled(false);
+    const changed = await s.raw();
+    const changedTags = await tags();
+
+    assert.notDeepEqual(changedTags, oldTags);
+    await s.recover({ ...target, confirm: first.revision }, 409);
+    assert.deepEqual(await s.raw(), changed);
+    assert.deepEqual(await tags(), changedTags);
+    await s.boot(protectedLists(true));
+    const preview = await s.recover(target);
+
+    assert.deepEqual(await s.point(), point);
+    assert.ok((await s.recover({ ...target, confirm: preview.revision })).restored);
+    assert.deepEqual(await s.raw(), before);
+    assert.deepEqual(await tags(), oldTags);
+    assert.equal(await s.point(), undefined);
+    await s.recover({ ...target, confirm: preview.revision }, 409);
+    assert.equal(s.disk(), protectedLists(true));
+    await s.boot(protectedLists());
+    await s.enabled(true);
+    const recovered = await read();
+
+    assert.deepEqual(recovered.items.rows, old.items.rows);
+    assert.deepEqual(recovered.tags.rows, old.tags.rows);
+    await s.call({ items: batch(old.items.revision, grant(null)) }, "owner", 409);
+});
+
+test("app-wide recovery ignores session confirmations and leaves the session collection unchanged", async (t) => {
+    const code = (upgrade: boolean) => `export default (_,web) => {
+        const versions = [{version:1,fields:{label:"string",text:"string"}}];
+        const local = web.records("local", versions);
+        ${upgrade ? `versions.push({version:2,fields:{line:"string"},earlier:"refuse",ops:[{join:["label","text"],to:"line",separator:": "}]});` : ""}
+        const shared = web.records("shared", {versions,scope:"app"});
+        const bound = {conversation:"id"};
+        web.conversationRoute("GET","list/:id",async r=>({items:await shared.read(r),tags:await local.read(r)}),bound);
+        web.conversationRoute("POST","list/:id", r=>web.saveRecords(r,r.body),bound);
+    }`;
+    const s = await setup("app-recovery", code(false));
+
+    t.after(s.stop);
+    const read = (id = s.first) => s.call<Lists>(undefined, "owner", 200, id);
+    const add = { add: { label: "Shelf", text: "Blue" } };
+    const original = await read();
+
+    await s.call({ local: batch(original.tags.revision, add) });
+    await s.call({ shared: batch(original.items.revision, add) });
+    const before = await read();
+    const old = await s.raw();
+
+    await s.load(code(true));
+    const joined = await read();
+
+    assert.equal(joined.items.rows[0]!.fields.line, "Shelf: Blue");
+    await s.call({ shared: batch(joined.items.revision, { add: { line: "Another" } }) });
+    assert.equal((await read(s.second)).items.rows.length, 2);
+    await s.enabled(false);
+    const preview = await s.recover({});
+
+    assert.equal(preview.changes[0].collection, "shared");
+    assert.equal((await s.recover({ conversationId: s.first })).available, false);
+    await s.recover({ conversationId: s.first, confirm: preview.revision }, 409);
+    await s.recover({ confirm: preview.revision });
+    assert.deepEqual(await s.raw(), old);
+    await s.boot(code(false));
+    await s.enabled(true);
+    assert.deepEqual((await read()).tags.rows, before.tags.rows);
+    assert.deepEqual((await read(s.second)).items.rows, before.items.rows);
+});
+
+test("a saved grant that no longer has a recipient leaves every document and the checkpoint alone", async (t) => {
+    const s = await setup("lost-recipient", protectedLists());
+
+    t.after(s.stop);
+    const read = () => s.call<Lists>();
+    const user = s.app.config.users.find((each) => each.name === "Jay")!.id;
+    const first = await s.call<Lists>({
+        items: batch((await read()).items.revision, { add: item }),
+    });
+    const grant = first.items.rows[0]!.id;
+
+    await s.call({ items: batch(first.items.revision, { grant, user, access: "edit" }) });
+    await s.load(protectedLists(true));
+    await s.call({ items: batch((await read()).items.revision, { grant, user, access: null }) });
+    await s.enabled(false);
+    const target = { conversationId: s.first };
+    const preview = await s.recover(target);
+    const before = await s.raw();
+    const saved = await s.point();
+
+    s.app.config.removeUser(user);
+    const refused = await s.recover({ ...target, confirm: preview.revision }, 409);
+
+    assert.match(refused.error, /no longer receive/);
+    assert.deepEqual(await s.raw(), before);
+    assert.deepEqual(await s.point(), saved);
+    assert.equal(s.disk(), protectedLists(true));
+});
+
+test("an absent first binding and absent rows return to absence; a damaged seal blocks replacement and restore", async (t) => {
+    const code = v2.replace('earlier: "project"', 'earlier: "refuse"');
+    const s = await setup("absent", code);
+
+    t.after(s.stop);
+    const target = { conversationId: s.first };
+    const before = await s.raw();
+    const write = async () =>
+        s.call({
+            revision: (await s.call()).revision,
+            title: "Rope",
+            packed: true,
+            carrier: "Kai",
+        });
+
+    await write();
+    await s.enabled(false);
+    const preview = await s.recover(target);
+
+    assert.equal(preview.changes[0].ledgerVersion, 0);
+    await s.recover({ ...target, confirm: preview.revision });
+    assert.deepEqual(await s.raw(), before);
+    await s.enabled(true);
+    await write();
+    await s.app.harness.commit(async (tx) => {
+        const point = await tx.doc(checkpointDocuments("trip").records, s.first);
+
+        point.payload += " ";
+    }, context);
+    const damaged = await s.point();
+    const live = await s.raw();
+    const next = code.replace(
+        "    ]);",
+        `        { version: 3, fields: { title:"string",packed:"boolean",carrier:"string",n:"number" },migrate:{n:0},earlier:"refuse" },\n    ]);`,
+    );
+
+    await s.load(next);
+    await s.call(
+        {
+            revision: (await s.call()).revision,
+            id: live.a && Object.keys(live.a.rows)[0],
+            carrier: "Lee",
+        },
+        "owner",
+        409,
+    );
+    await s.enabled(false);
+    await s.recover(target, 409);
+    assert.deepEqual(await s.point(), damaged);
+    assert.deepEqual(await s.raw(), live);
+});
+
+test("an empty scope keeps the earlier ledger, a project step keeps its point and the next refusal replaces it", async (t) => {
+    const s = await setup("generations");
+    const target = { conversationId: s.first };
+    const two = v2.replace('earlier: "project"', 'earlier: "refuse"');
+    const append = (code: string, version: number, extra: string, earlier: string) =>
+        code.replace(
+            "    ]);",
+            `        {version:${version},fields:{title:"string",packed:"boolean",carrier:"string",${extra}},migrate:{v${version}:0},earlier:"${earlier}"},\n    ]);`,
+        );
+    const three = append(two, 3, 'v3:"number"', "project");
+    const four = append(three, 4, 'v3:"number",v4:"number"', "refuse");
+    const add = async () =>
+        s.call({ revision: (await s.call()).revision, title: "Hat", packed: true, carrier: "Kai" });
+
+    t.after(s.stop);
+    await s.call(
+        {
+            revision: (await s.call(undefined, "owner", 200, s.second)).revision,
+            title: "Other",
+            packed: true,
+        },
+        "owner",
+        200,
+        s.second,
+    );
+    const before = await s.raw();
+
+    await s.load(two);
+    const added = await add();
+    const id = added.rows[0]!.id;
+    const older = await s.point();
+
+    await s.enabled(false);
+    const preview = await s.recover(target);
+
+    assert.equal(preview.changes[0].ledgerVersion, 1);
+    assert.equal(preview.changes[0].restoreVersion, 0);
+    await s.enabled(true);
+    await s.load(three);
+    await s.call({ revision: (await s.call()).revision, id, carrier: "Eve" });
+    assert.deepEqual(await s.point(), older);
+    const middle = await s.raw();
+
+    await s.load(four);
+    await s.call({ revision: (await s.call()).revision, id, carrier: "Lee" });
+    const current = await s.raw();
+    const point = await s.point();
+
+    assert.notDeepEqual(point, older);
+    await s.enabled(false);
+    await s.recover({ ...target, confirm: preview.revision }, 409);
+    const latest = await s.recover(target);
+
+    assert.equal(latest.changes[0].restoreVersion, 3);
+    await s.app.harness.commit(async (tx) => {
+        const ledger = await tx.doc(s.ledger);
+
+        ledger.schema = before.meta!.schema;
+    }, context);
+    await s.recover({ ...target, confirm: latest.revision }, 409);
+    assert.deepEqual(await s.raw(), { ...current, meta: before.meta });
+    assert.deepEqual(await s.point(), point);
+    await s.app.harness.commit(async (tx) => {
+        const ledger = await tx.doc(s.ledger);
+
+        ledger.schema = current.meta!.schema;
+    }, context);
+    await s.recover({ ...target, confirm: (await s.recover(target)).revision });
+    assert.deepEqual(await s.raw(), middle);
+    assert.deepEqual((await s.raw()).b, before.b);
+});
+
+test("later links prevent recovery from removing their target; forks and other scopes keep their ledger floor", async (t) => {
+    const s = await setup("links", protectedLists());
+
+    t.after(s.stop);
+    const read = (id = s.first) => s.call<Lists>(undefined, "owner", 200, id);
+    const saveOne = async (id = s.first) =>
+        s.call<Lists>(
+            { items: batch((await read(id)).items.revision, { add: upgraded }) },
+            "owner",
+            200,
+            id,
+        );
+
+    const restore = async (id = s.first) => {
+        const target = { conversationId: id };
+        const preview = await s.recover(target);
+
+        await s.recover({ ...target, confirm: preview.revision });
+
+        return preview.changes[0];
+    };
+
+    await s.call({ items: batch((await read()).items.revision, { add: item }) });
+    await s.load(protectedLists(true));
+    const added = await saveOne();
+    const link = await s.call<Lists>({
+        tags: batch((await read()).tags.revision, {
+            add: { item: added.items.rows[1]!.id, title: "hold" },
+        }),
+    });
+
+    await s.enabled(false);
+    const original = await s.raw();
+
+    await s.recover({ conversationId: s.first }, 409);
+    assert.deepEqual(await s.raw(), original);
+    await s.enabled(true);
+    await s.call({ tags: batch((await read()).tags.revision, { remove: link.tags.rows[0]!.id }) });
+    await saveOne(s.second);
+    await say(s.app, s.first, "Ready?");
+    const last = (await s.app.transcripts.allEntries(s.first, false)).at(-1)!;
+    const fork = await s.app.commands.fork(s.first, owner(s.app), { entryId: last.id });
+
+    await s.enabled(false);
+    assert.equal((await restore()).pinned, true);
+    assert.equal((await restore(s.second)).pinned, true);
+    assert.equal((await restore(fork.id)).ledgerVersion, 1);
+    await s.boot(protectedLists());
+    await s.enabled(true);
+    assert.deepEqual((await read()).items.rows[0]!.fields, item);
+    assert.equal((await read(s.second)).items.rows.length, 0);
+    assert.deepEqual((await read(fork.id)).items.rows, (await read()).items.rows);
+});
+
 // This unmodified drop-in predates web.records. Only its route creates the original data.
 const legacy = readFileSync(new URL("./record-fields/readings-v1.ts", import.meta.url), "utf8");
 const bridge = readFileSync(new URL("../docs/examples/readings.ts", import.meta.url), "utf8");
@@ -417,6 +928,18 @@ async function readings(t: TestContext, dir: string) {
 
     return { s, stored, source, first, second };
 }
+
+test("adopt: a managed operation never runs against the original token or the sidecar", async (t) => {
+    const { s, stored } = await readings(t, "bridge-ops");
+    const before = await stored();
+
+    await assert.rejects(
+        s.load(bridge.replace('migrate: { note: "" }', 'ops: [{ add: "note", default: "" }]')),
+        /web.adoptRecords: use only additive/,
+    );
+    assert.deepEqual(await stored(), before);
+    assert.equal(await s.point(), undefined);
+});
 
 test("adopt: preview and failed saves leave the original usable; the first save binds only its source and the module history", async (t) => {
     const { s, stored, first, second } = await readings(t, "upgrade");
