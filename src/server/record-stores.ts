@@ -25,7 +25,8 @@ import {
 } from "./record-sharing.ts";
 import { recordLimits, rowId } from "./record-fields.ts";
 import { nativeTree } from "./sharing-docs.ts";
-import { RecordIndexes } from "./record-index.ts";
+import { type BaseRead, BaseTables, RecordIndexes } from "./record-index.ts";
+import type { RecordChangeSet } from "./api/records-v2.ts";
 import { prepareQuery } from "./record-query.ts";
 import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
 import {
@@ -59,6 +60,7 @@ import {
 import {
     applyChanges,
     type Audience,
+    changeSet,
     checkedChanges,
     digest,
     openRows,
@@ -73,6 +75,18 @@ export type RecordChange = {
     source?: ConversationId;
     users?: ReadonlySet<string>;
     sharing?: boolean;
+    /** `recordsV2`: the row ids the save changed. */
+    changes?: RecordChangeSet;
+};
+
+/** What a committed save wrote to one collection: a base table splices it (`recordsV2`). */
+type Written = {
+    binding: RecordBinding;
+    data: SavedRows;
+    full: History;
+    /** The stored revision the save read, or undefined for a new document. */
+    before: string | undefined;
+    changes: RecordChangeSet;
 };
 
 export type RecordAccess = Pick<WebRequest, "snapshot" | "commit" | "context"> & {
@@ -369,9 +383,32 @@ async function readPage(
     };
 }
 
+/** The physical rows of a collection and the audience of the request (`recordsV2` base tables). */
+async function readBase(
+    module: string,
+    binding: RecordBinding,
+    access: () => ManagedAccess,
+): Promise<BaseRead> {
+    const { snapshot: read, source, context, authorize } = access();
+
+    await authorize?.();
+    const { ledger, records, shared } = documents(module, binding);
+    const full = verify(binding, await read(ledger, context), module);
+
+    access();
+    const saved =
+        binding.reader.scope === "app"
+            ? await read(shared, context)
+            : await read(records, source!, context);
+    const audience = await readAudience(module, binding, access);
+
+    return { data: openRows(saved, binding.stored, full), full, audience };
+}
+
 export class RecordStores {
     readonly #tails = new Map<string, Promise<void>>();
     readonly #indexes = new RecordIndexes();
+    readonly #tables = new BaseTables();
     readonly #onChange?: (change: RecordChange) => void;
     readonly #bindings: (module: string) => RecordBinding[];
 
@@ -383,9 +420,25 @@ export class RecordStores {
         this.#bindings = bindings;
     }
 
-    /** Under the module fence, drop affected projections before notifying any listener. */
-    publish(change: RecordChange) {
+    /**
+     * Under the module fence, drop affected projections before notifying any listener. With `written` (`recordsV2`),
+     * splice the save into its cached base table instead of dropping it.
+     */
+    publish(change: RecordChange, written?: Written) {
         this.#indexes.invalidate(change.module, change);
+
+        if (written) {
+            this.#tables.apply(
+                change.module,
+                written.binding,
+                change.source,
+                written,
+                written.changes,
+            );
+        } else {
+            this.#tables.invalidate(change.module, change);
+        }
+
         this.#onChange?.(change);
     }
 
@@ -664,6 +717,7 @@ export class RecordStores {
                         const sets = name === module ? bindings : this.#bindings(name);
 
                         this.#indexes.invalidate(name);
+                        this.#tables.invalidate(name);
                         affected.forEach((id) => notify.add(id));
 
                         for (const { reader } of sets) {
@@ -823,9 +877,30 @@ export class RecordStores {
                         startRewrite(data, full, edits);
                     }
 
-                    const affected = applyChanges(data, edits, binding.reader, full, audience);
+                    const changes = recordLimits().v2 ? changeSet() : undefined;
+                    const affected = applyChanges(
+                        data,
+                        edits,
+                        binding.reader,
+                        full,
+                        audience,
+                        changes,
+                    );
 
-                    return { binding, full, name, data, affected, audience, edits };
+                    const prior = originals.get(name)?.revision;
+
+                    return {
+                        binding,
+                        full,
+                        name,
+                        data,
+                        affected,
+                        audience,
+                        edits,
+                        changes,
+                        rewrite,
+                        prior,
+                    };
                 });
 
                 checkReferences(after, rows, results);
@@ -872,8 +947,28 @@ export class RecordStores {
                 binding.stored = full;
             }
 
-            for (const { name, affected } of saved) {
-                this.publish({ module, collection: name, source: scope, users: affected });
+            for (const { binding, name, data, full, affected, changes, rewrite, prior } of saved) {
+                const written =
+                    changes && !rewrite
+                        ? {
+                              binding,
+                              data,
+                              full,
+                              before: prior,
+                              changes,
+                          }
+                        : undefined;
+
+                this.publish(
+                    {
+                        module,
+                        collection: name,
+                        source: scope,
+                        users: affected,
+                        ...(changes ? { changes } : {}),
+                    },
+                    written,
+                );
             }
 
             return Object.fromEntries(
@@ -932,27 +1027,57 @@ export class RecordStores {
             query: (request, input) =>
                 this.#run(module, async () => {
                     access(request, false);
-                    const { target, execute } = prepareQuery(binding, input);
+                    const prepared = prepareQuery(binding, input);
+                    const { target, execute } = prepared;
+                    const v2 = recordLimits().v2;
 
                     const open = (set: RecordBinding) => {
                         const check = () => authorizeRequest(request, set, false);
 
-                        return this.#indexes.open(
-                            module,
-                            set,
-                            check,
-                            async () => (await readPage(module, set, check)).page,
-                        );
+                        return v2
+                            ? this.#tables.open(
+                                  module,
+                                  set,
+                                  check,
+                                  () => readBase(module, set, check),
+                                  () => readAudience(module, set, check),
+                              )
+                            : this.#indexes.open(
+                                  module,
+                                  set,
+                                  check,
+                                  async () => (await readPage(module, set, check)).page,
+                              );
                     };
 
                     const root = await open(binding);
                     const linked = target && (target === binding ? root : await open(target));
+                    const opened = new Map([[binding, root]]);
 
-                    // Request rights or the live tool audience can change during the second read.
-                    root.recheck();
-                    linked?.recheck();
+                    if (linked) {
+                        opened.set(target!, linked);
+                    }
 
-                    return execute(root.index, linked?.index);
+                    for (const set of prepared.bindings) {
+                        if (!opened.has(set)) {
+                            opened.set(set, await open(set));
+                        }
+                    }
+
+                    if (prepared.index && "ensure" in root.index) {
+                        await root.index.ensure(prepared.index.name, prepared.index.keys);
+                    }
+
+                    // Request rights or the live tool audience can change during the later reads.
+                    for (const each of opened.values()) {
+                        each.recheck();
+                    }
+
+                    return execute(
+                        root.index,
+                        linked?.index,
+                        new Map([...opened].map(([set, each]) => [set, each.index])),
+                    );
                 }),
             prior: (request) =>
                 this.#run(module, async () => {

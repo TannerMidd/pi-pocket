@@ -1,13 +1,22 @@
 /** Declarative queries over authorized records. Neither callbacks nor SQL cross the data boundary. */
-import type { RecordQuery, RecordQueryResult, RecordVersion } from "../../types/pocket.d.ts";
+import type { RecordQuery, RecordVersion } from "../../types/pocket.d.ts";
+import type { RecordQueryResultV2, RecordQueryV2 } from "./api/records-v2.ts";
 import { HttpError } from "./errors.ts";
-import { exact, plain, reference, rowId, scalar, validName } from "./record-fields.ts";
+import {
+    exact,
+    plain,
+    recordLimits,
+    reference,
+    rowId,
+    scalar,
+    validName,
+} from "./record-fields.ts";
 import {
     bound,
     compare,
     order,
     type Plan,
-    type RecordIndex,
+    type QueryIndex,
     type Row,
     type Value,
 } from "./record-index.ts";
@@ -22,7 +31,20 @@ type Filter = {
     upper?: { value: Value; inclusive: boolean };
     matches: (value?: Value) => boolean;
 };
-type Match = Row & { linked?: Row };
+type Match = Row & { linked?: Row; joined?: Record<string, Row | null> };
+/** The most joins of one query (`RecordQueryV2.joins`), and the longest chain of them. */
+export const MAX_JOINS = 4;
+export const MAX_JOIN_DEPTH = 3;
+type Join = {
+    alias: string;
+    via: string;
+    from?: string;
+    left: boolean;
+    binding: RecordBinding;
+    conditions: Map<string, Filter>;
+    order: string[];
+    depth: number;
+};
 
 function check(condition: unknown): asserts condition {
     if (!condition) {
@@ -116,21 +138,8 @@ function columns(schema: Schema, names: unknown) {
     return [...names];
 }
 
-/** Seek an equality prefix and the following range. A covering order needs no result sort. */
-function windowFor(
-    index: RecordIndex,
-    schema: RecordVersion,
-    conditions: Map<string, Filter>,
-    orderBy: string[],
-    id: string | undefined,
-    plan: Plan,
-) {
-    if (id) {
-        const row = index.get(id, plan);
-
-        return { rows: row ? [row] : [], start: 0, end: row ? 1 : 0, sort: false };
-    }
-
+/** The index a query reads: an equality prefix and the following range. A covering order needs no result sort. */
+function chooseIndex(schema: RecordVersion, conditions: Map<string, Filter>, orderBy: string[]) {
     const sortKeys = orderBy.filter((key) => conditions.get(key)?.eq === undefined);
     let best = {
         name: "$id",
@@ -169,7 +178,23 @@ function windowFor(
         }
     }
 
-    const { name, keys, prefix, sort } = best;
+    return best;
+}
+
+function windowFor(
+    index: QueryIndex,
+    chosen: ReturnType<typeof chooseIndex>,
+    conditions: Map<string, Filter>,
+    id: string | undefined,
+    plan: Plan,
+) {
+    if (id) {
+        const row = index.get(id, plan);
+
+        return { rows: row ? [row] : [], start: 0, end: row ? 1 : 0, sort: false };
+    }
+
+    const { name, keys, prefix, sort } = chosen;
     const rows = index.ordered(name, keys);
     const range = keys.length > prefix.length ? conditions.get(keys[prefix.length]!) : undefined;
     const { lower, upper } = range ?? {};
@@ -187,6 +212,75 @@ function windowFor(
           : rows.length;
 
     return { rows, start, end, sort };
+}
+
+/** Absence (a left join's `null`) sorts first, as an absent field does. */
+function orderJoined(a: Row | null | undefined, b: Row | null | undefined, by: readonly string[]) {
+    return a === b ? 0 : !a ? -1 : !b ? 1 : order(a, b, by);
+}
+
+/** Check the joins of a v2 query against the root and each other, in an order where each comes after its `from`. */
+function planJoins(binding: RecordBinding, input: RecordQueryV2): Map<string, Join> {
+    const plans = new Map<string, Join>();
+    const joins = input.joins;
+
+    check(plain(joins) && input.join === undefined);
+    const aliases = Object.keys(joins);
+
+    check(aliases.length >= 1 && aliases.length <= MAX_JOINS);
+
+    const resolve = (alias: string, trail: ReadonlySet<string>) => {
+        if (plans.has(alias)) {
+            return;
+        }
+
+        check(validName(alias) && alias.length <= 64 && !trail.has(alias));
+        const spec: unknown = joins[alias];
+
+        options(spec, ["via", "from", "kind", "where", "orderBy"]);
+        const { via, from, kind } = spec as Record<string, unknown>;
+
+        check(kind === undefined || kind === "inner" || kind === "left");
+        let source = binding;
+        let depth = 1;
+
+        if (from !== undefined) {
+            check(typeof from === "string" && Object.hasOwn(joins, from));
+            resolve(from, new Set([...trail, alias]));
+            const parent = plans.get(from)!;
+
+            source = parent.binding;
+            depth = parent.depth + 1;
+        }
+
+        check(depth <= MAX_JOIN_DEPTH);
+        const fields = source.reader.versions.at(-1)!.fields;
+
+        check(validName(via) && Object.hasOwn(fields, via));
+        const name = reference(fields[via]!);
+        const target = source.targets?.find((item) => item.reader.name === name);
+
+        check(target);
+        const linked = target.reader.versions.at(-1)!.fields;
+        const { where, orderBy } = spec as Record<string, unknown>;
+
+        plans.set(alias, {
+            alias,
+            via,
+            ...(from === undefined ? {} : { from: from as string }),
+            left: kind === "left",
+            binding: target,
+            conditions: filters(linked, where),
+            order: columns(linked, orderBy),
+            depth,
+        });
+    };
+
+    for (const alias of aliases) {
+        resolve(alias, new Set());
+    }
+
+    return plans;
 }
 
 function measures(schema: Schema, aggregate: RecordQuery["aggregate"]) {
@@ -245,8 +339,11 @@ function measures(schema: Schema, aggregate: RecordQuery["aggregate"]) {
         );
 }
 
-/** Validate and detach before any asynchronous authorization or I/O. */
-export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
+/**
+ * Validate and detach before any asynchronous authorization or I/O. With `recordsV2`, a query can also name up to 4
+ * joins (`joins`), chained up to 3 deep; `bindings` then lists each distinct collection they read, to open once.
+ */
+export function prepareQuery(binding: RecordBinding, input: RecordQueryV2 = {}) {
     options(input, [
         "id",
         "where",
@@ -258,6 +355,7 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
         "aggregate",
         "limit",
         "after",
+        ...(recordLimits().v2 ? ["joins"] : []),
     ]);
     const schema = binding.reader.versions.at(-1)!;
     const { id, direction = "asc", count, groupBy, limit = 100, after } = input;
@@ -284,6 +382,7 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
         linked = target.reader.versions.at(-1)!.fields;
     }
 
+    const joins = input.joins === undefined ? new Map<string, Join>() : planJoins(binding, input);
     const ownOrder = columns(schema.fields, input.orderBy);
     const partnerOrder = columns(linked, input.join?.orderBy);
     const conditions = filters(schema.fields, input.where);
@@ -293,12 +392,31 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
     const aggregate = input.aggregate !== undefined;
     const fingerprint = digest({ ...input, after: undefined });
     const sign = direction === "desc" ? -1 : 1;
+    const chosen = chooseIndex(schema, conditions, ownOrder);
+    const joinOrder = [...joins.values()].filter((join) => join.order.length);
 
-    function execute(index: RecordIndex, partner?: RecordIndex): RecordQueryResult {
+    /**
+     * Run on opened indexes. `others` holds the index of each collection a join reads (`bindings`). A v2 index can
+     * present a row with what its audience may see of it; a legacy index's rows already are.
+     */
+    function execute(
+        index: QueryIndex,
+        partner?: QueryIndex,
+        others?: ReadonlyMap<RecordBinding, QueryIndex>,
+    ): RecordQueryResultV2 {
         const revision = index.page.revision;
         const linkedRevision = partner?.page.revision;
+        const linkedRevisions = joins.size
+            ? Object.fromEntries(
+                  [...joins.values()].map(({ alias, binding: set }) => [
+                      alias,
+                      others!.get(set)!.page.revision,
+                  ]),
+              )
+            : undefined;
         const cursor = (position: number) =>
-            `${position}:${digest([revision, linkedRevision, fingerprint, position])}`;
+            `${position}:${digest([revision, linkedRevision ?? linkedRevisions, fingerprint, position])}`;
+        const own = (row: Row) => index.present?.(row) ?? row;
         const offset = after ? Number.parseInt(after, 10) : 0;
 
         if (after && cursor(offset) !== after) {
@@ -306,14 +424,15 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
         }
 
         const plan: Plan = { index: "$id", probes: 0, examined: 0, sorted: 0 };
-        const result: RecordQueryResult = {
+        const result: RecordQueryResultV2 = {
             revision,
             ...(partner ? { linkedRevision } : {}),
+            ...(linkedRevisions ? { linkedRevisions } : {}),
             rows: [],
             plan,
         };
-        const window = windowFor(index, schema, conditions, ownOrder, id, plan);
-        const sort = window.sort || !!partnerOrder.length;
+        const window = windowFor(index, chosen, conditions, id, plan);
+        const sort = window.sort || !!partnerOrder.length || joinOrder.length > 0;
         const stream = !sort && !groupBy && !aggregate && !count;
         const selected: Match[] = [];
 
@@ -337,7 +456,42 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
                     continue;
                 }
 
-                match = { ...row, linked };
+                match = { ...own(row), linked: partner.present?.(linked) ?? linked };
+            } else if (joins.size) {
+                const joined: Record<string, Row | null> = {};
+                let kept = true;
+
+                for (const join of joins.values()) {
+                    const from = join.from === undefined ? row : joined[join.from];
+                    const key = from?.fields[join.via];
+                    const target = others!.get(join.binding)!;
+                    const found = typeof key === "string" ? target.get(key, plan) : undefined;
+
+                    if (found && matches(found, join.conditions)) {
+                        joined[join.alias] = found;
+                    } else if (join.left) {
+                        // A hidden target and a missing one look the same: no existence oracle.
+                        joined[join.alias] = null;
+                    } else {
+                        kept = false;
+                        break;
+                    }
+                }
+
+                if (!kept) {
+                    continue;
+                }
+
+                for (const join of joins.values()) {
+                    const found = joined[join.alias];
+                    const target = others!.get(join.binding)!;
+
+                    joined[join.alias] = found ? (target.present?.(found) ?? found) : null;
+                }
+
+                match = { ...own(row), joined };
+            } else if (index.present) {
+                match = own(row);
             }
 
             if (stream && selected.length === limit) {
@@ -350,13 +504,21 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
 
         if (sort) {
             plan.sorted = selected.length;
-            selected.sort(
-                (a, b) =>
-                    sign *
-                    ((partnerOrder.length && order(a.linked!, b.linked!, partnerOrder)) ||
-                        order(a, b, ownOrder) ||
-                        compare(a.id, b.id)),
-            );
+            selected.sort((a, b) => {
+                let difference = partnerOrder.length
+                    ? order(a.linked!, b.linked!, partnerOrder)
+                    : 0;
+
+                for (const join of joinOrder) {
+                    difference ||= orderJoined(
+                        a.joined?.[join.alias],
+                        b.joined?.[join.alias],
+                        join.order,
+                    );
+                }
+
+                return sign * (difference || order(a, b, ownOrder) || compare(a.id, b.id));
+            });
         }
 
         if (count || aggregate || groupBy) {
@@ -401,5 +563,12 @@ export function prepareQuery(binding: RecordBinding, input: RecordQuery = {}) {
         return structuredClone(result);
     }
 
-    return { target, execute };
+    return {
+        target,
+        /** Each distinct collection the joins read, to open once. */
+        bindings: [...new Set([...joins.values()].map((join) => join.binding))],
+        /** The index the root reads: a v2 index sorts it ahead (`ensure`), in slices. */
+        index: id === undefined ? { name: chosen.name, keys: chosen.keys } : undefined,
+        execute,
+    };
 }

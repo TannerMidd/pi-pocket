@@ -332,12 +332,43 @@ export function snapshot(
     return { revision: revision(data, source, load, audience), rows };
 }
 
+/** What one save changed, by row id, as `applyChanges` collects it (`RecordChangeSet` in `api/records-v2.ts`). */
+export type ChangeSetDraft = {
+    added: Set<string>;
+    replaced: Set<string>;
+    removed: Set<string>;
+    grantChanged: Set<string>;
+};
+
+export function changeSet(): ChangeSetDraft {
+    return { added: new Set(), replaced: new Set(), removed: new Set(), grantChanged: new Set() };
+}
+
+/** A row added and removed in the same save was never there; one added, then replaced, is only added. */
+function settle(set: ChangeSetDraft) {
+    for (const id of set.added) {
+        set.replaced.delete(id);
+
+        if (set.removed.delete(id)) {
+            set.added.delete(id);
+            set.grantChanged.delete(id);
+        }
+    }
+
+    for (const id of set.removed) {
+        set.replaced.delete(id);
+        set.grantChanged.delete(id);
+    }
+}
+
+/** `changed`, when given, collects the ids each change touched (`recordsV2` base tables and live deltas). */
 export function applyChanges(
     data: SavedRows,
     changes: Changes,
     reader: History,
     full: History,
     audience?: Audience,
+    changed?: ChangeSetDraft,
 ): Set<string> | undefined {
     const { rows, grants } = data;
     // A grant also rotates the row revision. Include all readers before or after this transaction,
@@ -383,6 +414,7 @@ export function applyChanges(
             }
 
             rows[id] = advance(change.add, reader.versions.length, full);
+            changed?.added.add(id);
             continue;
         }
 
@@ -453,6 +485,7 @@ export function applyChanges(
             }
 
             item.revision = randomUUID();
+            changed?.grantChanged.add(id);
             continue;
         }
 
@@ -480,9 +513,15 @@ export function applyChanges(
             const merged = replaceFields(old, change.fields, reader, full);
 
             rows[id] = checkFields(merged, full.versions, false);
+            changed?.replaced.add(id);
         } else {
             delete rows[id];
+            changed?.removed.add(id);
         }
+    }
+
+    if (changed) {
+        settle(changed);
     }
 
     const limit = large(full) ? LARGE_ROWS : MOST;
