@@ -384,7 +384,7 @@ test("a personal workspace keeps one composer and one owner review through recov
             "true",
         "the current session's approvals after reload",
     );
-    await session(page, "built-in", draft);
+    await session(page, "desk", draft);
     assert.deepEqual(
         page.logs().filter((entry) => entry.level === "error" && entry.text.startsWith("Uncaught")),
         [],
@@ -454,7 +454,9 @@ test("moving a page preserves an unsent draft but changing its shape or session 
         await see("window.show");
         await see(`show("${screen}") || document.querySelector('.ext-page')`);
         await see(`document.querySelector('${field}')?.value === ''`);
-        await page.type({ selector: field }, pageText);
+        await page.evaluate(`document.querySelector('${field}').focus()`);
+        await page.type(undefined, pageText);
+        await see(`document.querySelector('${field}').value === ${JSON.stringify(pageText)}`);
         await page.evaluate(`
             window.old = document.querySelector('${field}');
             old.setSelectionRange(125, 134, "backward");
@@ -481,6 +483,7 @@ test("moving a page preserves an unsent draft but changing its shape or session 
     };
 
     await app.setExtensionEnabled(owner(app), "station.ts", true);
+    app.loader.watch();
     await page.setViewport({ width: 1280, height: 900, scale: 1, mobile: false });
     await page.navigate(
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
