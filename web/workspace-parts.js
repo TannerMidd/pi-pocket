@@ -1,6 +1,7 @@
 // Checked workspace mounts and the parts a layout left out. No store or product code here.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { html } from "./ui.js";
+import { sessionVisit } from "./store-state.js";
 import { hasView, renderDefault, renderView } from "./views.js";
 
 const counts = { navigation: 0, sessions: 0, dock: 0, people: 0, peeks: 0, widgets: 0 };
@@ -141,6 +142,7 @@ export function workspaceView(model, actions, mounts, pages, recoverPanel) {
 
         return {
             model: { ...model, part },
+            instance: sessionVisit(),
             actions,
             parts,
             required,
@@ -157,7 +159,7 @@ export function workspaceView(model, actions, mounts, pages, recoverPanel) {
 }
 
 // A layout can give the editor a new parent. Address the single protected field, not the shipped pane.
-const editor = ".composer-wrap .composer textarea";
+const editor = ".composer-wrap .composer :is(textarea, [data-composer-input])";
 const indexSearch = ".family-explorer .search input";
 const fields = [
     editor,
@@ -218,7 +220,10 @@ export function useWorkspaceFocus({ me, conversationId, extensionsRev, family },
 
         if (next && (focus === document.body || focus === next || focus === heading)) {
             next.focus({ preventScroll: true });
-            next.setSelectionRange(...selection);
+
+            if (typeof selection[0] === "number") {
+                next.setSelectionRange?.(...selection);
+            }
         }
     }, [me?.id, conversationId, extensionsRev, provider, family]);
 
