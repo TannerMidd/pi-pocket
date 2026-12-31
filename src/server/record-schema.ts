@@ -25,6 +25,40 @@ export type History = {
 };
 
 export const SETS = 16;
+export const HISTORY_BYTES = 64 * 1024;
+
+/** An opt-in at any version covers later writers, including older code using a compatible projection. */
+export function large(set: History, through = set.versions.length) {
+    return set.versions.some((step) => step.version <= through && step.large);
+}
+
+/** Index contents are derived. Only their complete ordered column definitions belong in the history. */
+function indexDefinitions(value: unknown, fields: RecordVersion["fields"]) {
+    if (!plain(value) || Object.keys(value).length > 16) {
+        invalid("declare up to 16 named indexes");
+    }
+
+    const indexes: Record<string, string[]> = {};
+
+    for (const name of Object.keys(value).sort()) {
+        const columns = value[name];
+
+        if (
+            !validName(name) ||
+            !plainArray(columns) ||
+            !columns.length ||
+            new Set(columns).size !== columns.length ||
+            !columns.every((key): key is string => validName(key) && Object.hasOwn(fields, key))
+        ) {
+            invalid("an index needs a name and distinct fields of this version");
+        }
+
+        indexes[name] = [...columns];
+    }
+
+    return indexes;
+}
+
 export type RecordPolicy = Pick<RecordOptions, "services" | "tools">;
 
 export { exact, plain, SIZE } from "./record-fields.ts";
@@ -69,19 +103,29 @@ export function history(
 
         const { fields, migrate, earlier } = step;
         const ops = Object.hasOwn(step, "ops");
+        const rewrite = step.rewrite === true;
+        const indexed = Object.hasOwn(step, "indexes");
         const keys = ["version", "fields"];
+
+        if (!adoption && indexed) {
+            keys.push("indexes");
+        }
+
+        if (!adoption && step.large === true) {
+            keys.push("large");
+        }
 
         if (ops && adoption) {
             invalid("use only additive migrate defaults on the adoption bridge", "adopt");
         }
 
         if (version > 1) {
-            keys.push(ops ? "ops" : "migrate", "earlier");
+            keys.push(ops ? "ops" : rewrite && !adoption ? "rewrite" : "migrate", "earlier");
         }
 
         if (!exact(step, keys) || !plain(fields)) {
             invalid(
-                `version ${version} needs fields${version === 1 ? " only" : ", migrate or ops, and earlier"}`,
+                `version ${version} needs fields${version === 1 ? "" : ", migrate, ops or rewrite, and earlier"}`,
             );
         }
 
@@ -103,6 +147,21 @@ export function history(
             next[key] = type;
         }
 
+        const options = {
+            ...(indexed ? { indexes: indexDefinitions(step.indexes, next) } : {}),
+            ...(step.large === true ? { large: true as const } : {}),
+        };
+
+        if (rewrite) {
+            if (earlier !== "refuse" || !names.length) {
+                invalid('rewrite requires fields and earlier: "refuse"');
+            }
+
+            ordered.push({ version, fields: next, rewrite: true, earlier, ...options });
+            prior = next;
+            continue;
+        }
+
         if (ops) {
             if (earlier !== "project" && earlier !== "refuse") {
                 invalid(`version ${version}: earlier must be project or refuse`);
@@ -113,6 +172,7 @@ export function history(
                 fields: next,
                 ops: checkOps(step.ops, prior, next, earlier),
                 earlier,
+                ...options,
             });
             prior = next;
             continue;
@@ -124,12 +184,15 @@ export function history(
 
         const added = names.filter((key) => !Object.hasOwn(prior, key));
 
-        if (!added.length) {
-            invalid(`version ${version} must add at least one field`);
+        const altersIndexes =
+            JSON.stringify(options.indexes ?? {}) !== JSON.stringify(ordered.at(-1)?.indexes ?? {});
+
+        if (!names.length || (!added.length && !altersIndexes && !options.large)) {
+            invalid(`version ${version} must add a field or change indexes or capacity`);
         }
 
         if (version === 1) {
-            ordered.push({ version, fields: next });
+            ordered.push({ version, fields: next, ...options });
         } else {
             const required = added.filter((key) => !optional(next[key]!));
 
@@ -151,7 +214,7 @@ export function history(
                 defaults[key] = value;
             }
 
-            ordered.push({ version, fields: next, migrate: defaults, earlier });
+            ordered.push({ version, fields: next, migrate: defaults, earlier, ...options });
         }
 
         prior = next;
@@ -182,8 +245,10 @@ export function history(
         checked.grants = true;
     }
 
-    if (Buffer.byteLength(JSON.stringify(checked)) > SIZE) {
-        invalid(`the history exceeds ${SIZE} bytes of JSON`);
+    const budget = adoption ? SIZE : HISTORY_BYTES;
+
+    if (Buffer.byteLength(JSON.stringify(checked)) > budget) {
+        invalid(`the history exceeds ${budget} bytes of JSON`);
     }
 
     // Defaults must also stay bounded after a split, conversion or join.
@@ -203,8 +268,9 @@ export function declaration(name: string, input: readonly RecordVersion[] | Reco
     if (
         !plain(input) ||
         Object.keys(input).some(
-            (key) => !["versions", "scope", "grants", "services", "tools"].includes(key),
+            (key) => !["versions", "scope", "grants", "services", "tools", "typed"].includes(key),
         ) ||
+        (input.typed !== undefined && input.typed !== true) ||
         (input.scope !== undefined && input.scope !== "conversation" && input.scope !== "app") ||
         (input.grants !== undefined && typeof input.grants !== "boolean")
     ) {
@@ -346,6 +412,10 @@ export function advance(fields: Fields, from: number, full: History): Fields {
     let next = { ...fields };
 
     for (const step of full.versions.slice(from)) {
+        if (step.rewrite) {
+            throw new HttpError(409, "This collection needs an owner rewrite before use.");
+        }
+
         applyOps(next, step);
 
         if (step.ops) {

@@ -2,11 +2,25 @@
 import { randomUUID } from "node:crypto";
 import { defineDoc, type ConversationId, type Tx } from "@earendil-works/pi-durable";
 import { HttpError } from "./errors.ts";
-import { BYTES, digest, openRows, rowId, stamp, type SavedRows } from "./record-rows.ts";
-import { exact, type History, SETS } from "./record-schema.ts";
+import {
+    BYTES,
+    LARGE_BYTES,
+    digest,
+    openRows,
+    rowId,
+    stamp,
+    type SavedRows,
+} from "./record-rows.ts";
+import { exact, type History, large, SETS } from "./record-schema.ts";
 
 // Store detached JSON, not a proxy to the live document that this transaction is about to change.
-const LIMIT = 2 * BYTES;
+function budget(catalog: readonly History[], source?: ConversationId) {
+    const extended = catalog.some(
+        (set) => (set.scope === "app") === (source === undefined) && large(set),
+    );
+
+    return 2 * (extended ? LARGE_BYTES : BYTES);
+}
 
 type Sealed = { payload: string; seal: string };
 type Entry = {
@@ -62,7 +76,7 @@ export async function unseal(
     if (
         !exact(doc, ["payload", "seal"]) ||
         typeof doc.payload !== "string" ||
-        Buffer.byteLength(doc.payload) > LIMIT ||
+        Buffer.byteLength(doc.payload) > budget(catalog, source) ||
         doc.seal !== digest([module, doc.payload])
     ) {
         unsafe();
@@ -252,8 +266,13 @@ export async function checkpointRecords(
         ],
     } satisfies Checkpoint);
 
-    if (Buffer.byteLength(payload) > LIMIT) {
-        throw new HttpError(409, "The record recovery point exceeds 16 MiB. Nothing was saved.");
+    const limit = budget(after, source);
+
+    if (Buffer.byteLength(payload) > limit) {
+        throw new HttpError(
+            409,
+            `The record recovery point exceeds ${limit / 1024 ** 2} MiB. Nothing was saved.`,
+        );
     }
 
     const sealed = { payload, seal: digest([module, payload]) };

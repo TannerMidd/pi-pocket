@@ -3494,6 +3494,12 @@ export interface RecordVersion {
     readonly fields: Readonly<Record<string, RecordField>>;
     readonly migrate?: Readonly<Record<string, string | boolean | number>>;
     readonly ops?: readonly RecordOp[];
+    /** The complete set of secondary indexes for this version. Each ends implicitly in the row id. */
+    readonly indexes?: Readonly<Record<string, readonly string[]>>;
+    /** Raise the storage and recovery budgets from this version onwards. */
+    readonly large?: true;
+    /** Require an explicit owner rewrite of existing rows instead of defaults or ops. */
+    readonly rewrite?: true;
     readonly earlier?: "project" | "refuse";
 }
 
@@ -3504,6 +3510,8 @@ export interface RecordVersion {
  */
 export interface RecordOptions {
     readonly versions: readonly RecordVersion[];
+    /** Infer the read, write and query fields from the last literal schema in versions. */
+    readonly typed?: true;
     readonly scope?: "conversation" | "app";
     readonly grants?: boolean;
     readonly services?: "read" | Readonly<Record<string, "read" | "edit">>;
@@ -3520,19 +3528,116 @@ export interface RecordRecipient {
     readonly name: string;
 }
 
+type RecordValues = Record<string, string | boolean | number>;
+type RecordValue<D> = D extends { readonly type: infer T }
+    ? RecordValue<T>
+    : D extends { readonly enum: readonly (infer E)[] }
+      ? E
+      : D extends "number"
+        ? number
+        : D extends "boolean"
+          ? boolean
+          : string;
+
+/**
+ * Fields of the last literal schema of a typed collection. A dynamic history retains the general record type.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordFields<T> = T extends {
+    readonly typed: true;
+    readonly versions: readonly [...unknown[], { readonly fields: infer D }];
+}
+    ? {
+          -readonly [K in keyof D as D[K] extends { optional: true } ? never : K]: RecordValue<
+              D[K]
+          >;
+      } & {
+          -readonly [K in keyof D as D[K] extends { optional: true } ? K : never]?: RecordValue<
+              D[K]
+          >;
+      }
+    : RecordValues;
+
 /**
  * A copy of the visible rows in the declared schema. Keep the revision that came with them.
  * @since 1.0.0
  * @experimental
  */
-export interface RecordSnapshot {
+export interface RecordSnapshot<F = RecordValues> {
     revision: string;
     rows: {
         id: string;
-        fields: Record<string, string | boolean | number>;
+        fields: F;
         /** Present only on a protected collection in the declaring module's owner-only route. */
         grants?: Record<string, "read" | "edit">;
     }[];
+}
+
+type RecordWhere<F> = {
+    readonly [K in keyof F]?:
+        | F[K]
+        | { readonly in: readonly F[K][] }
+        | { readonly ne: F[K] }
+        | { readonly exists: boolean }
+        | { readonly gt?: F[K]; readonly gte?: F[K]; readonly lt?: F[K]; readonly lte?: F[K] };
+};
+type RecordColumn<F> = keyof F & string;
+type RecordNumberColumn<F> = {
+    [K in RecordColumn<F>]: number extends F[K] ? K : never;
+}[RecordColumn<F>];
+type RecordMeasures = Record<string, number | null>;
+
+/**
+ * A page of a managed collection, optionally matched to one visible row through a declared reference.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordQuery<F = RecordValues> {
+    readonly id?: string;
+    readonly where?: RecordWhere<F>;
+    readonly orderBy?: readonly RecordColumn<F>[];
+    readonly direction?: "asc" | "desc";
+    readonly join?: {
+        readonly via: RecordColumn<F>;
+        readonly where?: RecordWhere<RecordValues>;
+        readonly orderBy?: readonly string[];
+    };
+    readonly count?: boolean;
+    readonly groupBy?: RecordColumn<F>;
+    readonly aggregate?: Readonly<
+        Record<
+            string,
+            {
+                readonly op: "sum" | "avg" | "min" | "max";
+                readonly field: RecordNumberColumn<F>;
+            }
+        >
+    >;
+    readonly limit?: number;
+    readonly after?: string;
+}
+
+/**
+ * Revisions cover each visible collection, not just the returned window. Use them for edits.
+ * @since 1.0.0
+ * @experimental
+ */
+export interface RecordQueryResult<F = RecordValues> {
+    revision: string;
+    linkedRevision?: string;
+    rows: (RecordSnapshot<F>["rows"][number] & { linked?: RecordSnapshot["rows"][number] })[];
+    next?: string;
+    count?: number;
+    aggregate?: RecordMeasures;
+    groups?: {
+        key: string | number | boolean | null;
+        count: number;
+        aggregate: RecordMeasures;
+        linked?: RecordSnapshot["rows"][number];
+    }[];
+    /** Work on authorized rows only; never includes cache or audience details. */
+    plan: { index: string; probes: number; examined: number; sorted: number };
 }
 
 /**
@@ -3540,18 +3645,21 @@ export interface RecordSnapshot {
  * @since 1.0.0
  * @experimental
  */
-export interface ConversationRecords {
-    read(request: WebRequest | ToolCallRef): Promise<RecordSnapshot>;
+export interface ConversationRecords<F = RecordValues> {
+    read(request: WebRequest | ToolCallRef): Promise<RecordSnapshot<F>>;
+    query(request: WebRequest | ToolCallRef, query?: RecordQuery<F>): Promise<RecordQueryResult<F>>;
+    /** The declaring owner's view of the physical rows before a required rewrite. */
+    prior(request: WebRequest): Promise<RecordSnapshot & { version: number }>;
     save(
         request: WebRequest | ToolCallRef,
         revision: string,
         changes: readonly (
-            | { add: Record<string, string | boolean | number> }
-            | { replace: string; fields: Record<string, string | boolean | number> }
+            | { add: F }
+            | { replace: string; fields: F }
             | { remove: string }
             | { grant: string; user: string; access: "read" | "edit" | null }
         )[],
-    ): Promise<RecordSnapshot>;
+    ): Promise<RecordSnapshot<F>>;
     recipients(request: WebRequest): Promise<RecordRecipient[]>;
 }
 
@@ -3568,6 +3676,7 @@ export type RecordBatch = Readonly<
             readonly changes: readonly (
                 | Parameters<ConversationRecords["save"]>[2][number]
                 | { add: Record<string, string | number | boolean>; as: string }
+                | { rewrite: readonly { id: string; fields: RecordValues }[] }
             )[];
         }
     >
@@ -3642,7 +3751,10 @@ export interface Web {
      * @since 1.0.0
      * @experimental
      */
-    records(name: string, versions: readonly RecordVersion[] | RecordOptions): ConversationRecords;
+    records<const T extends readonly RecordVersion[] | RecordOptions>(
+        name: string,
+        versions: T,
+    ): ConversationRecords<RecordFields<T>>;
     /**
      * Save a batch in one transaction. Key both changes and returned snapshots by collection name.
      * @since 1.0.0
@@ -9879,6 +9991,20 @@ export interface Pocket {
         label?: string;
         conversationId?: number;
     }): boolean;
+    /**
+     * Live GET of this module's own route. Watch every collection it uses, including linked targets.
+     * @since 1.0.0
+     * @experimental
+     */
+    useRecordQuery<T = unknown>(
+        path: string,
+        targets: readonly Parameters<Pocket["onRecords"]>[0][],
+    ): {
+        loading: boolean;
+        data?: T;
+        error?: Error;
+        refresh(): void;
+    };
     /**
      * Calls `listener` when visible changes occur in a managed record collection, or when a watched
      * provider changes. Omit module for this module, or name a provider or cap:<name>. Omit conversationId
