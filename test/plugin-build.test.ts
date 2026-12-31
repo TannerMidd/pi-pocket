@@ -194,7 +194,64 @@ test(
 );
 
 test(
-    "Chromium draws Photon's result from the packed TS client and its package-relative Wasm",
+    "one optional worker shares the build stamp but cannot rely on the page import map",
+    { skip },
+    () => {
+        const folder = join(root, "compute");
+        const out = join(folder, "compute");
+        const src = join(folder, "src");
+        const worker = join(src, "worker.ts");
+        const built = join(out, "worker.js");
+        const client = join(src, "client.js");
+
+        run(0, "new", folder, "--bundle", "--npm", "@example/compute");
+        linkBuilder(folder);
+        const original = readFileSync(client, "utf8");
+
+        writeFileSync(
+            client,
+            `${original}
+        export { h } from "preact";
+        export const start = () => new Worker(new URL("./worker.js", import.meta.url), { type: "module" });`,
+        );
+        const math = join(src, "math.ts");
+        const extra = join(src, "worker.js");
+
+        mkdirSync(worker);
+        assert.match(run(1, "build", folder), /at most one regular worker/);
+        renameSync(worker, join(src, "not-an-entry"));
+        writeFileSync(
+            worker,
+            `self.onmessage = async () => postMessage((await import("./math")).answer);`,
+        );
+        writeFileSync(math, `export const answer: number = 42;`);
+        writeFileSync(extra, "");
+        assert.match(run(1, "build", folder), /at most one regular worker/);
+        rmSync(extra);
+        run(0, "build", folder);
+        const good = readFileSync(built, "utf8");
+        const chunk = readdirSync(out).find((file) => file.startsWith("chunk-"));
+
+        assert.ok(chunk && good.includes(`./${chunk}`));
+        assert.match(readFileSync(join(out, "index.js"), "utf8"), /"preact"/);
+        writeFileSync(math, `export { h as answer } from "preact";`);
+        assert.match(run(1, "build", folder), /worker.*import map.*preact/);
+        assert.equal(readFileSync(built, "utf8"), good);
+        writeFileSync(worker, `import "./extra.css";`);
+        writeFileSync(join(src, "extra.css"), `body { margin: 0; }`);
+        assert.match(run(1, "build", folder), /Import CSS from src\/client/);
+        rmSync(worker);
+        writeFileSync(built, "// manual edit");
+        assert.match(run(1, "build", folder), /Move your files/);
+        writeFileSync(built, good);
+        run(0, "build", folder);
+        assert.ok(!existsSync(built) && !existsSync(join(out, chunk)));
+        assert.match(run(1, "check", folder), /worker\.js|not one of its own files/);
+    },
+);
+
+test(
+    "Chromium runs a packed module worker with Photon's lazy JS chunk and package-relative Wasm",
     {
         skip: skip || (!findBrowser() && "no Chromium-based browser"),
     },
@@ -216,12 +273,22 @@ test(
         assert.equal(readFileSync(manifest, "utf8"), JSON.stringify(project));
         const output = run(0, "test", folder, "--browser", "--pack", "pair.tgz");
 
-        assert.match(output, /Browser actions passed/);
-        const { files, manifest: packed } = await checkNpmArchive(
-            readFileSync(join(root, "pair.tgz")),
-        );
+        assert.match(output, /TypeScript passed[\s\S]*Browser actions passed/);
+        const {
+            files,
+            manifest: packed,
+            browser,
+        } = await checkNpmArchive(readFileSync(join(root, "pair.tgz")));
 
         assert.deepEqual(packed.piPocket, project.piPocket);
+        assert.equal(browser.workers, true);
+        assert.equal(browser.wasm, true);
+        assert.equal(browser.client, "owner");
+        assert.match(
+            files.get("color-pair/index.js")!.toString(),
+            /new Worker\(new URL\("\.\/worker\.js",import\.meta\.url\)/,
+        );
+        assert.match(files.get("color-pair/worker.js")!.toString(), /import\("\.\/chunk-/);
         const wasm = [...files.keys()].find((file) => file.endsWith(".wasm"));
 
         assert.ok(wasm);

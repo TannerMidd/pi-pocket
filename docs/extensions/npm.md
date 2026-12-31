@@ -92,9 +92,19 @@ To use `build` in an existing project:
 - For images, fonts and WebAssembly, `new URL("./engine.wasm", import.meta.url)` follows the source module, including inside a dependency. With a file import like `import engine from "./engine.wasm"`, use `new URL(engine, import.meta.url)` before `fetch`. A bare relative string would resolve against the **app page**, not the versioned module. Computed paths are not bundled.
 - If the browser bundle pushes the install past 2 MiB, request the larger budget below explicitly: `"piPocket": { "module": "my-title", "api": 2, "browser": "large" }`. Build never changes the manifest. Include required licenses and notices with the release.
 
-**Try real WebAssembly.** Copy the `docs/extensions/npm/color-pair/` folder from Pi Pocket to your development folder. It has a [manifest](npm/color-pair/package.json), [server](npm/color-pair/color-pair.ts), [client](npm/color-pair/src/client.ts), [CSS](npm/color-pair/src/style.css) and [test](npm/color-pair/plugin.test.mjs). Inside the copy, run the last 3 commands above with `../color-pair.tgz` as the output. The test opens the sheet, presses **Invert color**, and waits for Photon to turn `#336699` into `#cc9966`. The JS chunk and its `.wasm` load only on that click.
+**Add a module worker.** Put one optional `src/worker.ts` or `src/worker.js` beside the client (the same extensions work for both). `plugin build` bundles the worker as `worker.js` beside `index.js`. Use that **output** name even for a TypeScript worker. In the client:
 
-Already have a bundler, or need a worker or custom loaders? Keep it. Supply the same self-contained files and skip `plugin build`. A single-file client can still use `web.client("my-title.js", { access: "owner" })` but cannot use relative imports.
+```js
+const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+worker.onmessage = ({ data }) => showResult(data);
+worker.postMessage(input);
+```
+
+Start it only when needed. Handle errors and call `worker.terminate()` when finished or when the component unmounts. Use ordinary local imports and literal dynamic imports in the worker. It has no page import map. Keep host imports and CSS out of worker code, even in modules shared with the client. The worker needs no default export or manifest field. `plugin check` checks the packed worker URL and files; it does not start a worker.
+
+**Try a real worker and WebAssembly.** Copy `docs/extensions/npm/color-pair/` from Pi Pocket to your development folder. It has a [manifest](npm/color-pair/package.json), [server](npm/color-pair/color-pair.ts), [client](npm/color-pair/src/client.ts), [worker](npm/color-pair/src/worker.ts), [CSS](npm/color-pair/src/style.css) and [test](npm/color-pair/plugin.test.mjs). Inside the copy, run the last 3 commands above with `../color-pair.tgz` as the output. The test opens the sheet, presses **Invert color**, and waits for Photon to turn `#336699` into `#cc9966`. Only that click starts the worker and loads the JS chunk and its `.wasm`.
+
+Already have a bundler, or need several workers or custom loaders? Keep it. Supply the same self-contained files and skip `plugin build`. A single-file client can still use `web.client("my-title.js", { access: "owner" })` but cannot use relative imports.
 
 **npm size limits** count bytes, not characters:
 
@@ -117,13 +127,13 @@ These checks do not prove safety. They do not follow aliases, evaluate generated
 Give the consumer's project first. For each required extension, give **a local project folder or a `.tgz` file**. You can mix them on one command. In a copy of `docs/extensions/npm`, try the first command. If you have the table publisher's release archive instead of the source folder, use the second:
 
 ```sh
-pi-pocket plugin test chart table --pack chart.tgz
+pi-pocket plugin test chart table --browser --pack chart.tgz
 pi-pocket plugin test chart ./orchard-table-1.0.0.tgz --pack chart.tgz
 ```
 
 Use a new output name for each run. `plugin check` accepts the same peers without running their code. Get a trusted archive from the publisher and verify it before testing. For a package on public npm, you can download an exact release separately with `npm pack @publisher/name@1.0.0 --ignore-scripts`. A regular package folder you already have, such as `./node_modules/@publisher/name`, also works as a local project. A live drop-in, a receipt or a link is not a package. The runner never searches an installed profile or downloads missing peers.
 
-The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d.ts) through [package.json](npm/table/package.json) as `exports["./contract"].types` and declares `piPocket.contract` with the service's module name and exact version. The [chart](npm/chart/fruit-chart.ts) imports only `Table` from `@orchard/table/contract`. Its [manifest](npm/chart/package.json) declares the package and service versions it can use:
+The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d.ts) through [package.json](npm/table/package.json) as `exports["./contract"].types` and declares `piPocket.contract` with the capability and its exact version. The [chart](npm/chart/fruit-chart.ts) imports only `Table` from `@orchard/table/contract`. Its [manifest](npm/chart/package.json) declares the package and service versions it can use:
 
 ```json
 {
@@ -132,43 +142,23 @@ The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d
     "requires": {
         "@orchard/table": {
             "version": "^1.0.0",
-            "contract": { "name": "fruit-table", "version": "^1.0.0" }
+            "contract": { "capability": "fruit-table", "version": "^1.0.0" }
         }
     }
 }
 ```
 
-A string such as `"@orchard/table": "^1.0.0"` requires that package. Add a contract only when another provider of that service is acceptable. Neither form grants access. Look up the service on every call with `web.use<Table>("fruit-table")` and pass the original request. A provider can go away.
+A string such as `"@orchard/table": "^1.0.0"` requires that package. Add a contract only when another provider of that service is acceptable. Neither form grants access. Look up the service on every call with `web.use<Table>("cap:fruit-table")` and pass the original request. A provider can go away.
 
 The command packs project folders and reads supplied archives as-is. It checks each archive with the installer's rules. Supply one compatible version of each required peer, including any peers it needs. The type check uses the public export from the packed table, not a private source file. Change `table.counts(request)` to `table.counts(42)`: `pi-pocket plugin check chart table` fails before either module loads. Restore the call to run the [paired test](npm/chart/plugin.test.mjs). It checks that a guest cannot add a row. The owner adds two plums and sees `plum ▇▇`. The chart reads authorized rows through the service and stores no copy. Only the chart goes into `chart.tgz`. The examples are not public releases.
 
+With `--browser`, the owner opens the [table panel](npm/table/fruit-table.js) and a guest opens the [chart panel](npm/chart/fruit-chart.js) in the same session. The owner shares one plum through `pocket.shareRecord`, then revokes it. The guest sees one bar appear and disappear without refreshing. Both panels subscribe with `pocket.onRecords` before reading and stop on unmount. The table watches its own `fruit` collection. The chart watches `module: "cap:fruit-table"` and reads again through its own route. The server test separately uses owner-only routes for programmatic [grants and revocation](records.md#share-individual-rows). A Share button alone needs no such routes.
+
 ### Switch providers without changing the reader
 
-Use a **capability** instead of a module name when the implementation can change. In a copy of the [table](npm/table/fruit-table.ts), declare `"contract": { "capability": "fruit-table", "version": "1.0.0" }` in `piPocket`. Give `web.provide` the same capability:
+The table declares `"contract": { "capability": "fruit-table", "version": "1.0.0" }` in `piPocket` and calls `web.provide(table, { capability: "fruit-table" })`. The chart uses that capability instead of a module name. To require a particular module instead, use `"name": "fruit-table"` in both contracts, `web.provide(table)`, and `"fruit-table"` without `cap:` in both lookups.
 
-```ts
-web.provide({ counts } satisfies Table, { capability: "fruit-table" });
-```
-
-In the [chart](npm/chart/fruit-chart.ts), change the contract in `piPocket.requires` and the lookup, once:
-
-```json
-{
-    "@orchard/table": {
-        "version": "^1.0.0",
-        "contract": { "capability": "fruit-table", "version": "^1.0.0" }
-    }
-}
-```
-
-```ts
-import type { Table } from "@orchard/table/contract";
-
-// Inside the route, before checking table?.counts and passing the original request:
-const table = web.use<Table>("cap:fruit-table");
-```
-
-Now `@market/sql` can ship `orchard-sql.ts` with the same capability and its own `./contract` type export. Try `pi-pocket plugin test chart table`, then `pi-pocket plugin test chart orchard-sql`. The reader and its test stay the same. The isolated type check resolves only `@orchard/table/contract` to the selected provider's packed declaration. This does not install or run an alias for the package.
+For example, `@market/sql` can ship `orchard-sql.ts` with the same capability, the same `fruit` collection and its own `./contract` type export. Try `pi-pocket plugin test chart table`, then `pi-pocket plugin test chart orchard-sql`. The reader and its test stay the same. The isolated type check resolves only `@orchard/table/contract` to the selected provider's packed declaration. This does not install or run an alias for the package.
 
 Turn off `fruit-table.ts` and turn on `orchard-sql.ts`. A local provider can instead put the same exact contract in `orchard-sql.contract.json` beside its code. Install and update checks for the reader need **one** live provider with a matching declaration. At runtime the [first live provider and fallback](reference/web.md#provide) still apply. Switching moves no data, grants or npm ownership. A `name` contract still needs that module, even if a capability has the same spelling.
 

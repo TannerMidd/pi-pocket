@@ -3,7 +3,7 @@ import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./help
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
@@ -23,40 +23,30 @@ const need = { version: "^1", contract: { ...offer, version: "^1" } };
 
 after(cleanUp);
 
-/** Adapt the public named example once. Both runs use the same chart, type import and guest checks. */
+/** Both runs use the published sample chart unchanged, including its type import and guest checks. */
 function projects(dir: string) {
     const folder = (name: string) => join(root, dir, name);
     const reader = folder("chart");
     const table = folder("table");
     const sql = folder("sql");
-    const write = (path: string, manifest: object) =>
-        writeFileSync(join(path, "package.json"), JSON.stringify(manifest));
-    const readerPackage = JSON.parse(example("chart/package.json"));
+    const pkg = JSON.parse(example("table/package.json"));
 
-    mkdirSync(reader, { recursive: true });
-    readerPackage.piPocket.requires[original] = need;
-    write(reader, readerPackage);
+    cpSync(join(repo, "docs/extensions/npm/chart"), reader, { recursive: true });
+    cpSync(join(repo, "docs/extensions/npm/table"), table, { recursive: true });
+    mkdirSync(sql);
+    pkg.name = alternate;
+    pkg.version = "7.0.0";
+    pkg.piPocket.module = "orchard-sql";
+    pkg.files = ["orchard-sql.ts", "orchard-sql.js", "contract.d.ts"];
+    writeFileSync(join(sql, "package.json"), JSON.stringify(pkg));
+    writeFileSync(join(sql, "contract.d.ts"), example("table/contract.d.ts"));
+    writeFileSync(join(sql, "orchard-sql.js"), example("table/fruit-table.js"));
     writeFileSync(
-        join(reader, "fruit-chart.ts"),
-        example("chart/fruit-chart.ts").replace('"fruit-table"', '"cap:fruit-table"'),
+        join(sql, "orchard-sql.ts"),
+        example("table/fruit-table.ts")
+            .replace(original, alternate)
+            .replace("fruit-table.js", "orchard-sql.js"),
     );
-    writeFileSync(join(reader, "plugin.test.mjs"), example("chart/plugin.test.mjs"));
-
-    function provider(path: string, name: string, module: string, version: string) {
-        const pkg = JSON.parse(example("table/package.json"));
-        const code = example("table/fruit-table.ts")
-            .replace(original, name)
-            .replace("} satisfies Table);", '} satisfies Table, { capability: "fruit-table" });');
-
-        mkdirSync(path);
-        pkg.piPocket = { module, api: 2, contract: offer };
-        write(path, { ...pkg, name, version, files: [`${module}.ts`, "contract.d.ts"] });
-        writeFileSync(join(path, `${module}.ts`), code);
-        writeFileSync(join(path, "contract.d.ts"), example("table/contract.d.ts"));
-    }
-
-    provider(table, original, "fruit-table", "1.0.0");
-    provider(sql, alternate, "orchard-sql", "7.0.0");
 
     return { reader, table, sql };
 }

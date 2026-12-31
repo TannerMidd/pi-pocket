@@ -30,7 +30,7 @@ const project = process.argv[2] === "plugin";
 const USAGE = project
     ? `Usage: pi-pocket plugin install|update|remove <npm-name[@version]> [--preview]
        pi-pocket plugin new <folder> [--npm <package-name> [--bundle]]
-       pi-pocket plugin build <folder>  (bundle src/client with the project's local esbuild)
+       pi-pocket plugin build <folder>  (bundle src/client and optional src/worker with local esbuild)
        pi-pocket plugin check <folder> [peers...]  (files only)
        pi-pocket plugin test <folder> [peers...] [--browser] [--pack <output>] [--from <previous pack>]
 For npm, put npm and tsc on PATH. Give peers as project folders or .tgz files. Use .tgz for --from and --pack.

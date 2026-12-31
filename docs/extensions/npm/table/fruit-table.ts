@@ -18,6 +18,7 @@ export default function setup(_host: Host, web: Web) {
     });
     const owner = { conversation: "id", access: "owner" } as const;
 
+    web.client("fruit-table.js", { access: "owner" });
     web.conversationRoute(
         "GET",
         "rows/:id",
@@ -44,6 +45,7 @@ export default function setup(_host: Host, web: Web) {
         },
         owner,
     );
+    // The server trial exercises a programmatic grant and revoke. The panel uses the host sheet.
     web.conversationRoute(
         "GET",
         "recipients/:id",
@@ -70,7 +72,7 @@ export default function setup(_host: Host, web: Web) {
         },
         owner,
     );
-    web.provide({
+    const table: Table = {
         async counts(request) {
             const { rows } = page(await fruit.read(request));
 
@@ -81,5 +83,7 @@ export default function setup(_host: Host, web: Web) {
                 ]),
             );
         },
-    } satisfies Table);
+    };
+
+    web.provide(table, { capability: "fruit-table" });
 }

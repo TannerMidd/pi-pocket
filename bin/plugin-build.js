@@ -13,7 +13,7 @@ const assets = new Set([
     ".wasm",
 ]);
 const jsx = { jsxFactory: "h", jsxFragment: "Fragment" };
-const generated = /^(?:index|(?:chunk|asset)-[A-Z0-9]+)\.[a-z0-9]+$/;
+const generated = /^(?:worker\.js|(?:index|(?:chunk|asset)-[A-Z0-9]+)\.[a-z0-9]+)$/;
 
 function localBuilder(root, manifest) {
     const missing =
@@ -92,10 +92,35 @@ function supplied(path, kind) {
     return kind !== "url-token" && BROWSER_PACKAGES.has(path);
 }
 
-async function bundle(builder, root, entry, outdir) {
+/** A worker has no document import map. Check even lazy and shared chunks, not the page's own imports. */
+function checkWorker(outputs, entry) {
+    const reachable = new Set([entry]);
+
+    for (const path of reachable) {
+        const output = outputs[path];
+
+        if (output.cssBundle) {
+            throw new Error("Import CSS from src/client, not from the worker.");
+        }
+
+        for (const spec of output.imports) {
+            if (spec.external) {
+                throw new Error(
+                    `The worker cannot use the page's import map for ${spec.path}. Keep that import in the client.`,
+                );
+            }
+
+            if (spec.kind !== "file-loader") {
+                reachable.add(spec.path);
+            }
+        }
+    }
+}
+
+async function bundle(builder, root, entryPoints, outdir) {
     const result = await builder.build({
         absWorkingDir: root,
-        entryPoints: { index: entry },
+        entryPoints,
         bundle: true,
         platform: "browser",
         format: "esm",
@@ -134,6 +159,23 @@ async function bundle(builder, root, entry, outdir) {
             },
         ],
     });
+
+    for (const [path, info] of Object.entries(result.metafile.outputs)) {
+        if (basename(path) === "worker.js") {
+            checkWorker(result.metafile.outputs, path);
+        }
+
+        if (basename(path) === "index.js" && !info.exports.includes("default")) {
+            throw new Error(`${entryPoints.index}: export a default setup function.`);
+        }
+
+        for (const { external, path: spec, kind } of info.imports) {
+            if (external && !supplied(spec, kind) && !/^(?:data:|#)/.test(spec)) {
+                throw new Error(`Bundle ${spec} locally instead of loading it from ${path}.`);
+            }
+        }
+    }
+
     const files = new Map();
 
     for (const { path, contents } of result.outputFiles) {
@@ -144,18 +186,6 @@ async function bundle(builder, root, entry, outdir) {
         }
 
         files.set(name, contents);
-    }
-
-    for (const [path, info] of Object.entries(result.metafile.outputs)) {
-        if (basename(path) === "index.js" && !info.exports.includes("default")) {
-            throw new Error(`${entry}: export a default setup function.`);
-        }
-
-        for (const { external, path: spec, kind } of info.imports) {
-            if (external && !supplied(spec, kind) && !/^(?:data:|#)/.test(spec)) {
-                throw new Error(`Bundle ${spec} locally instead of loading it from ${path}.`);
-            }
-        }
     }
 
     return files;
@@ -232,16 +262,31 @@ export async function buildClient(root, manifest) {
     }
 
     const src = join(root, "src");
-    const entries = (
-        (await exists(src)) && (await lstat(src)).isDirectory() ? await readdir(src) : []
-    ).filter((file) => /^client\.(?:m?[jt]s|[jt]sx)$/.test(file));
+    const entries =
+        (await exists(src)) && (await lstat(src)).isDirectory()
+            ? await readdir(src, { withFileTypes: true })
+            : [];
+    const clients = entries.filter(({ name }) => /^client\.(?:m?[jt]s|[jt]sx)$/.test(name));
+    const workers = entries.filter(({ name }) => /^worker\.(?:m?[jt]s|[jt]sx)$/.test(name));
 
-    if (entries.length !== 1 || !(await lstat(join(src, entries[0]))).isFile()) {
+    if (clients.length !== 1 || !clients[0].isFile()) {
         throw new Error("Use one browser entry such as src/client.ts or src/client.js.");
     }
 
+    if (workers.length > 1 || (workers.length && !workers[0].isFile())) {
+        throw new Error(
+            "Use at most one regular worker entry such as src/worker.ts or src/worker.js.",
+        );
+    }
+
     const builder = localBuilder(root, manifest);
-    const files = await bundle(builder, root, `src/${entries[0]}`, outdir);
+    const entryPoints = { index: `src/${clients[0].name}` };
+
+    if (workers.length) {
+        entryPoints.worker = `src/${workers[0].name}`;
+    }
+
+    const files = await bundle(builder, root, entryPoints, outdir);
     const index = stamp(files) + Buffer.from(files.get("index.js")).toString();
     const old = await previous(outdir);
 

@@ -3,7 +3,8 @@
     "version": "1.0.0",
     "type": "module",
     "files": [
-        "fruit-chart.ts"
+        "fruit-chart.ts",
+        "fruit-chart.js"
     ],
     "devDependencies": {
         "@orchard/table": "1.0.0"
@@ -15,7 +16,7 @@
             "@orchard/table": {
                 "version": "^1.0.0",
                 "contract": {
-                    "name": "fruit-table",
+                    "capability": "fruit-table",
                     "version": "^1.0.0"
                 }
             }

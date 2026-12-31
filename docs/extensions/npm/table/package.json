@@ -4,6 +4,7 @@
     "type": "module",
     "files": [
         "fruit-table.ts",
+        "fruit-table.js",
         "contract.d.ts"
     ],
     "exports": {
@@ -15,7 +16,7 @@
         "module": "fruit-table",
         "api": 2,
         "contract": {
-            "name": "fruit-table",
+            "capability": "fruit-table",
             "version": "1.0.0"
         }
     }

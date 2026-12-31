@@ -5,51 +5,60 @@ export default function setup(pocket) {
 
     function Books() {
         const [list, setList] = useState(null);
-        const [error, setError] = useState(null);
-        const [busy, setBusy] = useState(false);
 
-        async function refresh(change) {
-            setBusy(true);
-            setError(null);
-            setList(null);
+        useEffect(() => {
+            let request = 0;
 
-            try {
-                if (change) {
-                    await pocket.api("share", { revision: list.revision, ...change });
+            const refresh = async () => {
+                const current = ++request;
+                const page = await pocket.api("books").catch((error) => ({ error: error.message }));
+
+                if (current === request) {
+                    setList(page);
                 }
+            };
 
-                setList(await pocket.api(pocket.me()?.role === "owner" ? "manage" : "books"));
-            } catch (failure) {
-                setError(failure.message);
-            } finally {
-                setBusy(false);
-            }
+            // The notification contains no books. Read only what this account can still see.
+            const stop = pocket.onRecords({ collection: "books" }, refresh);
+
+            void refresh();
+
+            return () => {
+                request++;
+                stop();
+            };
+        }, []);
+
+        if (!list) {
+            return html`<${pocket.Loader} label="Loading books" />`;
         }
 
-        useEffect(() => void refresh(), []);
-
-        function reader(book, { id, name }) {
-            const shared = book.grants?.[id] === "read";
-            const change = { row: book.id, user: id, access: shared ? null : "read" };
-
-            return html`<button key=${id} class="button" onClick=${() => refresh(change)}>
-                ${name}: ${shared ? "Stop sharing" : "Share book"}
-            </button>`;
+        if (list.error) {
+            return html`<p class="error-box">${list.error}</p>`;
         }
+
+        const canShare = pocket.me()?.role === "owner" && pocket.shareRecord;
+        const share = ({ id, fields }) =>
+            pocket.shareRecord({ collection: "books", row: id, label: fields.title });
 
         return html`<section aria-label="Reading list">
-            ${error && html`<p class="error-box">${error}</p>`}
-            ${list?.rows.length === 0 && html`<p>No books shared yet</p>`}
-            ${list?.rows.map(
+            ${!list.rows.length && html`<p>No books shared yet</p>`}
+            ${list.rows.map(
                 (book) =>
-                    html`<div key=${book.id}>
-                        <h2>${book.fields.title}</h2>
-                        ${list.recipients?.map((person) => reader(book, person))}
+                    html`<div class="setting" key=${book.id}>
+                        <span>${book.fields.title}</span>
+                        ${
+                            canShare &&
+                            html`<button
+                                class="button"
+                                aria-label=${`Share ${book.fields.title}`}
+                                onClick=${() => share(book)}
+                            >
+                                Share
+                            </button>`
+                        }
                     </div>`,
             )}
-            <button class="button" disabled=${busy} onClick=${() => refresh()}>
-                ${busy ? "Loading…" : "Refresh books"}
-            </button>
         </section>`;
     }
 
