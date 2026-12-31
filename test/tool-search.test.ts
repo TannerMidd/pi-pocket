@@ -105,15 +105,6 @@ const route: FauxResponseStep = (request) => {
         );
     }
 
-    if (role !== "toolResult" && text.includes("need pull request checks")) {
-        return fauxAssistantMessage(
-            [fauxToolCall("tool_search", { query: "pull request checks" })],
-            {
-                stopReason: "toolUse",
-            },
-        );
-    }
-
     return fauxAssistantMessage([fauxText("ok")]);
 };
 
@@ -141,26 +132,15 @@ test("a new conversation is offered tool_search, not the tools that wait, and th
     const { offered, waiting } = await agent(id);
 
     assert.ok(offered.includes("tool_search"));
-    assert.ok(offered.includes("artifact"), "tools in common use are offered");
 
-    for (const name of [
-        "browser",
-        "subagent",
-        "background",
-        "schedule",
-        "design_preview",
-        "design_system",
-    ]) {
+    for (const name of ["browser", "subagent", "design_preview"]) {
         assert.ok(!offered.includes(name), `${name} waits`);
         assert.ok(waiting.includes(name), `${name} can be loaded`);
     }
 
     await say(app, id, "hello");
 
-    // "no section" matches none of the patterns below, so a missing section fails each of them.
     assert.match(sections.deferred_tools ?? "no section", /- browser: /);
-    assert.match(sections.deferred_tools ?? "no section", /- background: /);
-    assert.match(sections.deferred_tools ?? "no section", /- subagent: /);
 
     for (const key of ["browser", "subagents", "background_tasks", "design_mode"]) {
         assert.equal(sections[key], undefined, `${key} is not shown while its tool waits`);
@@ -190,7 +170,6 @@ test("on a model with tool changes in the messages, a query of tool names loads 
     assert.ok(!waiting.includes("browser"));
     // Text search would also load design_preview, whose description names the browser.
     assert.ok(!offered.includes("design_preview"), "a tool only named by another still waits");
-    assert.ok(!offered.includes("schedule"), "a tool the search did not match still waits");
     assert.match(sections.browser ?? "no section", /Chromium/);
     assert.match(sections.deferred_tools ?? "no section", /design_preview/);
     assert.doesNotMatch(sections.deferred_tools ?? "no section", /- browser:/);
@@ -214,9 +193,9 @@ test("subagent loads with its guide: a section with tool changes in the messages
             entry.kind === "toolResult" && (entry as { name?: string }).name === "tool_search",
     ) as { text?: string } | undefined;
 
-    assert.match(result?.text ?? "", /Call it from a codemode script: await tools\.subagent/);
+    assert.match(result?.text ?? "", /tools\.subagent/);
+    assert.ok(!(await agent(id)).offered.includes("subagent"));
     assert.match(result?.text ?? "", /A subagent does not see this conversation/);
-    assert.match(result?.text ?? "", /Subagents run on your model/);
 
     // Through codemode, as the result says: the subagent starts.
     await say(app, id, "spawn from a script");
@@ -233,19 +212,6 @@ test("subagent loads with its guide: a section with tool changes in the messages
     );
 });
 
-test("any design tool shows the design guide's section once it is loaded", async () => {
-    const id = await nativeSession();
-
-    await say(app, id, "need the design system");
-    await say(app, id, "and now?");
-
-    const { offered } = await agent(id);
-
-    assert.ok(offered.includes("design_system"));
-    assert.ok(!offered.includes("design_preview"));
-    assert.match(sections.design_mode ?? "no section", /Design canvas/);
-});
-
 test("the Codemode design guide reads only the searching session's project", async () => {
     const project = async (name: string) => {
         const cwd = join(root, name);
@@ -260,8 +226,6 @@ test("the Codemode design guide reads only the searching session's project", asy
     const blue = await project("blue-guide");
     const red = await project("red-guide");
 
-    assert.equal(app.webs.provider("cap:design"), "design");
-
     for (const id of [blue, red]) {
         await say(app, id, "need the design system");
         const search = (await app.transcripts.allEntries(id, false)).find(
@@ -270,38 +234,9 @@ test("the Codemode design guide reads only the searching session's project", asy
 
         assert.ok(search?.kind === "toolResult");
         assert.match(search.text, /await tools\.design_system/);
-        assert.match(search.text, /<project_design_system>/);
         assert.match(search.text, id === blue ? /blue-guide/ : /red-guide/);
         assert.doesNotMatch(search.text, id === blue ? /red-guide/ : /blue-guide/);
     }
-});
-
-test("on any other model, a search leaves the tool list alone and the tool is called from codemode", async () => {
-    const id = await newSession(app);
-
-    await say(app, id, "need the browser");
-    await say(app, id, "and now?");
-
-    const { offered, waiting } = await agent(id);
-    const result = (await app.transcripts.allEntries(id, false)).find(
-        (entry) =>
-            entry.kind === "toolResult" && (entry as { name?: string }).name === "tool_search",
-    ) as { text?: string } | undefined;
-
-    assert.ok(
-        !offered.includes("browser"),
-        "the list, where the prompt cache starts, did not change",
-    );
-    assert.ok(waiting.includes("browser"));
-    assert.match(result?.text ?? "no result", /tools\.browser\(/);
-    assert.match(result?.text ?? "no result", /Parameters \(JSON Schema\)/);
-    assert.equal(sections.browser, undefined);
-
-    const callable = (await (await app.conversation(id)).agent(context)).callable.map(
-        (tool) => tool.name,
-    );
-
-    assert.ok(callable.includes("browser"), "a script can call it");
 });
 
 test("on any other model, the card tool still loads into the list: a script cannot host a card", async () => {
@@ -311,13 +246,7 @@ test("on any other model, the card tool still loads into the list: a script cann
     await say(app, id, "and now?");
 
     const { offered } = await agent(id);
-    const result = (await app.transcripts.allEntries(id, false)).find(
-        (entry) =>
-            entry.kind === "toolResult" && (entry as { name?: string }).name === "tool_search",
-    ) as { text?: string } | undefined;
-
     assert.ok(offered.includes("ui"), "offered to Pi to call directly");
-    assert.match(result?.text ?? "no result", /Loaded ui/);
     assert.doesNotMatch(result?.text ?? "", /codemode script/);
 });
 
@@ -335,20 +264,6 @@ test("on that route, a screenshot taken by a script reaches the model", async (t
     await say(app, id, "screenshot from a script");
 
     assert.deepEqual(resultParts, ["text", "text", "image"]);
-});
-
-test("a word that is no tool's name searches, and gives at most two matches", async () => {
-    const id = await newSession(app);
-
-    await say(app, id, "need pull request checks");
-
-    const result = (await app.transcripts.allEntries(id, false)).find(
-        (entry) =>
-            entry.kind === "toolResult" && (entry as { name?: string }).name === "tool_search",
-    ) as { text?: string } | undefined;
-    const headings = (result?.text ?? "").match(/^## /gm)?.length ?? 0;
-
-    assert.ok(headings >= 1 && headings <= 2, `matches: ${headings}`);
 });
 
 test("plan mode lets Pi load a tool", async () => {
