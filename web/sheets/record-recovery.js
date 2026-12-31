@@ -3,6 +3,28 @@ import { useBack } from "../back.js";
 import { api, store } from "../store.js";
 import { html } from "../ui.js";
 
+function RemovedAccess({ entries }) {
+    const [limit, setLimit] = useState(5);
+
+    return html`<div>
+        <strong class="warn">
+            ${`Recovery will remove ${entries.length} invalid access ${entries.length === 1 ? "grant" : "grants"}.`}
+        </strong>
+        ${entries.slice(0, limit).map(
+            ({ row, place, group, access, reason }) => html`<p>
+                Row ${row}<br />
+                ${place ? `Missing place: ${place}` : `${reason === "missing" ? "Missing group" : "Group outside this place"} (${access}): ${group}`}
+            </p>`,
+        )}
+        ${
+            limit < entries.length &&
+            html`<button class="button" onClick=${() => setLimit(limit + 50)}>
+                Show more grants
+            </button>`
+        }
+    </div>`;
+}
+
 function ScopeRecovery({ module, conversationId, label }) {
     const [result, setResult] = useState(null);
     const [busy, setBusy] = useState(false);
@@ -84,6 +106,11 @@ function ScopeRecovery({ module, conversationId, label }) {
                 </p>`,
                     )
                 }
+                ${
+                    !result.restored &&
+                    change.removedAccess?.length > 0 &&
+                    html`<${RemovedAccess} key=${result.revision} entries=${change.removedAccess} />`
+                }
                 <p class="muted">
                     ${change.ledgerVersion ? `Use code with the original history through v${change.ledgerVersion}.` : "No earlier declaration is required."}
                     ${change.pinned && " Another session still needs this version."}
@@ -117,6 +144,10 @@ function ScopeRecovery({ module, conversationId, label }) {
             >
                 <strong>${module} · ${label}</strong>
                 <span>Recovery point started ${new Date(result.at).toLocaleString()}: ${result.changes.map((item) => item.collection).join(", ")}. Discard all writes since each list was added to this point? This includes the migration and later sharing changes. People may regain access. This consumes the recovery point and cannot be undone.</span>
+                ${
+                    result.changes.some((item) => item.removedAccess?.length) &&
+                    html`<strong>Recovery will also remove the invalid access grants listed above.</strong>`
+                }
                 <div class="sheet-actions">
                     <button class="button" ref=${cancel} onClick=${back}>Cancel</button>
                     <button class="button primary" onClick=${() => run(result.revision)}>

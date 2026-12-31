@@ -26,6 +26,8 @@ import { checkpointDocuments } from "../src/server/record-checkpoint.ts";
 import { digest, type SavedRows } from "../src/server/record-rows.ts";
 import { recordHistory } from "../src/server/record-stores.ts";
 import { history, compatible } from "../src/server/record-schema.ts";
+import { conversationTree } from "../src/server/sharing-docs.ts";
+import { placedList, placedRecords } from "./records/recovery.ts";
 
 const v1 = readFileSync(new URL("./records/checklist-v1.ts", import.meta.url), "utf8");
 const v2 = readFileSync(new URL("./records/checklist-v2.ts", import.meta.url), "utf8");
@@ -857,6 +859,98 @@ test("app-wide recovery ignores session confirmations and leaves the session col
     await s.enabled(true);
     assert.deepEqual((await read()).tags.rows, before.tags.rows);
     assert.deepEqual((await read(s.second)).items.rows, before.items.rows);
+});
+
+test("recovery drops only missing places and invalid group grants, leaving rows movable", async (t) => {
+    const s = await setup("recover-tree", placedList(1));
+
+    t.after(s.stop);
+    const { save, edit } = placedRecords(s.call);
+    const target = { conversationId: s.first };
+    const user = s.app.config.users.find((each) => each.name === "Jay")!.id;
+    const old = (await edit({ create: "project", name: "Old" })).places[0]!.id;
+    const kept = (await edit({ create: "project", name: "Kept" })).places[1]!.id;
+    const gone = (await edit({ create: "group", name: "Team" })).groups[0]!.id;
+    const global = (await edit({ create: "group", name: "All" })).groups[1]!.id;
+    const scoped = (await edit({ create: "group", name: "Local", parent: kept })).groups[2]!.id;
+    const moved = (await edit({ create: "group", name: "Moved", parent: old })).groups[3]!.id;
+    const { rows } = await save(
+        { add: { title: "Key" }, place: old },
+        { add: { title: "Map" }, place: kept },
+    );
+    const a = rows[0]!.id;
+    const b = rows[1]!.id;
+
+    await save(
+        { grant: a, group: gone, access: "read" },
+        { grant: a, group: moved, access: "edit" },
+        { grant: a, group: global, access: "edit" },
+        { grant: a, user, access: "read" },
+        { grant: b, group: gone, access: "edit" },
+        { grant: b, group: scoped, access: "read" },
+    );
+    const before = await s.raw();
+
+    await s.load(placedList(2));
+    await save(
+        { grant: a, group: gone, access: null },
+        { grant: a, group: moved, access: null },
+        { grant: a, user, access: null },
+        { place: a, parent: null },
+        { grant: b, group: gone, access: null },
+    );
+    await edit({ remove: gone });
+    await edit({ create: "group", name: "Team" });
+    await s.enabled(false);
+    const first = await s.recover(target);
+    const point = await s.point();
+    const live = await s.raw();
+
+    // The current editor only moves places. Simulate an existing group with a different scope.
+    const tree = conversationTree("trip");
+
+    await s.app.harness.commit(async (tx) => {
+        (await tx.doc(tree, s.first)).groups[moved]!.parent = kept;
+    }, context);
+    await s.enabled(true);
+    await edit({ remove: old });
+    await edit({ rename: kept, name: "Renamed" });
+    await s.enabled(false);
+    const current = () => s.app.harness.snapshot(tree, s.first, context);
+    const unchanged = await current();
+
+    await s.recover({ ...target, confirm: first.revision }, 409);
+    assert.deepEqual(await s.raw(), live);
+    assert.deepEqual(await s.point(), point);
+    const preview = await s.recover(target);
+
+    assert.deepEqual(await s.point(), point);
+    assert.ok((await s.recover({ ...target, confirm: preview.revision })).restored);
+    const restored = await s.raw();
+
+    await s.load(placedList(1));
+    await s.enabled(true);
+    const result = await save({ place: a, parent: kept });
+
+    assert.equal(result.rows[0]!.place, kept);
+    assert.deepEqual(preview.changes[0].removedAccess, [
+        { row: a, place: old },
+        { row: a, group: gone, access: "read", reason: "missing" },
+        { row: a, group: moved, access: "edit", reason: "scope" },
+        { row: b, group: gone, access: "edit", reason: "missing" },
+    ]);
+    assert.deepEqual(preview.changes[0].sharing, [{ name: "Jay", read: 1, edit: 0, removed: 0 }]);
+    assert.doesNotMatch(JSON.stringify(preview), /Key|Map|Lee|Sid|Renamed|Team/);
+    const expected = structuredClone(before);
+    const grants = expected.a!.grants!;
+
+    delete grants[a]!.place;
+    delete grants[a]!.groups![gone];
+    delete grants[a]!.groups![moved];
+    delete grants[b]!.groups![gone];
+    assert.deepEqual(restored, expected);
+    assert.deepEqual(await current(), unchanged);
+    assert.equal(await s.point(), undefined);
 });
 
 test("a saved grant that no longer has a recipient leaves every document and the checkpoint alone", async (t) => {
