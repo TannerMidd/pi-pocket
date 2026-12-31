@@ -1901,6 +1901,18 @@ export class Things {
         this.#records = items ?? {};
     }
 
+    /**
+     * The committed widgets, and the role of a person on each, for the Knots adapter (`knot-widget-adapter.ts`).
+     * `ThingsDoc` stays the authority: the adapter only projects it.
+     */
+    committed(): Readonly<Record<string, ThingRecord>> {
+        return this.#records;
+    }
+
+    accessOf(record: ThingRecord, user: User | undefined): ThingAccess {
+        return this.#role(record, user);
+    }
+
     liveAccess(
         thingId: string,
         userId: string,

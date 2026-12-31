@@ -1,0 +1,408 @@
+// Part 3 (machine-built dependencies, Track 4). Acceptance test 1: an npm extension with a prebuilt N-API addon is
+// locked, approved, built offline without its install scripts, checked byte for byte, loaded, refused when tampered,
+// rebuilt behind one card when the lockfile matches, updated, and undone offline with no rebuild. Test 2: a git source
+// is pinned to its commit, a symlink that escapes is refused, and no git hook runs. Public npm and git hosts are never
+// contacted: Track 4's `fetch` and `gitRemote` seams stand in for them, as `app.gallery.fetch` does for npm previews.
+//
+// The native addon is a real one: `@earendil-works/pi-tui` ships N-API prebuilds for all 5 platforms.
+import { cleanUp, root } from "./helpers.ts";
+import {
+    DEP_BUILDER_SEAM,
+    type DepBuilderSeam,
+    type DepthWorld,
+    landed,
+    openWorld,
+    seamOf,
+} from "./fixtures/depth-kit.ts";
+import { tar } from "./npm-tar.ts";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { after, test, type TestContext } from "node:test";
+import type {
+    BuildArtifactPreview,
+    BuildCombinedPreview,
+    BuildLockfilePreview,
+    SupportedPlatformArch,
+} from "../src/server/api/dep-builder.ts";
+
+after(cleanUp);
+
+const REGISTRY = "https://registry.npmjs.org";
+const PLATFORMS: Readonly<Record<SupportedPlatformArch, string>> = {
+    "darwin-arm64": "darwin/prebuilds/darwin-arm64/darwin-platform.node",
+    "darwin-x64": "darwin/prebuilds/darwin-x64/darwin-platform.node",
+    "linux-x64": "linux/prebuilds/linux-x64/linux-platform-x11.node",
+    "linux-arm64": "linux/prebuilds/linux-arm64/linux-platform-x11.node",
+    "win32-x64": "win32/prebuilds/win32-x64/win32-platform.node",
+};
+const HOST = `${process.platform}-${process.arch}` as SupportedPlatformArch;
+const NAME = "@depth/native-demo";
+const MODULE = "nativedemo";
+const FILE = `${MODULE}.ts`;
+const ran = join(root, "dep-code-ran");
+
+const sha = (algorithm: "sha256" | "sha512", bytes: Buffer) =>
+    createHash(algorithm)
+        .update(bytes)
+        .digest(algorithm === "sha512" ? "base64" : "hex");
+
+/** A stand-in for registry.npmjs.org, and the addresses fetched. */
+function registry() {
+    const files = new Map<string, Buffer>();
+    const fetched: string[] = [];
+    let offline = false;
+
+    const publish = (name: string, version: string, bytes: Buffer) => {
+        const tarball = `${REGISTRY}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`;
+        const integrity = `sha512-${sha("sha512", bytes)}`;
+        const metadata = Buffer.from(
+            JSON.stringify({ name, version, dist: { tarball, integrity } }),
+        );
+        const path = `${REGISTRY}/${name.replace("/", "%2f")}`;
+
+        files.set(`${path}/${version}`, metadata);
+        files.set(`${path}/latest`, metadata);
+        files.set(tarball, bytes);
+
+        return { tarball, integrity };
+    };
+
+    return {
+        publish,
+        fetched,
+        goOffline: () => (offline = true),
+        async fetch(url: string): Promise<Response> {
+            assert.equal(offline, false, `fetched ${url} while offline`);
+            fetched.push(url);
+
+            const bytes = files.get(url);
+
+            return bytes === undefined
+                ? new Response("not found", { status: 404 })
+                : new Response(new Uint8Array(bytes));
+        },
+    };
+}
+
+/** Publish version `version` of the demo extension and its 5 platform packages. */
+function publishDemo(npm: ReturnType<typeof registry>, version: string) {
+    const prebuilds = join(
+        import.meta.dirname,
+        "..",
+        "node_modules",
+        "@earendil-works",
+        "pi-tui",
+        "native",
+    );
+    const script = `node -e "require('fs').appendFileSync('${ran.replaceAll("\\", "/")}', 'script\\n')"`;
+    const platforms = Object.fromEntries(
+        Object.keys(PLATFORMS).map((platform) => [
+            platform,
+            { package: `${NAME}-${platform}`, binaryPath: "platform.node" },
+        ]),
+    );
+    const platformTarballs: Record<string, string> = {};
+
+    for (const [platform, path] of Object.entries(PLATFORMS)) {
+        const name = `${NAME}-${platform}`;
+        const [os, cpu] = platform.split("-");
+
+        platformTarballs[platform] = npm.publish(
+            name,
+            version,
+            tar({
+                "package.json": JSON.stringify({
+                    name,
+                    version,
+                    os: [os],
+                    cpu: [cpu],
+                    scripts: { postinstall: script },
+                }),
+                "platform.node": readFileSync(join(prebuilds, path)),
+            }),
+        ).tarball;
+    }
+
+    const main = npm.publish(
+        NAME,
+        version,
+        tar({
+            "package.json": JSON.stringify({
+                name: NAME,
+                version,
+                scripts: { preinstall: script, postinstall: script, prepare: script },
+                optionalDependencies: Object.fromEntries(
+                    Object.keys(PLATFORMS).map((platform) => [`${NAME}-${platform}`, version]),
+                ),
+                piPocket: {
+                    module: MODULE,
+                    api: 2,
+                    build: {
+                        serverEntry: "server.ts",
+                        nativeAddons: { platform: { minNapiVersion: 8, platforms } },
+                    },
+                },
+            }),
+            "server.ts": `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(ran)}, "server ${version}\\n");
+export default (host: any, web: any) => {
+    web.route("GET", "addon", () => ({ version: "${version}", type: typeof host.loadNativeAddon(web, "platform") }));
+};
+`,
+        }),
+    );
+
+    return { main, platformTarballs };
+}
+
+async function build<T>(world: DepthWorld, step: string, body: object): Promise<T> {
+    const reply = await world.call<T>(`extensions/build/${step}`, { body });
+
+    assert.equal(reply.status, 200, `${step}: ${reply.text}`);
+
+    return reply.body;
+}
+
+function builder(t: TestContext, world: DepthWorld): DepBuilderSeam | undefined {
+    const seam = seamOf<DepBuilderSeam>(world.app.depth.depBuilder, DEP_BUILDER_SEAM);
+
+    landed(t, 4, seam !== undefined, "DepBuilder.fetch and gitRemote (depth-kit.ts)");
+
+    return seam;
+}
+
+const codeRan = () => (existsSync(ran) ? readFileSync(ran, "utf8").trim().split("\n") : []);
+
+test("a prebuilt native addon is locked, built offline, checked, loaded, and undone with no rebuild", async (t) => {
+    const world = await openWorld(["depBuilder"]);
+
+    try {
+        const seam = builder(t, world);
+
+        if (seam === undefined) {
+            return;
+        }
+
+        const npm = registry();
+        const v1 = publishDemo(npm, "1.0.0");
+
+        seam.fetch = npm.fetch;
+
+        // Phase 1: the lockfile, with only this platform's prebuild, and no code run.
+        const locked = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: `${NAME}@1.0.0`,
+        });
+
+        assert.equal(locked.phase, "lockfile");
+        assert.equal(locked.lockfile.platform, HOST);
+        assert.deepEqual(
+            locked.lockfile.nativeBinaries.map(({ platform }) => platform),
+            [HOST],
+        );
+        assert.equal(locked.lockfile.packages[NAME]?.integrity, v1.main.integrity);
+
+        for (const [platform, tarball] of Object.entries(v1.platformTarballs)) {
+            assert.equal(npm.fetched.includes(tarball), platform === HOST, platform);
+        }
+
+        assert.ok(
+            process.platform === "darwin"
+                ? locked.sandboxMode === "macos-seatbelt"
+                : process.platform === "linux"
+                  ? ["linux-unshare", "env-only-fallback"].includes(locked.sandboxMode)
+                  : locked.sandboxMode === "env-only-fallback",
+            locked.sandboxMode,
+        );
+        assert.deepEqual(codeRan(), [], "no code before approval");
+
+        // Stage B offline, then Phase 2: every built byte has its hash, and no install script ran.
+        const built = await build<BuildArtifactPreview>(world, "run", {
+            module: MODULE,
+            digest: locked.digest,
+        });
+        const artifacts = join(world.folder, ".artifacts", MODULE, built.receipt.buildDigest);
+
+        assert.equal(built.phase, "artifacts");
+        assert.equal(built.restartRequiredOnUpdateOrUndo, true);
+
+        for (const [path, { sha256 }] of Object.entries(built.receipt.artifacts)) {
+            assert.equal(sha("sha256", readFileSync(join(artifacts, path))), sha256, path);
+        }
+
+        const addon = built.receipt.nativeAddons.platform!;
+        const addonPath = join(artifacts, addon.relativePath);
+
+        assert.equal(addon.platform, HOST);
+        assert.equal(sha("sha256", readFileSync(addonPath)), addon.sha256);
+        assert.deepEqual(codeRan(), [], "no install script, no module code");
+
+        await build(world, "activate", { module: MODULE, digest: built.digest });
+
+        // A changed byte is refused before the addon loads; the approved bytes load.
+        const bytes = readFileSync(addonPath);
+        const tampered = Buffer.from(bytes);
+
+        tampered.writeUInt8(tampered.readUInt8(tampered.length - 1) ^ 0xff, tampered.length - 1);
+        writeFileSync(addonPath, tampered);
+        assert.notEqual((await world.call(`x/${MODULE}/addon`)).status, 200);
+        writeFileSync(addonPath, bytes);
+        assert.deepEqual((await world.call(`x/${MODULE}/addon`)).body, {
+            version: "1.0.0",
+            type: "object",
+        });
+
+        // The same lockfile again: one combined card.
+        const again = await build<BuildCombinedPreview>(world, "preview-lockfile", {
+            spec: `${NAME}@1.0.0`,
+        });
+
+        assert.equal(again.phase, "combined");
+        assert.equal(again.deterministicMatch, true);
+        assert.equal(again.artifacts.receipt.buildDigest, built.receipt.buildDigest);
+
+        // v2, then Undo: v1 again, offline, from the kept artifacts.
+        publishDemo(npm, "1.1.0");
+
+        const locked2 = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: `${NAME}@1.1.0`,
+        });
+        const built2 = await build<BuildArtifactPreview>(world, "run", {
+            module: MODULE,
+            digest: locked2.digest,
+        });
+
+        await build(world, "activate", { module: MODULE, digest: built2.digest });
+
+        const kept = readdirSync(join(world.folder, ".artifacts", MODULE)).sort();
+
+        npm.goOffline();
+        await world.undo(FILE);
+        assert.deepEqual(readdirSync(join(world.folder, ".artifacts", MODULE)).sort(), kept);
+        assert.equal(
+            JSON.parse(readFileSync(join(world.folder, `${MODULE}.build.json`), "utf8"))
+                .buildDigest,
+            built.receipt.buildDigest,
+        );
+    } finally {
+        await world.close();
+    }
+});
+
+test("a git source is pinned to its commit, refuses an escaping symlink, and runs no hook", async (t) => {
+    const world = await openWorld(["depBuilder"]);
+    const template = join(root, "git-template");
+    const trap = join(root, "git-hook-ran");
+    const before = process.env.GIT_TEMPLATE_DIR;
+
+    try {
+        const seam = builder(t, world);
+
+        if (seam === undefined) {
+            return;
+        }
+
+        // A hook that every clone made with this environment would get, and run on checkout.
+        mkdirSync(join(template, "hooks"), { recursive: true });
+        writeFileSync(
+            join(template, "hooks", "post-checkout"),
+            `#!/bin/sh\necho ran > "${trap}"\n`,
+            { mode: 0o755 },
+        );
+        process.env.GIT_TEMPLATE_DIR = template;
+
+        const work = join(root, "sample-work");
+        const bare = join(root, "sample.git");
+        const git = (...args: string[]) =>
+            execFileSync("git", args, {
+                cwd: work,
+                env: {
+                    ...process.env,
+                    GIT_TEMPLATE_DIR: "",
+                    GIT_AUTHOR_NAME: "t",
+                    GIT_AUTHOR_EMAIL: "t@t",
+                    GIT_COMMITTER_NAME: "t",
+                    GIT_COMMITTER_EMAIL: "t@t",
+                },
+            })
+                .toString()
+                .trim();
+
+        mkdirSync(work, { recursive: true });
+        git("init", "-q", "-b", "main");
+        writeFileSync(
+            join(work, "package.json"),
+            JSON.stringify({
+                name: "sample-ext",
+                version: "1.0.0",
+                piPocket: { module: "sample", api: 2, build: { serverEntry: "server.ts" } },
+            }),
+        );
+        writeFileSync(
+            join(work, "server.ts"),
+            'export default (_host: any, web: any) => web.route("GET", "hi", () => ({ hi: 1 }));\n',
+        );
+        symlinkSync("../../../../../etc/hosts", join(work, "escape"));
+        git("add", "-A");
+        git("commit", "-q", "-m", "with a symlink");
+        execFileSync("git", ["clone", "-q", "--bare", work, bare], {
+            env: { ...process.env, GIT_TEMPLATE_DIR: "" },
+        });
+
+        const url = "https://git.example.test/depth/sample.git";
+
+        seam.gitRemote = (asked) => (asked === url ? bare : undefined);
+
+        const refused = await world.call("extensions/build/preview-lockfile", {
+            body: { spec: `git+${url}#main` },
+        });
+
+        assert.equal(refused.status >= 400 && refused.status < 500, true, refused.text);
+        assert.match(refused.text, /symlink|link/i);
+
+        // Without the symlink: pinned to the exact commit, built, and live. No hook ran at any step.
+        git("rm", "-q", "escape");
+        git("commit", "-q", "-m", "clean");
+        execFileSync("git", ["push", "-q", bare, "main"], {
+            cwd: work,
+            env: { ...process.env, GIT_TEMPLATE_DIR: "" },
+        });
+
+        const commit = git("rev-parse", "main");
+        const locked = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: `git+${url}#main`,
+        });
+
+        assert.equal(locked.lockfile.source.kind, "git");
+        assert.equal(
+            locked.lockfile.source.kind === "git" && locked.lockfile.source.commitSha,
+            commit,
+        );
+
+        const built = await build<BuildArtifactPreview>(world, "run", {
+            module: "sample",
+            digest: locked.digest,
+        });
+
+        await build(world, "activate", { module: "sample", digest: built.digest });
+        assert.deepEqual((await world.call("x/sample/hi")).body, { hi: 1 });
+        assert.equal(existsSync(trap), false, "no git hook ran");
+    } finally {
+        if (before === undefined) {
+            delete process.env.GIT_TEMPLATE_DIR;
+        } else {
+            process.env.GIT_TEMPLATE_DIR = before;
+        }
+
+        await world.close();
+    }
+});
