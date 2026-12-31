@@ -74,7 +74,7 @@ const DECLARED = new Set([
 ]);
 const ONLY_GUIDE = `Your other tools are not declared. Call them only from a codemode script: \`await tools.<name>({ ...args })\`. Where this prompt says to use one of them, call it from a script. Use one script to batch independent calls (Promise.allSettled), chain them, or filter large output.`;
 
-const DESCRIPTION = `Run JavaScript that calls your other tools: raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox, where top-level \`await\` and \`return\` work. No Node, file system, network, or timers.
+const DESCRIPTION = `Run JavaScript that calls your other tools: raw JavaScript (not JSON, no code fence), as an async function body in a QuickJS sandbox. Top-level \`await\` and \`return\` work. No Node, file system, network, or timers.
 - \`await tools.<name>({ ...args })\` takes a tool's usual arguments and resolves to its text output; it rejects with an Error when the call fails or is blocked. Calls still running at the end are cancelled.
 - Each call is checked like a direct call: Lancet Guard may block it or ask a person.
 - Optional first line: \`// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}\`

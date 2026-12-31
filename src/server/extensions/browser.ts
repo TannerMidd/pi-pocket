@@ -105,7 +105,7 @@ function guide(hasBackground: boolean, backgroundWaiting: boolean): string {
         ? `Start a dev server with the background tool${backgroundWaiting ? " (load it with tool_search if waiting)" : ""} (pass quietMinutes: 0 so a quiet server stays up), then navigate to it, and stop it when done.`
         : "Start a dev server in the background before navigating to it, and stop it when done.";
 
-    return `The browser tool is a real Chromium on this machine. The people in this conversation see its page live in the Browser panel and can use it too: show and test web work there (local dev servers, HTML files on this machine, any site).
+    return `The browser tool is a real Chromium on this machine. The people in this conversation see its page live in the Browser panel and can use it too: show and test web work there (local dev servers, HTML files, any site).
 - ${devServer}
 - snapshot gives refs like [e12] for click, type, select, and hover, valid until the next snapshot. screenshot shows the layout; viewport changes the size, for example ${presetHint("desktop")}. After a change, check console for errors.`;
 }
@@ -174,12 +174,12 @@ export default function createBrowser(host: Host, web?: Web) {
     const browser = defineTool({
         name: "browser",
         description:
-            "Use a real web browser (Chromium on this machine) that the people in this conversation watch live. Open pages (local dev servers, files, sites), read them as a snapshot with element refs, click, type, take screenshots you can see, read console errors, and run JavaScript in the page.",
+            "Use a real web browser (Chromium on this machine) that the people in this conversation watch live. Open pages (local dev servers, files, sites), read a snapshot with element refs, click, type, take screenshots, read console errors, and run JavaScript in the page.",
         parameters: obj(
             {
                 action: StringEnum(ACTIONS, {
                     description:
-                        "navigate (url), snapshot, screenshot, click/hover (ref, selector, label, or x and y), type (text into ref/selector/label, or the focused element), press (key), select (value in a select element), scroll (to ref/selector/label, or by dy), wait (text, selector, or timeoutMs), evaluate (script), console, back, forward, reload, viewport.",
+                        "One of: navigate, snapshot, screenshot, click, hover, type, press, select, scroll, wait, evaluate, console, back, forward, reload, viewport. Each parameter below notes its actions.",
                 }),
                 url: opt(
                     str({
@@ -192,20 +192,19 @@ export default function createBrowser(host: Host, web?: Web) {
                 ),
                 selector: opt(
                     str({
-                        description:
-                            "Instead of ref: a CSS selector. wait: wait until it is visible.",
+                        description: "Instead of ref: CSS selector; for wait, waits until visible.",
                     }),
                 ),
                 label: opt(
                     str({
                         description:
-                            "Instead of ref: the element's visible text or label, such as a button's text.",
+                            "Instead of ref: visible text or label, such as a button's text.",
                     }),
                 ),
                 x: opt(
                     num({
                         description:
-                            "click, hover: a point in CSS pixels of the viewport, as seen in a screenshot (one shown smaller says how to scale its points).",
+                            "click, hover: x in CSS pixels of the viewport, as shown in a screenshot (scale if shown smaller).",
                     }),
                 ),
                 y: opt(num()),
@@ -224,20 +223,20 @@ export default function createBrowser(host: Host, web?: Web) {
                 key: opt(
                     str({
                         description:
-                            "press: a key or combination, such as Enter, Escape, Tab, ArrowDown, Control+A.",
+                            "press: key or combination, such as Enter, Escape, Tab, ArrowDown, Control+A.",
                     }),
                 ),
                 value: opt(str({ description: "select: the option's value or text." })),
                 dy: opt(
                     num({
                         description:
-                            "scroll: pixels down (negative: up). Default: most of a screen down.",
+                            "scroll: pixels down (negative: up); default most of a screen.",
                     }),
                 ),
                 script: opt(
                     str({
                         description:
-                            "evaluate: JavaScript run in the page: an expression or statements (top-level await works), or a body that ends with return. Its value comes back as JSON.",
+                            "evaluate: JavaScript in the page: an expression or statements (top-level await works), or a body ending with return. Returns JSON.",
                     }),
                 ),
                 viewport: opt(
@@ -247,13 +246,12 @@ export default function createBrowser(host: Host, web?: Web) {
                 ),
                 fullPage: opt(
                     bool({
-                        description: "screenshot: the whole page, not only what fits the viewport.",
+                        description: "screenshot: the whole page, not just the viewport.",
                     }),
                 ),
                 timeoutMs: opt(
                     num({
-                        description:
-                            "navigate, wait: how long to wait in milliseconds (default 30000 for navigate, 10000 for wait).",
+                        description: "navigate, wait: timeout in ms (default 30000 or 10000).",
                     }),
                 ),
                 snapshot: opt(
@@ -262,7 +260,7 @@ export default function createBrowser(host: Host, web?: Web) {
                             "After an action that changes the page: also return its snapshot.",
                     }),
                 ),
-                clear: opt(bool({ description: "console: clear the lines after reading them." })),
+                clear: opt(bool({ description: "console: clear lines after reading." })),
             },
             { open: true },
         ),

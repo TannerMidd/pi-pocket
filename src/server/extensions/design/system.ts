@@ -137,8 +137,7 @@ export function designSystemTool(host: Host): ToolRegistration {
     return defineTool({
         name: "design_system",
         description: [
-            'The project\'s design system in .pi/design/: DTCG tokens (tokens.json), a file for each other mode (tokens.dark.json), component specimens (components/<slug>.html), and guidelines.md. It compiles to dist/ (tokens.css, tailwind.css, components.css, resolved JSON). A design links <link rel="stylesheet" href="ds/tokens.css"> and uses only var(--…) values. Every change is checked first; nothing is written when it adds an error; a disk error partway through saving can leave the files before it saved.',
-            "Examples:",
+            'The project\'s design system in .pi/design/: DTCG tokens (tokens.json), a file per other mode (tokens.dark.json), component specimens (components/<slug>.html), and guidelines.md. It compiles to dist/ (tokens.css, tailwind.css, components.css, resolved JSON). A design links <link rel="stylesheet" href="ds/tokens.css"> and uses only var(--…) values. Every change is checked first: nothing is written when it adds an error, but a disk error partway through saving can leave the files before it saved.',
             '- read: {"action":"read"} or {"action":"read","file":"dist/tokens.css"}',
             '- scan: {"action":"scan","path":"src"} (a draft from the style files; saves nothing)',
             '- init: {"action":"init","fromScan":true} or {"action":"init","tokens":{…},"modes":{"dark":{…}}}',

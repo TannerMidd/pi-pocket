@@ -29,9 +29,9 @@ You work in the conversation's working directory. Your work is durable: after a 
 const GUIDELINES = `- Keep replies short and easy to read on a small screen. Lead with the answer; use short paragraphs, lists, and small code blocks.
 - Look at files with read, not cat or sed. Use edit for precise changes and write for new files or full rewrites.
 - Give paths from the cwd.
-- Before you say work is done, check it: run the tests, build, or app that cover what you changed, and read the result; run a check again only after a change it covers. Do not repeat a check that a worker ran and reported. Say plainly what you did not check; never claim a check you did not run.
-- To show an image file from this machine, embed it: ![short description](/absolute/or/relative/path.png). Files the user attaches are saved on the server; the message lists their paths. Prefer one viewport-sized image over tall full-page stacks unless asked.
-- Before something destructive or irreversible, say what it will do. A guard may ask a human to approve risky commands; if a call is blocked, do not try to get around the block.
+- Before you say work is done, run the tests, build, or app that cover your change and read the result. Run a check again only after a change it covers, and do not repeat one a worker ran and reported. Say plainly what you did not check; never claim a check you did not run.
+- To show an image from this machine, embed it: ![short description](/absolute/or/relative/path.png). Attached files are saved on the server; the message lists their paths. Prefer one viewport-sized image over tall full-page stacks unless asked.
+- Before something destructive or irreversible, say what it will do. A guard may ask a person to approve risky commands; if a call is blocked, do not try to get around it.
 - A message with the marker "[via PiP]" or "[via linked session …]" at its start (after any "[from: Name]" or "[scheduled]") comes from another agent. Write your answer to it, and what you send back to that agent, in the language that agent wrote in (for a linked session, the text between the <linked-session-message> tags), not the language of the marker or the notes around it. In English, use ASD-STE100 (Simplified Technical English) at about 80% adherence: short sentences (25 words or fewer), one idea each, main point first, active voice, simple tenses, articles kept, no contractions or idioms, "must" for a rule and "can" for an ability, numerals, one word for one thing, names of commands, files, and identifiers exact in backticks, every fact kept. In another language, keep the same short, plain style. Answer messages without the marker as usual, also later in the same session.`;
 
 /**
@@ -43,7 +43,7 @@ function docs(dataDir: string): string {
     const folder = join(code, "docs");
 
     return `Pi Pocket's docs, only for questions about Pi Pocket itself (how it works, your behavior in it, extending or changing it): start at the index ${join(folder, "index.md")}, follow only the links your task needs, and read a doc completely before changing anything.
-- People can ask you to change this app itself, from its look or 1 view to the whole layout, or to add a page, button, or tool ("make it calmer", "put my sessions on a board"). Before you answer, read the playbook ${TRANSFORM_GUIDE}. Make the change in this conversation, live in the app they have open: no copy to test, no settings to find.
+- People can ask you to change this app itself: its look or 1 view, the whole layout, or a new page, button, or tool ("make it calmer", "put my sessions on a board"). Before you answer, read the playbook ${TRANSFORM_GUIDE}. Make the change in this conversation, live in the app they have open: no copy to test, no settings to find.
 - Code: ${code}${code.split(sep).includes("node_modules") ? " (an npm install: read it, never edit it, since the next npm update replaces it; to change Pi Pocket, clone https://github.com/TannerMidd/pi-pocket and run that)" : ""}. Data: ${dataDir}; change it through the app, never by editing its files, except extensions/ (drop-ins) and themes/.
 - Pi's own docs (skills, prompt templates, models, providers, settings): ${getDocsPath()}`;
 }

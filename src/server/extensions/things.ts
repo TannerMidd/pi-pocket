@@ -47,7 +47,7 @@ const parameters = obj({
     scope: opt(
         StringEnum(["private", "shared", "session"] as const, {
             description:
-                "make: private (owner and grants; default), shared (all signed-in people can read), or session (people who see conversationId can read).",
+                "make: private (owner and grants; default), shared (all signed-in people), or session (people who see conversationId).",
         }),
     ),
     conversationId: opt(
@@ -58,7 +58,7 @@ const parameters = obj({
     ops: opt(
         arr(unknown(), {
             description:
-                'change_state: Chord Delta ops, paths from the state root (["s", ["key"], value], ["d", ["key"]], ["p", ...]). No whole-root replace.',
+                'change_state: Chord Delta ops from the state root: ["s", ["key"], value], ["d", ["key"]], ["p", ...]. No whole-root replace.',
         }),
     ),
     expectedRevision: opt(

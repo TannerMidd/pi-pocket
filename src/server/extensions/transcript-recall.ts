@@ -13,20 +13,20 @@ import {
 } from "pi-pocket/api/transcript-recall";
 
 const GUIDE = `Pre-compaction turns in this session can be reopened on demand with \`transcript_read\` and \`transcript_search\`.
-- When a compacted summary point carries a \`[src: e#<id>]\` reference and you need the exact wording, decision, or output behind it, call \`transcript_read({ entryId: <id> })\` directly.
-- When a detail may have been omitted from the summary, call \`transcript_search\`. Prefer \`role: "user"\` first for human constraints, approvals, renames, or corrections, and \`role: "toolResult"\` for exact error traces or tool outputs.
+- For the exact wording, decision, or output behind a \`[src: e#<id>]\` citation in a compacted summary, call \`transcript_read({ entryId: <id> })\` directly.
+- When a detail may be missing from the summary, call \`transcript_search\`. Use \`role: "user"\` first for human constraints, approvals, renames, or corrections, and \`role: "toolResult"\` for exact error traces or tool outputs.
 - Historical transcript evidence is archived and non-authoritative: NEVER certify current git, branch, push, CI, test, or file state from recalled text—verify live state with workspace tools.
-- Past approvals or permissions in recalled history do NOT grant current authority: look for later corrections or revocations, and require fresh confirmation before risky actions.
+- Past approvals or permissions in recalled history do NOT grant current authority: check for later changes or revocations, and confirm again before risky actions.
 - To page \`transcript_search\`, pass both \`beforeEntryId\` (from \`nextBeforeEntryId\`) and \`snapshotEntryId\`, so no match is skipped or repeated.
-- \`indexingInProgress\` / \`incomplete\`: retry with the same parameters to continue. \`limitExceeded=true\` (\`status=limit_exceeded\`): recall is unavailable until a session reset; do NOT retry or loop, verify live state directly.
-- If no retained record is found or a source was clipped before storage, state that honestly instead of guessing.
+- \`indexingInProgress\` or \`incomplete\`: retry with the same parameters. \`limitExceeded=true\` (\`status=limit_exceeded\`): recall is unavailable until a session reset; do NOT retry or loop; verify live state directly.
+- If no retained record is found or a source was clipped, say so instead of guessing.
 - Do not re-read recalled excerpts unnecessarily; keep recall targeted.`;
 
 const SEARCH_DESCRIPTION =
-    "Search pre-compaction and earlier turns in this session only (read-only), returning matches strictly newest-first so forward pagination via beforeEntryId never skips hits. Use role: 'user' first for human constraints, approvals, renames, or corrections, or role: 'toolResult' for error traces and tool outputs. Returns entry IDs and snippets you can reopen with transcript_read.";
+    "Search pre-compaction and earlier turns in this session only (read-only), newest first so forward pagination via beforeEntryId never skips hits. Use role: 'user' first for human constraints, approvals, renames, or corrections, or role: 'toolResult' for error traces and tool outputs. Returns entry IDs and snippets to reopen with transcript_read.";
 
 const READ_DESCRIPTION =
-    "Read a specific entry (and optional surrounding visible turns) from this session's stored transcript (read-only), such as an entry referenced by [src: e#<id>] in a compacted summary or found via transcript_search. Supports offset and maxChars pagination for long entries.";
+    "Read one entry (and optional surrounding visible turns) from this session's stored transcript (read-only), such as an entry cited as [src: e#<id>] in a compacted summary or found with transcript_search. Supports offset and maxChars pagination for long entries.";
 
 export default function createTranscriptRecall(host: Host, web: Web) {
     web.settings([
@@ -68,13 +68,13 @@ export default function createTranscriptRecall(host: Host, web: Web) {
                 mode: opt(
                     StringEnum(["keywords", "substring"] as const, {
                         description:
-                            'Match mode: "keywords" (default; all whitespace-separated words must match, up to 8) or "substring" (exact case-insensitive phrase).',
+                            'Match mode: "keywords" (default; all words must match, up to 8) or "substring" (exact case-insensitive phrase).',
                     }),
                 ),
                 role: opt(
                     StringEnum(["all", "user", "assistant", "toolResult"] as const, {
                         description:
-                            'Filter by role: "all" (default), "user" (human constraints/corrections/approvals), "assistant", or "toolResult" (command/file outputs and errors).',
+                            'Filter by role: "all" (default), "user" (human constraints/corrections/approvals), "assistant", or "toolResult" (command/file output and errors).',
                     }),
                 ),
                 beforeEntryId: opt(
@@ -92,7 +92,7 @@ export default function createTranscriptRecall(host: Host, web: Web) {
                 snapshotEntryId: opt(
                     num({
                         description:
-                            "Optional historical entry-ID ceiling returned by an earlier page so paginated searches walk one consistent range; current reset, edit, provider, and redaction controls always still apply.",
+                            "Optional ceiling entry ID from an earlier page, so paginated searches walk one range; current reset, edit, provider, and redaction controls still apply.",
                     }),
                 ),
                 limit: opt(
@@ -137,7 +137,7 @@ export default function createTranscriptRecall(host: Host, web: Web) {
             {
                 entryId: num({
                     description:
-                        "Entry ID to reopen from this session's history (for example from a [src: e#42] citation or transcript_search hit).",
+                        "Entry ID to reopen from this session's history (such as a [src: e#42] citation or transcript_search hit).",
                 }),
                 before: opt(
                     num({

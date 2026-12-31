@@ -13,7 +13,7 @@ export const SUMMARY_BYTES = 12_000;
 
 export { DESIGN_GUIDE };
 
-const GUIDE = `Designs live in the Design canvas as HTML artifacts, shown beside the chat. Before you make or change a design, read ${DESIGN_GUIDE}: the order of work, the page skeleton, craft, checks, feedback, the hand-off to code, and how to make or use a design system. Check each design with design_preview at mobile and desktop sizes before you reply.`;
+const GUIDE = `Designs live in the Design canvas as HTML artifacts, shown beside the chat. Before you make or change one, read ${DESIGN_GUIDE}: the order of work, page skeleton, craft, checks, feedback, hand-off to code, and how to make or use a design system. Check each design with design_preview at mobile and desktop sizes before you reply.`;
 
 const WITHOUT = `${GUIDE}\n\nThe project has no design system yet: the guide says how to make one with design_system.`;
 

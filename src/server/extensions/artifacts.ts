@@ -122,14 +122,14 @@ function applyEdits(
 }
 
 /** The bullet about `inline`, for sessions whose tool has it. */
-const INLINE_GUIDE = `- inline: true shows the page as a card in your reply, for a small piece the person uses right there (a calculator, a chart, a form). Write it for a narrow column with no fixed height: the card grows up to 900 px, then scrolls. Without inline, the person opens it: for a whole page, a game, Markdown, or SVG. Only a call you make directly shows a card, not one inside codemode. An inline id stays HTML: use a new id for Markdown or SVG. Its result says which version it made: after an update, say what changed and do not repeat the page.
+const INLINE_GUIDE = `- inline: true shows the page as a card in your reply, for a small piece the person uses right there (a calculator, a chart, a form). Write it for a narrow column with no fixed height: the card grows up to 900 px, then scrolls. Without inline, the person opens it: a whole page, game, Markdown, or SVG. Only a direct call shows a card, not one inside codemode. An inline id stays HTML; use a new id for Markdown or SVG. Its result gives the version it made: after an update, say what changed and do not repeat the page.
 `;
 
 const guide = (inline: boolean) =>
     `Use the artifact tool for results to see rendered, not read: demos, games, charts, diagrams, reports; not for plain answers or project files.
-- HTML runs in a sandboxed frame on the user's device (often a phone), with no access to this app, its cookies, or the parent page. Make it self-contained, responsive (a viewport meta tag), and touch-friendly, with loading and error states (window.onerror).
+- HTML runs in a sandboxed frame on the user's device (often a phone), with no access to this app, its cookies, or the parent page. Make it self-contained, responsive (a viewport meta tag), touch-friendly, with loading and error states (window.onerror).
 - Load libraries from a CDN by full URL (https://esm.sh, https://cdn.jsdelivr.net); bare specifiers need an import map.
-- For a page that puts a message in the person's message box or keeps its state across reloads and devices, read ${BRIDGE_GUIDE} first.
+- For a page that puts a message in the person's message box or keeps state across reloads and devices, read ${BRIDGE_GUIDE} first.
 - Send edits for small fixes. Give path to publish a local file without repeating it; everyone in the conversation can open the copy.
 ${inline ? INLINE_GUIDE : ""}`.trimEnd();
 
@@ -279,7 +279,7 @@ const bundleParameters = {
                 {
                     name: str({
                         description:
-                            "Relative path in the bundle, up to 200 characters, with no . or .. segment.",
+                            "Relative path in the bundle, up to 200 characters, no . or .. segment.",
                     }),
                     path: opt(str({ description: "A local file, binary too." })),
                     content: opt(str({ description: "UTF-8 text, instead of path." })),
@@ -288,7 +288,7 @@ const bundleParameters = {
             ),
             {
                 description:
-                    "Files the page loads by relative URL, added or replaced by name; earlier ones stay. Up to 5 MB each, 20 MB per version.",
+                    "Files the page loads by relative URL, added or replaced by name; others stay. Up to 5 MB each, 20 MB per version.",
             },
         ),
     ),

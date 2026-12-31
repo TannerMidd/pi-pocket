@@ -171,7 +171,7 @@ export function designTools(host: Host, deps: DesignToolDeps = {}): ToolRegistra
         defineTool({
             name: "design_preview",
             description:
-                "Check an HTML design in private headless Chromium pages, never the shared browser. Returns screenshots, console errors, failed requests, and (checks, on by default) a compact list of problems: values that are not design-system tokens (with the nearest token), contrast, tap targets, overflow, alt text, headings, fonts, and focus. Fix every error, then preview again. Optional: tweaks (values to apply), colorScheme, mode (a mode of the design system, such as high-contrast), page (another HTML page of the bundle), actions (hover, click, or focus a selector before the screenshot). Slide numbers start at 1.",
+                "Check an HTML design in private headless Chromium pages, never the shared browser. Returns screenshots, console errors, failed requests, and (checks, on by default) a compact list of problems: off-system values (with the nearest token), contrast, tap targets, overflow, alt text, headings, fonts, and focus. Fix every error, then preview again. Optional: tweaks (values to apply), colorScheme, mode (a design-system mode such as high-contrast), page (another HTML page of the bundle), actions (hover, click, or focus a selector before the screenshot). Slide numbers start at 1.",
             parameters: obj(
                 {
                     id: str(),
@@ -386,7 +386,7 @@ export function designTools(host: Host, deps: DesignToolDeps = {}): ToolRegistra
     const exportTool = defineTool({
         name: "design_export",
         description:
-            "Export an HTML design as PNG, PDF, PPTX (image slides with text notes), or an HTML bundle zip. Writes inside the session folder, by default exports/<id>-v<version>.<ext>. Existing output files are replaced. PPTX requires a deck. A page's PNG and PDF use the viewport's width (a preset, or { width, height }). tweaks applies tweak values first. mode draws it in a mode of the design system (data-theme and the mode's color scheme). For a deck's PNG, slide picks a slide (from 1; default 1), or \"all\" writes a zip with every slide.",
+            "Export an HTML design as PNG, PDF, PPTX (image slides with text notes), or an HTML bundle zip. Writes inside the session folder, by default exports/<id>-v<version>.<ext>; existing output files are replaced. PPTX requires a deck. A page's PNG and PDF use the viewport's width (a preset or { width, height }). tweaks applies tweak values first. mode draws a design-system mode (data-theme and its color scheme). For a deck's PNG, slide picks a slide (from 1; default 1), or \"all\" writes a zip of every slide.",
         parameters: obj(
             {
                 id: str(),
