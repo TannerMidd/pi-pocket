@@ -486,6 +486,9 @@ test("a press grants only one tap, never before release or after cancellation", 
     const previous = await run<number>("performance.timeOrigin");
 
     await size(FOLDED);
+    // The closed drawer takes its history entry back off a moment later (back.js). Chromium drops
+    // a reload that starts while that step back is on its way, and keeps the old document.
+    await see("history.state?.pocket?.layers === 0", "the closed drawer's step back");
     await send("Page.reload");
     await see(
         `performance.timeOrigin !== ${previous} && store.state.me && document.querySelector('.rail')`,
