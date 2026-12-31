@@ -2,6 +2,55 @@
 import type { RecordField } from "../../types/pocket.d.ts";
 
 export const SIZE = 4096;
+/** The most fields of one version, versions of one history, and migration ops of one step (`recordsV2`). */
+export const WIDTH = 48;
+/** The most bytes of JSON of one record history (`recordsV2`). A maximal 48-field, 48-version history fits. */
+export const HISTORY_BYTES = 128 * 1024;
+
+/** The schema and batch bounds of the records: the beta 3 ones, or the wider `recordsV2` ones. */
+export interface RecordLimits {
+    /** The most fields of a version, versions of a history, and ops of a migration step. */
+    readonly width: number;
+    readonly historyBytes: number;
+    /** The most named indexes of one version. */
+    readonly indexes: number;
+    /** The most collections of one `RecordBatch`. */
+    readonly batch: number;
+    /** Multi-join queries (`RecordQueryV2.joins`), cached base tables, and live query deltas. */
+    readonly v2: boolean;
+}
+
+export const LEGACY_LIMITS: RecordLimits = Object.freeze({
+    width: 32,
+    historyBytes: 64 * 1024,
+    indexes: 16,
+    batch: 4,
+    v2: false,
+});
+
+export const V2_LIMITS: RecordLimits = Object.freeze({
+    width: WIDTH,
+    historyBytes: HISTORY_BYTES,
+    indexes: 24,
+    batch: 8,
+    v2: true,
+});
+
+let active = LEGACY_LIMITS;
+
+/**
+ * The bounds of the open app. The app sets them once as it opens, from its `recordsV2` depth flag: a stored history,
+ * a declaration and a batch must all meet the same ones. Off, they are exactly the beta 3 ones.
+ */
+export function recordLimits(): RecordLimits {
+    return active;
+}
+
+/** Set by the app as it opens (`app.depth.flags.recordsV2`), before any module declares records. */
+export function useRecordsV2(on: boolean): void {
+    active = on ? V2_LIMITS : LEGACY_LIMITS;
+}
+
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const NAME = /^[A-Za-z][a-zA-Z0-9_-]*$/;
 

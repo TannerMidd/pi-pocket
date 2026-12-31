@@ -10,13 +10,14 @@ import {
     scalar,
     SIZE,
     validName,
+    LEGACY_LIMITS,
+    recordLimits,
 } from "./record-fields.ts";
 import type { Fields, History } from "./record-schema.ts";
 
 type ScalarType = "string" | "number" | "boolean";
 type Scalar = Fields[string];
 type FieldMap = RecordVersion["fields"];
-const WIDTH = 32;
 const MAX_SEPARATOR = 64;
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
@@ -25,10 +26,11 @@ function isScalarType(spec: unknown): spec is ScalarType {
 }
 
 // Do not iterate or index an untrusted array until every slot is a plain data property.
-export function plainArray(value: unknown): value is unknown[] {
+// The most items, unless the caller gives a schema width: the beta 3 width, also with `recordsV2` (query lists).
+export function plainArray(value: unknown, most = LEGACY_LIMITS.width): value is unknown[] {
     if (
         !Array.isArray(value) ||
-        value.length > WIDTH ||
+        value.length > most ||
         Object.getPrototypeOf(value) !== Array.prototype ||
         Reflect.ownKeys(value).length !== value.length + 1
     ) {
@@ -134,15 +136,19 @@ export function isProjectableOps(ops: readonly RecordOp[]): boolean {
     return ops.every((op) => "add" in op || "rename" in op);
 }
 
-/** Validate and canonicalize one version's declarative ops against its prior and target schemas. */
+/**
+ * Validate and canonicalize one version's declarative ops against its prior and target schemas. `width` is the schema
+ * width of the open app (`recordLimits` in `record-fields.ts`): the same bound as `record-schema.ts` uses.
+ */
 export function checkOps(
     ops: unknown,
     prior: FieldMap,
     next: FieldMap,
     earlier: "project" | "refuse",
+    width = recordLimits().width,
 ): RecordOp[] {
-    if (!plainArray(ops) || ops.length === 0 || ops.length > WIDTH) {
-        invalid(`give 1 to ${WIDTH} declarative migration ops`);
+    if (!plainArray(ops, width) || ops.length === 0 || ops.length > width) {
+        invalid(`give 1 to ${width} declarative migration ops`);
     }
 
     const state: Record<string, RecordField> = Object.create(null);
@@ -153,8 +159,8 @@ export function checkOps(
     const priorKeys = Object.keys(prior).sort();
     const nextKeys = Object.keys(next).sort();
 
-    if (nextKeys.length === 0 || nextKeys.length > WIDTH) {
-        invalid(`declare 1 to ${WIDTH} fields`);
+    if (nextKeys.length === 0 || nextKeys.length > width) {
+        invalid(`declare 1 to ${width} fields`);
     }
 
     for (const key of priorKeys) {
@@ -354,8 +360,8 @@ export function checkOps(
                 invalid("split fallback must be a bounded string");
             }
 
-            if (!plainArray(op.to) || op.to.length < 2 || op.to.length > WIDTH) {
-                invalid(`split requires 2 to ${WIDTH} target fields`);
+            if (!plainArray(op.to, width) || op.to.length < 2 || op.to.length > width) {
+                invalid(`split requires 2 to ${width} target fields`);
             }
 
             const targets: string[] = [];
@@ -384,8 +390,8 @@ export function checkOps(
                 created.add(target);
             }
 
-            if (Object.keys(state).length > WIDTH) {
-                invalid(`split exceeds ${WIDTH} fields`);
+            if (Object.keys(state).length > width) {
+                invalid(`split exceeds ${width} fields`);
             }
 
             const fallback = hasFallback ? (op.fallback as string) : undefined;
@@ -414,8 +420,8 @@ export function checkOps(
                 invalid(`join separator must be at most ${MAX_SEPARATOR} UTF-8 bytes`);
             }
 
-            if (!plainArray(op.join) || op.join.length < 2 || op.join.length > WIDTH) {
-                invalid(`join requires 2 to ${WIDTH} source fields`);
+            if (!plainArray(op.join, width) || op.join.length < 2 || op.join.length > width) {
+                invalid(`join requires 2 to ${width} source fields`);
             }
 
             const sources: string[] = [];
