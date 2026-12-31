@@ -32,7 +32,7 @@ export default function setup(pocket) {
     const focus = {
         look: "pocket",
         theme: "pocket-neutral",
-        views: { home: "ext:reading-room:resume" },
+        views: { home: "ext:reading-room:resume", workspace: null },
         layout: { topbar: { hidden: { "core:people": true } } },
         railPins: ["core:widgets"],
     };
@@ -58,6 +58,16 @@ export default function setup(pocket) {
     pocket.contribute("core:layout", {
         id: "review-layout",
         title: "Review",
-        data: { preset: { phone: review, wide: { ...review, sidebar: "open", split } } },
+        data: {
+            preset: {
+                phone: review,
+                wide: {
+                    ...review,
+                    views: { ...review.views, workspace: "ext:pocket-workspace:split" },
+                    sidebar: "open",
+                    split,
+                },
+            },
+        },
     });
 }

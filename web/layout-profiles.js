@@ -2,6 +2,7 @@
 // original choices, never writes over them. An edit stays in this tab until an explicit Save.
 import { api } from "./api-client.js";
 import { layoutFields, validLayout, validLayoutName } from "./layout-format.js";
+import { inPane } from "./pane-context.js";
 import { personStorage } from "./person-storage.js";
 import { store } from "./store-state.js";
 import { WIDE } from "./wide.js";
@@ -56,6 +57,11 @@ export function layoutStatus() {
 }
 
 function keepDraft() {
+    // A split's documents share sessionStorage. Never adopt or clear the outer tab's draft.
+    if (inPane) {
+        return;
+    }
+
     try {
         if (draft) {
             sessionStorage.setItem(draftKey(), JSON.stringify({ base, draft }));
@@ -82,7 +88,7 @@ function restore() {
             base = local;
         }
 
-        const pending = JSON.parse(sessionStorage.getItem(draftKey()));
+        const pending = !inPane && JSON.parse(sessionStorage.getItem(draftKey()));
 
         if (saved(pending?.base) && validLayout(pending.draft)) {
             ({ base, draft } = pending);
@@ -358,6 +364,12 @@ export function startLayouts(redraw) {
     });
     addEventListener("pocket:signedOut", () => {
         stopped = true;
+
+        if (inPane) {
+            observe(store.state);
+
+            return;
+        }
 
         try {
             for (const mode of ["wide", "phone"]) {

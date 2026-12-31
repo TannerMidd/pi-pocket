@@ -7331,9 +7331,6 @@ type SheetPoints = {
         K extends "find" ? FindRule : unknown
     >;
 };
-type PresetSplit =
-    | { mode: "session" | "reader" }
-    | { axis: "row" | "column"; ratio: number; first: PresetSplit; second: PresetSplit };
 type PresetItem = `core:${string}` | `ext:${string}:${string}`;
 type PresetPart =
     | "workspace"
@@ -7359,12 +7356,12 @@ type LayoutPreset = {
     peeks?: boolean;
     group?: "priority" | "recent" | "folder";
     sessionsBy?: "folder" | "workspace";
-    split?: PresetSplit | null;
+    split?: PaneLayout | null;
     layout?: Partial<
         Record<SlotName, { order?: PresetItem[]; hidden?: Partial<Record<PresetItem, boolean>> }>
     >;
     railPins?: PresetItem[];
-    views?: Partial<Record<PresetPart, `ext:${string}:${string}`>>;
+    views?: Partial<Record<PresetPart, `ext:${string}:${string}` | null>>;
 };
 
 type SessionPart = ContributionSpec<Pick<ViewMap["sessions"], "model" | "actions">>;
@@ -7419,10 +7416,9 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
     "core:assistant-setup": ContributionSpec<AssistantSetup>;
     "core:passage": ContributionSpec<PassageAction>;
     /** Propose a preset for explicit review in Appearance. No read access or grant. */
-    "core:layout": ContributionSpec<
-        object,
-        { preset: { phone?: LayoutPreset; wide?: LayoutPreset } }
-    >;
+    "core:layout": Pick<ContributionSpec, "id" | "title" | "before" | "after"> & {
+        data: { preset: { phone?: LayoutPreset; wide?: LayoutPreset } };
+    };
     "core:settings": ContributionSpec<SettingsRow>;
     "core:message": ContributionSpec<MessageRow>;
     "core:plan-bar": ContributionSpec<PlanBar>;

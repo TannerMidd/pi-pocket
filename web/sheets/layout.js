@@ -14,6 +14,7 @@ import { CORE_POINTS } from "../points.js";
 import { layerOf } from "../screens.js";
 import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../slots.js";
 import { attempt } from "../store.js";
+import { prefs, setPrefs } from "../theme.js";
 import { html, Icon, Switch } from "../ui.js";
 import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
 import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "../views.js";
@@ -63,6 +64,7 @@ const resetAll = () =>
     change(() => {
         slots.filter(slotChanged).forEach(resetSlot);
         setLayoutViews({}, true);
+        setPrefs({ split: null });
     });
 
 // ─── Whole layouts ───────────────────────────────────────────────────────────
@@ -232,7 +234,9 @@ function stateOf({ id, view, slot }, options) {
                 : option.title;
     }
 
-    return slot !== undefined && slotChanged(slot) ? "Changed" : "";
+    return (id === "workspace" && prefs().split) || (slot !== undefined && slotChanged(slot))
+        ? "Changed"
+        : "";
 }
 
 /** The owner's: a session with a message begun, not sent, about one part of the app, or without `part`, any of it. */
@@ -258,6 +262,10 @@ function Area({ area, options, items, open, onToggle }) {
 
             if (slot !== undefined) {
                 resetSlot(slot);
+            }
+
+            if (id === "workspace") {
+                setPrefs({ split: null });
             }
         });
 

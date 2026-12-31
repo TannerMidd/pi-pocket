@@ -52,10 +52,10 @@ const allViews = () => Object.keys({ ...LAYOUT_VIEWS, ...moreViews() });
 
 /** This person's layout as it stands: who draws each part, what the parts hold, and the rail's pins. */
 function arrangement(slots) {
-    const { layout, railPins } = prefs();
+    const { layout, railPins, split } = prefs();
     const views = Object.fromEntries(slots.map((id) => [id, viewChoice(id)]));
 
-    return { person: store.state.me?.id, scope: layoutScope(), views, layout, railPins };
+    return { person: store.state.me?.id, scope: layoutScope(), views, layout, railPins, split };
 }
 
 const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
@@ -199,9 +199,9 @@ export function undoLayout() {
     refresh();
 
     if (undoable()) {
-        const { layout, railPins } = last.before;
+        const { layout, railPins, split } = last.before;
 
-        setPrefs({ layout, railPins });
+        setPrefs({ layout, railPins, split });
         restoreViews(last);
     }
 

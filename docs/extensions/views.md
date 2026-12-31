@@ -22,7 +22,7 @@ For the body of a page, panel or sheet already in the app, use its [screen targe
 
 ### Offer a preset
 
-Copy [reading-room.ts](../examples/reading-room.ts) and [reading-room.js](../examples/reading-room.js) to the drop-in folder with those names. Turn on **Reading room**. Under **Saved layouts**, review **Focus** or **Review** and select **Try preset**. Close Appearance to try Home on a wide window. Focus resumes the latest session. Review opens a session that needs you, or the oldest. **End preview** brings back the previous layout. **Save as…** keeps a snapshot you control, not a subscription to the provider. Turning the example off ends a preview. In a saved copy the built-in Home shows until the provider returns or you reset Home.
+Copy [reading-room.ts](../examples/reading-room.ts) and [reading-room.js](../examples/reading-room.js) to the drop-in folder with those names. Turn on **Reading room**. Under **Saved layouts**, review **Focus** or **Review** and select **Try preset**. Close Appearance to try Home on a wide window. Focus resumes the latest session in the built-in workspace. Review opens a session that needs you, or the oldest, beside a reader on a wide screen. **End preview** brings back the previous layout. **Save as…** keeps a snapshot you control, not a subscription to the provider. Turning the example off ends a preview. In a saved copy the built-in Home shows until the provider returns or you reset Home.
 
 A preset is a `core:layout` list contribution with `data.preset.phone`, `data.preset.wide` or both. No component, callback or private profile read. For example, in a browser module:
 
@@ -39,7 +39,7 @@ pocket.contribute("core:layout", {
 });
 ```
 
-Use the fields of `PointMap["core:layout"]` in `types/pocket.d.ts`. `look` is a theme folder id; `theme` is the color id. Give `views` only registered shell views by `ext:<module>:<id>`. No transcript, editor or rule. For `layout`, use [slot and item ids](reference/pocket.md#slots). Each slot accepts `order` and `hidden` (booleans by item id); personal item choices win, and fixed controls stay. `split` is `null`, a leaf with `mode: "session"` or `"reader"`, or a split with `axis: "row"` or `"column"`, `ratio` from 0.2 to 0.8 and `first` and `second` branches. Start with a session. Use at most 4 sessions and 8 leaves. Never put private content in names or ids.
+Use the fields of `PointMap["core:layout"]` in `types/pocket.d.ts`. `look` is a theme folder id; `theme` is the color id. Give `views` only registered shell views by `ext:<module>:<id>`, or `null` for the built-in view. No transcript, editor or rule. For `layout`, use [slot and item ids](reference/pocket.md#slots). Each slot accepts `order` and `hidden` (booleans by item id); personal item choices win, and fixed controls stay. `split` is `null`, a leaf with `mode: "session"` or `"reader"`, or a split with `axis: "row"` or `"column"`, `ratio` from 0.2 to 0.8 and `first` and `second` branches. Start with a session. Use at most 4 sessions and 8 leaves. Never put private content in names or ids.
 
 ## Add a view
 

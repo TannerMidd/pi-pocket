@@ -37,7 +37,17 @@ function proposed(rules) {
         layout[slot] = { ...row, ...mine, hidden: { ...row.hidden, ...mine?.hidden } };
     }
 
-    return { ...now, ...rules, layout, views: { ...now.views, ...rules.views } };
+    const views = { ...now.views };
+
+    for (const [slot, id] of Object.entries(rules.views ?? {})) {
+        if (id === null) {
+            delete views[slot];
+        } else {
+            views[slot] = id;
+        }
+    }
+
+    return { ...now, ...rules, layout, views };
 }
 
 function describe(values) {
@@ -48,7 +58,7 @@ function describe(values) {
               `${node.axis} ${Math.round(node.ratio * 100)}% (${panes(node.first)}, ${panes(node.second)})`);
     const entries = (map) =>
         Object.entries(map)
-            .map(([key, value]) => `${key}: ${value}`)
+            .map(([key, value]) => `${key}: ${value ?? "Built-in"}`)
             .join(", ");
 
     return Object.entries(values)
@@ -91,7 +101,7 @@ function Presets({ size, busy }) {
     const ready = () => layoutPresets(size).some(({ key }) => String(key) === pick);
     const usable = () =>
         Object.entries(choice.values.views ?? {}).every(([slot, id]) =>
-            viewOptions(slot).some((each) => each.id === id && !each.failed),
+            id === null || viewOptions(slot).some((each) => each.id === id && !each.failed),
         );
 
     const start = () => {

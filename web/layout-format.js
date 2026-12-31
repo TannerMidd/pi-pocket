@@ -1,5 +1,7 @@
 // The only data that travels with a saved layout. Shared by the server and browser. Never copy an
 // appearance record, a module's own keyed choices, pane contents or the theme cache onto the wire.
+import { parsePaneLayout } from "./pane-layout.js";
+
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const only = (value, fields) =>
     record(value) && Object.keys(value).every((key) => fields.includes(key));
@@ -60,37 +62,6 @@ function layout(value) {
     );
 }
 
-// A portable pane is a shape, never a visit. In particular no session, tab, path or draft id.
-function split(tree) {
-    let leaves = 0;
-    let sessions = 0;
-
-    const valid = (node, depth) => {
-        if (depth > 7 || !record(node)) {
-            return false;
-        }
-
-        if (only(node, ["mode"])) {
-            return (
-                ++leaves <= 8 &&
-                (node.mode === "session" ? ++sessions <= 4 : leaves > 1 && node.mode === "reader")
-            );
-        }
-
-        return (
-            only(node, ["axis", "ratio", "first", "second"]) &&
-            (node.axis === "row" || node.axis === "column") &&
-            Number.isFinite(node.ratio) &&
-            node.ratio >= 0.2 &&
-            node.ratio <= 0.8 &&
-            valid(node.first, depth + 1) &&
-            valid(node.second, depth + 1)
-        );
-    };
-
-    return tree === null || valid(tree, 0);
-}
-
 const fields = {
     look: matches(/^[a-z0-9][a-z0-9-]{1,47}$/),
     theme: matches(/^[a-z0-9][a-z0-9-]{1,47}(@light|@dark)?$/),
@@ -105,7 +76,7 @@ const fields = {
     peeks: flag,
     group: oneOf("priority", "recent", "folder"),
     sessionsBy: oneOf("workspace", "folder"),
-    split,
+    split: (value) => value === null || parsePaneLayout(value) !== null,
     layout,
     railPins: items,
     views,
@@ -143,8 +114,11 @@ export function readPreset(value) {
         if (
             !only(rules, layoutFields) ||
             !Object.keys(rules).length ||
-            !Object.entries(rules).every(([key, field]) => fields[key](field)) ||
-            (rules.views && !only(rules.views, presetViews))
+            !Object.entries(rules).every(([key, field]) =>
+                key === "views"
+                    ? only(field, presetViews) && Object.values(field).every((id) => id === null || contribution(id))
+                    : fields[key](field),
+            )
         ) {
             throw new Error("Give portable layout fields and supported shell view ids.");
         }
