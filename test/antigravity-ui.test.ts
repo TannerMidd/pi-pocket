@@ -564,15 +564,10 @@ test(
     "guest and disabled-extension paths expose no Antigravity UI or API access",
     real,
     async () => {
-        const guestBrowsers = new Browsers({
-            dataDir: join(root, "antigravity-ui-guest"),
-            load: async () => undefined,
-            save: () => {},
-        });
+        // Another browser context has its own cookies and local storage.
+        const guestPage = await browsers.open(2);
 
         try {
-            const guestPage = await guestBrowsers.open(1);
-
             await guestPage.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
             await guestPage.navigate(`${base}/login?token=${encodeURIComponent(guestToken)}`);
             await guestPage.navigate(`${base}/s/${chatA}`);
@@ -604,7 +599,7 @@ test(
             assert.equal(guestCheck.hasTopbar, false, "guest sees no Antigravity topbar button");
             assert.equal(guestCheck.apiStatus, 404, "guest gets 404 on Antigravity runs route");
         } finally {
-            await guestBrowsers.closeAll({ final: true });
+            await browsers.close(2);
         }
 
         // Disabling Background tasks while Antigravity stays enabled hides stale live pills and marks runs ineligible.
