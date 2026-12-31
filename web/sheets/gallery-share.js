@@ -1,5 +1,6 @@
 // The extension gallery's share sheet: the owner's own drop-in or theme as a draft index entry, checked as the index
 // checks it, to copy or to open as a GitHub issue.
+import { control, decisionProps } from "../control-view.js";
 import { useState } from "preact/hooks";
 import { Highlighted } from "../rich.js";
 import { attempt, closeSheet, notify, store } from "../store.js";
@@ -143,6 +144,28 @@ export function GalleryShareSheet({ file, theme = false }) {
               : (Object.values(wrong).find((each) => each !== null) ?? null);
     const filled = data.newEntryPage && `${data.newEntryPage}&value=${encodeURIComponent(text)}`;
     const link = filled && filled.length <= LINK_LIMIT ? filled : data.newEntryPage;
+    const fields = {
+        Copy: html`<button
+            class="button small"
+            onClick=${() =>
+                attempt(() => copyText(text).then(() => notify("info", "Entry copied.")))}
+        >
+            <${Icon} name="copy" size=${14} /> Copy
+        </button>`,
+        Open:
+            link &&
+            (blocked === null
+                ? html`<${Out} class="button primary" href=${link}>
+                  Open a pull request <${Icon} name="external" size=${14} />
+              <//>`
+                : html`<button class="button primary" disabled=${true}>Open a pull request</button>`),
+        Help:
+            data.contributingUrl &&
+            html`<${Out} class="button" href=${data.contributingUrl}>
+            How to submit <${Icon} name="external" size=${14} />
+        <//>`,
+    };
+    const custom = control("publish", fields);
 
     return html`<${Sheet}
         title=${`Share ${shareName}`}
@@ -246,31 +269,12 @@ export function GalleryShareSheet({ file, theme = false }) {
                 <div class="group-title">
                     3. Its entry, <span class="mono">entries/${data.name}.json</span>
                 </div>
-                <button
-                    class="button small"
-                    onClick=${() =>
-                        attempt(() => copyText(text).then(() => notify("info", "Entry copied.")))}
-                >
-                    <${Icon} name="copy" size=${14} /> Copy
-                </button>
+                ${!custom && fields.Copy}
             </div>
             <${Highlighted} class="gallery-code" text=${text} lang="json" />
         </div>
-        <div class="gallery-actions dialog-bar">
-            ${
-                link &&
-                (blocked === null
-                    ? html`<${Out} class="button primary" href=${link}>
-                          Open a pull request <${Icon} name="external" size=${14} />
-                      <//>`
-                    : html`<button class="button primary" disabled=${true}>Open a pull request</button>`)
-            }
-            ${
-                data.contributingUrl &&
-                html`<${Out} class="button" href=${data.contributingUrl}>
-                    How to submit <${Icon} name="external" size=${14} />
-                <//>`
-            }
+        <div class="gallery-actions dialog-bar" ...${decisionProps(custom, "publish")}>
+            ${custom?.body ?? [fields.Open, fields.Help]}
         </div>
         ${blocked !== null && link && html`<p class="muted small">${blocked}</p>`}
         ${

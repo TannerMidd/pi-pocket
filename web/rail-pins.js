@@ -1,5 +1,6 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
 import { closeSheet, openSheet, store } from "./store.js";
+import { control } from "./control-view.js";
 import { itemOrder } from "./shipped-points.js";
 import { defineItem, SLOTS, slotItems } from "./slots.js";
 import { html, Icon, railState } from "./ui.js";
@@ -72,7 +73,16 @@ export function drawPin(item, { compact = false, place = false, onPick = null } 
         .filter(Boolean)
         .join(", ");
 
+    const label = html`<span class=${compact ? "drawer-pin-label" : "rail-label"}>${item.label}</span>`;
+    const badge = item.badge !== "" && html`<span class="rail-count">${item.badge}</span>`;
+    const custom = control(
+        "navigation",
+        { Mark: icon, Label: item.label, Badge: badge },
+        { compact, active: item.open, optional: { Hint: item.title } },
+    );
+
     return html`<button
+        ...${custom?.props}
         key=${item.id}
         type="button"
         class=${
@@ -99,9 +109,7 @@ export function drawPin(item, { compact = false, place = false, onPick = null } 
             item.onClick();
         }}
     >
-        ${icon}
-        <span class=${compact ? "drawer-pin-label" : "rail-label"}>${item.label}</span>
-        ${item.badge !== "" && html`<span class="rail-count">${item.badge}</span>`}
+        ${custom?.body ?? [icon, label, badge]}
         ${item.alert && html`<span class="rail-trouble" aria-hidden="true"></span>`}
         ${item.news && html`<span class="rail-news" aria-hidden="true"></span>`}
     </button>`;

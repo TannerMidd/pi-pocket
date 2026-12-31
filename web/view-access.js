@@ -1,5 +1,6 @@
 // A local, informed choice, not a property of a layout. A synced profile, Undo, an older choice or a
 // module that adds an opt-in must never obtain new data. This governs the API, not same-page code.
+import { CONTROLS, CONTROL_FLOWS } from "./control-tree.js";
 import { personStorage } from "./person-storage.js";
 import { takePress } from "./press.js";
 import { REVIEW } from "./protected-layout.js";
@@ -43,6 +44,10 @@ function clientOf(record) {
 // The shared slot for a rule never grants the corresponding component. A module's own
 // published version 2 is not a host replacement, either.
 function screenDisclosure(spec) {
+    if (spec?.point === CONTROLS) {
+        return `Reads ${CONTROL_FLOWS[spec.key][0]} control state and arranges its host fields. No text, secrets or decisions`;
+    }
+
     if (!spec?.component) {
         return;
     }

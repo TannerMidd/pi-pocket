@@ -4,6 +4,7 @@ import { useArtifactBridge, useBoundFrame } from "../artifact-bridge.js";
 import { artifactFacts, shownArtifacts } from "../artifact-service.js";
 import { featureOn } from "../store-state.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
+import { control, decisionProps } from "../control-view.js";
 import { reviewIndex } from "../review.js";
 import { changedBody, screenRows, sheetBody, useOpenSheet } from "../screen-view.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
@@ -433,6 +434,17 @@ function ShareRow({ share, base, fresh, canEnd, onRevoke }) {
             () => notify("error", "Could not copy."),
         );
 
+    const fields = {
+        Expiry: html`<span class="muted small grow">
+            ${share.expiresAt === null ? "stays until you end it" : `ends ${formatWhen(share.expiresAt)}`}
+        </span>`,
+        Copy: html`<button class="button small" onClick=${copy}>Copy link</button>`,
+        Open: html`<a class="button small" href=${share.path} target="_blank" rel="noopener">Open</a>`,
+        Confirm:
+            canEnd && html`<button class="button small ghost" onClick=${onRevoke}>End</button>`,
+    };
+    const row = control("publish", fields);
+
     return html`<div class=${`hook ${fresh ? "fresh" : ""}`}>
         <div class="hook-head">
             <strong class="grow">${share.title}</strong>
@@ -441,13 +453,8 @@ function ShareRow({ share, base, fresh, canEnd, onRevoke }) {
             </span>
         </div>
         <div class="mono small hook-address">${shareAddress(base, share)}</div>
-        <div class="hook-actions">
-            <span class="muted small grow">
-                ${share.expiresAt === null ? "stays until you end it" : `ends ${formatWhen(share.expiresAt)}`}
-            </span>
-            <button class="button small" onClick=${copy}>Copy link</button>
-            <a class="button small" href=${share.path} target="_blank" rel="noopener">Open</a>
-            ${canEnd && html`<button class="button small ghost" onClick=${onRevoke}>End</button>`}
+        <div class="hook-actions" ...${decisionProps(row, "publish")}>
+            ${row?.body ?? Object.values(fields)}
         </div>
     </div>`;
 }
@@ -534,6 +541,51 @@ export function ArtifactShareSheet({ id, version }) {
         });
 
     const close = () => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }));
+    const fields = {
+        Notice: html`<p class="muted small" data-review-section="publish">
+            Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
+        </p>`,
+        Version: html`<div class="field dialog-setting">
+            <div class="label">Shows</div>
+            <div class="segmented">
+                <button
+                    class=${pin ? "on" : ""}
+                    aria-pressed=${pin}
+                    onClick=${() => setPin(true)}
+                >
+                    Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
+                </button>
+                <button
+                    class=${pin ? "" : "on"}
+                    aria-pressed=${!pin}
+                    onClick=${() => setPin(false)}
+                >
+                    Newest
+                </button>
+            </div>
+            <p class="muted small">
+                ${pin ? "Pinned to this version." : "Always shows the latest version."}
+            </p>
+        </div>`,
+        Expiry: html`<div class="field dialog-setting">
+            <div class="label">Lasts</div>
+            <div class="segmented">
+                ${SHARE_LIFE.map(
+                    ([hours, label]) => html`<button
+                        class=${life === hours ? "on" : ""}
+                        aria-pressed=${life === hours}
+                        onClick=${() => setLife(hours)}
+                    >
+                        ${label}
+                    </button>`,
+                )}
+            </div>
+        </div>`,
+        Confirm: html`<button class="button primary" disabled=${making} onClick=${make}>
+            ${making ? "Publishing…" : "Publish link"}
+        </button>`,
+    };
+    const custom = steer && control("publish", fields, { busy: making });
 
     return html`<${Sheet}
         title=${`Share ${artifact?.title ?? id}`}
@@ -570,49 +622,9 @@ export function ArtifactShareSheet({ id, version }) {
         </div>
         ${
             steer &&
-            html`<p class="muted small" data-review-section="publish">
-                    Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
-                </p>
-                <div class="hook-form">
-                    <div class="field dialog-setting">
-                        <div class="label">Shows</div>
-                        <div class="segmented">
-                            <button
-                                class=${pin ? "on" : ""}
-                                aria-pressed=${pin}
-                                onClick=${() => setPin(true)}
-                            >
-                                Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
-                            </button>
-                            <button
-                                class=${pin ? "" : "on"}
-                                aria-pressed=${!pin}
-                                onClick=${() => setPin(false)}
-                            >
-                                Newest
-                            </button>
-                        </div>
-                        <p class="muted small">
-                            ${pin ? "Pinned to this version." : "Always shows the latest version."}
-                        </p>
-                    </div>
-                    <div class="field dialog-setting">
-                        <div class="label">Lasts</div>
-                        <div class="segmented">
-                            ${SHARE_LIFE.map(
-                                ([hours, label]) => html`<button
-                                    class=${life === hours ? "on" : ""}
-                                    aria-pressed=${life === hours}
-                                    onClick=${() => setLife(hours)}
-                                >
-                                    ${label}
-                                </button>`,
-                            )}
-                        </div>
-                    </div>
-                    <button class="button primary" disabled=${making} onClick=${make}>
-                        ${making ? "Publishing…" : "Publish link"}
-                    </button>
+            html`${!custom && fields.Notice}
+                <div class="hook-form" ...${decisionProps(custom, "publish")}>
+                    ${custom?.body ?? [fields.Version, fields.Expiry, fields.Confirm]}
                 </div>
                 ${!list && html`<${Loader} label="Reading the links" />`}
                 ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}

@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agentFacts, dismissAgent } from "./agent-facts.js";
 import { nowDoing, stepText } from "./agent-now.js";
-import { useQuestion } from "./board-frame.js";
+import { control, decisionProps } from "./control-view.js";
+import { stopPart, useQuestion } from "./board-frame.js";
 import { CallAnswer, RowCall } from "./call-parts.js";
 import { keeper } from "./facts.js";
 import { useOnScreen } from "./on-screen.js";
@@ -252,9 +253,9 @@ function StopQuestion({ item, onClose }) {
           ? `Stop “${item.title}”? Pi will be notified and won’t retry it.`
           : `Stop ${item.title}? Pi hears that you stopped it.`;
 
-    return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`}>
-        <p>${question}</p>
-        ${
+    const fields = {
+        Title: html`<p>${question}</p>`,
+        Jobs:
             !idle &&
             (running.length > 0 || (hasJobs && !loadingJobs)) &&
             jobCount > 0 &&
@@ -265,16 +266,25 @@ function StopQuestion({ item, onClose }) {
                     onChange=${(event) => setAlsoJobs(event.currentTarget.checked)}
                 />
                 <span>Also stop ${jobWords}</span>
-            </label>`
+            </label>`,
+        Cancel: html`<button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
+            Keep
+        </button>`,
+        Confirm: html`<button class="button small danger" disabled=${busy} onClick=${stop}>
+            <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
+        </button>`,
+    };
+    const custom = control("team-confirm", fields, {
+        busy,
+        optional: { Icon: html`<${Icon} name="stop" size=${14} />` },
+    });
+
+    return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`} ...${decisionProps(custom, "team-confirm", "team")}>
+        ${
+            custom?.body ??
+            html`${fields.Title}${fields.Jobs}
+            <div class="team-confirm-actions">${fields.Cancel}${fields.Confirm}</div>`
         }
-        <div class="team-confirm-actions">
-            <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
-                Keep
-            </button>
-            <button class="button small danger" disabled=${busy} onClick=${stop}>
-                <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
-            </button>
-        </div>
     </div>`;
 }
 
@@ -361,9 +371,10 @@ function PlainWork({ model, actions, parts }) {
                     ${
                         stops &&
                         model.steer &&
-                        html`<button class="button small" onClick=${() => actions.stop(key)}>
+                        (parts[`stop:${key}`]?.() ??
+                            html`<button class="button small" onClick=${() => actions.stop(key)}>
                             Stop
-                        </button>`
+                        </button>`)
                     }
                     ${model.asking?.key === key && parts.Question()}
                 </div>`,
@@ -447,6 +458,19 @@ function Bar({ items, finished, held, spend }) {
             parts[`answer:${key}`] = () =>
                 canSteer() &&
                 html`<${CallAnswer} key=${approval.id} approval=${approval} name="team-acts" tag="div" />`;
+        }
+    }
+
+    for (const item of all) {
+        if (canSteer() && stoppable(item)) {
+            stopPart(
+                parts,
+                "team",
+                item.key,
+                `Stop ${busyOf(item) ? "" : "the jobs of "}${item.title}`,
+                question.asking?.key === item.key && !question.asking.closing,
+                actions.stop,
+            );
         }
     }
 

@@ -176,6 +176,18 @@ export function mesh(pocket: Pocket, web: Web) {
             return session.title;
         },
     });
+    pocket.contribute("core:controls", {
+        ...spec,
+        key: "question",
+        run(model) {
+            // @ts-expect-error a tree gets neither secret input values nor an answer callback
+            model.approve(model.values);
+            // @ts-expect-error a question does not have a branch-specific decision or subject
+            model.required.includes("Subject");
+
+            return { layout: "row", children: [...model.optional, ...model.required] };
+        },
+    });
     pocket.contribute("pocket-files.action", { ...spec, run: ({ file }) => file.display });
     pocket.contribute("screen:core:sheet:find", {
         ...spec,

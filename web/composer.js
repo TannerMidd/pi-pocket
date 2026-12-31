@@ -68,6 +68,7 @@ import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
 import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
+import { control, decisionProps } from "./control-view.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
     DriverBar,
@@ -2742,8 +2743,7 @@ export function Composer({ focusOnOpen = true }) {
                     event.currentTarget.value = "";
                 }}
             />`,
-        Mode: () => html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />
-            <${ModePick} mode=${sendMode} onPick=${setSendMode} />`,
+        Mode: () => html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`,
         Stop: () => html`<${StopButton} allow=${writable} />`,
         Mic: () => html`<${MicButton}
             dictation=${dictation}
@@ -3051,6 +3051,57 @@ function ModeSwitch({ mode, onPick }) {
         group.current.querySelectorAll("button")[next].focus({ preventScroll: true });
     };
 
+    const custom = control(
+        "mode",
+        Object.fromEntries(
+            SEND_MODES.map(([value, label, tip]) => [
+                label,
+                html`<button
+                    type="button"
+                    role="radio"
+                    aria-checked=${mode === value}
+                    tabindex=${mode === value ? 0 : -1}
+                    class=${`button small ${mode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
+                    title=${tip}
+                    data-mode=${value}
+                    onMouseDown=${(event) => event.preventDefault()}
+                    onClick=${() => onPick(value)}
+                >${label}</button>`,
+            ]),
+        ),
+        { mode, optional: { Label: "Send as" } },
+    );
+
+    if (custom) {
+        return html`<div
+            ...${custom.props}
+            ref=${group}
+            role="radiogroup"
+            aria-label="Send as"
+            data-part="composer-button"
+            onKeyDown=${(event) => {
+                if (!event.isTrusted || !/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
+                    return;
+                }
+
+                const buttons = [...group.current.querySelectorAll("button")];
+                const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
+                const next =
+                    buttons[
+                        (buttons.indexOf(event.target) + step + buttons.length) % buttons.length
+                    ];
+                const entry = SEND_MODES.find(([value]) => value === next.dataset.mode);
+
+                event.preventDefault();
+
+                if (entry) {
+                    onPick(entry[0]);
+                    next.focus({ preventScroll: true });
+                }
+            }}
+        >${custom.body}</div>`;
+    }
+
     return html`<div
         ref=${group}
         class="mode-switch"
@@ -3073,18 +3124,23 @@ function ModeSwitch({ mode, onPick }) {
                 ${label}
             </button>`,
         )}
-    </div>`;
+    </div>
+    <${ModePick} mode=${mode} onPick=${onPick} />`;
 }
 
 /** Stop the run: a square in the failure color. */
 function StopButton({ allow = () => true }) {
+    const icon = html`<span class="stop-square" aria-hidden="true"></span>`;
+    const custom = control("stop", { Label: "Stop" }, { optional: { Icon: icon } });
+
     return html`<button
+        ...${decisionProps(custom, "stop")}
         class="stop-button"
         data-part="composer-button stop-button"
         aria-label="Stop"
         title="Stop (Esc twice). Queued messages are held until someone sends them"
         onClick=${(event) => event.currentTarget.isConnected && allow() && attempt(actions.abort)}
     >
-        <span class="stop-square" aria-hidden="true"></span>
+        ${custom?.body ?? icon}
     </button>`;
 }

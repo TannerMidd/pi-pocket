@@ -1,7 +1,15 @@
 // The branch picker: the git branch this session's folder has checked out, and the others to switch to or make, in a
 // menu down from the branch in the top bar.
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
-import { listRow, screenRows, sheetBody, useOpenSheet, useScreenIds } from "../screen-view.js";
+import {
+    listRow,
+    moveInBody,
+    replaces,
+    screenRows,
+    sheetBody,
+    useOpenSheet,
+    useScreenIds,
+} from "../screen-view.js";
 import {
     actions,
     attempt,
@@ -235,7 +243,15 @@ export function BranchPicker() {
     };
 
     // Arrows and Enter move through the rows from the search box or the picker itself, not from its other buttons.
+    const replacement = replaces("branch");
+
     const onKeyDown = (event) => {
+        if (replacement) {
+            moveInBody(event, list.current, search.current);
+
+            return;
+        }
+
         if (
             event.isComposing ||
             event.keyCode === 229 ||
@@ -378,7 +394,7 @@ export function BranchPicker() {
                     aria-expanded="true"
                     aria-autocomplete="list"
                     aria-controls="branch-options"
-                    aria-activedescendant=${rows.length ? `branch-option-${active}` : undefined}
+                    aria-activedescendant=${!replacement && rows.length ? `branch-option-${active}` : undefined}
                     value=${query}
                     readonly=${switching}
                     autocapitalize="off"
@@ -402,7 +418,7 @@ export function BranchPicker() {
                 role="listbox"
                 aria-label="Branches"
                 tabindex="-1"
-                aria-activedescendant=${rows.length ? `branch-option-${active}` : undefined}
+                aria-activedescendant=${!replacement && rows.length ? `branch-option-${active}` : undefined}
                 aria-busy=${switching || (!branches && !error)}
             >
                 ${error && html`<p class="muted pop-menu-note">${error}</p>`}

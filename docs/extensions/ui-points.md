@@ -72,20 +72,21 @@ A `core:` point belongs to the app. A `<module>.<point>` needs that module and a
 
 ### Messages, tools and files
 
-| Target                         | Contract                                                       | Offer   |
-| ------------------------------ | -------------------------------------------------------------- | ------- |
-| `core:composer-editor`         | [Message editor](views.md#replace-the-editor)                  | `slot`  |
-| `pocket-composer.model`        | [Model button](views.md#composer-the-message-box)              | `slot`  |
-| `pocket-transcript.text`       | [Words of a message](views.md#message-what-a-person-wrote)     | `slot`  |
-| `core:message`                 | [A message's menu](points.md#a-messages-menu)                  | `list`  |
-| `core:passage`                 | [Passage actions](points.md#pip)                               | `list`  |
-| `pocket-transcript.thought`    | [A thought](views.md#individual-steps)                         | `slot`  |
-| `pocket-transcript.tool`       | [Tool cards](views.md#individual-steps)                        | `keyed` |
-| `pocket-transcript.step-extra` | [On a tool step](views.md#individual-steps)                    | `list`  |
-| `core:open-file`               | [Open a file](points.md#replace-the-files-actions)             | `run`   |
-| `core:suggest-mentions`        | [Suggest what @ can mean](points.md#replace-the-files-actions) | `run`   |
-| `pocket-files.viewer`          | [File viewer](points.md#add-to-files)                          | `keyed` |
-| `pocket-files.action`          | [File action](points.md#add-to-files)                          | `list`  |
+| Target                         | Contract                                                        | Offer                      |
+| ------------------------------ | --------------------------------------------------------------- | -------------------------- |
+| `core:composer-editor`         | [Message editor](views.md#replace-the-editor)                   | `slot`                     |
+| `pocket-composer.model`        | [Model button](views.md#composer-the-message-box)               | `slot`                     |
+| `pocket-transcript.text`       | [Words of a message](views.md#message-what-a-person-wrote)      | `slot`                     |
+| `core:message`                 | [A message's menu](points.md#a-messages-menu)                   | `list`                     |
+| `core:passage`                 | [Passage actions](points.md#pip)                                | `list`                     |
+| `pocket-transcript.thought`    | [A thought](views.md#individual-steps)                          | `slot`                     |
+| `pocket-transcript.tool`       | [Tool cards](views.md#individual-steps)                         | `keyed`                    |
+| `pocket-transcript.step-extra` | [On a tool step](views.md#individual-steps)                     | `list`                     |
+| `core:controls`                | [Host control trees](screen-replacements.md#host-control-trees) | `run`, one flow per choice |
+| `core:open-file`               | [Open a file](points.md#replace-the-files-actions)              | `run`                      |
+| `core:suggest-mentions`        | [Suggest what @ can mean](points.md#replace-the-files-actions)  | `run`                      |
+| `pocket-files.viewer`          | [File viewer](points.md#add-to-files)                           | `keyed`                    |
+| `pocket-files.action`          | [File action](points.md#add-to-files)                           | `list`                     |
 
 ### Work and progress
 

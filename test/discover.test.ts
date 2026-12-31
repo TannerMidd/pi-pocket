@@ -25,6 +25,7 @@ type Entry = {
     data?: Record<string, unknown>;
     status?: string;
     client?: { screens: boolean };
+    flows?: { key: string; slot: string; fields: string[]; optional: string[] }[];
     version?: number;
     replacement?: Entry;
     presentation?: { target: string; flow: string };
@@ -73,6 +74,19 @@ test("discovery reads the package, not a person's choices or permissions", () =>
         screens.filter((row) => row.replacement).every((row) => row.replacement?.client?.screens),
     );
     assert.ok(points.find((row) => row.target === "pocket-files.picker")?.client?.screens);
+    const controls = points.find((row) => row.target === "core:controls");
+
+    assert.ok(controls?.client?.screens);
+    assert.equal(controls.flows?.length, 16);
+    assert.ok(controls.flows?.every(({ key, slot }) => slot === `core:controls/${key}`));
+    assert.deepEqual(controls.flows?.find(({ key }) => key === "question")?.fields, [
+        "Title",
+        "Reason",
+        "Fields",
+        "Notice",
+        "Cancel",
+        "Confirm",
+    ]);
     assert.deepEqual(unexposed.find((row) => row.id === "record-share")?.presentation, {
         target: "screen:core:panel:review",
         flow: "sharing",

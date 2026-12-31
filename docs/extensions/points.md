@@ -71,6 +71,8 @@ pocket.contribute("tasks.action", {
 
 ## Share a contract
 
+To replace protected control bodies without receiving privileged actions or text, see [`core:controls`](screen-replacements.md#host-control-trees). Each control has a separate local choice.
+
 A literal target gives the editor its props through [`PointMap`](reference/pocket.md#pointmap). For example, `pocket.contribute("pocket-sessions.row", …)` supplies `session`. To do the same for your point, publish the props in a declaration file. The module name here is `tasks`:
 
 ```ts

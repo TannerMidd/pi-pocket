@@ -2,6 +2,7 @@
 // sidebar, the drawer, and a phone's home screen; and the order and archiving of sessions.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
+import { control } from "./control-view.js";
 import { Avatar, folderColor } from "./avatar.js";
 import { goBack, routeUnder, useBack } from "./back.js";
 import { sessionInfo } from "./extension-ui.js";
@@ -1084,6 +1085,21 @@ export function EssentialNav({ floating = false }) {
     const { me, users, sheet } = store.state;
     const label = `${needs} ${needs === 1 ? "session needs" : "sessions need"} ${canSteer() ? "you" : "attention"}`;
 
+    const mark = me
+        ? html`<${Avatar}
+                          person=${users.find((each) => each.id === me.id) ?? me}
+                          size=${20}
+                      />`
+        : html`<${Icon} name="users" size=${19} />`;
+    const custom = control(
+        "account",
+        { Mark: mark, Label: "Account" },
+        {
+            active: sheet?.type === "account",
+            optional: { Hint: me?.name },
+        },
+    );
+
     return html`<div class=${`essential-nav ${floating ? "floating" : ""}`} data-part="essential-nav">
         ${
             needs > 0 &&
@@ -1103,19 +1119,13 @@ export function EssentialNav({ floating = false }) {
             type="button"
             class="icon-button"
             data-nav="account"
+            ...${custom?.props}
             title="Account"
             aria-label="Account"
             aria-expanded=${sheet?.type === "account"}
             onClick=${() => toggleNavigation({ type: "account" })}
         >
-            ${
-                me
-                    ? html`<${Avatar}
-                          person=${users.find((each) => each.id === me.id) ?? me}
-                          size=${20}
-                      />`
-                    : html`<${Icon} name="users" size=${19} />`
-            }
+            ${custom?.body ?? mark}
         </button>
     </div>`;
 }

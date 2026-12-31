@@ -152,9 +152,11 @@ export default function setup(pocket) {
                     news: model.pipBusy || model.pipUnread,
                 }),
             account: () =>
-                place("account", "Account", html`<${parts.Avatar} />`, {
-                    title: `${me?.name ?? "Account"} · ${role}`,
-                }),
+                parts.Account
+                    ? html`<${parts.Account} />`
+                    : place("account", "Account", html`<${parts.Avatar} />`, {
+                          title: `${me?.name ?? "Account"} · ${role}`,
+                      }),
         };
 
         // The original parts contract: Items includes the brand but not Account, which stays outside an override.

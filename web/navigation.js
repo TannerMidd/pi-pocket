@@ -1,6 +1,7 @@
 // The navigation view's inputs, the frame used by custom views, and a route out when no view loads.
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { startTouchHold } from "./assistant-hold.js";
+import { control } from "./control-view.js";
 import { Avatar } from "./avatar.js";
 import { keyHint } from "./keys.js";
 import { serviceOf } from "./points.js";
@@ -376,6 +377,30 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
                 ? { newSession: () => canStart() && openSheet({ type: "cwd", mode: "new" }) }
                 : {}),
         };
+
+        const account = control(
+            "account",
+            { Mark: html`<${AvatarPart} />`, Label: "Account" },
+            {
+                compact: mobile,
+                active: model.root === "account",
+                optional: { Hint: me?.name },
+            },
+        );
+
+        if (account) {
+            parts.Account = () => html`<button
+                type="button"
+                class="rail-button rail-place rail-account"
+                data-nav="account"
+                data-part="rail-button"
+                aria-label="Account"
+                title=${`${me?.name ?? "Account"} · ${me?.role ?? "guest"}`}
+                aria-expanded=${model.root === "account"}
+                ...${account.props}
+                onClick=${() => actions.open("core:account")}
+            >${account.body}</button>`;
+        }
 
         for (const name of ["Items", ...single]) {
             parts[name] = () =>
