@@ -169,6 +169,7 @@ import {
     type UsageSnapshot,
 } from "./usage.ts";
 import { CacheKeeper } from "./cache-keeper.ts";
+import { installMoonshotToolSchemas } from "./moonshot-schema.ts";
 import { measureModelStreams } from "./timing.ts";
 import { createModelRuntime } from "./pi-only-providers.ts";
 import { Providers } from "./providers.ts";
@@ -1243,6 +1244,8 @@ export class PocketApp {
         // Innermost: observe the adapter payload only after the caller and all extension shapers finish.
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
+        // Moonshot and Kimi Coding reject the whole request for one tool schema walle refuses.
+        installMoonshotToolSchemas(this.models);
         this.providers.modelRefresh.watch(this.models);
         this.models.registerNativeProvider(this.claudeCode.provider);
         // Its models of the last time, for the work that goes on after a restart.
