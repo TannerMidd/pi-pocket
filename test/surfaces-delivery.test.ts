@@ -227,7 +227,9 @@ test("unverified stored routes stay inactive until a fresh confirmed send", asyn
         pv: 1,
         map: { "1": { kind: "toggle", path: "/agree" } },
     };
+    card.relay.echoes = ["old-echo"];
     assert.deepEqual(await act({ text: "1", replyTo: "old" }), { handled: false });
+    assert.deepEqual(await act({ text: "1", replyTo: "old-echo" }), { handled: false });
     await confirm(
         await prepare({ connector: route.connector, routeRevision: route.routeRevision }),
         { channel: "room" },
@@ -255,6 +257,8 @@ test("an event replay and an obsolete echo cannot authorize a new message view",
     live = false;
     await recordEcho(app, id, sid, "late", first.echo);
     assert.deepEqual(await act({ text: "1", replyTo: "late" }), { handled: false });
+    await act({ eventId: "new" });
+    assert.equal(card.data.agree, false);
 });
 
 test("an echo receipt cannot bind after the connector person loses access", async () => {

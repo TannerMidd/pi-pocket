@@ -38,6 +38,7 @@ import {
     settledFor,
 } from "./transcript-shared.js";
 import { viewRows } from "./transcript-views.js";
+import { transcriptReader } from "./transcript-reader.js";
 import { hasView, renderDefault, renderView, viewKey } from "./views.js";
 import { ApprovalCard, approvalIndex, pendingLabel } from "./transcript-approvals.js";
 import {
@@ -785,7 +786,7 @@ function composerMovement(element) {
         const old = last;
         const pane = element.parentElement;
         const footer = pane.querySelector(":scope > .composer-wrap");
-        const box = footer?.querySelector(".composer textarea");
+        const box = footer?.querySelector(".composer :is(textarea, [data-composer-input])");
 
         last = box &&
             !footer.querySelector(".commands") &&
@@ -2185,6 +2186,14 @@ export function Transcript({ jumpSlot }) {
                 part,
                 empty: entries.length === 0 && !busy ? empty : null,
             },
+            reader:
+                custom && part === "Body"
+                    ? transcriptReader("conversation", conversationId, {
+                          entries,
+                          history,
+                          live: view.live,
+                      })
+                    : undefined,
             actions: pageActions,
             steady: pageRows.mounts(),
             parts: {

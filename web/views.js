@@ -9,10 +9,12 @@ import { Meanwhile, ownedPlace, resume, ScreenDraft, useDraftMounts } from "./sc
 import { behaviorSlot, drawingSlot, layerSlot } from "./screens.js";
 import { store } from "./store-state.js";
 import { viewChoice } from "./view-choices.js";
+import { reviewOf } from "./view-access.js";
 
 export { VIEW_SLOTS, LAYOUT_VIEWS } from "./points.js";
 
 let source;
+let nextReader = 0;
 const failed = new WeakSet();
 /** What each `RowName` on the page says now: its element, and the row that it names. */
 const named = new WeakMap();
@@ -37,16 +39,39 @@ export function viewOptions(slot) {
 
     return (keyed?.options ?? source?.list(slot) ?? [])
         .filter(({ spec }) => spec !== usual)
-        .map(({ id, spec, pocket }) => ({
+        .map(({ id, spec, pocket, record }) => ({
             id,
+            review: reviewOf(slot, { id, record }, true),
             title: spec.title,
             module: pocket.module,
             moduleTitle: pocket.title,
             failed: failed.has(spec),
-        }));
+        }))
+        .filter(
+            ({ review }) => !review?.unavailable && (slot !== "core:composer-editor" || review),
+        );
 }
 
 function active(slot) {
+    const view = selected(slot);
+    const review = reviewOf(slot, view);
+
+    // Unlike the transcript's older display-only contract, the editor always needs draft access.
+    if (slot === "core:composer-editor" && !review) {
+        return null;
+    }
+
+    return review?.granted === false ? null : view;
+}
+
+/** Only the person's local, informed choice can use the current server declaration. */
+export function viewAccess(slot, kind) {
+    const review = reviewOf(slot, selected(slot));
+
+    return review?.kind === kind && review.granted;
+}
+
+function selected(slot) {
     const keyed = source?.keyed?.(slot, failed);
 
     if (keyed) {
@@ -416,8 +441,28 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
     const model = data.model ?? {};
     // A retained action follows new handlers for this target only. A switch away and back also retires it.
     const target = useMemo(
-        () => ({}),
-        [model.conversationId, model.activeId, model.id, model.key, data.instance],
+        () => (data.reader ? { reader: ++nextReader } : {}),
+        [
+            model.conversationId,
+            model.activeId,
+            model.id,
+            model.key,
+            data.instance,
+            data.reader?.visit,
+            data.reader?.key,
+        ],
+    );
+    // Only the exact chosen drawing, never its BuiltIn, fallback or a separately drawn part. An
+    // unmount cancels reads even when an extension kept the previous model or an action from it.
+    const reader = useMemo(
+        () =>
+            data.reader && data.reader.key === view.key
+                ? data.reader.open(
+                      () => scope.mounted && scope.target === target && stands(),
+                      view.record.lifetime.signal,
+                  )
+                : undefined,
+        [target],
     );
     const parts = {};
     const actions = {};
@@ -441,6 +486,18 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
             }
         };
     }, []);
+    useLayoutEffect(() => reader?.mount(), [reader]);
+
+    if (reader?.active()) {
+        model.transcript = reader.show(data.reader.source);
+
+        if (data.reader.source.call) {
+            data.required = data.required.filter(
+                ([first]) => first !== "Label" && first !== "Body",
+            );
+        }
+    }
+
     useLayoutEffect(scope.check);
     useLayoutEffect(scope.refresh);
 
@@ -473,7 +530,12 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
         }
 
         actions[name] = (...args) => {
-            if (scope.mounted && scope.target === target && stands()) {
+            if (
+                scope.mounted &&
+                scope.target === target &&
+                stands() &&
+                (!reader || reader.active())
+            ) {
                 scope.data.actions?.[name]?.(...args);
             }
         };
@@ -512,6 +574,8 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
     };
     const node = h(view.component, {
         ...given,
+        // Forget local history, including after leaving and returning to the same session in one draw.
+        ...(reader && { key: target.reader }),
         pocket,
         slot: view.point,
         ...(!view.layer && { BuiltIn: scope.BuiltIn }),

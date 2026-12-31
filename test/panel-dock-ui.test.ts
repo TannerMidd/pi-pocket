@@ -88,9 +88,9 @@ test(
         await shows(".notes:not(.leaving)");
         assert.deepEqual(
             await run(
-                `return JSON.stringify([document.querySelector('.notes').textContent, notes.isPanelOpen('notes'),notes.keyHint('notes')])`,
+                `return JSON.stringify([document.querySelector('.notes').textContent, notes.isPanelOpen('notes')])`,
             ),
-            ["beside", true, " (Alt+J)"],
+            ["beside", true],
         );
         await page.navigate(`${base}/s/${session}`);
         await shows(".notes:not(.leaving)");

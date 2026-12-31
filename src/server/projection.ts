@@ -70,6 +70,7 @@ export type ClientEntry =
           error?: string;
           model?: string;
           provider?: string;
+          timing?: StreamTiming;
           at?: number;
           partial?: boolean;
       }
@@ -274,6 +275,7 @@ export type ClientToolSlot = {
     /** `waiting` and `sleeping`: a call that parked (Pi Durable 1.6); tabs show it as running. */
     status: "pending" | "running" | "waiting" | "sleeping" | "done";
     output?: string;
+    clipped?: number;
     details?: unknown;
     /** As a stored result's. */
     detailsClipped?: boolean;
@@ -723,6 +725,7 @@ export function projectEntry(
 
         case "pi.assistant": {
             const blocks = projectBlocks(message?.content, full);
+            const timing = message?.pocketTiming as StreamTiming | undefined;
             const stopReason =
                 typeof message?.stopReason === "string" ? message.stopReason : undefined;
             const error =
@@ -736,6 +739,17 @@ export function projectEntry(
                 ...(error === undefined ? {} : { error }),
                 ...(typeof message?.model === "string" ? { model: message.model } : {}),
                 ...(typeof message?.provider === "string" ? { provider: message.provider } : {}),
+                ...(timing && Number.isFinite(timing.startedAt) && Number.isFinite(timing.endedAt)
+                    ? {
+                          timing: {
+                              startedAt: timing.startedAt,
+                              endedAt: timing.endedAt,
+                              ...(Number.isFinite(timing.firstTokenAt)
+                                  ? { firstTokenAt: timing.firstTokenAt }
+                                  : {}),
+                          },
+                      }
+                    : {}),
                 ...madeAt(message),
             };
         }
@@ -915,7 +929,14 @@ export function projectLive(live: LiveState | undefined): ClientLive {
             name: slot.name,
             status: slot.status,
             ...(slot.taskId === undefined ? {} : { taskId: slot.taskId as unknown as number }),
-            ...(slot.output === undefined ? {} : { output: tail(slot.output, LIVE_OUTPUT_LIMIT) }),
+            ...(slot.output === undefined
+                ? {}
+                : {
+                      output: tail(slot.output, LIVE_OUTPUT_LIMIT),
+                      ...(slot.output.length > LIVE_OUTPUT_LIMIT && {
+                          clipped: slot.output.length,
+                      }),
+                  }),
             ...projectDetails(slot.details, false),
         }));
     }

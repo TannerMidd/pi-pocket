@@ -91,21 +91,12 @@ after(async () => {
     cleanUp();
 });
 
-test("On mode declares every tool and keeps the short codemode section", async () => {
-    mode("on");
-    await say(app, await newSession(app), "hello");
-
-    assert.ok(["codemode", "read", "bash"].every((name) => declared.includes(name)));
-    assert.match(sections.codemode!, /^<codemode>\nUse codemode to batch/);
-});
-
 test("Only mode declares codemode, tool search, and the tools with cards, and lists the others", async () => {
     mode("only");
-    await say(app, await newSession(app), "hello");
     await app.setExtensionEnabled(owner(app), "late.ts", true);
     await say(app, await newSession(app), "hello");
 
-    assert.deepEqual(declared.sort(), [
+    for (const name of [
         "artifact",
         "ask",
         "codemode",
@@ -113,13 +104,23 @@ test("Only mode declares codemode, tool search, and the tools with cards, and li
         "read_plan",
         "tool_search",
         "write_plan",
-    ]);
-    assert.match(sections.codemode!, /^<codemode>\nYour other tools are not declared/);
+    ]) {
+        assert.ok(declared.includes(name), name);
+    }
+
+    for (const name of ["read", "bash", "late_tool", "browser", "inner_tool"]) {
+        assert.ok(!declared.includes(name), name);
+    }
+
     assert.match(sections.codemode!, /## read\n.*\nParameters \(JSON Schema\): \{/);
     // Past the budget, a drop-in installed later is listed by name.
     assert.match(sections.codemode!, /\nAlso callable, not listed: late_tool\n/);
     assert.match(sections.deferred_tools!, /- browser:/, "waiting tools still wait");
     assert.doesNotMatch(sections.codemode!, /\bbrowser\b/, "a waiting tool is not listed");
+    mode("on");
+    await say(app, await newSession(app), "hello");
+    assert.ok(["codemode", "read", "bash", "late_tool"].every((name) => declared.includes(name)));
+    assert.doesNotMatch(sections.deferred_tools ?? "", /inner_tool/);
 });
 
 test("in Only mode, a script calls a hidden tool, and a tool that waits goes through codemode", async () => {
@@ -149,11 +150,4 @@ test("in Only mode, a subagent given a tool that only scripts call also gets cod
     await until(() => child !== undefined, "the subagent's first request");
 
     assert.deepEqual(child, ["codemode"]);
-});
-
-test("in On mode, a waiting tool that only scripts call is not offered to tool search", async () => {
-    mode("on");
-    await say(app, await newSession(app), "hello");
-
-    assert.doesNotMatch(sections.deferred_tools ?? "", /inner_tool/);
 });

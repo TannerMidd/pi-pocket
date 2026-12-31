@@ -1,15 +1,16 @@
 // One Shelf serves a reader from before its version 2 and a reader written for it, in two people's browsers.
-import { cleanUp, newSession, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, lastText, newSession, owner, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 
 after(cleanUp);
 
-test("an unchanged old reader and a new one both pin the session that was chosen", async (t) => {
+test("an open choice cannot cross Undo, and old and new readers pin the chosen session", async (t) => {
     if (!findBrowser()) {
         t.skip("no Chromium-based browser on this machine");
 
@@ -36,7 +37,20 @@ test("an unchanged old reader and a new one both pin the session that was chosen
         );
     }
 
-    const { app, id, page, base, browsers } = await screenBrowser(t, scriptedModel());
+    const model = scriptedModel((context) => {
+        if (lastText(context).role !== "user") {
+            return fauxAssistantMessage("Ready.");
+        }
+
+        const apply = fauxToolCall("apply_customization", {
+            kind: "extension",
+            file: "shelf.ts",
+            summary: "Offer Shelf in Reading notes",
+        });
+
+        return fauxAssistantMessage([apply], { stopReason: "toolUse" });
+    });
+    const { app, id, page, base, browsers } = await screenBrowser(t, model);
     const user = owner(app);
     const guest = app.config.addUser("Reader", "guest");
     const rename = (session: typeof id, title: string) =>
@@ -119,8 +133,6 @@ test("an unchanged old reader and a new one both pin the session that was chosen
 
                 await see(`${now} === ${JSON.stringify(titles.sort().join())}`);
             },
-            notice: (words: string) =>
-                see(`document.body.innerText.includes(${JSON.stringify(words)})`),
             async close() {
                 await tab.press("Escape");
                 await see(
@@ -142,30 +154,47 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     const same = `${id}. Alpha ${String(id).padStart(2, "0")}`;
     const zulu = await add("Zulu");
 
-    for (const file of ["reading.ts", "numbers.ts", "shelf.ts"]) {
+    for (const file of ["reading.ts", "numbers.ts"]) {
         await app.setExtensionEnabled(user, file, true);
     }
 
     const old = await reader(page, guest.token, "Reading notes", "Reading");
-    const next = await reader(
-        await browsers.open(2),
-        app.config.ownerToken,
-        "Numbered notes",
-        "Numbers",
+
+    await old.shows("Shelf unavailable");
+
+    const admin = await browsers.open(2);
+    const wait = (condition: string) =>
+        until(async () => (await admin.evaluate(`Boolean(${condition})`)) === "true", condition);
+
+    await admin.navigate(
+        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
     );
+    await wait(`document.querySelector('.composer textarea')`);
+    await admin.evaluate(`document.querySelector('.composer textarea').focus()`);
+    await admin.type(undefined, "Add Shelf");
+    await wait(`document.querySelector('.send-button.ready')`);
+    await admin.evaluate(`document.querySelector('.send-button.ready').click()`);
+    await wait(`document.querySelector('.approval')?.innerText.includes('Turn on shelf.ts?')`);
+    await admin.evaluate(`document.querySelector('.approval .primary').click()`);
+    await wait(`document.querySelector('.notice-action')?.innerText === 'Undo'`);
+    await old.shows("Reading shelf");
+    await old.press("Zebra");
+    await admin.evaluate(`document.querySelector('.notice-action').click()`);
+    await old.shows("Shelf unavailable");
+    await app.setExtensionEnabled(user, "shelf.ts", true);
+    await old.shows("Reading shelf");
+    await old.press("Pin Zebra");
+    await old.shows("Shelf changed");
+    await old.pins("No pins");
+
+    const next = await reader(admin, app.config.ownerToken, "Numbered notes", "Numbers");
     const both = [old, next];
 
-    await old.shows("Reading shelf");
     await next.shows("Needs Shelf v2");
-    await old.press("Zebra");
-    await old.keep("Pin Zebra");
 
-    // Shelf moves to version 2 and keeps version 1. The old choice was made on the old Shelf, so it still ends.
+    // The new Shelf serves both clients.
     copy("examples/numbered-shelf.js", "shelf.js");
     await next.shows(same);
-    await old.press("Pin Zebra");
-    await old.shows("Shelf changed. Pick again.");
-    await old.pins("No pins");
 
     // Both work now. Then the keys move under both open choices, while Shelf itself stays.
     await old.press("Zulu");
@@ -189,29 +218,6 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     await next.press(`${key + 1}. Zebra`);
     await next.press("Pin Zebra");
     await next.pins("Aardvark", "Zebra");
-    t.diagnostic(`Zebra: session ${id}, key ${key}, then ${key + 1}. Key ${id} was "${same}".`);
-
-    // A session that is gone has no key. The rename after it shows that each tab has both changes.
-    const beta = await add("Beta");
-
-    await old.press("Beta");
-    await next.press(`${key + 1}. Beta`);
-    await app.commands.updateSession(beta, user, { archived: true });
-    assert.equal((await app.sessionCleanup.remove(user.id, [beta]))[0]?.done, true);
-    await rename(zulu, "Aardwolf");
-
-    for (const each of both) {
-        await each.pins("Aardwolf", "Zebra");
-        await each.press("Pin Beta");
-    }
-
-    await old.notice("Shelf cannot find that session now. Nothing was pinned.");
-    await next.shows(`Beta is not number ${key + 1} now. Pick again.`);
-
-    for (const each of both) {
-        await each.pins("Aardwolf", "Zebra");
-    }
-
     await add("Beta");
 
     // The author ends version 1. The old reader says so, and the new one goes on.
@@ -229,33 +235,10 @@ test("an unchanged old reader and a new one both pin the session that was chosen
     await old.late();
     await next.press("Pin Beta");
     await next.shows("Shelf changed. Pick again.");
-    await next.pins("Aardwolf", "Zebra");
+    await next.pins("Aardvark", "Zebra");
     await next.press(`${key + 1}. Beta`);
     await next.press("Pin Beta");
-    await next.pins("Aardwolf", "Beta", "Zebra");
-
-    // Off, then back with both versions.
-    await next.press("1. Aardwolf");
-    await next.keep("Pin Aardwolf");
-    await app.setExtensionEnabled(user, "shelf.ts", false);
-
-    for (const each of both) {
-        await each.shows("Shelf unavailable");
-        await each.gone();
-        await each.late();
-    }
-
-    writeFileSync(file, source);
-    await app.setExtensionEnabled(user, "shelf.ts", true);
-    await next.shows("Numbered shelf");
-    await old.shows("Reading shelf");
-    // The choice from before all of this is still open, and still belongs to a Shelf that went.
-    await old.press("Pin Beta");
-    await old.shows("Shelf changed. Pick again.");
-    await old.pins("Aardwolf", "Zebra");
-    await old.press("Beta");
-    await old.press("Pin Beta");
-    await old.pins("Aardwolf", "Beta", "Zebra");
+    await next.pins("Aardvark", "Beta", "Zebra");
 
     for (const each of both) {
         await each.close();

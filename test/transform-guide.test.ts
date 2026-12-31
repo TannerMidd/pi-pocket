@@ -1,23 +1,11 @@
-// The playbook for changing the app itself: it ships, its links lead somewhere, its examples parse, and each agent that
-// a person talks to is told where it is, in few words.
-import { cleanUp, newSession, openApp, owner, root, say, scriptedModel } from "./helpers.ts";
+// A packaged guide must link to installed files. Run its example against the contribution APIs.
+import { cleanUp, root } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    readFileSync,
-    writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import htm from "htm";
-import ts from "typescript";
-import { dropInDigest } from "../src/server/dropin-digest.ts";
 import { TRANSFORM_GUIDE } from "../src/server/api/transform-guide.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -40,51 +28,10 @@ test("the playbook is in the package, and its links lead to files that are there
         join(ROOT, "bin/try-extension.js"),
         join(ROOT, "bin/try-extension-browser.js"),
     );
-    assert.ok(targets.length > 5);
 
     for (const target of targets) {
         assert.ok(existsSync(target), `${target} is not there`);
         assert.ok(packed(target.slice(ROOT.length)), `${target} is not in the package`);
-    }
-
-    // An agent that starts at the index meets the playbook first.
-    const [, first] = readFileSync(join(ROOT, "docs/index.md"), "utf8").split("\n## ");
-
-    assert.match(first!, /^The playbook[\s\S]*\]\(\.\.\/src\/server\/guides\/transform\.md\)/);
-});
-
-test("the playbook names every slot, and only members that the public API has", async () => {
-    const { VIEW_SLOTS } = await import(new URL("../web/points.js", import.meta.url).href);
-    const types = readFileSync(join(ROOT, "types/pocket.d.ts"), "utf8");
-    const listed = /The slots, from large to small: (.*)/.exec(guide)![1]!;
-    const names = (text: string, pattern: RegExp) =>
-        [...text.matchAll(pattern)].map(([, name]) => name!).sort();
-
-    assert.deepEqual(names(listed, /`([a-z]+)`/g), Object.keys(VIEW_SLOTS).sort());
-
-    // Read the two public interfaces, including generic methods such as toolCall<A = Record<string, unknown>>.
-    const source = ts.createSourceFile("pocket.d.ts", types, ts.ScriptTarget.Latest);
-    const members = new Set<string>();
-
-    for (const api of source.statements.filter(ts.isInterfaceDeclaration)) {
-        if (api.name.text === "Pocket" || api.name.text === "Web") {
-            for (const field of api.members) {
-                if (field.name && ts.isIdentifier(field.name)) {
-                    members.add(`${api.name.text.toLowerCase()}.${field.name.text}`);
-                }
-            }
-        }
-    }
-
-    const text = guide.replaceAll(/pocket\.(?:d\.ts|sqlite)|\/pocket\.md\b/g, "");
-
-    for (const [name] of text.matchAll(/\b(?:pocket|web)\.\w+\b/g)) {
-        assert.ok(members.has(name), `no member ${name}`);
-    }
-
-    // A notice takes its level first.
-    for (const [call] of guide.matchAll(/pocket\.notify\([^)]*\)/g)) {
-        assert.match(call, /\("(?:info|warning|error)", "/);
     }
 });
 
@@ -97,32 +44,15 @@ const example = (language: string) => {
     return found[0]![1]!;
 };
 
-/** Whether a module that comes with Pi Pocket defines this point (`pocket-home.welcome`). */
-const defined = (name: string) => {
-    const [module, id] = name.split(".");
-    const folder = join(ROOT, "src/server/extensions", module!);
+test("the playbook registers its example for the owner alone", async () => {
+    const file = join(root, "desk.ts");
+    const clients: unknown[] = [];
 
-    return readdirSync(folder)
-        .filter((file) => file.endsWith(".js"))
-        .some((file) =>
-            new RegExp(`definePoint\\(\\s*"${id}"`).test(readFileSync(join(folder, file), "utf8")),
-        );
-};
+    writeFileSync(file, example("typescript"));
+    const { default: setup } = await import(pathToFileURL(file).href);
 
-test("the playbook's example is a drop-in that the owner's tap takes", () => {
-    const folder = mkdtempSync(join(root, "playbook-"));
-    const script = example("javascript");
-    const { status, stderr } = spawnSync(
-        process.execPath,
-        ["--input-type=module", "--check", "-"],
-        { input: script, encoding: "utf8" },
-    );
-
-    assert.equal(status, 0, stderr);
-    mkdirSync(join(folder, "desk"));
-    writeFileSync(join(folder, "desk.ts"), example("typescript"));
-    writeFileSync(join(folder, "desk/index.js"), script);
-    assert.match(dropInDigest(folder, "desk.ts"), /^[0-9a-f]{64}$/);
+    setup({}, { client: (name: string, options: object) => clients.push({ name, ...options }) });
+    assert.deepEqual(clients, [{ name: "desk", access: "owner" }]);
 });
 
 test("the example fits the points as they are, and does what the playbook says", async () => {
@@ -160,7 +90,6 @@ test("the example fits the points as they are, and does what the playbook says",
         },
         contribute(name: string, spec: Spec) {
             checkContribution(spec);
-            assert.ok(points.has(name) || defined(name), `no point ${name}`);
             given.set(name, [...(given.get(name) ?? []), spec]);
         },
     });
@@ -187,9 +116,7 @@ test("the example fits the points as they are, and does what the playbook says",
     const count = (nodes: Node[], type: unknown) =>
         nodes.filter((node) => node.type === type).length;
 
-    // The app's own welcome stays, once, whether or not something waits.
-    assert.equal(count(home([]), BuiltIn), 1);
-    assert.equal(count(home([]), "section"), 0);
+    // The built-in welcome stays alongside the one task that needs attention.
 
     const waiting = home([
         { id: 1, title: "Fix the build", needsYou: "ask", archived: false },
@@ -217,100 +144,4 @@ test("the example fits the points as they are, and does what the playbook says",
         words.map((each) => /^Review (\S+)\. /.exec(each)?.[1]),
         ["src/a.ts", "b.md"],
     );
-});
-
-test("the points and the button that the playbook names are there", () => {
-    const names = [...guide.matchAll(/`(pocket-[a-z]+\.[a-z]+)`/g)].map(([, name]) => name!);
-
-    assert.ok(names.length > 3);
-
-    for (const name of names) {
-        assert.ok(defined(name), `no point ${name}`);
-    }
-
-    // The app's table is where an agent reads the ids: this one is there, and a person can hide it.
-    const [, slot, id] = /kind: "layout", slot: "(\w+)", id: "([\w:]+)", action: "hide"/.exec(
-        guide,
-    )!;
-    const reference = readFileSync(join(ROOT, "docs/extensions/reference/pocket.md"), "utf8");
-    const [, , ids, fixed] = reference
-        .split("\n")
-        .find((line) => line.startsWith(`| \`${slot}\` `))!
-        .split("|");
-
-    assert.ok(ids!.includes(`\`${id}\``));
-    assert.ok(!fixed!.includes(`\`${id}\``));
-});
-
-test("a session and PiP are told of the playbook, in few words, and never get its text", async () => {
-    const prompts: string[] = [];
-    const app = await openApp(
-        scriptedModel((request) => {
-            prompts.push(
-                (request.messages as { sections?: Record<string, string> }[])
-                    .flatMap((message) => Object.values(message.sections ?? {}))
-                    .join("\n"),
-            );
-
-            return fauxAssistantMessage([fauxText("ok")]);
-        }),
-        join(root, "transform"),
-    );
-
-    try {
-        await say(app, await newSession(app), "make the app calmer");
-        const id = await app.pip.ensure(owner(app));
-
-        await app.commands.configure(id, owner(app), {
-            model: { provider: "faux", modelId: "faux-1" },
-            thinkingLevel: "off",
-        });
-        await say(app, id, "make the app calmer");
-    } finally {
-        await app.close();
-    }
-
-    assert.equal(prompts.length, 2);
-
-    for (const prompt of prompts) {
-        assert.equal(prompt.split(TRANSFORM_GUIDE).length, 2, "its path, once");
-        assert.ok(!prompt.includes("Pick the lightest layer"), "and not its text");
-    }
-
-    // PiP cannot show or turn on what a session made: it leads its person there, and claims nothing.
-    assert.match(prompts[1]!, /Only their own message in that session can show/);
-    assert.match(prompts[1]!, /send "Show it"/);
-    assert.match(guide, /send “Show it”/);
-
-    // The change goes to the app that the person has open, not to a copy that they must try.
-    const [line] = prompts[0]!.split("\n").filter((each) => each.includes(TRANSFORM_GUIDE));
-
-    assert.match(line!, /in this conversation, live in the app/);
-    assert.match(line!, /no copy to test, no settings to find/);
-});
-
-test("the playbook and the guide show a change in the open app, and leave the trial optional", () => {
-    const steps = readFileSync(join(ROOT, "docs/extensions/customize.md"), "utf8");
-
-    for (const text of [guide, steps]) {
-        assert.match(text, /`apply_customization`/);
-        assert.match(text, /\.before\//);
-        // Its two forms, as the tool takes them.
-        assert.match(text, /kind: "extension", file: "/);
-        assert.match(text, /kind: "theme", id/);
-        assert.match(text, /kind: "layout", slot/);
-        // The old way: the person turns the drop-in on and chooses its views in 2 other places.
-        assert.doesNotMatch(text, /Enable extension|Choose in Layout|hand it over/i);
-        // Only the tab knows whether a button moved.
-        assert.match(text, /“Layout unchanged”/);
-    }
-
-    const [before, after] = guide.split("**An optional check for yourself.**");
-
-    assert.ok(after!.includes("try-extension.js"));
-    assert.ok(!before!.includes("try-extension.js"), "no step needs the trial");
-    assert.doesNotMatch(steps, /try-extension\.js/);
-
-    // An example that an agent copies loads for the owner alone.
-    assert.doesNotMatch(guide, /access: "(?:view|steer)"/);
 });

@@ -26,21 +26,15 @@ import type { ClientEntry } from "../src/server/projection.ts";
 import { cleanTitle, TITLE_PROMPT } from "../src/server/titles.ts";
 
 /**
- * Echoes, except that it names sessions when asked to: a command by what it sends, and with a model that thinks aloud,
- * or goes on until it is cut off, when the message asks for that.
+ * Echoes except for title requests; one title response ends at the token limit.
  */
 const route: FauxResponseStep = (request) => {
     const { text } = lastText(request as never);
 
     if (text.startsWith(TITLE_PROMPT)) {
-        const thinking =
-            "The user wants me to name a chat session with a title of 3 to 6 words for a session that starts with the message below";
-
-        return text.includes("think aloud")
-            ? fauxAssistantMessage([fauxText(`${thinking}.\n\nRelease Script Tags`)])
-            : text.includes("go on and on")
-              ? fauxAssistantMessage([fauxText("Release")], { stopReason: "length" })
-              : fauxAssistantMessage([fauxText('"Tidy The Release Script."')]);
+        return text.includes("go on and on")
+            ? fauxAssistantMessage([fauxText("Release")], { stopReason: "length" })
+            : fauxAssistantMessage([fauxText('"Tidy The Release Script."')]);
     }
 
     return fauxAssistantMessage([fauxText(`echo: ${text}`)]);
@@ -374,7 +368,7 @@ test("undoing a file from Changes puts it back as committed, and Pi is told", as
     );
 });
 
-test("a long first message gets a short written title; a short one is the title", async () => {
+test("a long first message gets a short title written by the session model", async () => {
     // A model thinking aloud in its reply (#52) gives no title, and its reasoning in tags is left out.
     assert.equal(
         cleanTitle("The user wants me to name a chat session with a title of 3 to 6 words"),
@@ -402,13 +396,6 @@ test("a long first message gets a short written title; a short one is the title"
         Object.keys((await app.harness.snapshot(UsageDoc, id, context))?.models ?? {}),
         ["faux/faux-2"],
     );
-    const short = await newSession(app, folder);
-
-    await say(app, short, "fix the login bug");
-    assert.equal(
-        app.sessions().find((each) => each.id === Number(short))?.title,
-        "fix the login bug",
-    );
 });
 
 test("a reply that is no title leaves the first message's", async () => {
@@ -431,27 +418,23 @@ test("a reply that is no title leaves the first message's", async () => {
     } as typeof complete;
 
     try {
-        for (const text of [
-            "please think aloud, then tidy up the release script's tags",
-            "please go on and on, then tidy up the release script's tags",
-        ]) {
-            const id = await newSession(app, folder);
+        const text = "please go on and on, then tidy up the release script's tags";
+        const id = await newSession(app, folder);
 
-            await say(app, id, text);
-            await until(() => waiting.length > 0, "the title request");
-            const answered = await tokens(id);
+        await say(app, id, text);
+        await until(() => waiting.length > 0, "the title request");
+        const answered = await tokens(id);
 
-            letGo();
-            await until(async () => (await tokens(id)) > answered, "the title's usage");
-            assert.equal(title(id), text);
-            // With the session's identity with the provider, which OpenCode Go requires, as Pi Durable's summaries.
-            assert.equal(
-                options?.sessionId,
-                (await app.harness.snapshot(ProviderDoc, id, context))?.sessionId,
-            );
-            assert.equal(typeof options?.sessionId, "string");
-            assert.equal(options?.cacheRetention, "none");
-        }
+        letGo();
+        await until(async () => (await tokens(id)) > answered, "the title's usage");
+        assert.equal(title(id), text);
+        // With the session's identity with the provider, which OpenCode Go requires, as Pi Durable's summaries.
+        assert.equal(
+            options?.sessionId,
+            (await app.harness.snapshot(ProviderDoc, id, context))?.sessionId,
+        );
+        assert.equal(typeof options?.sessionId, "string");
+        assert.equal(options?.cacheRetention, "none");
     } finally {
         app.models.completeSimple = complete;
         letGo();

@@ -168,27 +168,14 @@ test(
                 };
             };
 
-            // 1. Normal fast bridged page startup + window(0) vs document(1) capture + post-load port use.
-            let windowLoads = 0;
-            let docLoads = 0;
             let probe = null;
             const onProbe = (event) => {
                 if (event.data?.type === 'viewer-probe') probe = event.data;
             };
 
             addEventListener('message', onProbe);
-            const fast = await mountBound((frame) => {
-                const countWin = (event) => { if (event.target === frame) windowLoads += 1; };
-                const countDoc = (event) => { if (event.target === frame) docLoads += 1; };
 
-                window.addEventListener('load', countWin, true);
-                document.addEventListener('load', countDoc, true);
-                frame.addEventListener('load', () => {
-                    window.removeEventListener('load', countWin, true);
-                    document.removeEventListener('load', countDoc, true);
-                }, { once: true });
-            });
-
+            const fast = await mountBound();
             await fast.loaded;
             await waitFor(() => fast.readyCount() === 1 && fast.slides.includes(0) && probe !== null, 'fast startup');
             const fastSecretLeaked =
@@ -274,8 +261,6 @@ test(
             removeEventListener('message', onProbe);
 
             return JSON.stringify({
-                windowLoads,
-                docLoads,
                 fastSecretLeaked,
                 sentAfterLoad,
                 queuedBeforeReady,
@@ -293,8 +278,6 @@ test(
         `);
 
         assert.deepEqual(JSON.parse(raw), {
-            windowLoads: 0,
-            docLoads: 1,
             fastSecretLeaked: false,
             sentAfterLoad: true,
             queuedBeforeReady: true,

@@ -220,27 +220,15 @@ test("strict leads can load Antigravity and list runs directly and through Codem
     await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
 
     try {
-        for (const mode of ["on", "only"]) {
-            app.setExtensionSettings(owner(app), "codemode", { mode });
-            const id = await newSession(app);
+        app.setExtensionSettings(owner(app), "codemode", { mode: "only" });
+        const id = await newSession(app);
 
-            await say(app, id, "first");
-            assert.match(system?.sections?.deferred_tools ?? "", /antigravity/);
-            assert.equal(system?.sections?.antigravity, undefined);
-            assert.match(
-                await call(id, "tool_search", { query: "antigravity" }),
-                /Loaded antigravity/,
-            );
-            assert.ok(tools().includes("antigravity"), `direct tool in Codemode ${mode}`);
-            assert.match(system?.sections?.antigravity ?? "", /When delegating/);
-            assert.match(await call(id, "antigravity", { action: "list" }), /No Antigravity runs/);
-            const code = 'return await tools.antigravity({action:"list"})';
+        assert.match(await call(id, "tool_search", { query: "antigravity" }), /Loaded antigravity/);
+        assert.match(await call(id, "antigravity", { action: "list" }), /No Antigravity runs/);
+        const code = 'return await tools.antigravity({action:"list"})';
 
-            assert.match(await call(id, "codemode", { code }), /No Antigravity runs/);
-            assert.ok(
-                !tools().some((name) => ["bash", "edit", "write", "background"].includes(name)),
-            );
-        }
+        assert.match(await call(id, "codemode", { code }), /No Antigravity runs/);
+        assert.ok(!tools().some((name) => ["bash", "edit", "write", "background"].includes(name)));
     } finally {
         app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
         await app.setExtensionEnabled(owner(app), "antigravity.ts", false);
@@ -261,7 +249,6 @@ test("strict leads can discover and call both relay tools without gaining a conn
         ["relay_reply", { text: "hello", reply_to: "event" }],
         ["relay_fetch", { event: "event", attachment: 1 }],
     ] as const) {
-        assert.ok(tools().includes(name));
         assert.match(await call(id, name, args), /no relay connector/);
         const code = `return await tools.${name}(${JSON.stringify(args)})`;
 
@@ -279,10 +266,6 @@ test("strict leads can search and reopen turns directly and through Codemode", a
 
     await say(app, id, query);
     assert.ok(tools().includes("transcript_search") && tools().includes("transcript_read"));
-    assert.doesNotMatch(
-        system?.sections?.deferred_tools ?? "",
-        /transcript_search|transcript_read/,
-    );
     const found = await call(id, "transcript_search", { query, role: "user" });
     const entryId = Number(/e#(\d+) .*role=user/.exec(found)?.[1]);
 

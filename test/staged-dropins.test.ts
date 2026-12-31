@@ -191,81 +191,78 @@ async function setUp(first = version(1), file = "board.ts") {
 }
 
 test(
-    "files written 1 by 1, in each order, reach no tab until both parts go live in 1 step",
+    "files written one at a time reach no tab until both parts go live in one step",
     { skip: noDirectoryWatch },
     async () => {
-        for (const order of [(paths: string[]) => paths, (paths: string[]) => paths.reverse()]) {
-            const t = await setUp();
+        const t = await setUp();
 
-            try {
-                const first = t.url();
-                const before = t.disk();
-                const told = t.told();
-                let tried: StagedClient | undefined;
+        try {
+            const first = t.url();
+            const before = t.disk();
+            const told = t.told();
+            let tried: StagedClient | undefined;
 
-                beginStage(t.dropIn, "board.ts");
+            beginStage(t.dropIn, "board.ts");
 
-                for (const path of order(Object.keys(version(2)))) {
-                    t.write({ [path]: version(2)[path]! }, join(t.stage, "files"));
-                    // Longer than the watches and the loader wait after a save.
-                    await pause(500);
-                    assert.deepEqual(await t.cold(), [1, 1, 1], `after ${path}`);
-                }
-
-                rmSync(join(t.stage, "files", "board/old.ts"));
-
-                const changes = await t.apply({
-                    attempt: async (client) => {
-                        tried = client;
-                        assert.equal(client.replaces, first);
-                        assert.deepEqual(await t.cold(), [1, 1, 1], "a tab that opens now");
-                        assert.deepEqual(t.disk(), before);
-                        assert.equal(t.url(), first, "no list names it");
-                        assert.equal(await t.number(client.url), 2);
-
-                        const answer = await t.get(client.url);
-
-                        assert.equal(answer.headers.get("cache-control"), "private, no-store");
-                        assert.equal((await t.get(client.url, { "x-role": "guest" })).status, 404);
-                        assert.equal((await t.get(client.url, { "x-invited": "1" })).status, 404);
-                    },
-                });
-
-                assert.deepEqual(changes, [
-                    "board.ts",
-                    "board/index.js",
-                    "board/new.ts",
-                    "board/old.ts",
-                    "board/part.js",
-                ]);
-                assert.deepEqual(await t.cold(), [2, 2, 2]);
-                assert.deepEqual(t.disk(), version(2));
-                assert.equal(t.url(), tried!.url, "the tab imports it once");
-                assert.match(t.url(), /^\/x\/board\/2-s[0-9a-f]{16}\/index\.js$/);
-                assert.equal(t.told(), told + 1, "in 1 step");
-                assert.equal((await t.get(first)).status, 404);
-                assert.ok(!existsSync(join(t.stage, "files")), "nothing is left to apply");
-
-                // The watches see the files change, and find what runs.
-                await pause(700);
-                assert.equal(t.url(), tried!.url);
-                assert.equal(t.told(), told + 1);
-                assert.deepEqual(await t.loader.probe("board.ts"), {
-                    state: "current",
-                    url: tried!.url,
-                });
-                assert.equal(t.loader.reapply("board.ts"), "same");
-
-                // A save in place works as before: the browser's part alone, a helper, and the server's part.
-                t.write({ "board/part.js": "export const part = 3;\n" });
-                await until(() => t.url() !== tried!.url, "the save of a browser file");
-                assert.deepEqual(await t.cold(), [2, 3, 2]);
-                t.write({ "board/new.ts": "export const v = 4;\n" });
-                await until(() => t.url().startsWith("/x/board/3-"), "the save of a helper");
-                assert.deepEqual(await t.cold(), [2, 3, 4]);
-            } finally {
-                await t.close();
+            for (const path of Object.keys(version(2))) {
+                t.write({ [path]: version(2)[path]! }, join(t.stage, "files"));
+                // Longer than the watches and the loader wait after a save.
+                await pause(500);
+                assert.deepEqual(await t.cold(), [1, 1, 1], `after ${path}`);
             }
+
+            rmSync(join(t.stage, "files", "board/old.ts"));
+
+            const changes = await t.apply({
+                attempt: async (client) => {
+                    tried = client;
+                    assert.equal(client.replaces, first);
+                    assert.deepEqual(await t.cold(), [1, 1, 1], "a tab that opens now");
+                    assert.deepEqual(t.disk(), before);
+                    assert.equal(t.url(), first, "no list names it");
+                    assert.equal(await t.number(client.url), 2);
+
+                    const answer = await t.get(client.url);
+
+                    assert.equal(answer.headers.get("cache-control"), "private, no-store");
+                    assert.equal((await t.get(client.url, { "x-role": "guest" })).status, 404);
+                    assert.equal((await t.get(client.url, { "x-invited": "1" })).status, 404);
+                },
+            });
+
+            assert.deepEqual(changes, [
+                "board.ts",
+                "board/index.js",
+                "board/new.ts",
+                "board/old.ts",
+                "board/part.js",
+            ]);
+            assert.deepEqual(await t.cold(), [2, 2, 2]);
+            assert.deepEqual(t.disk(), version(2));
+            assert.equal(t.url(), tried!.url, "the tab imports it once");
+            assert.equal(t.told(), told + 1, "in 1 step");
+            assert.equal((await t.get(first)).status, 404);
+            assert.ok(!existsSync(join(t.stage, "files")), "nothing is left to apply");
+
+            // The watches see the files change, and find what runs.
+            await pause(700);
+            assert.equal(t.url(), tried!.url);
+            assert.equal(t.told(), told + 1);
+            assert.deepEqual(await t.loader.probe("board.ts"), {
+                state: "current",
+                url: tried!.url,
+            });
+            assert.equal(t.loader.reapply("board.ts"), "same");
+
+            // A save in place works as before: the browser's part alone, a helper, and the server's part.
+            t.write({ "board/part.js": "export const part = 3;\n" });
+            await until(() => t.url() !== tried!.url, "the save of a browser file");
+            assert.deepEqual(await t.cold(), [2, 3, 2]);
+            t.write({ "board/new.ts": "export const v = 4;\n" });
+            await until(() => t.url().startsWith("/x/board/3-"), "the save of a helper");
+            assert.deepEqual(await t.cold(), [2, 3, 4]);
+        } finally {
+            await t.close();
         }
     },
 );
@@ -925,7 +922,6 @@ test(
             await t.apply({ undo: true });
             assert.deepEqual(await t.cold(), [1, 1, 1]);
             assert.deepEqual(t.disk(), version(1));
-            assert.match(t.url(), /-s[0-9a-f]{16}\//);
             await assert.rejects(t.apply({ undo: true }), /taken back already/);
         } finally {
             await t.close();

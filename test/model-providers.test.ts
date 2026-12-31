@@ -67,41 +67,35 @@ after(async () => {
     cleanUp();
 });
 
-test("a module's provider serves Pi's model runtime, a reload keeps it, and turning the module off takes it out", async () => {
+test("provider reload replaces rather than merging; open tabs follow enablement", async () => {
+    const tab = fakeTab(await newSession(app), owner(app));
+    const listed = () =>
+        (tab.last("models") as unknown as { provider: string; id: string }[] | undefined)?.some(
+            (model) => model.provider === "dropin",
+        );
+
+    await app.attach(tab.client);
     assert.equal(app.models.getProvider("dropin"), undefined, "off until the owner turns it on");
 
     await app.setExtensionEnabled(owner(app), file, true);
     assert.ok(app.models.getModel("dropin", "one"), "the provider's model is in Pi's runtime");
+    await until(() => listed() === true, "the tab to get the provider");
+    assert.equal(app.models.getProvider("dropin")?.name, "Drop-in");
 
     // A new version starts before the old one's cleanups run: the old cleanup must leave the new provider in place.
-    write(file, module("two"));
+    write(file, module("two", { extra: "" }));
     await app.loader.apply(file);
     assert.ok(
         app.models.getModel("dropin", "two"),
         "the reloaded module's model replaced the old one",
     );
     assert.equal(app.models.getModel("dropin", "one"), undefined);
+    assert.notEqual(app.models.getProvider("dropin")?.name, "Drop-in");
 
     await app.setExtensionEnabled(owner(app), file, false);
     assert.equal(app.models.getProvider("dropin"), undefined, "the module's provider went with it");
-    await newSession(app);
+    await until(() => listed() === false, "the tab to lose the provider");
 });
-
-test("a reload uses the new version's config alone, not merged with the old one's", async () => {
-    const name = "merge.ts";
-
-    write(name, module("one", { provider: "merge", extra: 'name: "Old name",' }));
-    await app.setExtensionEnabled(owner(app), name, true);
-    assert.equal(app.models.getProvider("merge")?.name, "Old name");
-
-    write(name, module("two", { provider: "merge", extra: "" }));
-    await app.loader.apply(name);
-    assert.notEqual(app.models.getProvider("merge")?.name, "Old name", "the old name did not stay");
-
-    await app.setExtensionEnabled(owner(app), name, false);
-    assert.equal(app.models.getProvider("merge"), undefined);
-});
-
 test("a version that registers and then fails to load leaves the old version's provider in place", async () => {
     const name = "fails.ts";
 
@@ -164,21 +158,4 @@ test("two modules with one provider name: the last wins, and its removal puts ba
 
     await app.setExtensionEnabled(owner(app), second, false);
     assert.equal(app.models.getProvider("shared"), undefined);
-});
-
-test("open tabs get the provider's models when its module goes on, and lose them when it goes off", async () => {
-    const name = "tabs.ts";
-    const tab = fakeTab(await newSession(app), owner(app));
-    const listed = () =>
-        (tab.last("models") as unknown as { provider: string; id: string }[] | undefined)?.some(
-            (model) => model.provider === "tabs" && model.id === "tab-model",
-        );
-
-    await app.attach(tab.client);
-    write(name, module("tab-model", { provider: "tabs" }));
-    await app.setExtensionEnabled(owner(app), name, true);
-    await until(() => listed() === true, "the tab to get the provider's model");
-
-    await app.setExtensionEnabled(owner(app), name, false);
-    await until(() => listed() === false, "the tab to lose the provider's model");
 });

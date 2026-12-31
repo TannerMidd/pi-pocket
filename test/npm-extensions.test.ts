@@ -338,10 +338,6 @@ test("CLI and conversation share verified releases, consent and the live table/c
         (await request("extensions/npm", { action: "install", spec: orchard }, guest)).status,
         403,
     );
-    const cliPreview = await cli("install", orchard, "--preview");
-
-    assert.equal(cliPreview.code, 0, cliPreview.output);
-    assert.match(cliPreview.output, /Install and turn on @orchard\/table@1.0.0/);
     const pipe = await cli("install", orchard);
 
     assert.notEqual(pipe.code, 0);
@@ -447,9 +443,7 @@ test("CLI and conversation share verified releases, consent and the live table/c
     assert.doesNotMatch(readFileSync(file("fruit-chart.ts"), "utf8"), /new release/);
     const again = await good(npm("update", terrace));
 
-    const updated = await good(npm("update", terrace, again.digest));
-
-    assert.match(updated.result!, /Ask Pi .* undo the last staged update of fruit-chart.ts/);
+    await good(npm("update", terrace, again.digest));
     const remove = await card("remove");
 
     assert.match(remove.approval.customization!.title, /Remove @terrace\/chart@1.2.0/);

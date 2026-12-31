@@ -2821,11 +2821,35 @@ Since 1.0.0 · Experimental
 
 The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data; only the `levels` of `assistant` have functions. An action returns nothing. A part is a component with no props.
 
+### `PaneLayout`
+
+Since 1.0.0 · Experimental
+
+Geometry for [interactive splits](../views.md#interactive-splits): a leaf `{ mode: "session" | "reader" }` or a split `{ axis: "row" | "column", ratio, first, second }`. A row puts its children side by side, a column stacks them. Each child is a `PaneLayout`. The first gets a fraction from 0.2 through 0.8. The first leaf must be the main session. Maximum 8 leaves, including at most 4 sessions. No extra fields, session ids, tab contents or titles. Pass null to reset. See [the exact type](../../../types/pocket.d.ts).
+
 ### `WorkspacePane`
 
 Since 1.0.0 · Experimental
 
 The props of `pocket-workspace.pane`: a [visible session beside the active one](../views.md#workspace-the-whole-window). The model gives its `conversationId`, `session` ([`ViewSession`](#viewsession)), public prose `rows`, `busy`, `hasEarlier` and `status` (`loading`, `ready`, `missing`, `earlier` or `retry`). `actions.earlier()` loads earlier prose in this context; `actions.open()` opens this session in `Main`. No draft, delivery or review controls. See [the exact type](../../../types/pocket.d.ts).
+
+### `TranscriptEntry`
+
+Since 1.0.0 · Experimental
+
+One immutable [display entry](../views.md#reading-a-transcript), discriminated by `kind`. Link `assistant.blocks` of type `toolCall` to `toolResult` entries and live output by call id. Includes available authors, timestamps, stream timing, attachments, diagnostic and nested call data. See [the exact types](../../../types/pocket.d.ts).
+
+### `TranscriptReader`
+
+Since 1.0.0 · Experimental
+
+A chosen conversation's [`model.transcript`](../views.md#reading-a-transcript): the present `entries`, `history`, `live` stream, `page`, `entry` and `image` reads and a lifetime `signal`. No session selector or mutation capability.
+
+### `TranscriptCall`
+
+Since 1.0.0 · Experimental
+
+A chosen card's [`model.transcript`](../views.md#reading-a-transcript): `entryId`, `input`, optional `result` and `live`, `full()` for this pair, `image(index)` for this result and a lifetime `signal`. No other entries.
 
 ### `TranscriptTool`
 

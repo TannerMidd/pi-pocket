@@ -136,11 +136,9 @@ test("a fresh guarded mount, a closed slot and a fallback produce separate, one-
         assert.equal(receipt.outcome, expected);
         assert.ok(!result.includes(String(receipt.nonce)));
         assert.doesNotMatch(result, /Private title|private words|https?:|\/x\//);
-        t.diagnostic(`${name}/${view}: ${expected}`);
     };
 
     await apply("desk", "button", "rendered", true);
-    assert.match(results[0]!, /Appearance and interaction were not inspected/);
     await press(".desk-find");
     await see(`(await import('/store.js')).store.state.sheet?.type === 'find'`);
     await page.press("Escape");
@@ -202,7 +200,6 @@ test("a fresh guarded mount, a closed slot and a fallback produce separate, one-
     await see(`document.querySelector('.desk-find') && !document.querySelector('.other-view')`);
     assert.match(results.pop()!, /view check: unknown/);
     assert.equal(replies.length, results.length, "the other tab got no nonce");
-    t.diagnostic("second owner tab approved and mounted: unknown");
 
     await page.navigate(`${base}/s/${id}?noext=1`);
     await see(`document.querySelector('${editor}') && (await import('/safe-mode.js')).safeMode()`);

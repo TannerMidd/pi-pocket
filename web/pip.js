@@ -5,6 +5,7 @@
 // (`pipview` events), so the session behind it stays as it was.
 import { followUpText } from "./artifact-bridge.js";
 import { createPipDraft } from "./pip-attachments.js";
+import { inPane } from "./pane-context.js";
 import { personStorage } from "./person-storage.js";
 import { api, attempt, navigate, notify, showsPip, store, uid } from "./store.js";
 import { spendTap } from "./taps.js";
@@ -335,7 +336,10 @@ export function openPip(text) {
         return Promise.resolve();
     }
 
-    sessionStorage.setItem(OPEN_KEY, "1");
+    if (!inPane) {
+        sessionStorage.setItem(OPEN_KEY, "1");
+    }
+
     // The subscriber above tells the server, from inside this `set`: once, not twice.
     store.set({ pipOpen: true, launcher: false, drawer: false });
 
@@ -392,7 +396,10 @@ export function closePip() {
         return;
     }
 
-    sessionStorage.removeItem(OPEN_KEY);
+    if (!inPane) {
+        sessionStorage.removeItem(OPEN_KEY);
+    }
+
     markPipSeen();
     store.set({ pipOpen: false });
 

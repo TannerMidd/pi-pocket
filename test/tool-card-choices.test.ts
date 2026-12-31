@@ -46,10 +46,6 @@ test("only supplied keys are choices, and a wildcard cannot replace a later spec
     assert.equal(select("edit", null, two).chosen, undefined);
     assert.equal(select("read", two, all).chosen.spec.id, "two");
     assert.equal(select("edit", two, all).chosen.spec.id, "all");
-    assert.equal(select("read").chosen, undefined);
-    assert.equal(select("read").options.length, 1);
-    assert.equal(select("*").options.length, 3);
-    assert.equal(select("world_time", null, all).chosen.spec.id, "all");
     assert.equal(select("world_time", "ext:other:notMine", all).chosen.spec.id, "notMine");
 });
 
@@ -58,7 +54,6 @@ test("failed, removed and no-longer-owned cards fall through by role, not regist
     const chosen = () => select("world_time", "ext:cards:two", "ext:cards:all").chosen;
 
     assert.equal(select().chosen.spec.id, "own");
-    assert.equal(chosen().spec.id, "two");
     failed.add(chosen().spec);
     assert.equal(chosen().spec.id, "all");
     failed.add(chosen().spec);

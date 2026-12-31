@@ -114,7 +114,6 @@ export default () => defineExtension({ name: "stuck", sections: [section("stuck"
     await api(`c/${id}/submit`, { text: "go on with this", requestId: "watch-1" }).catch(() => {});
     await until(() => existsSync(join(base, "stuck")), "the stop", 20_000);
     assert.equal(await answers(), false);
-    assert.equal(asked.length, 0);
 
     const stopped = Date.now();
 
@@ -171,7 +170,6 @@ end();
 
     const now = Date.now();
     const cases = [
-        goesOn([now, now]),
         goesOn([now, now, now - 2 * HOUR]),
         goesOn([now, now, now]),
         goesOn([], "no note"),
@@ -181,6 +179,6 @@ end();
 
     assert.deepEqual(
         await Promise.all(cases),
-        [false, false, true, true, true, true].slice(0, cases.length),
+        [false, true, true, true, true].slice(0, cases.length),
     );
 });

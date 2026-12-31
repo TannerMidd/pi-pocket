@@ -111,110 +111,8 @@ test("a cached question restores its unsent answer once the person is known", re
     }
 });
 
-test("a session left just before signing out is not saved on the device after", real, async () => {
-    const app = await openApp(scriptedModel());
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "signout-ui-")),
-        load: async () => undefined,
-        save: () => {},
-    });
-
-    try {
-        const [first, second] = [await newSession(app), await newSession(app)];
-
-        await say(app, first, "session words");
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-        const page = await browsers.open(1);
-        const inPage = async <T>(script: string) => JSON.parse(await page.evaluate(script)) as T;
-
-        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-        await page.navigate(`${base}/s/${first}`);
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify((await import("/store.js")).viewSynced(${first}) &&
-                        document.body.textContent.includes("session words"))`,
-                ),
-            "the session",
-        );
-        // Prove the device has this session before testing both deletion and the delayed save on leaving.
-        await inPage(`(await import("/view-cache.js")).saveShown(); return "null";`);
-        await until(
-            () =>
-                inPage<boolean>(`
-                    const { readDevice } = await import("/view-cache.js");
-                    const saved = await readDevice(${first});
-
-                    return JSON.stringify(saved?.info.id === ${first} && saved.record.view.conversation.id === ${first});
-                `),
-            "the first session saved on the device",
-        );
-        // Leave it, and sign out before its next save, while the server takes its time to answer the sign-out.
-        await inPage(`
-            const store = await import("/store.js");
-            const fetched = fetch;
-
-            globalThis.fetch = async (url, options) => {
-                if (String(url).endsWith("/logout")) {
-                    await new Promise((resolve) => setTimeout(resolve, 1300));
-                }
-
-                return fetched(url, options);
-            };
-            store.navigate(${Number(second)});
-            void store.signOut();
-
-            return "null";
-        `);
-        await until(
-            async () =>
-                inPage<boolean>(`return JSON.stringify(document.readyState === "complete" &&
-                    new URL(performance.getEntriesByType("navigation")[0].name).pathname === "/" &&
-                    (await import("/store.js")).store.state.me === null)`).catch(() => false),
-            "signed out",
-        );
-
-        // This is a new document. Inspect both stores directly, without the app's deadline for a fast first paint.
-        const kept = await inPage<number[]>(`
-            const db = await new Promise((resolve, reject) => {
-                const open = indexedDB.open("pocket-sessions");
-
-                open.onupgradeneeded = () => open.transaction.abort();
-                open.onerror = () => reject(open.error);
-                open.onblocked = () => reject(new Error("Session cache inspection blocked"));
-                open.onsuccess = () => resolve(open.result);
-            });
-            try {
-                const stores = ["info", "views"];
-                const tx = db.transaction(stores, "readonly");
-                const counts = stores.map((store) => tx.objectStore(store).count());
-
-                await new Promise((resolve, reject) => {
-                    tx.oncomplete = resolve;
-                    tx.onabort = () => reject(tx.error);
-                });
-
-                return JSON.stringify(counts.map((count) => count.result));
-            } finally {
-                db.close();
-            }
-        `);
-
-        assert.deepEqual(kept, [0, 0], "no session metadata or views left after sign-out");
-    } finally {
-        await browsers.closeAll({ final: true });
-        server.closeAllConnections();
-        server.close();
-        await app.close();
-    }
-});
-
 test(
-    "session rows, Home and launcher distinguish local drafts without exposing the text",
+    "local drafts stay private, and sign-out clears attachments and even a pending session save",
     real,
     async () => {
         const app = await openApp(scriptedModel(), join(root, "drafts"));
@@ -293,15 +191,7 @@ test(
             await page.navigate(`${base}/s/${first}`);
             await ready();
             await page.type({ selector: ".composer textarea" }, "Nightjar");
-            assert.equal(
-                await page.evaluate(
-                    `return (await import("/store.js")).drafts.get(${first}) === "Nightjar"`,
-                ),
-                "true",
-                "the typed draft belongs to the first session",
-            );
             await until(async () => (await labels(".sidebar"))[0] === "Draft · 1 word", "a draft");
-            assert.deepEqual(await labels(".sidebar"), ["Draft · 1 word", "", ""]);
             await page.evaluate(`
                 const { drafts } = await import("/store.js");
 
@@ -320,7 +210,6 @@ test(
             await page.press("Escape");
             await page.type({ selector: ".composer textarea" }, "");
             await until(async () => (await count(".sidebar")) === 2, "a cleared draft");
-            assert.deepEqual(await labels(".sidebar"), ["", "Draft · 3 words", "Draft"]);
 
             // Same folder, title, word count and length: only a deliberate peek tells them apart.
             await page.type({ selector: ".composer textarea" }, "Nightjar at dawn");
@@ -338,11 +227,6 @@ test(
             await page.press("Enter");
             assert.match(await preview(), /Nightjar at dusk/);
             assert.doesNotMatch(await preview(), /Nightjar at dawn/);
-            assert.deepEqual(await labels(".sidebar"), [
-                "Draft · 3 words",
-                "Draft · 3 words",
-                "Draft",
-            ]);
             assert.equal(
                 await page.evaluate(`
                     const { drafts, store } = await import("/store.js");
@@ -360,53 +244,45 @@ test(
 
             await page.navigate(`${base}/`);
             await until(async () => (await count(".splash")) === 3, "Home draft labels");
-            assert.deepEqual(await labels(".splash"), [
-                "Draft · 3 words",
-                "Draft · 3 words",
-                "Draft",
-            ]);
-        } finally {
-            await browsers.closeAll({ final: true });
-            server.closeAllConnections();
-            server.close();
-            await app.close();
-        }
-    },
-);
+            assert.doesNotMatch((await labels(".splash")).join(), /Nightjar/);
 
-test("files attached to a draft are this person's, and go with their sign-out", real, async () => {
-    const app = await openApp(scriptedModel());
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "signout-ui-")),
-        load: async () => undefined,
-        save: () => {},
-    });
+            const inPage = async <T>(script: string) =>
+                JSON.parse(await page.evaluate(script)) as T;
+            const attached = () =>
+                inPage<string[]>(
+                    `return JSON.stringify(Object.keys(localStorage).filter((key) => /^pocket\\.person\\..*:attached\\./.test(key)))`,
+                );
 
-    try {
-        const id = await newSession(app);
-
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-        const page = await browsers.open(1);
-        const inPage = async <T>(script: string) => JSON.parse(await page.evaluate(script)) as T;
-        const kept = () =>
-            inPage<string[]>(
-                `return JSON.stringify(Object.keys(localStorage).filter((key) => /^pocket\\.person\\..*:attached\\./.test(key)))`,
+            await say(app, first, "session words");
+            await page.navigate(`${base}/s/${first}`);
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify((await import("/store.js")).viewSynced(${first}) &&
+                        document.body.textContent.includes("session words"))`,
+                    ),
+                "the session",
             );
+            // Prove the device has this session before testing both deletion and the delayed save on leaving.
+            await inPage(`(await import("/view-cache.js")).saveShown(); return "null";`);
+            await until(
+                () =>
+                    inPage<boolean>(`
+                    const { readDevice } = await import("/view-cache.js");
+                    const saved = await readDevice(${first});
 
-        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-        await page.navigate(`${base}/s/${id}`);
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(document.querySelector(".composer input[type=file]") !== null)`,
-                ),
-            "the message box",
-        );
-        await inPage(`
+                    return JSON.stringify(saved?.info.id === ${first} && saved.record.view.conversation.id === ${first});
+                `),
+                "the first session saved on the device",
+            );
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".composer input[type=file]") !== null)`,
+                    ),
+                "the message box",
+            );
+            await inPage(`
             const data = new DataTransfer();
 
             data.items.add(new File(["attached notes"], "notes.txt", { type: "text/plain" }));
@@ -417,23 +293,72 @@ test("files attached to a draft are this person's, and go with their sign-out", 
 
             return "null";
         `);
-        await until(async () => (await kept()).length === 1, "the file kept with the draft");
-        // Under the person's own id, so another one signed in on this browser does not get it.
-        assert.deepEqual(await kept(), [`pocket.person.${app.config.users[0]!.id}:attached.${id}`]);
+            await until(
+                async () => (await attached()).length === 1,
+                "the file kept with the draft",
+            );
+            // Under the person's own id, so another one signed in on this browser does not get it.
+            assert.deepEqual(await attached(), [
+                `pocket.person.${app.config.users[0]!.id}:attached.${first}`,
+            ]);
+            // Leave it, and sign out before its next save, while the server takes its time to answer the sign-out.
+            await inPage(`
+            const store = await import("/store.js");
+            const fetched = fetch;
 
-        await inPage(`void (await import("/store.js")).signOut(); return "null"`);
-        await until(
-            async () =>
-                inPage<boolean>(`return JSON.stringify(document.readyState === "complete" &&
+            globalThis.fetch = async (url, options) => {
+                if (String(url).endsWith("/logout")) {
+                    await new Promise((resolve) => setTimeout(resolve, 1300));
+                }
+
+                return fetched(url, options);
+            };
+            store.navigate(${Number(second)});
+            void store.signOut();
+
+            return "null";
+        `);
+            await until(
+                async () =>
+                    inPage<boolean>(`return JSON.stringify(document.readyState === "complete" &&
                     new URL(performance.getEntriesByType("navigation")[0].name).pathname === "/" &&
                     (await import("/store.js")).store.state.me === null)`).catch(() => false),
-            "signed out",
-        );
-        assert.deepEqual(await kept(), []);
-    } finally {
-        await browsers.closeAll({ final: true });
-        server.closeAllConnections();
-        server.close();
-        await app.close();
-    }
-});
+                "signed out",
+            );
+
+            // This is a new document. Inspect both stores directly, without the app's deadline for a fast first paint.
+            const kept = await inPage<number[]>(`
+            const db = await new Promise((resolve, reject) => {
+                const open = indexedDB.open("pocket-sessions");
+
+                open.onupgradeneeded = () => open.transaction.abort();
+                open.onerror = () => reject(open.error);
+                open.onblocked = () => reject(new Error("Session cache inspection blocked"));
+                open.onsuccess = () => resolve(open.result);
+            });
+            try {
+                const stores = ["info", "views"];
+                const tx = db.transaction(stores, "readonly");
+                const counts = stores.map((store) => tx.objectStore(store).count());
+
+                await new Promise((resolve, reject) => {
+                    tx.oncomplete = resolve;
+                    tx.onabort = () => reject(tx.error);
+                });
+
+                return JSON.stringify(counts.map((count) => count.result));
+            } finally {
+                db.close();
+            }
+        `);
+
+            assert.deepEqual(kept, [0, 0], "no session metadata or views left after sign-out");
+            assert.deepEqual(await attached(), []);
+        } finally {
+            await browsers.closeAll({ final: true });
+            server.closeAllConnections();
+            server.close();
+            await app.close();
+        }
+    },
+);

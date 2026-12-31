@@ -16,6 +16,7 @@ import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../s
 import { attempt } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
 import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
+import { approveViews } from "../view-access.js";
 import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "../views.js";
 import { ExtensionPreferences } from "./extension-inspector.js";
 
@@ -67,12 +68,29 @@ export const resetAll = () =>
 // ─── Whole layouts ───────────────────────────────────────────────────────────
 
 /** One choice of several, with the ring and the arrow keys of the browser's own. */
-function Choice({ name, label, detail, on, onChoose }) {
+function Choice({ name, label, detail, on, onChoose, reviews = [] }) {
+    const select = (event) => {
+        if (!approveViews(event, reviews)) {
+            event.preventDefault();
+
+            return;
+        }
+
+        onChoose();
+    };
+
     return html`<label class="setting-row layout-choice">
-        <input type="radio" name=${name} checked=${on} onChange=${onChoose} />
+        <input
+            type="radio"
+            name=${name}
+            checked=${on && reviews.every((review) => review.granted)}
+            onClick=${reviews.length ? select : undefined}
+            onChange=${reviews.length ? undefined : onChoose}
+        />
         <div class="setting-text">
             <span>${label}</span>
             ${detail && html`<span>${detail}</span>`}
+            ${reviews.map(({ text }) => html`<span>${text}</span>`)}
         </div>
     </label>`;
 }
@@ -89,6 +107,10 @@ function WholeLayouts({ wholes }) {
                 name="whole-layout"
                 label=${title}
                 detail=${parts.join(", ")}
+                reviews=${Object.entries(views).flatMap(
+                    ([slot, id]) =>
+                        viewOptions(slot).find((option) => option.id === id)?.review ?? [],
+                )}
                 on=${uses(views)}
                 onChoose=${() => change(() => setLayoutViews(views))}
             />`,
@@ -185,7 +207,8 @@ function Views({ slot, label, options }) {
             onChoose=${() => change(() => setViewChoice(slot, null))}
         />
         ${options.map(
-            ({ id, title, moduleTitle, failed }) => html`<${Choice}
+            ({ id, title, moduleTitle, failed, review }) => html`<${Choice}
+                reviews=${review ? [review] : []}
                 key=${id}
                 name=${`view-${slot}`}
                 label=${title}
@@ -224,11 +247,13 @@ function stateOf({ id, view, slot }, options) {
 
         return option === undefined
             ? "Not available"
-            : option.failed
-              ? `${option.title} failed`
-              : layerOf(id)
-                ? "On"
-                : option.title;
+            : option.review && !option.review.granted
+              ? "Choose here to allow access"
+              : option.failed
+                ? `${option.title} failed`
+                : layerOf(id)
+                  ? "On"
+                  : option.title;
     }
 
     return slot !== undefined && slotChanged(slot) ? "Changed" : "";

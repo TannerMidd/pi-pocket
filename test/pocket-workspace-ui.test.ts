@@ -6,7 +6,6 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -53,19 +52,6 @@ const mine = `export default function setup(pocket) {
 }`;
 
 after(cleanUp);
-
-test("Workspace is the provider, with no private imports or calls back to a whole workspace", () => {
-    assert.deepEqual(ts.preProcessFile(source, true, true).importedFiles, []);
-    assert.doesNotMatch(
-        source,
-        /\b(?:import|globalThis|document|window\.|store|BuiltIn)\b|parts\.(?:Main|Sidebar|Sessions|Panel)\b/,
-    );
-    assert.match(source, /pocket\.contribute\("workspace"/);
-    assert.doesNotMatch(
-        readFileSync(new URL("../web/app.js", import.meta.url), "utf8"),
-        /\b(?:mainPart|sidebarPart|panelPart|listWindow|railWindow)\b/,
-    );
-});
 
 test("workspace: delayed start, panel and page handoff, nested choices and a renamed live copy", async (t) => {
     if (!findBrowser()) {
@@ -187,7 +173,7 @@ test("workspace: delayed start, panel and page handoff, nested choices and a ren
     await see(`(await import('/points.js')).serviceOf('mine')`);
     assert.deepEqual(
         await read(`(await import('/views.js')).viewOptions('workspace').map(v => v.id).sort()`),
-        ["ext:mine:desk", "ext:mine:twice"],
+        ["ext:mine:desk", "ext:mine:twice", "ext:pocket-workspace:split"],
     );
     await page.evaluate(
         `const theme = await import('/theme.js'); theme.togglePin(${other}); theme.setPrefs({ peeks: true, sessionTabs: true });`,

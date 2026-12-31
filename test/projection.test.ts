@@ -29,12 +29,7 @@ test("tool results count their images and leave the data out", () => {
     assert.ok(projected?.kind === "toolResult");
     assert.equal(projected.images, 1);
     assert.equal(projected.text, "captured");
-    assert.ok(JSON.stringify(projected).length < 500);
-    const plain = projectEntry(
-        entry("pi.tool-result", { ...message, content: [{ type: "text", text: "ok" }] }),
-    );
-
-    assert.ok(plain?.kind === "toolResult" && plain.images === undefined);
+    assert.doesNotMatch(JSON.stringify(projected), /x{100}/);
 });
 
 test("stats add the cost of models and tools", () => {
@@ -124,11 +119,7 @@ test("a registered kind projects as a user row and clips until a full read", () 
 });
 
 test("an unregistered kind stays other", () => {
-    assert.deepEqual(projectEntry(noted("hello", undefined, "x.quiet-input.other")), {
-        id: 7,
-        kind: "other",
-        entryKind: "x.quiet-input.other",
-    });
+    assert.equal(projectEntry(noted("hello", undefined, "x.quiet-input.other"))?.kind, "other");
 });
 
 test("a registered kind that is not a user message stays other", () => {

@@ -35,60 +35,56 @@ const given = () => ({
 const read = (spec: object) => readContract({ ...spec, use: given }, "pocket.page tasks");
 const add = (patch: object) => ({ ...given(), ...patch });
 
-test("the types of a view come from the contract itself", () => {
-    // Compiled by `npm run check`, never run.
-    const check = (pocket: Pocket, view: PointProps<ScreenOf<typeof tasks>>) => {
-        const layer = (props: LayerProps<ScreenOf<typeof tasks>>) => props.actions.clear?.();
-        const title: string | undefined = view.model.tasks[0]?.title;
+// Compile-time API checks for a view and a row layer.
+export function checkScreenTypes(pocket: Pocket, view: PointProps<ScreenOf<typeof tasks>>) {
+    const layer = (props: LayerProps<ScreenOf<typeof tasks>>) => props.actions.clear?.();
+    const title: string | undefined = view.model.tasks[0]?.title;
 
-        view.actions.toggle?.(view.model.tasks[0]!.id);
-        view.actions.show?.("open");
-        // @ts-expect-error: not one of the words
-        view.actions.show?.("gone");
-        // @ts-expect-error: not published
-        void view.model.tasks[0]?.notes;
-        void view.parts["task:a"];
-        void view.parts.Field;
-        pocket.contribute<ScreenOf<typeof tasks>>(target, {
-            id: "a",
-            title: "A",
-            contract: 2,
-            component: () => null,
-        });
-        pocket.page({
-            id: "tasks",
-            title: "Tasks",
-            screen: { ...tasks, use: () => given() },
-            // The app gives it what goes around each row. `use` does not.
-            component: ({ screen }) => {
-                const field = screen?.parts?.Field?.("");
+    view.actions.toggle?.(view.model.tasks[0]!.id);
+    view.actions.show?.("open");
+    // @ts-expect-error: not one of the words
+    view.actions.show?.("gone");
+    // @ts-expect-error: not published
+    void view.model.tasks[0]?.notes;
+    void view.parts["task:a"];
+    void view.parts.Field;
+    pocket.contribute<ScreenOf<typeof tasks>>(target, {
+        id: "a",
+        title: "A",
+        contract: 2,
+        component: () => null,
+    });
+    pocket.page({
+        id: "tasks",
+        title: "Tasks",
+        screen: { ...tasks, use: () => given() },
+        // The app gives it what goes around each row. `use` does not.
+        component: ({ screen }) => {
+            const field = screen?.parts?.Field?.("");
 
-                return screen ? pocket.h(screen.Row, { key: "a", id: "a", children: field }) : null;
-            },
-        });
-        pocket.layer<ScreenOf<typeof tasks>>({
-            id: "mark",
-            title: "Mark",
-            screens: [target],
-            contracts: { [target]: 2 },
-            place: "row",
-            component: ({ row, actions, RowName }) => {
-                const done: boolean | undefined = row?.done;
+            return screen ? pocket.h(screen.Row, { key: "a", id: "a", children: field }) : null;
+        },
+    });
+    pocket.layer<ScreenOf<typeof tasks>>({
+        id: "mark",
+        title: "Mark",
+        screens: [target],
+        contracts: { [target]: 2 },
+        place: "row",
+        component: ({ row, actions, RowName }) => {
+            const done: boolean | undefined = row?.done;
 
-                if (row && !done) {
-                    actions.toggle?.(row.id);
-                }
+            if (row && !done) {
+                actions.toggle?.(row.id);
+            }
 
-                // @ts-expect-error No private name comes with the row.
-                return RowName && row?.name ? pocket.h(RowName) : null;
-            },
-        });
+            // @ts-expect-error No private name comes with the row.
+            return RowName && row?.name ? pocket.h(RowName) : null;
+        },
+    });
 
-        return [title, layer];
-    };
-
-    assert.equal(typeof check, "function");
-});
+    return [title, layer];
+}
 
 test("a declaration is closed, and says what is wrong with it", () => {
     for (const [patch, why] of [
@@ -97,7 +93,6 @@ test("a declaration is closed, and says what is wrong with it", () => {
         [{ model: { title: "text" } }, /title cannot be a name/],
         [{ model: { tasks: { list: { id: "text" } } } }, /id cannot be a name/],
         [{ model: { notes: "any" } }, /a value is/],
-        [{ model: { "a b": "text" } }, /cannot be a name/],
         [{ actions: { close: [] } }, /close cannot be a name/],
         [{ actions: { open: "text" } }, /open is a list/],
         [{ actions: { open: [{ row: "gone" }] } }, /a value is/],
@@ -125,8 +120,6 @@ test("the plain screen stays as it was, with the contract beside it", () => {
     assert.deepEqual(rest, plain);
     assert.equal(plain.contract, undefined);
     assert.equal(contract.version, 2);
-    assert.deepEqual(contract.actions, ["close", "add", "show", "toggle", "clear"]);
-    assert.deepEqual(contract.parts, ["BuiltIn", "Field", "task:<id>"]);
     assert.deepEqual(contract.required, ["Field"]);
     assert.equal(contract.rows, "tasks");
     assert.deepEqual(

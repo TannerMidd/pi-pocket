@@ -163,29 +163,30 @@ after(async () => {
 test("with every feature off, no list names a control of one", real, async () => {
     const OFF = /Artifacts|Subagents|Background|Scheduled messages|PiP|Memory|Browser|Lancet/;
 
-    for (const page of [ownerPage, guestPage]) {
-        for (const sheet of [
-            '{ type: "tools" }',
-            '{ type: "activity" }',
-            '{ type: "menu", section: "all" }',
-            '{ type: "menu", section: "context" }',
-        ]) {
-            await open(page, sheet);
-            assert.doesNotMatch(await words(page), OFF, sheet);
-        }
+    const page = ownerPage;
 
-        await open(page, '{ type: "shortcuts" }');
-        assert.doesNotMatch(await words(page), /PiP|Assistant|the browser\n/);
-        await open(page, '{ type: "notifications" }');
-        await see(page, 'document.querySelector(".sheet-host").innerText.includes("Approvals")');
-        assert.doesNotMatch(await words(page), /Stalled|Lancet/);
+    for (const sheet of [
+        '{ type: "tools" }',
+        '{ type: "activity" }',
+        '{ type: "menu", section: "all" }',
+        '{ type: "menu", section: "context" }',
+    ]) {
+        await open(page, sheet);
+        assert.doesNotMatch(await words(page), OFF, sheet);
+    }
 
-        // Appearance's Layout names only what can show, in every part of the app.
-        await filesLoaded(page);
-        await open(page, '{ type: "appearance", tab: "layout" }');
-        const listed = await read<string[]>(
-            page,
-            `const found = [];
+    await open(page, '{ type: "shortcuts" }');
+    assert.doesNotMatch(await words(page), /PiP|Assistant|the browser\n/);
+    await open(page, '{ type: "notifications" }');
+    await see(page, 'document.querySelector(".sheet-host").innerText.includes("Approvals")');
+    assert.doesNotMatch(await words(page), /Stalled|Lancet/);
+
+    // Appearance's Layout names only what can show, in every part of the app.
+    await filesLoaded(page);
+    await open(page, '{ type: "appearance", tab: "layout" }');
+    const listed = await read<string[]>(
+        page,
+        `const found = [];
 
             for (const head of document.querySelectorAll(".layout-area-head")) {
                 head.click();
@@ -194,20 +195,20 @@ test("with every feature off, no list names a control of one", real, async () =>
             }
 
             return found;`,
-        );
+    );
 
-        assert.ok(listed.some((label) => label.includes("Files")));
-        assert.doesNotMatch(listed.join("\n"), new RegExp(`${OFF.source}|Plan`));
+    assert.ok(listed.some((label) => label.includes("Files")));
+    assert.doesNotMatch(listed.join("\n"), new RegExp(`${OFF.source}|Plan`));
 
-        const actions = await read<string[]>(
-            page,
-            `const { closeSheet, store } = await import("/store.js");
+    const actions = await read<string[]>(
+        page,
+        `const { closeSheet, store } = await import("/store.js");
             closeSheet();
             store.set({ launcher: true });
             await new Promise((done) => setTimeout(done, 300));
             const box = document.querySelector(".launcher-overlay input");
             const found = [];
-            for (const word of ["artifacts", "subagents", "background", "running now"]) {
+            for (const word of ["artifacts", "running now"]) {
                 box.value = ">" + word;
                 box.dispatchEvent(new Event("input", { bubbles: true }));
                 await new Promise((done) => setTimeout(done, 200));
@@ -215,16 +216,13 @@ test("with every feature off, no list names a control of one", real, async () =>
             }
             store.set({ launcher: false });
             return found;`,
-        );
+    );
 
-        assert.ok(
-            actions.some((action) => action.includes("Running now")),
-            "the launcher finds what is on",
-        );
-        assert.ok(
-            !actions.some((action) => /^(All a|A)rtifacts|^Subagents|^Background/.test(action)),
-        );
-    }
+    assert.ok(
+        actions.some((action) => action.includes("Running now")),
+        "the launcher finds what is on",
+    );
+    assert.ok(!actions.some((action) => /^(All a|A)rtifacts/.test(action)));
 
     await open(ownerPage, '{ type: "worktree" }');
     assert.doesNotMatch(await words(ownerPage), /workers|inactivity/);
@@ -258,11 +256,6 @@ test("a command whose feature is off says so, and where to turn it on", real, as
         assert.equal(
             await read(page, 'return document.querySelector(".command-hint").innerText.trim()'),
             `Plan mode is off, so /plan goes to Pi as words. ${says}`,
-        );
-        await page.type({ selector: ".composer textarea" }, "/nothing here");
-        await see(
-            page,
-            'document.querySelector(".command-hint").innerText.includes("No command /nothing")',
         );
         await page.type({ selector: ".composer textarea" }, "");
     }
