@@ -6,7 +6,7 @@ These pages are for agents and people who change how Pi works in Pi Pocket, exte
 
 When a person asks for a different app in their own words ("make it calmer", "put my sessions on a board"), read [the playbook](../src/server/guides/transform.md) before you answer or build: how to choose the lightest change, design it, show it in the app that they have open, change it with them, and undo it.
 
-To find the owner of a screen or behavior, run `node docs/extensions/discover.mjs "Edit tags"` from the Pi Pocket folder. [Read the result](extensions/customize.md#find-the-owner-first) before choosing between a public point, an existing screen and a shared edit.
+Browse the [UI extension points](extensions/ui-points.md) for places to add, wrap or replace a view. To find the owner of a screen or behavior, run `node docs/extensions/discover.mjs "Edit tags"` from the Pi Pocket folder. [Read the result](extensions/customize.md#find-the-owner-first) before choosing between a public point, an existing screen and a shared edit.
 
 ## Where things are
 

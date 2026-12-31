@@ -2,6 +2,8 @@
 
 Mesh Architecture has two ways for modules to work together. **Contribute to a point** to add to a place or replace a drawing. **Use a service** to call another module. You do not import its code. The same calls work inside a shipped module and a drop-in. These APIs are experimental since 1.0.0 ([API versions](reference/api-versions.md)).
 
+Browse the [UI extension points](ui-points.md) for the names, choices and contracts of shipped views and screens.
+
 | What you want                  | What to write                                                                                                                                                                                                                                              |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Change an existing part        | Find the [target](customize.md#find-the-owner-first), then `pocket.contribute(target, { id, title, component })`. For a whole [view](views.md), a child like `pocket-home.welcome` or a [screen](#existing-screens), only the target and its props change. |

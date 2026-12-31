@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { marked, type Tokens } from "marked";
 import { editRefusal } from "../src/server/api/module-edits.ts";
 import { shippedPlugins } from "../src/server/plugin-metadata.ts";
 
@@ -20,6 +21,12 @@ type Entry = {
     reason?: string;
     browser?: string;
     routes?: { method: string; path: string }[];
+    mode?: string;
+    run?: boolean;
+    follows?: string;
+    selectable?: boolean;
+    layers?: string[];
+    rows?: string;
     actions?: string[];
     required?: string[];
     protected?: string[];
@@ -136,6 +143,50 @@ test("discovery reads the package, not a person's choices or permissions", () =>
             }
         }
     }
+});
+
+test("the UI index lists each shipped target once with its choice or screen contract", async () => {
+    const { VIEW_SLOTS } = await import(new URL("../web/points.js", import.meta.url).href);
+    const { points, screens } = discover();
+    const index = readFileSync(new URL("docs/extensions/ui-points.md", root), "utf8");
+    // Compare the text in the published tables, independent of topic order, links and formatting.
+    const text = (cell: Tokens.TableCell) =>
+        cell.tokens.map((token) => ("text" in token ? token.text : token.raw)).join("");
+    const printed = marked
+        .lexer(index)
+        .filter((token): token is Tokens.Table => token.type === "table")
+        .flatMap((table) => table.rows.map((row) => row.map(text)));
+    const expected = points.map(({ target, title, mode, run, follows, selectable }) => {
+        assert.ok(target && title && mode);
+
+        if (Object.hasOwn(VIEW_SLOTS, target)) {
+            return [target, title];
+        }
+
+        let offer = run ? "run" : mode;
+
+        if (follows) {
+            offer += selectable ? ` alone or with ${follows}` : ` only with ${follows}`;
+        }
+
+        return [target, title, offer];
+    });
+    const list = (names: string[]) => names.join(", ") || "—";
+
+    for (const { target, title, required, actions, layers, rows } of screens) {
+        assert.ok(target && title && required && actions && layers);
+
+        if (required.includes("BuiltIn")) {
+            assert.deepEqual(actions, ["close"], target);
+            expected.push([target, title, list(layers)]);
+        } else {
+            assert.equal(actions[0], "close", target);
+            assert.deepEqual(layers, rows ? ["above", "below", "row"] : ["above", "below"], target);
+            expected.push([target, title, list(required), list(actions.slice(1)), rows ?? "—"]);
+        }
+    }
+
+    assert.deepEqual(printed.sort(), expected.sort());
 });
 
 test("the launcher is a host panel, not a sheet or a module command", () => {

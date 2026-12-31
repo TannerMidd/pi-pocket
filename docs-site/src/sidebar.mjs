@@ -38,6 +38,7 @@ export const SIDEBAR = [
             ["docs/extensions/records.md", "Versioned records"],
             ["docs/extensions/browser-modules.md", "Browser modules"],
             ["docs/extensions/action-keys.md", "Action keys"],
+            ["docs/extensions/ui-points.md", "UI extension points"],
             ["docs/extensions/points.md", "Points and services"],
             ["docs/extensions/views.md", "Views"],
             ["docs/extensions/file-viewers.md", "File viewers"],

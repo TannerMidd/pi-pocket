@@ -32,6 +32,7 @@ This page is the map. Read all of it, then only the pages that your task needs.
 | Add a note for the model to a person's message                  | [Turn notes](extensions/turn-notes.md)                                                                          |
 | Add a kind of connection to the relay (a chat service, a feed)  | [Relay connectors](extensions/relay.md)                                                                         |
 | Add to the app: routes, a browser module, commands              | [Adding to the app](extensions/app.md)                                                                          |
+| Find where to add, wrap or replace part of the web app          | [UI extension points](extensions/ui-points.md)                                                                  |
 | Extend another module in the web app                            | [Mesh Architecture](architecture.md#mesh-architecture), [Points and services](extensions/points.md)             |
 | Name how an input this module sends shows in the transcript     | [Adding to the app](extensions/app.md), [`web.presentEntry`](extensions/reference/web.md#presententry)          |
 | Answer requests on the server, and say who may use them         | [Routes](extensions/routes.md)                                                                                  |
