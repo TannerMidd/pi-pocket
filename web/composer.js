@@ -52,6 +52,8 @@ import {
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { ComposerLayout } from "./composer-more.js";
+import { fieldOf, renderEditor } from "./composer-editor.js";
+import { sessionVisit } from "./store-state.js";
 import { defineItem } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
@@ -257,7 +259,7 @@ function restorePosition(id, element) {
         element.setSelectionRange(...saved.range);
 
         if (saved.top) {
-            element.scrollTop = saved.top;
+            fieldOf(element).scrollTop = saved.top;
         }
     }
 }
@@ -294,6 +296,10 @@ function placeMention(draft, at, mention, blocks) {
 export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
     const personId = store.state.me?.id ?? null;
+    const opened = useRef({ conversationId, personId });
+
+    // A cached session can first draw before the browser knows the signed-in person.
+    opened.current.personId ??= personId;
     const historyScope = { person: store.state.me?.id, conversation: conversationId };
     const [text, setText] = useState(() => drafts.get(conversationId));
     const [files, setFiles] = useState(() => loadAttached(conversationId));
@@ -406,19 +412,21 @@ export function Composer({ focusOnOpen = true }) {
         return (element) => {
             // A live change of layout can move the field to a new parent. Keep its focus only across that swap,
             // never when the person opened a sheet or lost the turn.
-            if (box.current && document.activeElement === box.current) {
+            const previous = fieldOf(box.current);
+
+            if (previous && document.activeElement === previous) {
                 refocus = true;
                 // A moved part may mount again in the host's post-commit check, not the first render.
                 requestAnimationFrame(() => (refocus = false));
             }
 
-            if (box.current && !composing && !searchingNow.current) {
+            if (box.current && !searchingNow.current) {
                 savePosition(conversationId, box.current, top);
             }
 
-            box.current?.removeEventListener("scroll", scroll);
-            box.current?.removeEventListener("compositionstart", composition);
-            box.current?.removeEventListener("compositionend", composition);
+            previous?.removeEventListener("scroll", scroll);
+            previous?.removeEventListener("compositionstart", composition);
+            previous?.removeEventListener("compositionend", composition);
             box.current = element;
             following = true;
             top = 0;
@@ -442,13 +450,19 @@ export function Composer({ focusOnOpen = true }) {
 
                 refocus = false;
 
-                element.addEventListener("scroll", scroll);
-                element.addEventListener("compositionstart", composition);
-                element.addEventListener("compositionend", composition);
-                // The keyboard can change only the padding of a one-line field.
-                observer.observe(element, { box: "border-box" });
+                const field = fieldOf(element);
 
-                const frame = element.closest(".composer");
+                field.addEventListener("scroll", scroll);
+
+                // Custom engines handle their own scrolling while the keyboard is open.
+                if (field === element) {
+                    field.addEventListener("compositionstart", composition);
+                    field.addEventListener("compositionend", composition);
+                    // The keyboard can change only the padding of a one-line field.
+                    observer.observe(field, { box: "border-box" });
+                }
+
+                const frame = field.closest(".composer");
 
                 if (frame) {
                     size.observe(frame);
@@ -716,7 +730,7 @@ export function Composer({ focusOnOpen = true }) {
         const active = document.activeElement;
         const typingElsewhere =
             active instanceof HTMLElement &&
-            active !== box.current &&
+            active !== fieldOf(box.current) &&
             (active.isContentEditable || /^(INPUT|TEXTAREA)$/.test(active.tagName));
 
         openedByAlt = null;
@@ -826,7 +840,7 @@ export function Composer({ focusOnOpen = true }) {
         recall(words, at);
         keepPieces([...piecesNow.current, ...added], conversationId, words);
         requestAnimationFrame(() => {
-            const element = box.current;
+            const element = fieldOf(box.current);
 
             // The new line under it comes into view, above the keyboard on a phone too.
             if (element) {
@@ -1179,7 +1193,12 @@ export function Composer({ focusOnOpen = true }) {
 
     // `other`: Ctrl/⌘+Enter, which sends the other way round (Steer and Queue swap; Interrupt stays).
     const send = async (event, other = false) => {
-        if (!canSend || !writable()) {
+        if (
+            !canSend ||
+            !writable() ||
+            (box.current.field &&
+                (!event.isTrusted || box.current.composing || box.current.value !== text))
+        ) {
             return;
         }
 
@@ -1267,7 +1286,7 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         if (attachments.length) {
-            box.current
+            fieldOf(box.current)
                 ?.closest(".composer")
                 ?.querySelectorAll(".chip-thumb[data-upload]")
                 .forEach(rememberPreview);
@@ -1300,7 +1319,7 @@ export function Composer({ focusOnOpen = true }) {
                 }),
         );
 
-        const editor = box.current?.closest(".composer-edit");
+        const editor = fieldOf(box.current)?.closest(".composer-edit");
 
         if (ok && editor && !document.hidden) {
             setRelease({
@@ -1448,7 +1467,7 @@ export function Composer({ focusOnOpen = true }) {
      * walk up a multi-line draft stops at caret 0 without wiping the draft.
      */
     const browseHistory = (event) => {
-        const element = event.currentTarget;
+        const element = box.current;
 
         if (element.selectionStart !== element.selectionEnd) {
             return false;
@@ -1513,7 +1532,12 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         // A module's key (`pocket.composerKey`) comes first: it may take any key, the box's own too.
-        const keyed = keyBox(event.currentTarget, "session", (value, start, end) => {
+        const field = box.current;
+        const keyed = keyBox(field, "session", (value, start, end) => {
+            if (visit.aborted || field !== box.current || !writable()) {
+                return;
+            }
+
             if (searching) {
                 setSearching((current) => current && { ...current, query: value });
                 setPick(0);
@@ -1521,7 +1545,11 @@ export function Composer({ focusOnOpen = true }) {
                 edit(value, start);
             }
 
-            requestAnimationFrame(() => box.current?.setSelectionRange(start, end));
+            requestAnimationFrame(() => {
+                if (field === box.current && !visit.aborted) {
+                    field.setSelectionRange(start, end);
+                }
+            });
         });
 
         if (boxKey(event, keyed)) {
@@ -1751,7 +1779,7 @@ export function Composer({ focusOnOpen = true }) {
         const label = pasteLabel(n, value);
         const next = { ...pastes, [n]: value };
 
-        const element = event.currentTarget;
+        const element = box.current;
         const outside = outsidePastes(text, element.selectionStart, element.selectionEnd);
         // Like any edit, it does not write inside a quote: it goes on the line under it.
         const place = writeAt(text, outside.start, outside.end, label);
@@ -1799,7 +1827,7 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const pasteEdit = (event) => {
-        const element = event.currentTarget;
+        const element = box.current;
         const type = event.inputType ?? "";
         const deleting = type.startsWith("delete");
         let start = element.selectionStart;
@@ -1954,7 +1982,7 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        const element = event.currentTarget;
+        const element = box.current;
         const value = element.value;
         const step = quoteStep(
             value,
@@ -2133,11 +2161,13 @@ export function Composer({ focusOnOpen = true }) {
 
     // A view action may outlive this draw. Check the live session and writer before reaching the field. Inserting
     // adds words after the selection, never deletes it, and respects both quote pieces and long-paste placeholders.
-    const writable = () => {
+    const authorized = () => {
         const now = store.state;
         const current = now.view;
 
         return (
+            opened.current.conversationId === conversationId &&
+            opened.current.personId === personId &&
             now.conversationId === conversationId &&
             current.conversation?.id === conversationId &&
             !now.missing &&
@@ -2151,10 +2181,11 @@ export function Composer({ focusOnOpen = true }) {
             canSteer() &&
             (!current.turns?.on || current.turns.driver === now.me?.id) &&
             current.workspaceUnavailable == null &&
-            worktreeReleasedOf(conversationId) === null &&
-            box.current?.isConnected
+            worktreeReleasedOf(conversationId) === null
         );
     };
+
+    const writable = () => authorized() && box.current?.isConnected;
 
     const viewActions = {
         focus() {
@@ -2217,6 +2248,109 @@ export function Composer({ focusOnOpen = true }) {
               : sendMode === "followUp"
                 ? `Queue (Enter · ${mod}Enter to steer)`
                 : `Steer (Enter · ${mod}Enter to queue)`;
+
+    const removeFile = (file) => {
+        if (file && !onItsWay(going?.files, file.attachment?.path)) {
+            forget([file]);
+            setFiles((current) => current.filter((each) => each.key !== file.key));
+        }
+    };
+
+    const visit = sessionVisit();
+    const editor = {
+        box,
+        setBox,
+        text,
+        files,
+        sending,
+        active: () =>
+            !visit.aborted &&
+            !searching &&
+            !browsing &&
+            authorized() &&
+            store.state.connection === "open",
+        writable,
+        pending: () => onTheWay.has(conversationId),
+        model: {
+            conversationId,
+            busy,
+            mode: sendMode,
+            placeholder,
+            sendLabel,
+            canSubmit: canSend && !failed,
+            touch: coarse,
+            option: optionCount ? `composer-option-${chosenAt}` : null,
+        },
+        ready: readyMentions,
+        key: onKey,
+        paste: onPaste,
+        before: onBeforeInput,
+        afterHistory,
+        caret: setCaret,
+        edit(value, at) {
+            setBrowsing(null);
+            edit(value, at);
+        },
+        attach: () => picker.current?.click(),
+        remove: (key) => removeFile(files.find((file) => file.key === key)),
+        retry(key) {
+            const file = files.find((file) => file.key === key && file.state === "failed");
+
+            if (file) {
+                retry(file);
+            }
+        },
+        send,
+    };
+
+    const nativeInput = () => html`${
+        quoted.length > 0 &&
+        html`<${QuoteLayer}
+            box=${box}
+            text=${text}
+            blocks=${quoted}
+            marked=${marked}
+            locked=${sending}
+            onRemove=${(block) => removeQuotes([block])}
+        />`
+    }
+    <textarea
+        ref=${setBox}
+        rows="1"
+        value=${boxText}
+        readonly=${sending}
+        aria-label="Message to Pi"
+        aria-autocomplete="list"
+        aria-controls=${optionCount ? "composer-options" : undefined}
+        aria-activedescendant=${optionCount ? `composer-option-${chosenAt}` : undefined}
+        placeholder=${placeholder}
+        onInput=${(event) => {
+            if (searching) {
+                setSearching(
+                    (current) => current && { ...current, query: event.currentTarget.value },
+                );
+                setPick(0);
+
+                return;
+            }
+
+            editor.edit(event.currentTarget.value, event.currentTarget.selectionStart);
+
+            if (event.inputType?.startsWith("history")) {
+                afterHistory(event.currentTarget);
+            }
+        }}
+        onBeforeInput=${onBeforeInput}
+        onKeyDown=${onKey}
+        onKeyUp=${(event) => setCaret(event.currentTarget.selectionStart)}
+        onClick=${(event) => {
+            setCaret(event.currentTarget.selectionStart);
+            setMarked(null);
+        }}
+        onFocus=${readyMentions}
+        onPaste=${onPaste}
+        enterkeyhint=${coarse ? "enter" : "send"}
+    ></textarea>`;
 
     // Only the adapter receives these closures. They stay behind the public zero-prop mounts.
     const controls = {
@@ -2479,12 +2613,7 @@ export function Composer({ focusOnOpen = true }) {
                                 class="icon-button small"
                                 aria-label=${`Remove ${file.name}`}
                                 disabled=${onItsWay(going?.files, file.attachment?.path)}
-                                onClick=${() => {
-                                    forget([file]);
-                                    setFiles((current) =>
-                                        current.filter((each) => each.key !== file.key),
-                                    );
-                                }}
+                                onClick=${() => removeFile(file)}
                             >
                                 <${Icon} name="close" size=${12} />
                             </button>
@@ -2544,56 +2673,7 @@ export function Composer({ focusOnOpen = true }) {
                     </button>
                 </div>`
             }
-            ${
-                quoted.length > 0 &&
-                html`<${QuoteLayer}
-                    box=${box}
-                    text=${text}
-                    blocks=${quoted}
-                    marked=${marked}
-                    locked=${sending}
-                    onRemove=${(block) => removeQuotes([block])}
-                />`
-            }
-            <textarea
-                ref=${setBox}
-                rows="1"
-                value=${boxText}
-                readonly=${sending}
-                aria-label="Message to Pi"
-                aria-autocomplete="list"
-                aria-controls=${optionCount ? "composer-options" : undefined}
-                aria-activedescendant=${optionCount ? `composer-option-${chosenAt}` : undefined}
-                placeholder=${placeholder}
-                onInput=${(event) => {
-                    if (searching) {
-                        setSearching(
-                            (current) =>
-                                current && { ...current, query: event.currentTarget.value },
-                        );
-                        setPick(0);
-
-                        return;
-                    }
-
-                    setBrowsing(null);
-                    edit(event.currentTarget.value, event.currentTarget.selectionStart);
-
-                    if (event.inputType?.startsWith("history")) {
-                        afterHistory(event.currentTarget);
-                    }
-                }}
-                onBeforeInput=${onBeforeInput}
-                onKeyDown=${onKey}
-                onKeyUp=${(event) => setCaret(event.currentTarget.selectionStart)}
-                onClick=${(event) => {
-                    setCaret(event.currentTarget.selectionStart);
-                    setMarked(null);
-                }}
-                onFocus=${readyMentions}
-                onPaste=${onPaste}
-                enterkeyhint=${coarse ? "enter" : "send"}
-            ></textarea>
+            ${renderEditor(nativeInput, editor)}
             <input
                 ref=${picker}
                 type="file"
@@ -2659,7 +2739,7 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     // Delegate field and upload events from the stable footer, not from a provider's DOM ref.
-    const inBox = (event) => event.target.closest?.(".composer")?.contains(box.current);
+    const inBox = (event) => event.target.closest?.(".composer")?.contains(fieldOf(box.current));
 
     return html`<footer
         class="composer-wrap"
@@ -2669,7 +2749,7 @@ export function Composer({ focusOnOpen = true }) {
                 clearTimeout(rest.current);
 
                 // Not for a button, which would move from under the tap.
-                if (event.target === box.current) {
+                if (event.target === fieldOf(box.current)) {
                     setResting(false);
                 }
             }
@@ -2880,7 +2960,7 @@ const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? fa
  * Browsers without `field-sizing` measure the text here. CSS limits the height to the room above the keyboard.
  */
 function fitBox(element) {
-    if (!element || SIZES_ITSELF || !element.isConnected) {
+    if (!element || element.field || SIZES_ITSELF || !element.isConnected) {
         return;
     }
 

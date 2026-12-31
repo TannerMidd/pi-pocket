@@ -7495,6 +7495,59 @@ export interface PeekFacts {
 }
 
 /**
+ * A web editor for the live session draft at `core:composer-editor`. Requires `web.client`'s `editor`
+ * permission and the person's choice. Render one labelled textbox with `data-composer-input` or BuiltIn.
+ * @since 1.0.0
+ * @experimental
+ */
+export type ComposerEditor = ViewData<
+    {
+        conversationId: number;
+        /** Plain draft with quote text and paste placeholders. Selection offsets are UTF-16 units. */
+        text: string;
+        start: number;
+        end: number;
+        direction: "forward" | "backward" | "none";
+        focused: boolean;
+        composing: boolean;
+        /** Hold the editor read-only while the host waits for a receipt. */
+        sending: boolean;
+        busy: boolean;
+        mode: "steer" | "followUp" | "interrupt";
+        placeholder: string;
+        sendLabel: string;
+        canSubmit: boolean;
+        touch: boolean;
+        /** Active suggestion id for aria-activedescendant in composer-options, or null. */
+        option: string | null;
+        attachments: readonly Readonly<{
+            key: string;
+            name: string;
+            size: number;
+            state: "uploading" | "done" | "failed";
+        }>[];
+    },
+    {
+        /** Commit an edit immediately. Defaults to a caret at the end. */
+        edit(
+            text: string,
+            start?: number,
+            end?: number,
+            direction?: "forward" | "backward" | "none",
+        ): void;
+        select(start: number, end?: number, direction?: "forward" | "backward" | "none"): void;
+        focus(): void;
+        /** Open the host file picker. No paths or upload credentials are exposed. */
+        attach(): void;
+        remove(key: string): void;
+        retry(key: string): void;
+        /** Only this editor's real Enter keydown or click on its button[data-composer-submit]. */
+        submit(event: KeyboardEvent | MouseEvent): void;
+    },
+    never
+>;
+
+/**
  * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.
  * The original ViewMap["composer"] still gets its automatic frame and only the 3 editor actions.
  * @since 1.0.0
@@ -7727,6 +7780,7 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
     >;
     "browser.start": ContributionSpec<{ readonly steer: boolean }>;
     "core:open-file": ContributionSpec<object, unknown, OpenFileInput>;
+    "core:composer-editor": ContributionSpec<ComposerEditor>;
     "core:suggest-mentions": ContributionSpec<object, unknown, SuggestMentionsInput>;
     "core:pip-box": ContributionSpec<PipBox>;
     "core:pip-mark": ContributionSpec<PipMark>;

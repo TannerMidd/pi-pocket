@@ -392,7 +392,7 @@ pocket.contribute("pocket-transcript.step-extra", {
 | `actions` | `focus()`, `insert(text)`, `chooseModel()`                                                                                            |
 | `parts`   | `Editor` (required) with `Footer`; or with `Delivery` (required then) and any of `Items`, `More`, `Model`, `Attach`, `Plan`, `Places` |
 
-`Items` has the single controls in it: use `Items`, or `Model`, `Attach`, `Plan`, and `Places`. A view cannot read the draft or send it.
+`Items` has the single controls in it: use `Items`, or `Model`, `Attach`, `Plan`, and `Places`. A `composer` layout cannot read the draft or send it. To change the input itself, [replace the editor](#replace-the-editor).
 
 ```javascript
 component: ({ actions, parts }) => html`<${parts.Editor} />
@@ -434,6 +434,21 @@ Keep `.composer-edit` around the frame and `.composer` around the real editor fo
 - `items` gives the toolbar ids in saved order. Draw `parts[id]` or its named equivalent once. `foldable` describes the ones that also work in More actions: `id`, `name`, `fold` (1 first, 2 if tighter), `on` and `badge`. A tap on More calls `actions.more(ids)`. Call `actions.overflow(ids)` after the list changes to update an open sheet. The id `core:dictate` is also available when `canDictate`. The real sheet checks each action when tapped.
 
 To replace just the model button, contribute to `pocket-composer.model`. It gets `model` (the fields `model`, `shortModel`, `thinking` and `unavailable`) and `actions.chooseModel()`. If the installed frame is off or fails, a simpler message box still lets you write, attach, send and stop.
+
+#### Replace the editor
+
+`core:composer-editor` replaces the **actual field** inside `parts.Editor`, independently of the layout. The web module supplies the editing engine; Pocket keeps one draft, the suggestion list, chips, delivery, Stop, approvals and recovery. See the working [Checklist entry](../examples/outline.ts), [editor](../examples/outline/index.js) and [style](../examples/outline/style.css). It uses a plain-text `contenteditable`, not a hidden textarea. Mark a line **Task**, press Enter to continue the checklist, or Ctrl/⌘+Enter to submit.
+
+1. Tell the owner this module can read and edit unsent words, quotes and file names in writable sessions. Use `web.client("outline", { access: "owner", editor: true })`. Like other browser modules it runs as trusted code in the page. Do not log, persist or forward drafts.
+2. Use `pocket.contribute("core:composer-editor", { id, title, component })`. The person must choose it in **Appearance → Layout → Message editor** on this client. Enabling the module or restoring a choice alone does not grant access. A session invitation, PiP, native Desktop and clients without this point keep their usual field.
+3. Draw one stable, labelled textbox with `data-composer-input`, or `BuiltIn`. Use a textarea or a focusable `role="textbox"` with `aria-multiline="true"`. Include `aria-label` or `aria-labelledby`. For `model.option`, set `aria-controls="composer-options"` and `aria-activedescendant` to that id. Keep a phone field at least 16px, scroll the caret into view and leave room for the keyboard.
+
+[`ComposerEditor`](reference/pocket.md#composereditor) gives `model` and `actions` for this mount, person and session only:
+
+- Paint `model.text`. It includes inline quotes and the visible placeholders for long pastes, not a second copy of their contents. Report every change immediately with `actions.edit(text, start, end, direction)` (up to 1,000,000 UTF-16 units), including interim input. `actions.select(start, end, direction)` moves or reports a selection. Offsets start at 0; `direction` is `forward`, `backward` or `none`. An omitted end means a caret. `actions.focus()` focuses the textbox. Reflect host edits and selection changes too. Never rebuild the field on each input or reset selection while `model.composing`. Keep your engine's Undo.
+- `model.focused`, `placeholder`, `touch`, `busy`, `mode`, `sending`, `canSubmit` and `sendLabel` describe the live controls. Make the field read-only while `sending`. `actions.attach()` opens the picker. Use `actions.remove(key)` or `retry(key)` for `model.attachments` (`key`, `name`, `size`, `state`). The host still handles drops, files on the clipboard, and upload errors.
+- Let unhandled keys, paste, beforeinput, focus and composition events bubble. Prevent the default for keys your editor takes. Pocket handles mentions, slash commands, history, shortcuts, and desktop Enter. To submit explicitly, pass the real keydown to `actions.submit(event)` before preventing its default, or use a `button` with `data-composer-submit` and `onClick=${actions.submit}`. Use `model.sendLabel` for the label: this can be a command. The action takes **no message or destination**. Only a current Enter (Ctrl/⌘ required on touch) or a click on that button works, once, outside composition. Suggestions can consume Enter. Steer, Queue, Interrupt, command handling, permissions and retries are the same as with the built-in field.
+- Choosing **Built-in**, disabling the module, losing the connection, or a failed render restores the ordinary editor with the same draft. History search and recall use the ordinary field. Do not retain actions across visits. Uploaded files and text survive a reload; unfinished uploads and the engine's own Undo stack do not.
 
 ### `pip`: inside PiP's panel
 
