@@ -1,6 +1,17 @@
 # Build a plugin outside the app
 
-Start in your own project directory, **outside the live extensions folder**. Use the installed `pi-pocket` command, or `node <pi-pocket>/bin/pi-pocket.js`. No checkout, `npm install`, app sign-in or running server is needed.
+Start in your own project directory, **outside the live extensions folder**. Use the installed `pi-pocket` command, or `node <pi-pocket>/bin/pi-pocket.js`. No checkout, app sign-in or running server is needed.
+
+**For npm**, put `npm` and TypeScript (`tsc`) on your development machine's `PATH`. Give the package its own name, then test and pack it in one step:
+
+```sh
+pi-pocket plugin new my-title --npm @example/my-title
+pi-pocket plugin test my-title --browser --pack my-title.tgz
+```
+
+[The npm workflow](npm.md#publish-an-ordinary-drop-in) checks the real archive, including its manifest and types. Use `pi-pocket plugin check my-title` for those checks alone. Skip `--browser` to test just the server. [Test two extensions together](npm.md#test-a-service-and-its-consumer) by giving the consumer's folder first.
+
+**For a local drop-in or Gallery**, omit `--npm`. No package tools are needed:
 
 ```sh
 pi-pocket plugin new my-title
@@ -15,7 +26,7 @@ This makes an owner-only **Show latest session title** action. The [server](../e
 - **`test` runs code with your rights.** Read the plugin, any previous pack and the test first. The [throwaway runner](testing.md#try-it-on-a-throwaway-copy) uses a temporary home, data and Pi folder, one scripted session called `Water schedule`, and a loopback server. No code runs on the live app. This is not a sandbox. Omit `--browser` for server tests only. `--browser` needs Chromium (`PI_POCKET_BROWSER` can name it).
 - **`--pack first`** writes a new folder only after the checks you requested pass. It contains the exact module files tested and a [Gallery draft](reference/gallery-entry.md) in `entry.json`: sizes, SHA-256 hashes, API version and actual registrations. Check it with `pi-pocket plugin check first`. The author, version and repository fields are placeholders. A draft is not a published entry, a signature or an installer.
 
-## Change it and go back
+## Change a Gallery pack and go back
 
 Change `Latest:` to `Most recent:` in both `my-title.js` and `plugin.test.mjs`. Then run:
 
@@ -34,6 +45,7 @@ Try a failure: add `throw new Error("broken update");` inside `setup` in `my-tit
 - `request(path, { as, method, body })`: a relative path of **your module**, a trial user (`"owner"` by default, `"guest"` or `"viewer"`), an HTTP method (`"GET"` by default) and an optional JSON body. It answers `{ status, data }` for [JSON routes](routes.md), including error statuses. No token or app object is passed to your test.
 - `declares`: a copy of [what the module registered](reference/gallery-entry.md#what-an-entry-declares). `phase` is `"current"` unless testing an update as above.
 - `provider(name)`: the name of the current server service provider, or `undefined`. An optional peer can be absent. For a required one, assert `assert.ok(provider("cap:formatter"), "Needs a formatter")`. [Discovery](reference/web.md#provide) never gives access.
+- `sessionId`: the scripted session. `peer(packageName)` returns `{ request }` for a supplied npm peer or `undefined`. These requests use the same trial users and [route access checks](routes.md#who-may-use-it) as `request`.
 
 With `--browser`, the optional named export `browser` runs after registration and the usual view checks. It receives `press("Alt+Shift+J")`, `click({ label: "…" })` and `waitFor({ text: "…" })` as async functions. Assert the boolean from `waitFor`; a registered action alone does not prove that it works.
 

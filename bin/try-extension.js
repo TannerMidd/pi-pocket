@@ -29,10 +29,11 @@ import { parseArgs } from "node:util";
 const project = process.argv[2] === "plugin";
 const USAGE = project
     ? `Usage: pi-pocket plugin install|update|remove <npm-name[@version]> [--preview]
-       pi-pocket plugin new <folder>
-       pi-pocket plugin check <folder>  (files only)
-       pi-pocket plugin test <folder> [--browser] [--from <earlier pack>] [--pack <new folder>]
-Test runs the plugin and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
+       pi-pocket plugin new <folder> [--npm <package-name>]
+       pi-pocket plugin check <folder> [peer folders...]  (files only)
+       pi-pocket plugin test <folder> [peer folders...] [--browser] [--pack <output>] [--from <Gallery pack>]
+For npm, put npm and tsc on PATH. Output is an npm .tgz or a new Gallery folder.
+Test runs the plugin, peers and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
     : "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
 let options;
 
@@ -45,6 +46,7 @@ try {
                   browser: { type: "boolean" },
                   from: { type: "string" },
                   pack: { type: "string" },
+                  npm: { type: "string" },
                   help: { type: "boolean" },
               }
             : {
@@ -69,10 +71,14 @@ if (project) {
     }
 
     if (
-        positionals.length !== 2 ||
         !folder ||
         !["new", "check", "test"].includes(command) ||
-        (command !== "test" && Object.keys(values).length) ||
+        (command === "new" && positionals.length !== 2) ||
+        positionals.length > 18 ||
+        Object.keys(values).some((key) =>
+            key === "npm" ? command !== "new" : command !== "test",
+        ) ||
+        values.npm === "" ||
         values.from === "" ||
         values.pack === ""
     ) {
@@ -80,7 +86,12 @@ if (project) {
         process.exit(2);
     }
 
-    Object.assign(values, { check: true, host: "127.0.0.1", port: "0" });
+    Object.assign(values, {
+        check: true,
+        host: "127.0.0.1",
+        port: "0",
+        peers: positionals.slice(2),
+    });
 }
 
 const module = resolve(positionals[0] ?? "");
@@ -293,6 +304,16 @@ async function end(code) {
 process.on("SIGINT", () => void end(0));
 process.on("SIGTERM", () => void end(0));
 app.config.onboarding = "done";
+
+for (const peer of trial?.peers ?? []) {
+    try {
+        await app.setExtensionEnabled(owner, peer, true);
+    } catch (error) {
+        console.error(`${peer}: ${error.message}`);
+        await end(1);
+    }
+}
+
 await app.setExtensionEnabled(owner, file, true).catch(() => {});
 
 /** What the module is now, in lines a person or an agent reads; false when something is wrong. */

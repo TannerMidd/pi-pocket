@@ -157,6 +157,25 @@ export function importProblems(
     return problems;
 }
 
+/** Actual registrations for Gallery and the disposable author runner. */
+export function declarations(module: ExtensionInfo): Declares {
+    return {
+        extensions: module.extensions.map((each) => each.name),
+        tools: module.extensions.flatMap((each) => each.tools),
+        readOnlyTools: module.extensions.flatMap((each) => each.readOnlyTools),
+        hooks: [...new Set(module.extensions.flatMap((each) => each.hooks))],
+        sections: module.extensions.flatMap((each) => each.sections),
+        wraps: module.extensions.flatMap((each) => each.wraps),
+        routes: module.web?.routes ?? [],
+        client: module.web?.client ?? null,
+        access: module.web?.access ?? "owner",
+        // Only when it has some: a Pi Pocket before 0.14.0 does not read an entry with the field.
+        ...((module.web?.commands ?? []).length === 0
+            ? {}
+            : { commands: module.web!.commands!.map((command) => command.replace(" /", " ")) }),
+    };
+}
+
 /** The first paragraph of a module's `/** … *\/` comment, as one line: its description in the index. */
 export function docDescription(source: string): string {
     const comment = /^\s*\/\*\*([\s\S]*?)\*\//.exec(source)?.[1] ?? "";
@@ -337,21 +356,7 @@ export async function shareDraft(options: {
     }
 
     const loaded = module.enabled && module.error === undefined;
-    const declares: Declares = {
-        extensions: module.extensions.map((each) => each.name),
-        tools: module.extensions.flatMap((each) => each.tools),
-        readOnlyTools: module.extensions.flatMap((each) => each.readOnlyTools),
-        hooks: [...new Set(module.extensions.flatMap((each) => each.hooks))],
-        sections: module.extensions.flatMap((each) => each.sections),
-        wraps: module.extensions.flatMap((each) => each.wraps),
-        routes: module.web?.routes ?? [],
-        client: module.web?.client ?? null,
-        access: module.web?.access ?? "owner",
-        // Only when it has some: a Pi Pocket before 0.14.0 does not read an entry with the field.
-        ...((module.web?.commands ?? []).length === 0
-            ? {}
-            : { commands: module.web!.commands!.map((command) => command.replace(" /", " ")) }),
-    };
+    const declares = declarations(module);
 
     if (!loaded) {
         notes.push(

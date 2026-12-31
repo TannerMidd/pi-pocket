@@ -35,27 +35,69 @@ Removal turns it off and removes its files, not its records or any other extensi
 
 ## Publish an ordinary drop-in
 
-[Build and check the files](authoring.md) in your own project. Add `piPocket` to **package.json**, not a second manifest. For example, a chart from another publisher:
+In your development folder, with `npm` and TypeScript (`tsc`) on `PATH`:
+
+```sh
+pi-pocket plugin new my-title --npm @example/my-title
+pi-pocket plugin test my-title --browser --pack my-title.tgz
+```
+
+Use your own publisher name. This [starter](authoring.md) shows the latest session title to the owner. **Test runs your code, the supplied peers and the test file with your rights**, in a temporary app, not a sandbox. It checks the owner's route and the guest's refusal. With Chromium, `--browser` also runs the action. Only a passing test writes the exact checked archive to a new file. Review it before publishing through your usual npm process.
+
+For checks without loading the extension, run `pi-pocket plugin check my-title`. A `piPocket` object in `package.json` selects npm mode. Both commands run local `npm pack` offline with scripts disabled, apply the installer's archive and import rules, then run `tsc` on the packed TypeScript and JavaScript marked `// @ts-check`. They use Pi Pocket's public types, not a project tsconfig. They do not build, publish or install dependencies. Build generated files first.
+
+### What to ship
 
 ```json
 {
-    "name": "@terrace/chart",
+    "name": "@example/my-title",
     "version": "1.0.0",
     "type": "module",
-    "files": ["fruit-chart.ts"],
-    "devDependencies": { "@orchard/table": "1.0.0" },
-    "piPocket": {
-        "module": "fruit-chart",
-        "api": 2,
-        "requires": { "@orchard/table": "^1.0.0" }
+    "files": ["my-title.ts", "my-title.js"],
+    "piPocket": { "module": "my-title", "api": 2 }
+}
+```
+
+- `module` is the [drop-in name](reference/names.md#gallery-entries), without `.ts`. `api` matches `export const pocketApi`. For a browser folder, list `my-title/` instead of `my-title.js`, include `index.js` and register `web.client("my-title", { access: "owner" })`.
+- Use regular files within [Gallery limits](reference/limits.md#gallery). No links, extra entry points, `node_modules` or tar extensions. README, license, notices, changelog and `contract.d.ts` stay out of the live folder.
+- Use [public server imports](reference/types.md#server-imports). Runtime library dependencies, including optional and peer dependencies, must already be supplied by Pi Pocket. Put build tools and type-only packages in `devDependencies`.
+
+### Bundle a browser library
+
+Use your own build tool on the author machine. For example, with esbuild on your path, import a library from your browser source and run this inside the project:
+
+```sh
+esbuild src/client.js --bundle --platform=browser --format=esm --outfile=my-title.js
+pi-pocket plugin test . --browser --pack ../my-title.tgz
+```
+
+Ship the output, not the build tools. Keep required licenses and notices. One file can contain the entire library. A folder can also contain local chunks. Both the installer and the author check parse code without evaluating it. They check static imports, re-exports, literal dynamic imports, direct `require()` calls and literal `web.client` entries. Missing files, external module URLs, unknown bare imports, computed imports and browser `require()` fail. Browser imports must be inside the served folder or in Pi Pocket's browser import map. For a worker, use `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })` in a folder. Bundle its scripts instead of calling `importScripts()`.
+
+These checks do not prove safety. They do not follow aliases, evaluate generated code, type-check unmarked JavaScript, or predict what approved code can read, start or fetch. Read the output, including bundled code. The host does not run npm, install libraries or run lifecycle scripts to acquire a release.
+
+### Test a service and its consumer
+
+In a copy of `docs/extensions/npm`, give the consumer first and the required peer folders after it:
+
+```sh
+pi-pocket plugin test chart table --pack chart.tgz
+```
+
+The [table](npm/table/fruit-table.ts) publishes [its types](npm/table/contract.d.ts) through [package.json](npm/table/package.json) as `exports["./contract"].types` and declares `piPocket.contract` with the service's module name and exact version. The [chart](npm/chart/fruit-chart.ts) imports only `Table` from `@orchard/table/contract`. Its [manifest](npm/chart/package.json) declares the package and service versions it can use:
+
+```json
+{
+    "module": "fruit-chart",
+    "api": 2,
+    "requires": {
+        "@orchard/table": {
+            "version": "^1.0.0",
+            "contract": { "name": "fruit-table", "version": "^1.0.0" }
+        }
     }
 }
 ```
 
-`module` is the [drop-in name](reference/names.md#gallery-entries), without `.ts`. `api` matches `export const pocketApi`. Optional `requires` maps required **extension packages** to npm version ranges. It does not import their code, set a load order, or grant access. Look up the service on every call: its provider can go away.
+A string such as `"@orchard/table": "^1.0.0"` requires that package. Add a contract only when another provider of that service is acceptable. Neither form grants access. Look up the service on every call with `web.use<Table>("fruit-table")` and pass the original request. A provider can go away.
 
-The [table](npm/table/fruit-table.ts) publishes its own [contract](npm/table/contract.d.ts) through [package.json](npm/table/package.json). The [chart](npm/chart/fruit-chart.ts) imports only that type at development time. It reads counts through `web.use("fruit-table")` as the requesting owner. Two `plum` rows produce `plum ▇▇`. When the table is off the chart asks for it. Removing the chart leaves both rows with the table. These packages are source examples, not public releases.
-
-Use the `files` list for the drop-in's `.ts`, optional `.js` or `.mjs` and its own folder. An optional `contract.d.ts` is for other authors, not for the live folder. README, license and changelog files stay out too. Use regular files with [gallery paths and limits](reference/gallery-entry.md). No links, extra entry points, `node_modules` or tar extensions. Use [public imports](reference/types.md#server-imports). Runtime npm dependencies and library peers must already be provided by Pi Pocket. Put build tools and type-only dependencies in `devDependencies`. No lifecycle script runs during acquisition or installation.
-
-Check the contents with `npm pack --ignore-scripts --dry-run`, then publish the package through your normal npm process. No gallery entry or custom installer is needed. Pi Pocket reads public releases over HTTPS from `registry.npmjs.org` and verifies SHA-512 before reading the archive. It does not read `.npmrc`, use registry credentials, or accept a URL, Git repository or local path as a package name.
+The command packs both folders. It resolves the public type export from the packed table, not a private source file. Change `table.counts(request)` to `table.counts(42)`: `pi-pocket plugin check chart table` fails before either module loads. Restore the call to run the [paired test](npm/chart/plugin.test.mjs). It checks that a guest cannot add a row. The owner adds two plums and sees `plum ▇▇`. The chart reads authorized rows through the service and stores no copy. Only the chart goes into `chart.tgz`. The examples are not public releases.

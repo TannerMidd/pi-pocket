@@ -10,16 +10,24 @@ import { OLDEST_POCKET_API, POCKET_API } from "../src/server/extension-web.ts";
 import { fileProblem, LIMITS, NAME, sha256 } from "../src/server/gallery/entry.ts";
 import { exists, place, readInstalled, textOf } from "../src/server/gallery/files.ts";
 import { scanFiles, SCAN_FILE, stripComments } from "../src/server/gallery/reach.ts";
-import { shareDraft } from "../src/server/gallery/share.ts";
+import { declarations, shareDraft } from "../src/server/gallery/share.ts";
+import { packageSpec } from "../src/server/npm-package.ts";
 import { moduleFiles } from "../src/server/plugin-metadata.ts";
 import { BUILT_IN_MODULES } from "../src/server/reload.ts";
 import { pocketPackage, pocketVersion } from "../src/server/versions.ts";
+import { inspectNpm } from "./plugin-npm.js";
 import { strip } from "./strip-types.js";
 import { checkBrowser } from "./try-extension-browser.js";
 
 const packages = new Set(Object.keys(pocketPackage.dependencies));
+const modulesForEditor = () =>
+    Object.fromEntries([...packages].map((key) => [key, modulesWith(key)]));
 
-async function create(root, name) {
+async function create(root, name, npm) {
+    if (npm && packageSpec(npm).name !== npm) {
+        throw new Error("Give --npm a package name without a version or prefix.");
+    }
+
     const starter = new URL("../docs/examples/plugin-starter/", import.meta.url);
     const files = await Promise.all(
         ["last-title.ts", "last-title.js", "plugin.test.mjs"].map(async (file) => ({
@@ -34,10 +42,24 @@ async function create(root, name) {
         await writeFile(join(root, file), source, { flag: "wx" });
     }
 
-    writeDropInConfig(
-        root,
-        Object.fromEntries([...packages].map((key) => [key, modulesWith(key)])),
-    );
+    if (npm) {
+        const manifest = {
+            name: npm,
+            version: "1.0.0",
+            type: "module",
+            files: [`${name}.ts`, `${name}.js`],
+            piPocket: { module: name, api: POCKET_API },
+        };
+
+        await writeFile(join(root, "package.json"), JSON.stringify(manifest, null, 4) + "\n", {
+            flag: "wx",
+        });
+        console.log(
+            `Created package.json for ${npm}. Next: pi-pocket plugin test ${name} --pack ${name}.tgz`,
+        );
+    }
+
+    writeDropInConfig(root, modulesForEditor());
     await writeFile(join(root, ".gitignore"), "/tsconfig.json\n/node_modules/\n", { flag: "wx" });
     console.log(
         `Created ${name}.ts, ${name}.js, plugin.test.mjs and local editor paths in tsconfig.json.`,
@@ -163,13 +185,8 @@ async function inspect(root, name, packed = false) {
 }
 
 /** A request to this module only, through the real HTTP handler, as a user of this trial. */
-function routes(app, port, name) {
+function routes(port, name, tokens) {
     const base = `http://127.0.0.1:${port}/api/x/${name}/`;
-    const tokens = new Map([
-        ["owner", app.config.ownerToken],
-        ["guest", app.config.addUser("Guest", "guest").token],
-        ["viewer", app.config.addUser("Viewer", "viewer").token],
-    ]);
 
     return async (path, { as = "owner", method = "GET", body } = {}) => {
         const url = new URL(path, base);
@@ -227,8 +244,75 @@ async function pack(folder, files, entry) {
     console.log(`Packed ${entry.name} and its Gallery draft in ${folder}.`);
 }
 
+async function npmProject(root) {
+    if (!(await lstat(root)).isDirectory()) {
+        throw new Error(`Use a source folder, not a link: ${root}`);
+    }
+
+    const path = join(root, "package.json");
+
+    if (!(await exists(path))) {
+        return false;
+    }
+
+    const stat = await lstat(path);
+
+    if (!stat.isFile() || stat.size > LIMITS.file) {
+        throw new Error("Use a regular package.json within the package size limit.");
+    }
+
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+
+    if (!Object.hasOwn(manifest, "piPocket")) {
+        console.warn("No piPocket field in package.json. Checking this as a Gallery project only.");
+
+        return false;
+    }
+
+    return true;
+}
+
+function checkedRegistration(app, entry) {
+    const file = `${entry.module}.ts`;
+    const loaded = app.loader.list().find((each) => each.file === file);
+
+    if (
+        !loaded?.enabled ||
+        loaded.error ||
+        (entry.contract && app.webs.provider(entry.contract.name) !== entry.module)
+    ) {
+        throw new Error(`${entry.name} failed to load or provide its declared service.`);
+    }
+
+    app.loader.checkPeer(file, entry.files);
+
+    return declarations(loaded);
+}
+
+function trialFiles(release) {
+    return {
+        entry: { name: release.entry.module, files: release.entry.files },
+        files: [...release.files].map(([name, bytes]) => ({ name, bytes })),
+        uses: [],
+    };
+}
+
 export async function prepare(command, root, options, dropIns) {
-    const modules = command === "new" ? [`${basename(root)}.ts`] : moduleFiles(root);
+    const npm =
+        command !== "new" && (await npmProject(root))
+            ? await inspectNpm(root, options, modulesForEditor())
+            : undefined;
+
+    if (!npm && options.peers.length) {
+        throw new Error("For npm, include a piPocket object in package.json.");
+    }
+
+    const modules =
+        command === "new"
+            ? [`${basename(root)}.ts`]
+            : npm
+              ? [`${npm.entry.module}.ts`]
+              : moduleFiles(root);
 
     if (modules.length !== 1) {
         throw new Error("Use a folder with one .ts drop-in. Put its helpers in its own subfolder.");
@@ -240,19 +324,20 @@ export async function prepare(command, root, options, dropIns) {
     if (
         !NAME.test(name) ||
         name.startsWith("pocket-") ||
+        (options.npm && name === "node_modules") ||
         BUILT_IN_MODULES.has(name) ||
         fileProblem(file, name)
     ) {
         throw new Error(
-            "Use a non-reserved Gallery name for the folder (2–64 lowercase letters, digits, - or _, starting with a letter or digit).",
+            "Use a non-reserved drop-in name for the folder (2–64 lowercase letters, digits, - or _, starting with a letter or digit).",
         );
     }
 
     if (command === "new") {
-        return create(root, name);
+        return create(root, name, options.npm);
     }
 
-    const current = await inspect(root, name);
+    const current = npm ? trialFiles(npm) : await inspect(root, name);
 
     if (command === "check") {
         console.log(
@@ -269,6 +354,10 @@ export async function prepare(command, root, options, dropIns) {
         throw new Error("Use a regular plugin.test.mjs file with a default test function.");
     }
 
+    for (const peer of npm?.peers.values() ?? []) {
+        await stage(dropIns, trialFiles(peer));
+    }
+
     await stage(dropIns, previous ?? current);
 
     const run = async (app, port, sample) => {
@@ -278,10 +367,21 @@ export async function prepare(command, root, options, dropIns) {
             throw new Error("Export a default test function in plugin.test.mjs.");
         }
 
-        const request = routes(app, port, name);
+        const tokens = new Map([
+            ["owner", app.config.ownerToken],
+            ["guest", app.config.addUser("Guest", "guest").token],
+            ["viewer", app.config.addUser("Viewer", "viewer").token],
+        ]);
+        const request = routes(port, name, tokens);
         const provider = (service) => app.webs.provider(service);
+        const peers = new Map();
 
-        const verify = async (version, phase) => {
+        for (const [id, { entry }] of npm?.peers ?? []) {
+            checkedRegistration(app, entry);
+            peers.set(id, { request: routes(port, entry.module, tokens) });
+        }
+
+        const galleryEntry = async (version, phase) => {
             const { entry, problems, declaresKnown } = await app.gallery.share(file);
 
             if (
@@ -296,6 +396,14 @@ export async function prepare(command, root, options, dropIns) {
                 );
             }
 
+            return entry;
+        };
+
+        const verify = async (version, phase) => {
+            const entry = npm
+                ? { declares: checkedRegistration(app, npm.entry) }
+                : await galleryEntry(version, phase);
+
             console.log(
                 `${phase}: access ${entry.declares.access}, browser ${entry.declares.client ?? "none"}; routes: ${entry.declares.routes.join(", ") || "none"}.`,
             );
@@ -308,6 +416,8 @@ export async function prepare(command, root, options, dropIns) {
                 phase,
                 request,
                 provider,
+                sessionId: sample,
+                peer: (id) => peers.get(id),
                 declares: structuredClone(entry.declares),
             });
             console.log(`${phase}: plugin.test.mjs passed.`);
@@ -344,10 +454,15 @@ export async function prepare(command, root, options, dropIns) {
             }
         }
 
-        if (options.pack) {
+        if (options.pack && npm) {
+            await writeFile(resolve(options.pack), npm.bytes, { flag: "wx" });
+            console.log(`Packed ${npm.entry.name} in ${options.pack}.`);
+        } else if (options.pack) {
             await pack(resolve(options.pack), current.files, entry);
         }
     };
 
-    return { file, run };
+    const peers = [...(npm?.peers.values() ?? [])].map(({ entry }) => `${entry.module}.ts`);
+
+    return { file, run, peers };
 }
