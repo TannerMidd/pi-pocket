@@ -7544,7 +7544,17 @@ export type ComposerEditor = ViewData<
         /** Hold the editor read-only while the host waits for a receipt. */
         sending: boolean;
         busy: boolean;
+        /** False until this connection has an authorized session view. Local edits still work. */
+        online: boolean;
+        canStop: boolean;
         mode: "steer" | "followUp" | "interrupt";
+        /** In delivery order. No message bodies, identifiers or other people's names. */
+        queue: readonly Readonly<{
+            mode: "steer" | "followUp" | "note" | "report";
+            mine: boolean;
+        }>[];
+        /** Separate draft quotes. Inline quotes remain in text. */
+        strips: readonly Readonly<{ text: string }>[];
         placeholder: string;
         sendLabel: string;
         canSubmit: boolean;
@@ -7572,6 +7582,12 @@ export type ComposerEditor = ViewData<
         attach(): void;
         remove(key: string): void;
         retry(key: string): void;
+        /** Pass an item from the current model.strips, not its text or position. */
+        removeQuote(strip: Readonly<{ text: string }>): void;
+        /** While busy, on a real click on the editor's button[data-composer-mode] naming this mode. */
+        setMode(mode: "steer" | "followUp" | "interrupt", event: MouseEvent): void;
+        /** Request host Stop from a real click on this editor's button[data-composer-stop]. */
+        stop(event: MouseEvent): void;
         /** Only this editor's real Enter keydown or click on its button[data-composer-submit]. */
         submit(event: KeyboardEvent | MouseEvent): void;
     },

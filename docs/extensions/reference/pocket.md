@@ -1660,7 +1660,7 @@ A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a r
 
 Since 1.0.0 · Experimental
 
-The active session's [editor](../views.md#replace-the-editor) at `core:composer-editor` (web only). A module needs the `editor` grant in `web.client` and the person's own choice in Layout. Its field can edit the draft, move the selection, focus, use the file picker, and submit from a real press. It cannot choose a destination, run a separate delivery, or read upload paths. See [the exact type](../../../types/pocket.d.ts).
+The active session's [editor](../views.md#replace-the-editor) at `core:composer-editor` (web only). A module needs the `editor` grant in `web.client` and the person's own choice in Layout. Its field can edit the draft and separate quotes, move the selection, focus and use the file picker. It gets queue modes and ownership, not message bodies. Real presses can select a send mode, submit or request Stop. An existing editor keeps local edits during reconnect; new mounts and network actions require a fresh session view. It cannot choose a destination, run a separate delivery, answer approvals or read upload paths. See [the exact type](../../../types/pocket.d.ts).
 
 ### `ComposerFrame`
 

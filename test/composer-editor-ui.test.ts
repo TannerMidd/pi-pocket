@@ -74,7 +74,23 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
         }),
     );
     const listen = { host: loopback, port: 0 };
-    const server = createServer(createHandler({ app, listen, restart: () => {} }));
+    const handle = createHandler({ app, listen, restart: () => {} });
+    let pingOnly = false;
+    let stops = 0;
+    const server = createServer((request, response) => {
+        if (pingOnly && request.url?.startsWith("/api/events?")) {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            response.write('event: ping\ndata: {"every":15000}\n\n');
+
+            return;
+        }
+
+        if (request.url?.endsWith("/abort")) {
+            stops++;
+        }
+
+        return handle(request, response);
+    });
     const browsers = new Browsers({
         dataDir: join(root, "editor"),
         load: async () => undefined,
@@ -162,8 +178,118 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await see(`getSelection().focusOffset === outline.model.text.length`);
     await page.press("Enter");
     await see(`${state}.text.endsWith('\\n- [ ] ')`);
+    // A new SSE stream can answer with a ping before the server checks session access.
+    // Keep this engine and its Undo, but do not accept network gestures or start a new editor.
+    const reconnect = `(await import('/store.js')).connect()`;
+
+    const suspend = async () => {
+        pingOnly = true;
+        await page.evaluate(`
+            window.fieldBefore = ${edit};
+            window.caretBefore = outline.model.start;
+            window.pinged = false;
+            const savedStream = window.EventSource;
+            window.EventSource = class extends savedStream {
+                constructor(...args) {
+                    super(...args);
+                    this.addEventListener('ping', () => window.pinged = true);
+                }
+            };
+            ${reconnect};
+            window.EventSource = savedStream;
+        `);
+        await see(
+            `pinged && !${state}.online && !${state}.canSubmit && !(await import('/store.js')).viewSynced(${id})`,
+        );
+        assert.equal(
+            await read(`!(await import('/store.js')).store.state.view.conversation`),
+            true,
+        );
+    };
+
+    await suspend();
+    assert.equal(
+        await read(
+            `!${state}.canStop && !${state}.queue.length && document.querySelector('.send-button').disabled && !(await import('/store.js')).store.state.view.entries.size`,
+        ),
+        true,
+    );
+    assert.equal(
+        await read(`${edit} === fieldBefore && ${state}.start === caretBefore && ${state}.focused`),
+        true,
+    );
+    await page.press("Ctrl+Enter");
+    assert.deepEqual(sent, []);
+    pingOnly = false;
+    await page.evaluate(reconnect);
+    await see(`${state}.online && ${edit} === fieldBefore && ${state}.canSubmit`);
     await page.press("Ctrl+z");
     await see(`${state}.text === '- [ ] Review steps'`);
+    await page.evaluate(`window.cached = (await import('/store.js')).store.state.view`);
+    await suspend();
+    await page.type(undefined, "Edited while offline");
+    await see(
+        `${edit} === fieldBefore && ${state}.text === 'Edited while offline' && !${state}.canSubmit`,
+    );
+    await page.evaluate(`
+        const {store} = await import('/store.js');
+        window.ownerBefore = store.state.me;
+        window.lost = outline.actions;
+        store.set({me:{...ownerBefore, accessStamp:'revoked'}});
+    `);
+    await see(`!${edit}`);
+    await page.evaluate(
+        `(await import('/store.js')).store.set({view:cached,me:ownerBefore}); lost.edit('Forged after loss')`,
+    );
+    await see(`${native}?.value === 'Edited while offline'`);
+    await page.type({ selector: stock }, "Local only");
+    await page.press("Ctrl+Enter");
+    assert.notEqual(await read(`${state}.text`), "Local only");
+    assert.equal(await read(`document.querySelector('.send-button').disabled`), true);
+    assert.deepEqual(sent, []);
+    pingOnly = false;
+    await page.evaluate(reconnect);
+    await see(`${edit} && ${state}.online && ${state}.text === 'Local only'`);
+    await page.evaluate(`outline.actions.focus()`);
+
+    // A rich engine reports input on a line and paste on its span. A nested control owns its paste.
+    await page.evaluate(`
+        const line = document.createElement('div');
+        const span = document.createElement('span');
+        const nested = document.createElement('input');
+        span.textContent = 'Second';
+        line.append(span, nested);
+        ${edit}.replaceChildren('First', line);
+        getSelection().collapse(span.firstChild, 6);
+        line.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertText'}));
+        const data = new DataTransfer();
+        data.setData('text/plain', 'notes\\n'.repeat(24));
+        window.pasteAt = target => target.dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData:data, bubbles:true, cancelable:true
+        }));
+    `);
+    await see(`${state}.text === 'First\\nSecond'`);
+    await page.evaluate(
+        `${edit}.querySelector('span').dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))`,
+    );
+    await see(`${state}.composing`);
+    await page.evaluate(
+        `${edit}.querySelector('span').dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))`,
+    );
+    await see(`!${state}.composing`);
+    assert.equal(await read(`pasteAt(${edit}.querySelector('input'))`), true);
+    assert.equal(await read(`pasteAt(${edit}.querySelector('span'))`), false);
+    await see(`${state}.text === 'First\\nSecond[Pasted text #1 · 24 lines]'`);
+    await page.evaluate(`
+        const line = document.createElement('span');
+        line.textContent = outline.model.text;
+        ${edit}.replaceChildren(line);
+        outline.actions.select(outline.model.text.length - 3);
+        line.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType:'insertText', data:'!'
+        }));
+    `);
+    await see(`${state}.text.endsWith('24 lines]!')`);
     await input("/mo");
     await see(`${state}.option && document.querySelector('.slash-options')`);
     await page.press("Tab");
@@ -195,6 +321,17 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
         "size",
         "state",
     ]);
+    await page.evaluate(`(await import('/theme.js')).setPrefs({quoteStyle:'separate'})`);
+    await see(`!document.querySelector('.composer').dataset.quoteStyle`);
+    await page.evaluate(`(await import('/store.js')).quoteReply('Keep this strip')`);
+    await see(`${state}.strips[0]?.text === 'Keep this strip'`);
+    await page.evaluate(
+        `window.oldStrip = outline.model.strips[0]; outline.actions.removeQuote(oldStrip)`,
+    );
+    await see(`!${state}.strips.length`);
+    await page.evaluate(`(await import('/store.js')).quoteReply('Separate release note')`);
+    await see(`${state}.strips[0]?.text === 'Separate release note'`);
+    await page.evaluate(`outline.actions.removeQuote(oldStrip)`);
     const draft = await read("outline.model.text");
 
     await page.reload();
@@ -216,7 +353,9 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await page.evaluate(`
         const original = window.fetch;
         window.requests = [];
+        window.abortUrls = [];
         window.fetch = async (url, init) => {
+            if (String(url).endsWith('/abort')) abortUrls.push(url);
             const response = await original(url, init);
             if (String(url).endsWith('/submit')) {
                 requests.push([JSON.parse(init.body).requestId, (await response.clone().json()).submissionId]);
@@ -239,7 +378,32 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     assert.equal(sent.length, 1);
     assert.match(sent[0]!, /steps.md/);
     assert.match(sent[0]!, /Before release/);
-    await click(".mode-switch button:nth-of-type(2)");
+    assert.match(sent[0]!, /Separate release note/);
+    assert.doesNotMatch(sent[0]!, /Keep this strip/);
+    // The chosen provider can add controls, not impersonate a press or relabel a Stop as Queue.
+    await page.evaluate(`
+        const root = ${edit}.parentElement;
+        window.stopPresses = [];
+        for (const action of ['mode', 'stop']) {
+            const button = document.createElement('button');
+            button.id = 'editor-' + action;
+            button.textContent = action;
+            button.setAttribute('data-composer-' + action, action === 'mode' ? 'followUp' : '');
+            button.onclick = event => {
+                if (event.isTrusted && action === 'stop') stopPresses.push(outline.model.canStop);
+                outline.actions.stop(event);
+                outline.actions.setMode('interrupt', event);
+                outline.actions.setMode('followUp', event);
+                outline.actions.stop(event);
+            };
+            root.append(button);
+            button.click();
+        }
+    `);
+    await see(`${state}.canStop && ${state}.mode === 'steer'`);
+    assert.equal(stops, 0);
+    await click("#editor-mode");
+    await see(`${state}.mode === 'followUp'`);
     await input("Next task");
     await page.press("Enter");
     await see(`document.querySelector('.queued-mode')?.textContent.includes('Queue')`);
@@ -249,7 +413,31 @@ test("a chosen checklist replaces the engine, submits once and leaves the sessio
     await see(
         `[...document.querySelectorAll('.queued-mode')].some(e => e.textContent.includes('Steer'))`,
     );
-    await click(".composer .stop-button");
+    await see(`${state}.queue.length === 2 && ${state}.queue.some(x => x.mode === 'steer')`);
+    assert.deepEqual(await read(`outline.model.queue.find(x => x.mode === 'followUp')`), {
+        mine: true,
+        mode: "followUp",
+    });
+    // A real Stop press during reauthorization must not abort this run or a later one.
+    await suspend();
+    await see(
+        `!${state}.canStop && !${state}.queue.length && !document.querySelector('.queued-mode, .stop-button') && ${edit} === fieldBefore`,
+    );
+    await page.evaluate(`document.querySelector('#editor-stop').focus()`);
+    await page.press("Enter");
+    assert.deepEqual(await read("stopPresses"), [false]);
+    pingOnly = false;
+    await page.evaluate(reconnect);
+    await see(
+        `${state}.online && ${state}.canStop && ${state}.queue.length === 2 && ${edit} === fieldBefore`,
+    );
+    assert.equal(stops, 0);
+    await page.evaluate(`document.querySelector('#editor-stop').focus()`);
+    await page.press("Enter");
+    assert.deepEqual(await read("stopPresses"), [false, true]);
+    assert.deepEqual(await read("abortUrls"), [`/api/c/${id}/abort`]);
+    await until(() => stops >= 1, "one host Stop from the editor");
+    assert.equal(stops, 1);
     waiting.resolve();
     await see(`!${state}.busy && !${state}.sending`);
     await page.setViewport(VIEWPORTS.mobile);
