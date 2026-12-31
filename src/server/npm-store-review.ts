@@ -7,7 +7,9 @@
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { OwnedStoreDisclosure } from "./api/owned-store.ts";
+import { parseCode } from "./dropin-code.ts";
 import type { WebPart } from "./extension-web.ts";
+import type { StageEvent } from "./loader-hooks.ts";
 import type { NpmCodeFile, NpmHook, NpmReview } from "./npm-hooks.ts";
 import {
     checkDisclosed,
@@ -253,4 +255,39 @@ export function storeReviewHook(dataDir: string): NpmHook {
             }
         },
     };
+}
+
+/**
+ * The approval card's lines for a staged drop-in change (the `reviewLines` loader hook, once the loader has it): the
+ * store its server code declares, against the store's versions now. None when it declares no store.
+ */
+export function stagedStoreLines(dataDir: string, stage: StageEvent): string[] {
+    const found: StaticStoreDeclaration[] = [];
+
+    for (const [path, bytes] of stage.change.files) {
+        if (!/\.[cm]?ts$/i.test(path)) {
+            continue;
+        }
+
+        try {
+            found.push(...storeDeclarations(parseCode(path, bytes.toString("utf8"), 400)));
+        } catch {
+            // Code that does not parse fails its own checks: the card shows no store for it.
+        }
+    }
+
+    if (found.length === 0) {
+        return [];
+    }
+
+    const first = found[0]!;
+    const same = found.every((each) => JSON.stringify(each) === JSON.stringify(first));
+
+    return disclosureLines(
+        storeDisclosure(
+            stage.module,
+            same ? first : { ...first, tables: undefined },
+            storedVersions(dataDir, stage.module),
+        ),
+    );
 }

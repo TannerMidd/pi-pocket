@@ -287,4 +287,28 @@ test("an npm release's store must be the one its approval disclosed", async () =
         () => checkDisclosed(spec("events", { tables: [GoodV2] }), undefined),
         /did not cover/,
     );
+    // A staged drop-in's TypeScript gives the same lines for its card.
+    const { stagedStoreLines } = await import("../src/server/npm-store-review.ts");
+    const lines = stagedStoreLines("/nonexistent-data-folder", {
+        directory: "/",
+        file: "events.ts",
+        module: "events",
+        change: {
+            files: new Map([
+                [
+                    "events.ts",
+                    Buffer.from(
+                        `import { table } from "pi-pocket/store";
+                        const A = table("events", { version: 1, columns: {}, key: ["id"] });
+                        export default (_host: unknown, web: any) => {
+                            web.store({ optIn: true, purpose: "Events.", tables: [A] });
+                        };`,
+                    ),
+                ],
+            ]),
+        } as never,
+    });
+
+    assert.equal(lines[0], "Owned SQLite store — events");
+    assert.match(lines[2]!, /Tables: events v1 \(new\) · Quota: 256 MiB/);
 });
