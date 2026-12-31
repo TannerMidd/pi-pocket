@@ -445,12 +445,21 @@ for (const mobile of [false, true]) {
             await wait(p, ".family-context .lead-route");
         }
 
-        const scrolled = await get<number>(
-            p,
-            "(document.querySelector('.scroller').scrollTop=95,document.querySelector('.scroller').scrollTop)",
-        );
+        // Leave follow mode before moving up. A live view can replace the cached one between a bare
+        // scrollTop write and the scroll event that records the reader's place.
+        const scrolled = 95;
 
-        assert.ok(scrolled > 0);
+        await run(
+            p,
+            `
+            const pane = document.querySelector('.scroller');
+            pane.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }));
+            const ended = new Promise(resolve => pane.addEventListener('scrollend', resolve, { once: true }));
+            pane.scrollTop = ${scrolled};
+            await ended;
+        `,
+        );
+        assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
         const message = "Update the plate register for " + device + ".";
 
         await say(app, branch, message);
