@@ -225,6 +225,7 @@ export const WEB_FILE_TYPES: Readonly<Record<string, string>> = {
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".woff2": "font/woff2",
+    ".wasm": "application/wasm",
 };
 
 /** Whether someone may use a web part open to `access`. The owner always may; people invited to one session never. */

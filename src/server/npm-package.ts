@@ -25,14 +25,16 @@ const semver: {
 
 export { semver };
 
-/** The npm archive is bounded before and after gunzip. Only browser JavaScript can use more
- * than `file`, and it shares `total` with all other live files, below the browser and staging caps. */
+/** The download limit never changes. Only a declared large browser package can expand past it. */
 export const NPM_LIMITS = {
     archive: 4 * 1024 * 1024,
     file: 512 * 1024,
     files: 50,
     total: 2 * 1024 * 1024,
+    large: { expanded: 16 * 1024 * 1024, total: 8 * 1024 * 1024, file: 4 * 1024 * 1024 },
 } as const;
+
+const LARGE_HINT = ' For a larger browser bundle, set piPocket.browser to "large".';
 
 const REGISTRY = "https://registry.npmjs.org";
 const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
@@ -63,15 +65,15 @@ export function packageSpec(input: unknown): { name: string; version?: string } 
 async function archive(bytes: Uint8Array) {
     const invalid = () =>
         bad("Not a supported npm archive. Use regular files under package/ and no links.");
-    const tar = await promisify(gunzip)(bytes, { maxOutputLength: NPM_LIMITS.archive }).catch(
-        (error) => {
-            if (error.code === "ERR_BUFFER_TOO_LARGE") {
-                throw bad(`The expanded npm archive exceeds ${NPM_LIMITS.archive} bytes.`);
-            }
+    const tar = await promisify(gunzip)(bytes, {
+        maxOutputLength: NPM_LIMITS.large.expanded,
+    }).catch((error) => {
+        if (error.code === "ERR_BUFFER_TOO_LARGE") {
+            throw bad(`The expanded npm archive exceeds ${NPM_LIMITS.large.expanded} bytes.`);
+        }
 
-            throw invalid();
-        },
-    );
+        throw invalid();
+    });
     const files = new Map<string, Buffer>();
     const folded = new Set<string>();
 
@@ -95,6 +97,18 @@ async function archive(bytes: Uint8Array) {
         const header = tar.subarray(at, at + 512);
 
         if (header.every((byte) => byte === 0)) {
+            // A regular file can put package.json last. Only its checked field can raise the
+            // standard limit, and all tar padding counts, including the end records.
+            if (tar.length > NPM_LIMITS.archive) {
+                const metadata = files.get("package.json");
+
+                if (!metadata || object(json(metadata).piPocket).browser !== "large") {
+                    throw bad(
+                        `The expanded npm archive exceeds ${NPM_LIMITS.archive} bytes.${LARGE_HINT}`,
+                    );
+                }
+            }
+
             if (tar.length % 512 || tar.length - at < 1024 || tar.subarray(at).some(Boolean)) {
                 throw invalid();
             }
@@ -127,9 +141,11 @@ async function archive(bytes: Uint8Array) {
             throw invalid();
         }
 
-        // Only a .js or .mjs can be a browser bundle. Check the budget and client declaration below.
-        if (size > NPM_LIMITS.file && !/\.m?js$/i.test(name)) {
-            throw bad(`${name} exceeds the npm limit of ${NPM_LIMITS.file} bytes per file.`);
+        // Enforce the hard ceiling before parsing code. Check for a real client below.
+        const limit = /\.(?:m?js|wasm)$/i.test(name) ? NPM_LIMITS.large.file : NPM_LIMITS.file;
+
+        if (size > limit) {
+            throw bad(`${name} exceeds the npm limit of ${limit} bytes per file.`);
         }
 
         folded.add(name.toLowerCase());
@@ -412,11 +428,15 @@ export async function npmPackage(
 
     const packed = await get(url, NPM_LIMITS.archive);
 
-    const { entry, files, provided } = await checkNpmArchive(packed, { name, version, integrity });
+    const { entry, files, provided, browser } = await checkNpmArchive(packed, {
+        name,
+        version,
+        integrity,
+    });
 
     files.set(`${entry.module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
 
-    return { entry, files, provided };
+    return { entry, files, provided, browser };
 }
 
 /** Both a local author pack and the verified registry bytes take this path. Only the installer adds a receipt. */
@@ -445,9 +465,17 @@ export async function checkNpmArchive(
         !validName(name) ||
         !release(version) ||
         (expected && (expected.name !== name || expected.version !== version)) ||
-        Object.keys(pocket).some((key) => !["module", "api", "requires", "contract"].includes(key))
+        Object.keys(pocket).some(
+            (key) => !["module", "api", "requires", "contract", "browser"].includes(key),
+        )
     ) {
         throw bad("Check the package name, version and piPocket fields in package.json.");
+    }
+
+    const large = pocket.browser === "large";
+
+    if (pocket.browser !== undefined && !large) {
+        throw bad('Omit piPocket.browser or set it to "large".');
     }
 
     if (
@@ -524,14 +552,21 @@ export async function checkNpmArchive(
         throw bad(`An npm extension can install at most ${NPM_LIMITS.files} files.`);
     }
 
-    if (total > NPM_LIMITS.total) {
-        const remaining = Math.max(0, NPM_LIMITS.total - (total - scripts));
+    const limit = large ? NPM_LIMITS.large.total : NPM_LIMITS.total;
+
+    if (total > limit) {
+        const remaining = Math.max(0, limit - (total - scripts));
         const detail = scripts
             ? ` JavaScript (.js and .mjs) uses ${scripts} bytes; ${remaining} bytes remain after the other files.`
             : "";
 
         throw bad(
-            `The installed files use ${total} bytes. The npm limit is ${NPM_LIMITS.total} bytes.${detail}`,
+            `The installed files use ${total} bytes. The npm limit is ${limit} bytes.${detail}` +
+                (!large &&
+                total <= NPM_LIMITS.large.total &&
+                (scripts || [...files.keys()].some((path) => /\.wasm$/i.test(path)))
+                    ? LARGE_HINT
+                    : ""),
         );
     }
 
@@ -547,12 +582,10 @@ export async function checkNpmArchive(
         new Set(Object.keys(pocketPackage.dependencies ?? {})),
     );
 
-    for (const [path, bytes] of files) {
-        if (bytes.length > NPM_LIMITS.file && !browser.has(path)) {
-            throw bad(
-                `${path}: only browser JavaScript declared with web.client and not imported by the server can exceed ${NPM_LIMITS.file} bytes.`,
-            );
-        }
+    if (large && (!browser.bundle || total - browser.bundle > NPM_LIMITS.total)) {
+        throw bad(
+            `Only JavaScript and WebAssembly in a declared web.client bundle can use the extra browser budget. All other files together must fit in ${NPM_LIMITS.total} bytes.`,
+        );
     }
 
     const entry: Receipt = {
@@ -565,5 +598,5 @@ export async function checkNpmArchive(
         files: digestsOf(files),
     };
 
-    return { entry, files, provided, manifest, types };
+    return { entry, files, provided, manifest, types, browser: { ...browser, large } };
 }
