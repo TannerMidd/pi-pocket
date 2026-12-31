@@ -1035,6 +1035,8 @@ export class ExtensionLoader {
             undo?: boolean;
             /** The approved version in memory, rather than an editable draft. */
             release?: Staged;
+            /** Check a release's actual service registration before trying its browser module. */
+            checkService?: (part: WebPart) => void;
             attempt?: (client: StagedClient) => Promise<void>;
             still: () => void;
             first?: {
@@ -1116,6 +1118,8 @@ export class ExtensionLoader {
                 staged: {
                     change,
                     ready: async (part, tools) => {
+                        options.checkService?.(part);
+
                         const client = this.#client(
                             module,
                             part,

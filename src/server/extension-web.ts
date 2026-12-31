@@ -84,7 +84,8 @@ const CLIENT_FEATURES = [
     "things",
     "background",
 ];
-const CAPABILITY = /^[a-z][a-z0-9-]{0,63}$/;
+
+export const CAPABILITY = /^[a-z][a-z0-9-]{0,63}$/;
 
 type Dispose = Parameters<ExtensionWeb["onDispose"]>[0];
 type DisposeReason = Parameters<Dispose>[0];
@@ -1576,7 +1577,7 @@ export class ExtensionWebs {
     }
 
     /** Lookup never aliases module identity. Capability selection is local to service discovery. */
-    #provider(name: string): WebPart | undefined {
+    #provider(name: string, unique = false): WebPart | undefined {
         if (this.#closed) {
             return undefined;
         }
@@ -1590,10 +1591,18 @@ export class ExtensionWebs {
         let selected: WebPart | undefined;
 
         for (const part of this.#parts.values()) {
-            if (
-                part.capability === name &&
-                (!selected || part.serviceOrder < selected.serviceOrder)
-            ) {
+            if (part.capability !== name) {
+                continue;
+            }
+
+            if (unique && selected) {
+                throw new HttpError(
+                    409,
+                    `ambiguous provider for ${name}. Turn on only one of ${selected.file} and ${part.file}.`,
+                );
+            }
+
+            if (!selected || part.serviceOrder < selected.serviceOrder) {
                 selected = part;
             }
         }
@@ -1601,8 +1610,9 @@ export class ExtensionWebs {
         return selected;
     }
 
-    provider(name: string): string | undefined {
-        return this.#provider(name)?.module;
+    /** A dependency check can require one live match. Ordinary calls keep the first and allow fallback. */
+    provider(name: string, options?: { unique: boolean }): string | undefined {
+        return this.#provider(name, options?.unique)?.module;
     }
 
     /** What an installed module offers, if it is on. */

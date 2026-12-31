@@ -14,6 +14,7 @@ import {
     NPM_LIMITS,
     receipt,
     semver,
+    serviceKey,
 } from "../src/server/npm-package.ts";
 import { differences, digestsOf, read, recordedNpm } from "../src/server/staged-dropins.ts";
 
@@ -104,7 +105,7 @@ async function packed(root) {
 }
 
 /** Resolve public types from this installation and only the published type exports of the supplied peers. */
-async function checkTypes(projects, modules) {
+async function checkTypes(projects, modules, peers) {
     const cwd = await mkdtemp(join(tmpdir(), "types-"));
     const paths = [];
 
@@ -135,6 +136,16 @@ async function checkTypes(projects, modules) {
         verbatimModuleSyntax: true,
     };
 
+    // The reader's type-only import stays fixed. Map just its public contract to the selected
+    // implementation's packed declaration, never a package name, runtime import or private file.
+    for (const [name, { entry }] of peers) {
+        if (entry.name !== name && entry.contract?.capability) {
+            compilerOptions.paths[`${name}/contract`] = [
+                join(cwd, "node_modules", entry.name, "contract.d.ts").replaceAll("\\", "/"),
+            ];
+        }
+    }
+
     await writeFile(config, JSON.stringify({ compilerOptions, files: paths }));
     tool(cwd, { file: "tsc", shell: process.platform === "win32" }, [
         "--pretty",
@@ -153,10 +164,18 @@ function requiredPeers(current, previous, supplied) {
 
     function visit(entry) {
         for (const [name, need] of Object.entries(entry.requires)) {
-            const peer =
-                supplied.find((p) => p.entry.name === name) ??
-                (typeof need !== "string" &&
-                    supplied.find((p) => p.entry.module === need.contract.name));
+            const key = typeof need === "string" ? undefined : serviceKey(need.contract);
+            const matches = key
+                ? supplied.filter(
+                      ({ entry }) => entry.contract && serviceKey(entry.contract) === key,
+                  )
+                : [];
+
+            if (matches.length > 1) {
+                throw new Error(`Ambiguous provider for ${key}. Supply only one implementation.`);
+            }
+
+            const peer = supplied.find((p) => p.entry.name === name) ?? matches[0];
 
             if (!peer) {
                 throw new Error(
@@ -168,7 +187,7 @@ function requiredPeers(current, previous, supplied) {
                 const range =
                     typeof need === "string"
                         ? need
-                        : `${need.version}, ${need.contract.name} contract ${need.contract.version}`;
+                        : `${need.version}, ${key} contract ${need.contract.version}`;
 
                 throw new Error(
                     `${peer.entry.name}@${peer.entry.version} is not a compatible required extension for ${entry.name}@${entry.version} (${name} ${range}).`,
@@ -246,7 +265,7 @@ export async function inspectNpm(root, options, modules) {
 
     const { peers, order } = requiredPeers(current, previous, supplied);
 
-    await checkTypes([current, ...order], modules);
+    await checkTypes([current, ...order], modules, peers);
 
     return { ...current, previous, peers, order };
 }

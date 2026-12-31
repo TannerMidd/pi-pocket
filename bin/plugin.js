@@ -11,7 +11,7 @@ import { fileProblem, LIMITS, NAME, sha256 } from "../src/server/gallery/entry.t
 import { exists, place, readInstalled, textOf } from "../src/server/gallery/files.ts";
 import { scanFiles, SCAN_FILE, stripComments } from "../src/server/gallery/reach.ts";
 import { declarations, shareDraft } from "../src/server/gallery/share.ts";
-import { NPM_LIMITS, packageSpec } from "../src/server/npm-package.ts";
+import { NPM_LIMITS, packageSpec, serviceKey } from "../src/server/npm-package.ts";
 import { moduleFiles } from "../src/server/plugin-metadata.ts";
 import { BUILT_IN_MODULES } from "../src/server/reload.ts";
 import { pocketPackage, pocketVersion } from "../src/server/versions.ts";
@@ -279,7 +279,8 @@ function checkedRegistration(app, dropIns, entry) {
     if (
         !loaded?.enabled ||
         loaded.error ||
-        (entry.contract && app.webs.provider(entry.contract.name) !== entry.module)
+        (entry.contract &&
+            app.webs.provider(serviceKey(entry.contract), { unique: true }) !== entry.module)
     ) {
         throw new Error(`${entry.name} failed to load or provide its declared service.`);
     }
