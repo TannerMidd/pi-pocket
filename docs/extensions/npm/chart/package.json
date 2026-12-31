@@ -12,7 +12,13 @@
         "module": "fruit-chart",
         "api": 2,
         "requires": {
-            "@orchard/table": "^1.0.0"
+            "@orchard/table": {
+                "version": "^1.0.0",
+                "contract": {
+                    "name": "fruit-table",
+                    "version": "^1.0.0"
+                }
+            }
         }
     }
 }
