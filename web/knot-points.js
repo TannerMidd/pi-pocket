@@ -62,6 +62,10 @@ export const knotsClient = Object.freeze({
             input,
             ...(throughPlaceId ? { throughPlaceId } : {}),
         }),
+    links: (id, direction = "both") =>
+        api(`knots/${encodeURIComponent(id)}/links?direction=${encodeURIComponent(direction)}`),
+    /** The live stream of a knot whose type has `liveHub`: ready, presence, knot, event, closed, deleted. */
+    stream: (id) => new EventSource(`/api/knots/${encodeURIComponent(id)}/stream`),
 });
 
 /** One line for a knot: its name, and its type when the type is off. */

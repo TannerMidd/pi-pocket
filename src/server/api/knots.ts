@@ -4,6 +4,8 @@
  * depth flag is off (`depth-flags.ts`). Legacy widgets (`things.ts`, `thg_` ids) stay as they are.
  */
 import type { RecordField, ToolCallRef, WebRequest } from "pi-pocket";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { OwnedStore, OwnedStoreTx } from "./owned-store.ts";
 import type { RecordValues, RecordWhere } from "./records-v2.ts";
 
 /** `knt_<uuidv7>`; an adapted legacy widget keeps its `thg_<uuidv7>`. */
@@ -120,7 +122,46 @@ export interface KnotInterfaceSpec {
 
 export interface KnotTypeHandle<S extends KnotSummary = KnotSummary> {
     readonly type: KnotTypeId;
+    /** Changes the summary of one of this type's knots. The caller must be at least a participant. */
     updateSummary(request: KnotCaller, id: KnotId, summary: Partial<S>): Promise<KnotEnvelope<S>>;
+    /**
+     * Writes the knot's rows in the module's own store and its summary in one step (`withDurable`, the store's intent
+     * journal): after a crash the host finishes the summary, with no module code. The caller must be at least a
+     * participant, and the type's storage must be `store`.
+     */
+    updateWithStore<T>(
+        request: KnotCaller,
+        id: KnotId,
+        store: Pick<OwnedStore, "withDurable">,
+        op: string,
+        writeRows: (tx: OwnedStoreTx) => Promise<T>,
+        summary: Partial<S>,
+    ): Promise<T>;
+    /** Deletes the knot's rows in the module's own store and its envelope in one step. The caller must be an admin. */
+    removeWithStore<T>(
+        request: KnotCaller,
+        id: KnotId,
+        store: Pick<OwnedStore, "withDurable">,
+        op: string,
+        writeRows: (tx: OwnedStoreTx) => Promise<T>,
+    ): Promise<T>;
+    /**
+     * Sends an event of the type to everyone who has the knot open on its live stream and may still read it. Only for a
+     * type with `liveHub: true`. `name` is kebab-case; `data` is 64 KiB of JSON at most.
+     */
+    publish(id: KnotId, name: string, data: JsonValue): void;
+}
+
+/** A link between 2 knots, as one end sees it. Only links whose other end the caller can read. */
+export interface KnotLinkView {
+    readonly id: string;
+    readonly from: KnotId;
+    readonly to: KnotId;
+    /** Kebab-case, such as `blocks` or `cites`. */
+    readonly rel: string;
+    readonly createdAt: number;
+    /** The other end. */
+    readonly other: KnotRef & { readonly name: string };
 }
 
 export interface KnotQuery {
@@ -172,6 +213,16 @@ export interface KnotsApi {
     move(request: KnotCaller, id: KnotId, toPlaceId: string | null): Promise<KnotEnvelope>;
     archive(request: KnotCaller, id: KnotId, archived: boolean): Promise<KnotEnvelope>;
     remove(request: KnotCaller, id: KnotId): Promise<void>;
+    /** The links of a knot: from it, to it, or both (default). The caller must be able to read both ends. */
+    links(
+        request: KnotCaller,
+        id: KnotId,
+        options?: { readonly direction?: "from" | "to" | "both"; readonly rel?: string },
+    ): Promise<readonly KnotLinkView[]>;
+    /** Links `from` to `to`: an editor of `from` who can read `to`. The same link again gives the one there. */
+    link(request: KnotCaller, from: KnotId, to: KnotId, rel: string): Promise<KnotLinkView>;
+    /** Removes a link: an editor of its `from` end. */
+    unlink(request: KnotCaller, linkId: string): Promise<void>;
     setGrant(
         request: WebRequest,
         id: KnotId,

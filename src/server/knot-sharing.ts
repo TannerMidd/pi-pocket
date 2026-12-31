@@ -94,9 +94,12 @@ function intentOf(change: unknown): { command: unknown; intent: Intent } {
 
 export class KnotSharing {
     readonly #app: PocketApp;
+    readonly #changed: () => void;
 
-    constructor(app: PocketApp) {
+    /** `changed` runs after each change here: streams check their roles again. */
+    constructor(app: PocketApp, changed: () => void = () => {}) {
         this.#app = app;
+        this.#changed = changed;
     }
 
     read(user: User): Promise<KnotSharingView> {
@@ -113,7 +116,13 @@ export class KnotSharing {
         return this.#run(
             user,
             true,
-            (sharing) => sharing.change(revision, command as RecordSharingChange),
+            async (sharing) => {
+                const view = await sharing.change(revision, command as RecordSharingChange);
+
+                this.#changed();
+
+                return view;
+            },
             intent,
         );
     }
