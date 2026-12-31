@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+    chmodSync,
     existsSync,
     mkdirSync,
     readdirSync,
@@ -26,7 +27,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import type {
     BuildArtifactPreview,
@@ -34,6 +35,7 @@ import type {
     BuildLockfilePreview,
     SupportedPlatformArch,
 } from "../src/server/api/dep-builder.ts";
+import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 
 after(cleanUp);
 
@@ -176,7 +178,16 @@ async function build<T>(world: DepthWorld, step: string, body: object): Promise<
 function builder(t: TestContext, world: DepthWorld): DepBuilderSeam | undefined {
     const seam = seamOf<DepBuilderSeam>(world.app.depth.depBuilder, DEP_BUILDER_SEAM);
 
-    landed(t, 4, seam !== undefined, "DepBuilder.fetch and gitRemote (depth-kit.ts)");
+    if (!landed(t, 4, seam !== undefined, "DepBuilder.fetch and gitRemote (depth-kit.ts)")) {
+        return undefined;
+    }
+
+    // esbuild is an optional dependency: without it, builds answer 503.
+    if (world.app.depth.depBuilder?.status().bundler === undefined) {
+        t.skip("Track 4: the pinned esbuild is not installed (an optional dependency)");
+
+        return undefined;
+    }
 
     return seam;
 }
@@ -209,7 +220,11 @@ test("a prebuilt native addon is locked, built offline, checked, loaded, and und
             locked.lockfile.nativeBinaries.map(({ platform }) => platform),
             [HOST],
         );
-        assert.equal(locked.lockfile.packages[NAME]?.integrity, v1.main.integrity);
+        // The extension is the lockfile's source; `packages` keys are install paths (`node_modules/<name>`).
+        assert.equal(
+            locked.lockfile.source.kind === "npm" && locked.lockfile.source.integrity,
+            v1.main.integrity,
+        );
 
         for (const [platform, tarball] of Object.entries(v1.platformTarballs)) {
             assert.equal(npm.fetched.includes(tarball), platform === HOST, platform);
@@ -249,6 +264,10 @@ test("a prebuilt native addon is locked, built offline, checked, loaded, and und
         await build(world, "activate", { module: MODULE, digest: built.digest });
 
         // A changed byte is refused before the addon loads; the approved bytes load.
+        // Kept artifacts are read-only (files 0o444, folders 0o555): open them up to tamper.
+        chmodSync(dirname(addonPath), 0o755);
+        chmodSync(addonPath, 0o644);
+
         const bytes = readFileSync(addonPath);
         const tampered = Buffer.from(bytes);
 
@@ -288,13 +307,11 @@ test("a prebuilt native addon is locked, built offline, checked, loaded, and und
         npm.goOffline();
         await world.undo(FILE);
         assert.deepEqual(readdirSync(join(world.folder, ".artifacts", MODULE)).sort(), kept);
-        assert.equal(
-            JSON.parse(readFileSync(join(world.folder, `${MODULE}.build.json`), "utf8"))
-                .buildDigest,
-            built.receipt.buildDigest,
-        );
+        assert.equal(liveReceipt(world.folder, MODULE)?.buildDigest, built.receipt.buildDigest);
     } finally {
         await world.close();
+        // Kept artifacts are read-only: remove them before cleanUp.
+        removeFolder(join(world.folder, ".artifacts"));
     }
 });
 
@@ -404,5 +421,7 @@ test("a git source is pinned to its commit, refuses an escaping symlink, and run
         }
 
         await world.close();
+        // Kept artifacts are read-only: remove them before cleanUp.
+        removeFolder(join(world.folder, ".artifacts"));
     }
 });
