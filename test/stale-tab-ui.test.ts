@@ -171,6 +171,65 @@ test(
     },
 );
 
+test("a release reload waits for a send in the session just left", real, async () => {
+    const sender = await newSession(app);
+    const first = await page.evaluate(
+        `return (await import("/store.js")).store.state.conversationId`,
+    );
+
+    await page.evaluate(`
+        const { actions, navigate } = await import("/store.js");
+        const submit = actions.submit;
+
+        actions.submit = async (...args) => {
+            const receipt = await submit(...args);
+
+            // The server accepted the message. Hold its receipt before it reaches the composer.
+            await new Promise(resolve => { window.finishSend = resolve; });
+
+            return receipt;
+        };
+        navigate(${sender});
+    `);
+    await until(
+        async () =>
+            (await page.evaluate(`return (await import("/store.js")).viewSynced(${sender}) &&
+                !!document.querySelector(".composer textarea")`)) === "true",
+        "the sending session",
+    );
+    await page.fill({ selector: ".composer textarea" }, "Check the example");
+    assert.ok(await page.waitFor({ selector: ".composer .send-button.ready" }));
+    await page.evaluate(`document.querySelector(".composer .send-button.ready").click()`);
+    await until(async () => (await page.evaluate(`!!window.finishSend`)) === "true", "the receipt");
+    await page.evaluate(`(await import("/store.js")).navigate(${first})`);
+    await until(
+        async () =>
+            (await page.evaluate(`return (await import("/store.js")).viewSynced(${first}) &&
+                document.querySelector(".composer textarea")?.value === ""`)) === "true",
+        "an empty composer in the other session",
+    );
+    await reconnect("99.0.3");
+    await delay(1500);
+    assert.equal(loads, 1, "the send is still pending off screen");
+    const old = new Set(app.clients);
+
+    await page.evaluate("window.finishSend()");
+    await until(
+        () => loads === 2 && [...app.clients].some((client) => !old.has(client)),
+        "the release reload after the receipt",
+    );
+    assert.equal(
+        await page.evaluate(`
+            const { drafts, store } = await import("/store.js");
+            const { keptRequest } = await import("/composer-drafts.js");
+
+            return !!store.state.me && !drafts.get(${sender}) && !keptRequest(${sender});
+        `),
+        "true",
+        "no copy of the confirmed send after reload",
+    );
+});
+
 test("a reload waits for files and sends in a closed PiP panel", real, async () => {
     // Loaded once, so no import is pending while the panel comes or goes: Chrome can drop that promise's answer.
     await page.evaluate(`window.pip = await import("/pip.js"); undefined`);

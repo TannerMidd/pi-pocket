@@ -429,6 +429,8 @@ function refreshForRelease(version) {
             source.silent?.(1.5) ||
             state.sheet ||
             state.auth ||
+            // Switching sessions can unmount a composer before its send receipt arrives.
+            state.composerSending ||
             state.pipDraftBusy ||
             state.pipQuote ||
             state.notices.length ||

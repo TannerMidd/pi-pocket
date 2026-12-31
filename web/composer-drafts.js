@@ -278,7 +278,7 @@ export function beginSend(id, record, message) {
 
     record.requestId = message === null ? undefined : requestFor(id, message);
     onTheWay.set(id, record);
-    store.set({});
+    store.set({ composerSending: true });
 
     return record;
 }
@@ -324,5 +324,5 @@ export function endSend(id, record, went) {
         }
     }
 
-    store.set({});
+    store.set({ composerSending: onTheWay.size > 0 });
 }
