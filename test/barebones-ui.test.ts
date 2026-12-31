@@ -66,6 +66,13 @@ const open = async (page: BrowserPage, sheet: string) => {
     await see(page, 'document.querySelector(".sheet-host:not(.leaving) .sheet-body")');
 };
 
+// Files and Changes come from an extension, which loads after the page does.
+const filesLoaded = (page: BrowserPage) =>
+    see(
+        page,
+        '(await import("/slots.js")).layoutItems("places").some(({ item }) => item.label === "Files")',
+    );
+
 const words = (page: BrowserPage) =>
     read<string>(page, 'return document.querySelector(".sheet-host:not(.leaving)").innerText');
 const pins = (page: BrowserPage) =>
@@ -174,6 +181,7 @@ test("with every feature off, no list names a control of one", real, async () =>
         assert.doesNotMatch(await words(page), /Stalled|Lancet/);
 
         // Appearance's Layout names only what can show, in every part of the app.
+        await filesLoaded(page);
         await open(page, '{ type: "appearance", tab: "layout" }');
         const listed = await read<string[]>(
             page,
@@ -310,6 +318,7 @@ test("artifacts made before the feature was turned off stay in reach", real, asy
 });
 
 test("Layout moves an item past the ones that are off", real, async () => {
+    await filesLoaded(ownerPage);
     await open(ownerPage, '{ type: "appearance", area: "places" }');
     const labels = `[...document.querySelectorAll('[data-slot="places"] .slot-moves button:first-child')].map((each) => each.ariaLabel)`;
     const before = await read<string[]>(ownerPage, `return ${labels}`);
