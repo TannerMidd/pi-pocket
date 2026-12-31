@@ -1,6 +1,10 @@
 /**
  * Track 4 contract: machine-built dependencies (locked fetch, offline build, prebuilt N-API addons). Types only. Owned
  * by Track 4 after Day 0. Nothing here runs while the `depBuilder` depth flag is off (`depth-flags.ts`).
+ *
+ * Outputs of a build, in the drop-in: `serverEntry` becomes `<module>.mjs` (the server bundle that `<module>.ts`
+ * imports), `clientEntry` becomes `<module>/index.js`, `agentEntry` becomes `<module>/agent.ts` (plain JavaScript; the place of an agent facet), and the receipt is
+ * `<module>/build.json`. Native addons stay in `extensions/.artifacts/<module>/<buildDigest>/native/`.
  */
 import type { OwnedStoreDisclosure } from "./owned-store.ts";
 
@@ -11,6 +15,9 @@ export type DependencySourceSpec =
     | { readonly kind: "npm"; readonly name: string; readonly version?: string }
     /** `ref` becomes a 40-character commit SHA in the lockfile. */
     | { readonly kind: "git"; readonly url: string; readonly ref: string };
+
+/** What the owner asks for: `npm:<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`. */
+export type BuildAction = "install" | "update";
 
 /** `piPocket.build` in an extension's `package.json`. */
 export interface PocketBuildManifest {
@@ -64,6 +71,8 @@ export interface PocketDepsLockfile {
                 /** `sha512-...`. */
                 readonly integrity: string;
                 readonly native?: true;
+                /** The package declares install scripts. None of them runs. */
+                readonly scripts?: true;
             }
         >
     >;
@@ -82,6 +91,9 @@ export type SandboxMode = "macos-seatbelt" | "linux-unshare" | "env-only-fallbac
 export interface BuildLockfilePreview {
     readonly phase: "lockfile";
     readonly module: string;
+    readonly title: string;
+    /** The card's lines, one fact each. They are in the digest. */
+    readonly summary: string;
     readonly sourceSummary: string;
     readonly lockfile: PocketDepsLockfile;
     readonly directDeps: readonly string[];
@@ -100,6 +112,7 @@ export interface BuildReceipt {
     readonly platform: SupportedPlatformArch;
     readonly nodeAbi: number;
     readonly builderVersion: string;
+    readonly sandboxMode: SandboxMode;
     readonly artifacts: Readonly<
         Record<string, { readonly sha256: string; readonly bytes: number }>
     >;
@@ -119,6 +132,9 @@ export interface BuildReceipt {
 export interface BuildArtifactPreview {
     readonly phase: "artifacts";
     readonly module: string;
+    readonly title: string;
+    /** The card's lines, one fact each. They are in the digest. */
+    readonly summary: string;
     readonly receipt: BuildReceipt;
     readonly browserSummary: readonly string[];
     readonly recordLines: readonly string[];
@@ -131,6 +147,8 @@ export interface BuildArtifactPreview {
 export interface BuildCombinedPreview {
     readonly phase: "combined";
     readonly module: string;
+    readonly title: string;
+    readonly summary: string;
     readonly lockfile: BuildLockfilePreview;
     readonly artifacts: BuildArtifactPreview;
     readonly deterministicMatch: true;
@@ -140,4 +158,16 @@ export interface BuildCombinedPreview {
 /** Loads an approved native addon after checking its SHA-256 against the module's `BuildReceipt`. */
 export interface NativeAddonLoader {
     load<T = unknown>(addonName: string): T;
+}
+
+/** What the owner sees next: one card (`combined`) or the first of two (`lockfile`, then `artifacts`). */
+export type BuildPreview = BuildLockfilePreview | BuildArtifactPreview | BuildCombinedPreview;
+
+/** `GET /api/extensions/build/status`. */
+export interface BuildStatus {
+    readonly sandboxMode: SandboxMode;
+    /** The pinned bundler, or undefined when it is not installed (then builds are refused). */
+    readonly bundler?: string;
+    /** Modules whose server-loaded native addon changed: the old one stays loaded until a restart. */
+    readonly restartRequired: readonly string[];
 }
