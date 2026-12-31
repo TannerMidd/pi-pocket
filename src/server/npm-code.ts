@@ -85,6 +85,7 @@ function exportsOf(program: Program, path: string, api: number) {
     return hasDefault;
 }
 
+/** Return the scripts served by a literal web.client entry that are not also server helpers. */
 export function checkNpmCode(
     module: string,
     api: number,
@@ -231,4 +232,28 @@ export function checkNpmCode(
             throw bad(`Include ${path} with a default export in the package.`);
         }
     }
+
+    // A client folder can contain shared .js helpers. Follow literal local imports from the server
+    // entry, including re-exports and dynamic imports. The set visits each helper at most once.
+    const imports = new Map(sources.map((source) => [source.name, source.imports]));
+    const server = new Set([`${module}.ts`]);
+
+    for (const name of server) {
+        for (const spec of imports.get(name)?.keys() ?? []) {
+            if (/^\.\.?\//.test(spec)) {
+                server.add(posix.join(posix.dirname(name), spec));
+            }
+        }
+    }
+
+    const folder = entries.has(`${module}/index.js`);
+
+    return new Set(
+        [...files.keys()].filter(
+            (name) =>
+                /\.m?js$/i.test(name) &&
+                !server.has(name) &&
+                (entries.has(name) || (folder && name.startsWith(`${module}/`))),
+        ),
+    );
 }

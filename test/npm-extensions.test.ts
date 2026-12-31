@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { gzipSync } from "node:zlib";
@@ -25,7 +26,7 @@ import { writeRunning } from "../src/launcher/desktop.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
-import { npmPackage, packageSpec } from "../src/server/npm-package.ts";
+import { checkNpmArchive, npmPackage, packageSpec } from "../src/server/npm-package.ts";
 import type { NpmPreview } from "../src/server/npm-extensions.ts";
 
 const data = join(root, "data");
@@ -256,6 +257,55 @@ test("only registry packages; integrity, archive and API checks precede executio
 
     registry.set(address, tar({ ...files, "probe.ts": "throw Error()" }));
     await assert.rejects(check(), /integrity/);
+});
+
+test("only npm browser scripts can use the rest of the 2 MiB installed-file budget", async () => {
+    const server = `export default (_, web) => { web.client('probe'); };`;
+    const files = {
+        "package.json": JSON.stringify({
+            name: "probe",
+            version: "1.0.0",
+            piPocket: { module: "probe", api: 2 },
+        }),
+        "probe.ts": server,
+        "probe/index.js": `import './math.mjs'; export default () => {};`,
+    };
+    const pack = (script: string, extra = {}) =>
+        checkNpmArchive(tar({ "probe/math.mjs": script, ...files, ...extra }));
+    const remaining = 2 * 1024 * 1024 - Buffer.byteLength(server + files["probe/index.js"]);
+    const script = `export default 1;`.padEnd(remaining);
+
+    // Boundary arithmetic is independent of tar order and uses bytes, not character counts.
+    await pack(script);
+    await assert.rejects(pack(script + " "), /2097153 bytes.*2097152 bytes/);
+    const available = 2 * 1024 * 1024 - Buffer.byteLength(server);
+
+    await assert.rejects(
+        pack(script.padEnd(2 * 1024 * 1024 + 1)),
+        new RegExp(`${available} bytes remain`),
+    );
+    await assert.rejects(pack(script, { "probe/style.css": "é" }), /2097154 bytes/);
+    await assert.rejects(pack(script, { "probe.ts": " ".repeat(512 * 1024 + 1) }), /524288 bytes/);
+    const large = " ".repeat(512 * 1024);
+
+    await assert.rejects(pack(large + `import 'not-in-the-import-map';`), /outside its drop-in/);
+    await assert.rejects(pack(large + "//\u202e"), /direction controls/);
+    await assert.rejects(
+        pack(large + "//", { "probe.ts": "export default () => {};" }),
+        /web.client/,
+    );
+    await assert.rejects(
+        pack(large + "//", { "probe.ts": `import './probe/index.js'; ${server}` }),
+        /imported by the server/,
+    );
+    const assets = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [`probe/${i}.css`, ""]));
+
+    await assert.rejects(pack("", assets), /at most 50 files/);
+    await assert.rejects(checkNpmArchive(Buffer.alloc(4 * 1024 * 1024 + 1)), /archive exceeds/);
+    await assert.rejects(
+        checkNpmArchive(gzipSync(Buffer.alloc(4 * 1024 * 1024 + 1))),
+        /expanded npm archive exceeds/,
+    );
 });
 
 test("CLI and conversation share verified releases, consent and the live table/chart lifecycle", async () => {
@@ -580,8 +630,35 @@ test("alternate npm providers match the service, not the package range; reject a
     assert.match((await good(preview())).summary, /3.0.0 \(tree.ts\) is on/);
 });
 
+// Bundle the installed MIT-licensed KaTeX distribution in a module-local CommonJS wrapper. No
+// import of the host's KaTeX, build step, registry access or checked-in copy of the library.
+function bundledSquares() {
+    const resolve = createRequire(import.meta.url).resolve;
+    const license = readFileSync(resolve("katex/LICENSE"), "utf8");
+    const library = readFileSync(resolve("katex"), "utf8");
+
+    return `/* ${license} */
+import { useState } from 'preact/hooks';
+const module = { exports: {} }, exports = module.exports;
+${library}
+export default function setup(pocket) {
+    function Squares() {
+        const [n, set] = useState(2);
+        return pocket.h('button', {
+            id: 'next-square',
+            onClick: () => set(n + 1),
+            ref: node => {
+                if (node) module.exports.render(n + '^2=' + n * n, node, { output: 'mathml' });
+            },
+        });
+    }
+    pocket.page({ id: 'squares', title: 'Squares', component: Squares });
+    pocket.status({ id: 'math', text: 'Squares', page: 'squares' });
+}`;
+}
+
 test(
-    "the owner's real npm card tries a browser module before making it live",
+    "the owner's real npm card tries a bundled browser widget before making it live",
     { skip: !findBrowser() },
     async (t) => {
         const browsers = new Browsers({
@@ -619,6 +696,10 @@ test(
                         name: spec,
                         version,
                         piPocket: { module: "banner", api: 2 },
+                        devDependencies: { "build-only-tool": "1.0.0" },
+                        scripts: {
+                            install: `node -e "require('fs').writeFileSync('${marker.replaceAll("\\", "/")}', 'ran')"`,
+                        },
                     }),
                     "banner.ts":
                         'export default function setup(_, web) { web.client("banner.js"); }',
@@ -646,15 +727,31 @@ test(
             await until(() => !app.isBusy(id), action, 15000);
         };
 
-        const js = "export default function setup() {}";
+        const js = bundledSquares();
+        const tarball = release("1.0.0", js);
 
-        release("1.0.0", js);
+        assert.ok(Buffer.byteLength(js) > 512 * 1024);
+        t.diagnostic(
+            `Widget: ${Buffer.byteLength(js)} bytes, archive: ${registry.get(tarball)!.length} bytes`,
+        );
         await approve("install", "Install and turn on @orchard/banner@1.0.0?");
         assert.ok(app.loader.enabled("banner.ts"), JSON.stringify(await modelTexts(app, id)));
+        assert.ok(!existsSync(marker), "the install script did not run");
+        assert.ok(!existsSync(file("node_modules/build-only-tool")), "no dependency installed");
+        const squares = `document.querySelector('button[data-module="banner"]')`;
+        const equation = `document.querySelector('#next-square math annotation')?.textContent`;
+
+        await see(squares);
+        await page.evaluate(`${squares}.click()`);
+        await see(`${equation} === '2^2=4'`);
+        await page.evaluate(`document.querySelector('#next-square').click()`);
+        await see(`${equation} === '3^2=9'`);
+        await page.press("Escape");
+        await see(`!document.querySelector('#next-square')`);
         release("1.1.0", 'export default function setup() { throw new Error("bad setup"); }');
         await approve("update", "Update @orchard/banner@1.1.0?");
         assert.equal(readFileSync(file("banner.js"), "utf8"), js);
-        const newer = js + " // changed";
+        const newer = "export default function setup() {}";
         const undo = `[...document.querySelectorAll('.notice:not(.leaving)')].find(n => n.innerText.includes('banner updated. Undo restores files, not data.'))`;
 
         const restore = async () => {
@@ -692,7 +789,7 @@ test(
         assert.equal(readFileSync(file("banner.css"), "utf8"), "/* local edit */");
         assert.equal(readFileSync(file("banner.js"), "utf8"), newer);
         unlinkSync(file("banner.css"));
-        release("1.3.0", js + " // latest");
+        release("1.3.0", newer + " // latest");
         await approve("update", "Update @orchard/banner@1.3.0?");
         await see(`${undo}?.querySelector('.notice-action')`);
         await app.reloadExtension("banner.ts");

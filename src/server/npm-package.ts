@@ -9,7 +9,7 @@ import { modulesWith } from "./config.ts";
 import { counts } from "./dropin-digest.ts";
 import { HttpError } from "./errors.ts";
 import { OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
-import { fileProblem, LIMITS, NAME } from "./gallery/entry.ts";
+import { fileProblem, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
@@ -24,6 +24,16 @@ const semver: {
 } = createRequire(import.meta.url)("semver");
 
 export { semver };
+
+/** The npm archive is bounded before and after gunzip. Only browser JavaScript can use more
+ * than `file`, and it shares `total` with all other live files, below the browser and staging caps. */
+export const NPM_LIMITS = {
+    archive: 4 * 1024 * 1024,
+    file: 512 * 1024,
+    files: 50,
+    total: 2 * 1024 * 1024,
+} as const;
+
 const REGISTRY = "https://registry.npmjs.org";
 const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const bad = (why: string) => new HttpError(400, why);
@@ -53,9 +63,15 @@ export function packageSpec(input: unknown): { name: string; version?: string } 
 async function archive(bytes: Uint8Array) {
     const invalid = () =>
         bad("Not a supported npm archive. Use regular files under package/ and no links.");
-    const tar = await promisify(gunzip)(bytes, { maxOutputLength: LIMITS.index }).catch(() => {
-        throw invalid();
-    });
+    const tar = await promisify(gunzip)(bytes, { maxOutputLength: NPM_LIMITS.archive }).catch(
+        (error) => {
+            if (error.code === "ERR_BUFFER_TOO_LARGE") {
+                throw bad(`The expanded npm archive exceeds ${NPM_LIMITS.archive} bytes.`);
+            }
+
+            throw invalid();
+        },
+    );
     const files = new Map<string, Buffer>();
     const folded = new Set<string>();
 
@@ -105,10 +121,15 @@ async function archive(bytes: Uint8Array) {
                         part.toLowerCase() === "node_modules",
                 ) ||
             folded.has(name.toLowerCase()) ||
-            files.size >= LIMITS.files + 10 ||
-            size > LIMITS.file
+            files.size >= NPM_LIMITS.files + 10 ||
+            size > tar.length - at - 512
         ) {
             throw invalid();
+        }
+
+        // Only a .js or .mjs can be a browser bundle. Check the budget and client declaration below.
+        if (size > NPM_LIMITS.file && !/\.m?js$/i.test(name)) {
+            throw bad(`${name} exceeds the npm limit of ${NPM_LIMITS.file} bytes per file.`);
         }
 
         folded.add(name.toLowerCase());
@@ -356,7 +377,7 @@ export async function npmPackage(
     const meta = json(
         await get(
             `${REGISTRY}/${name.replace("/", "%2f")}/${spec.version ?? "latest"}`,
-            LIMITS.file,
+            NPM_LIMITS.file,
         ),
     );
     const version = meta.version;
@@ -372,7 +393,7 @@ export async function npmPackage(
         throw bad("Use a public npm release with the registry tarball and SHA-512 integrity.");
     }
 
-    const packed = await get(url, LIMITS.index);
+    const packed = await get(url, NPM_LIMITS.archive);
 
     const { entry, files, provided } = await checkNpmArchive(packed, { name, version, integrity });
 
@@ -386,8 +407,8 @@ export async function checkNpmArchive(
     packed: Uint8Array,
     expected?: Pick<Receipt, "name" | "version" | "integrity">,
 ) {
-    if (packed.length > LIMITS.index) {
-        throw bad("The npm archive is too large.");
+    if (packed.length > NPM_LIMITS.archive) {
+        throw bad(`The npm archive exceeds ${NPM_LIMITS.archive} bytes.`);
     }
 
     const integrity = `sha512-${createHash("sha512").update(packed).digest("base64")}`;
@@ -443,6 +464,7 @@ export async function checkNpmArchive(
     const provided = libraries(manifest, name);
     const files = new Map<string, Buffer>();
     let total = 0;
+    let scripts = 0;
 
     for (const [path, bytes] of entries) {
         if (
@@ -475,16 +497,43 @@ export async function checkNpmArchive(
 
         files.set(path, bytes);
         total += bytes.length;
+
+        if (/\.m?js$/i.test(path)) {
+            scripts += bytes.length;
+        }
     }
 
-    if (files.size > LIMITS.files || total > LIMITS.total) {
-        throw bad("The npm extension exceeds the gallery file or size limits.");
+    if (files.size > NPM_LIMITS.files) {
+        throw bad(`An npm extension can install at most ${NPM_LIMITS.files} files.`);
+    }
+
+    if (total > NPM_LIMITS.total) {
+        const remaining = Math.max(0, NPM_LIMITS.total - (total - scripts));
+        const detail = scripts
+            ? ` JavaScript (.js and .mjs) uses ${scripts} bytes; ${remaining} bytes remain after the other files.`
+            : "";
+
+        throw bad(
+            `The installed files use ${total} bytes. The npm limit is ${NPM_LIMITS.total} bytes.${detail}`,
+        );
     }
 
     checkFiles(`${module}.ts`, files, {});
     const { checkNpmCode } = await import("./npm-code.ts");
+    const browser = checkNpmCode(
+        module,
+        api,
+        files,
+        new Set(Object.keys(pocketPackage.dependencies ?? {})),
+    );
 
-    checkNpmCode(module, api, files, new Set(Object.keys(pocketPackage.dependencies ?? {})));
+    for (const [path, bytes] of files) {
+        if (bytes.length > NPM_LIMITS.file && !browser.has(path)) {
+            throw bad(
+                `${path}: only browser JavaScript declared with web.client and not imported by the server can exceed ${NPM_LIMITS.file} bytes.`,
+            );
+        }
+    }
 
     const entry: Receipt = {
         name,

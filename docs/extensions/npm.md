@@ -59,19 +59,29 @@ For checks without loading the extension, run `pi-pocket plugin check my-title`.
 ```
 
 - `module` is the [drop-in name](reference/names.md#gallery-entries), without `.ts`. `api` matches `export const pocketApi`. For a browser folder, list `my-title/` instead of `my-title.js`, include `index.js` and register `web.client("my-title", { access: "owner" })`.
-- Use regular files within [Gallery limits](reference/limits.md#gallery). No links, extra entry points, `node_modules` or tar extensions. README, license, notices, changelog and `contract.d.ts` stay out of the live folder.
+- Use regular files within the [npm limits](#bundle-a-browser-library). No links, extra entry points, `node_modules` or tar extensions. README, license, notices, changelog and `contract.d.ts` stay out of the live folder.
 - Use [public server imports](reference/types.md#server-imports). Runtime library dependencies, including optional and peer dependencies, must already be supplied by Pi Pocket. Put build tools and type-only packages in `devDependencies`.
 
 ### Bundle a browser library
 
-Use your own build tool on the author machine. For example, with esbuild on your path, import a library from your browser source and run this inside the project:
+Pi Pocket Web supplies exactly these [browser imports](browser-modules.md#browser-imports): `preact`, `preact/hooks`, `htm`, `marked`, `dompurify`, `pele` and `katex`. Prefer those names when they fit. A server package is not automatically available in the browser.
+
+For any other browser library, put it and your build tool in `devDependencies`. Import the library from `src/client.js` and keep the module's default setup export. Build a self-contained ES module **before** packing. For example, with esbuild on your path, run this inside the project:
 
 ```sh
-esbuild src/client.js --bundle --platform=browser --format=esm --outfile=my-title.js
+esbuild src/client.js --bundle --platform=browser --format=esm --external:preact --external:preact/hooks --outfile=my-title.js
 pi-pocket plugin test . --browser --pack ../my-title.tgz
 ```
 
-Ship the output, not the build tools. Keep required licenses and notices. One file can contain the entire library. A folder can also contain local chunks. Both the installer and the author check parse code without evaluating it. They check static imports, re-exports, literal dynamic imports, direct `require()` calls and literal `web.client` entries. Missing files, external module URLs, unknown bare imports, computed imports and browser `require()` fail. Browser imports must be inside the served folder or in Pi Pocket's browser import map. For a worker, use `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })` in a folder. Bundle its scripts instead of calling `importScripts()`.
+List `my-title.js` in `files` and call `web.client("my-title.js", { access: "owner" })` on the server. Leave Preact and its hooks external to share the app's copy. Ship the output and required licenses and notices, not your build tools. A single-file client cannot use relative imports. For local chunks, use the folder form above.
+
+**npm size limits** count bytes, not characters:
+
+- The installed drop-in can contain **50 files totaling 2 MiB (2,097,152 bytes)**. Only `.js` and `.mjs` files in a literal `web.client` entry or its served folder can exceed **512 KiB (524,288 bytes)**. Server imports, including shared helpers, keep the 512 KiB limit.
+- Browser scripts share what remains after the other installed files. For example, if the server and assets use 128 KiB, all browser scripts together can use 1,920 KiB. Splitting a bundle does not increase the budget. If needed, remove unused code, minify or use a host import.
+- The `.tgz` and the expanded tar must each fit in **4 MiB**, including tar headers and padding in the expanded size. The archive can contain 60 files including `package.json` and other files that stay out of the live folder. Each of those files can use up to 512 KiB. The [Gallery](reference/limits.md#gallery) still limits **every** file to 512 KiB.
+
+Both the installer and the author check parse code without evaluating it. They check static imports, re-exports, literal dynamic imports, direct `require()` calls and literal `web.client` entries. Missing files, external module URLs, unknown bare imports, computed imports and browser `require()` fail. Browser imports must be inside the served folder or in Pi Pocket's browser import map. For a worker, use `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })` in a folder. Bundle its scripts instead of calling `importScripts()`.
 
 These checks do not prove safety. They do not follow aliases, evaluate generated code, type-check unmarked JavaScript, or predict what approved code can read, start or fetch. Read the output, including bundled code. The host does not run npm, install libraries or run lifecycle scripts to acquire a release.
 
