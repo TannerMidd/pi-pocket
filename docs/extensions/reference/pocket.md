@@ -623,6 +623,18 @@ The optional `label` helps the owner recognize the row. The sheet shows it as pl
 
 Returns `false` if the browser cannot open the sheet. Opening it grants nothing. The host checks access, lists eligible people and saves the owner's choice of read, edit or no access. If the list changed, review the current access before trying again. If a link blocks the change, the sheet names the collection to check first. For example, share a project before its tasks and revoke access to the tasks before the project. [Share button example](../records.md#share-individual-rows).
 
+### `useRecordQuery`
+
+```ts
+useRecordQuery<T = unknown>(path: string, targets: readonly Parameters<Pocket["onRecords"]>[0][]): {
+    loading: boolean; data?: T; error?: Error; refresh(): void;
+};
+```
+
+Since 1.0.0 · Experimental
+
+Subscribe to 1–64 [`onRecords`](#onrecords) targets, then GET this module's own route. Call as a hook in a component. List **every** collection the route depends on, including the target of a join. Visible changes, a provider switch and reconnect cause a fresh read. The hook aborts superseded requests, clears stale results, and stops listening on unmount. It does not grant access. [Live dashboard](../records.md#query-a-table).
+
 ### `onRecords`
 
 ```ts
@@ -2832,6 +2844,24 @@ Geometry for [interactive splits](../views.md#interactive-splits): a leaf `{ mod
 Since 1.0.0 · Experimental
 
 The props of `pocket-workspace.pane`: a [visible session beside the active one](../views.md#workspace-the-whole-window). The model gives its `conversationId`, `session` ([`ViewSession`](#viewsession)), public prose `rows`, `busy`, `hasEarlier` and `status` (`loading`, `ready`, `missing`, `earlier` or `retry`). `actions.earlier()` loads earlier prose in this context; `actions.open()` opens this session in `Main`. No draft, delivery or review controls. See [the exact type](../../../types/pocket.d.ts).
+
+### `TranscriptEntry`
+
+Since 1.0.0 · Experimental
+
+One immutable [display entry](../views.md#reading-a-transcript), discriminated by `kind`. Link `assistant.blocks` of type `toolCall` to `toolResult` entries and live output by call id. Includes available authors, timestamps, stream timing, attachments, diagnostic and nested call data. See [the exact types](../../../types/pocket.d.ts).
+
+### `TranscriptReader`
+
+Since 1.0.0 · Experimental
+
+A chosen conversation's [`model.transcript`](../views.md#reading-a-transcript): the present `entries`, `history`, `live` stream, `page`, `entry` and `image` reads and a lifetime `signal`. No session selector or mutation capability.
+
+### `TranscriptCall`
+
+Since 1.0.0 · Experimental
+
+A chosen card's [`model.transcript`](../views.md#reading-a-transcript): `entryId`, `input`, optional `result` and `live`, `full()` for this pair, `image(index)` for this result and a lifetime `signal`. No other entries.
 
 ### `TranscriptTool`
 

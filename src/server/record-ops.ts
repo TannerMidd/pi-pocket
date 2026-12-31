@@ -548,8 +548,9 @@ export function applyOps(row: Fields, step: RecordVersion): void {
 
 export function migrationDefaults(versions: readonly RecordVersion[]) {
     const defaults: Fields = {};
+    const from = Math.max(1, versions.findLastIndex((step) => step.rewrite) + 1);
 
-    for (const step of versions.slice(1)) {
+    for (const step of versions.slice(from)) {
         applyOps(defaults, step);
     }
 

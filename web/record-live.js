@@ -112,6 +112,89 @@ export function recordsReady(consumer) {
     }
 }
 
+/** A live read never retains one person's result while a new scope, provider or permission settles. */
+export function useRecordQuery(pocket, path, targets) {
+    if (
+        typeof path !== "string" ||
+        !Array.isArray(targets) ||
+        !targets.length ||
+        targets.length > 64
+    ) {
+        throw new Error("pocket.useRecordQuery: give a GET path and 1 to 64 record targets");
+    }
+
+    const { me } = store.state;
+    const key = JSON.stringify([path, targets, me?.id, me?.role]);
+    const [answer, set] = pocket.useState(null);
+    const [turn, refresh] = pocket.useReducer((n) => n + 1, 0);
+
+    pocket.useLayoutEffect(() => {
+        const stops = [];
+        let current;
+
+        const clear = () => {
+            current?.abort();
+            set(null);
+        };
+
+        const read = async () => {
+            clear();
+            const request = new AbortController();
+            const { signal } = request;
+
+            current = request;
+
+            try {
+                const data = await pocket.api(path, undefined, { signal });
+
+                if (!signal.aborted) {
+                    set({ key, turn, data });
+                }
+            } catch (error) {
+                if (!signal.aborted) {
+                    set({ key, turn, error });
+                }
+            }
+        };
+
+        const stop = () => {
+            current?.abort();
+
+            for (const off of stops) {
+                off();
+            }
+        };
+
+        try {
+            for (const target of targets) {
+                stops.push(pocket.onRecords(target, read));
+            }
+
+            stops.push(
+                store.subscribe((state) => {
+                    if (
+                        state.connection === "closed" ||
+                        state.me?.id !== me?.id ||
+                        state.me?.role !== me?.role
+                    ) {
+                        clear();
+                    }
+                }),
+            );
+            void read();
+        } catch (error) {
+            stop();
+            set({ key, turn, error });
+        }
+
+        return stop;
+    }, [key, turn]);
+
+    return answer?.key === key && answer.turn === turn
+        ? { loading: false, data: answer.data, error: answer.error, refresh }
+        : { loading: true, refresh };
+}
+
 export function watchRecords(spec, run) {
     const key = keyOf(spec);
     let group = groups.get(key);

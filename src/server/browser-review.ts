@@ -60,6 +60,8 @@ export interface BrowserReview {
     workers: boolean;
     wasm: boolean;
     client: Audience;
+    transcript?: boolean;
+    editor?: boolean;
     entries: Set<string>;
     routes: Map<string, Audience>;
     page: boolean;
@@ -99,6 +101,14 @@ export function browserSummary(next: BrowserReview, old: WebPart | undefined, up
         );
     }
 
+    if (next.transcript) {
+        lines.push("Chosen views can read transcript history, live tool inputs and results.");
+    }
+
+    if (next.editor) {
+        lines.push("A chosen editor can read unsent drafts.");
+    }
+
     const existing = new Map(
         old?.routes.map((route) => [routeKey(route.method, route.path), route.access]),
     );
@@ -127,7 +137,9 @@ export function withinReview(plan: BrowserReview, part: WebPart) {
 
     if (
         client &&
-        (order.indexOf(client.access) > order.indexOf(plan.client) ||
+        ((client.transcript && !plan.transcript) ||
+            (client.editor && !plan.editor) ||
+            order.indexOf(client.access) > order.indexOf(plan.client) ||
             (plan.entries.size && !plan.entries.has(client.name)))
     ) {
         return false;

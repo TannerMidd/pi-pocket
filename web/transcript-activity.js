@@ -11,6 +11,7 @@ import { fromServer } from "./seen.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import { SurfaceCard } from "./surfaces.js";
 import { surfaceOfCall } from "./surfaces-model.js";
+import { transcriptReader } from "./transcript-reader.js";
 import { WidgetCard } from "./widget-card.js";
 import { actions, attempt, notify, store } from "./store.js";
 import { stateOf } from "./subagents.js";
@@ -1132,6 +1133,10 @@ function ToolStep({
                     tone: said?.tone ?? "",
                     changes: said?.counts ? Object.freeze({ ...said.counts }) : null,
                 },
+                reader:
+                    !part && custom
+                        ? transcriptReader(point, session, { call, result, slot, entryId })
+                        : undefined,
                 actions: { toggle, open: inSession(session, () => setOpen(true)) },
                 parts: {
                     ...(head && {
