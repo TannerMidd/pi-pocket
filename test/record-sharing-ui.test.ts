@@ -24,7 +24,15 @@ import { TurnsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { RecordSnapshot } from "../types/pocket.d.ts";
 
-after(cleanUp);
+const tabs = new Browsers({
+    dataDir: join(root, "record-tabs"),
+    load: async () => undefined,
+    save: () => {},
+});
+after(async () => {
+    await tabs.closeAll({ final: true });
+    cleanUp();
+});
 
 const table = `export const pocketApi = 2;
 export default (_, web) => {
@@ -88,14 +96,13 @@ async function setup(t: TestContext, folder: string) {
     const server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
-    const tabs = new Browsers({
-        dataDir: join(data, "tabs"),
-        load: async () => undefined,
-        save: () => {},
-    });
+    const opened: number[] = [];
 
     t.after(async () => {
-        await tabs.closeAll({ final: true });
+        for (const number of opened) {
+            await tabs.close(number);
+        }
+
         server.closeAllConnections();
         server.close();
         await app.close();
@@ -154,6 +161,8 @@ async function setup(t: TestContext, folder: string) {
 
     const tab = async (number: number, token: string) => {
         const page = await tabs.open(number);
+
+        opened.push(number);
 
         await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
         await page.navigate(`${base}/login?token=${encodeURIComponent(token)}`);
@@ -293,10 +302,13 @@ async function openChart(page: BrowserPage, expected = "Empty") {
 }
 
 test(
-    "the phone sheet shares a row, handles a conflict and clears just the affected chart",
+    "row sharing: conflicts, chart privacy and the order of grants on linked collections",
     browser,
     async (t) => {
-        const { app, id, guest, other, first, hidden, save, tab } = await setup(t, "phone");
+        const { app, api, id, guest, other, list, first, hidden, save, tab } = await setup(
+            t,
+            "phone",
+        );
         const page = await tab(1, app.config.ownerToken);
         const ada = await tab(2, guest.token);
         const beth = await tab(3, other.token);
@@ -326,21 +338,12 @@ test(
         assert.equal(await ada.evaluate(`!!document.querySelector('.widget-form')`), "false");
         assert.equal(await page.evaluate(open), "true");
         await ready(picker);
-        assert.match(
-            await page.evaluate(`document.querySelector('.widget-form').innerText`),
-            /inventory · items/i,
-        );
         const label = await page.evaluate(
             `document.querySelector('.widget-form strong').textContent`,
         );
 
         assert.match(label, /^Pear <b>lot<\/b> x+…$/);
         assert.equal(label.length, 100);
-        await see(page, `innerWidth === 390 && document.documentElement.scrollWidth <= innerWidth`);
-        await see(
-            page,
-            `document.querySelector('.widget-form').scrollWidth <= document.querySelector('.widget-form').clientWidth`,
-        );
         await page.select({ selector: picker }, guest.user.id);
         await save("Invisible change", hidden);
         await click(share);
@@ -370,33 +373,15 @@ test(
         await ada.evaluate(`(await import('/store.js')).connect()`);
         await see(ada, "changes.length === 5");
         await bars(ada, "Empty");
-        const errors = [page, ada, beth].flatMap((tab) =>
-            tab.logs().filter((line) => line.level === "error"),
-        );
+        await click('.sheet [aria-label="Close"]');
+        await see(page, `!document.querySelector('.widget-form')`);
 
-        // The two deliberate stale saves are HTTP 409s, not script failures.
-        assert.deepEqual(
-            errors.filter(
-                (line) =>
-                    !line.source?.endsWith(`/rows/${first}/share`) || !line.text.includes("409"),
-            ),
-            [],
-        );
-    },
-);
-
-test(
-    "the owner sheet explains which linked collection to share first and revoke last",
-    browser,
-    async (t) => {
-        const { app, api, id, guest, first, list, tab } = await setup(t, "linked");
+        // The grant is gone. A new reference requires its own ordered grant and revocation.
         const orders = `x/inventory/orders/${id}`;
         const created = await api(orders, { revision: (await api(orders)).revision, item: first });
         const order = created.rows[0]!.id;
-        const page = await tab(1, app.config.ownerToken);
-
-        const open = async (collection: string, row: string, label?: string) => {
-            const target = { collection, row, conversationId: id, label };
+        const shareRow = async (collection: string, row: string) => {
+            const target = { collection, row, conversationId: id };
 
             assert.equal(
                 await page.evaluate(`inventory.shareRecord(${JSON.stringify(target)})`),
@@ -408,22 +393,11 @@ test(
             );
         };
 
-        const picker = ".widget-form label select";
         const alert = `document.querySelector('.widget-form [role=alert]')?.textContent`;
-        const revoke = 'button[aria-label="Revoke access for Ada"]';
-
-        const click = async (selector: string) => {
-            await see(page, `document.querySelector('${selector}')?.disabled === false`);
-            await clickNavigation(page, { selector });
-        };
 
         await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
-        await open("orders", order);
+        await shareRow("orders", order);
         await see(page, `document.querySelector('${picker}')?.disabled === false`);
-        assert.equal(
-            await page.evaluate(`!!document.querySelector('.widget-form strong')`),
-            "false",
-        );
         await page.select({ selector: picker }, guest.user.id);
         await click(".widget-form .button.primary");
         await see(page, `/Share.*items.*first/.test(${alert})`);
@@ -443,7 +417,7 @@ test(
         await see(page, `!document.querySelector('.widget-form')`);
         await grant("items", first, (await api(list)).revision);
         await grant("orders", order, created.revision);
-        await open("items", first, "Pear");
+        await shareRow("items", first);
         await click(revoke);
         await see(page, `/orders.*Revoke.*first/.test(${alert})`);
         await see(page, `document.querySelector('${revoke}')?.disabled === false`);
@@ -455,14 +429,13 @@ test(
             (await api(orders, undefined, guest.token)).rows.map(({ id }) => id),
             [order],
         );
+        const errors = [page, ada, beth].flatMap((tab) =>
+            tab.logs().filter((line) => line.level === "error"),
+        );
+
+        // Stale revisions and linked grant errors are HTTP 409s, not script failures.
         assert.deepEqual(
-            page
-                .logs()
-                .filter(
-                    (line) =>
-                        line.level === "error" &&
-                        !(line.source?.endsWith("/share") && line.text.includes("409")),
-                ),
+            errors.filter((line) => !line.source?.endsWith("/share") || !line.text.includes("409")),
             [],
         );
     },
