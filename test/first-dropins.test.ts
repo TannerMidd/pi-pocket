@@ -780,13 +780,20 @@ test("staged first use and re-enabling both check the retained record contract b
 
     assert.equal((await post(path, { revision: (await list()).revision, ...item })).status, 200);
 
-    const saved = (await list()).rows;
+    const saved = await list();
 
-    assert.equal(saved.length, 1);
-    assert.match(await said(name, "undo"), /its files are gone/);
+    assert.equal(saved.rows.length, 1);
+    assert.match(await said(name, "undo"), /Not taken back: These records need newer code/);
+    assert.equal(app.loader.enabled("trip.ts"), true);
+    assert.deepEqual(disk(name), { "trip.ts": keep });
+    assert.deepEqual(await list(), saved);
+
+    // Simulate a missing file after the owner turns the extension off. The ledger stays.
+    await app.setExtensionEnabled(owner(app), "trip.ts", false);
+    rmSync(join(dropIns, "trip.ts"));
     off(name, {});
 
-    // File absent, ledger retained. Omitting the declaration is not a reset.
+    // Omitting the declaration is not a reset.
     await said(name, "begin");
     write(stagedIn(name), files(name, "1"));
 
@@ -809,7 +816,7 @@ test("staged first use and re-enabling both check the retained record contract b
     off(name, { "trip.ts": keep });
     write(stagedIn(name), { "trip.ts": keep });
     assert.equal((await apply()).status, 200);
-    assert.deepEqual((await list()).rows, saved);
+    assert.deepEqual((await list()).rows, saved.rows);
 
     await said(name, "begin");
     write(stagedIn(name), files(name, "1"));
@@ -817,7 +824,7 @@ test("staged first use and re-enabling both check the retained record contract b
         await said(name, "apply"),
         /Not applied: web\.records: restore the declaration with its original record set name\\n/,
     );
-    assert.deepEqual((await list()).rows, saved);
+    assert.deepEqual((await list()).rows, saved.rows);
     assert.deepEqual(candidates(), []);
     assert.deepEqual(candidates(other), []);
 });

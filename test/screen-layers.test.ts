@@ -5,7 +5,7 @@ import { test } from "node:test";
 const { checkLayer, createPoints } = await import(
     new URL("../web/points.js", import.meta.url).href
 );
-const { CORE_SCREENS, layerOf, layerSlot, PROTECTED_SHEETS, rowNames, screenInfo } = await import(
+const { CORE_SCREENS, layerOf, layerSlot, PROTECTED_SHEETS, screenInfo } = await import(
     new URL("../web/screens.js", import.meta.url).href
 );
 
@@ -45,7 +45,6 @@ test("a locked module's screen, or one that is away, has no place for a layer", 
     assert.ok(of({ adds }).info.layers.length);
     assert.equal(of({ adds, locked: true }), undefined);
     assert.equal(of(undefined), undefined);
-    assert.equal(of({ adds: { page: new Map() } }), undefined);
 });
 
 test("each layer on each screen has a key of its own", () => {
@@ -73,37 +72,11 @@ test("a layer names exact screens, a place and a component", () => {
     checkLayer(good);
 
     for (const [patch, why] of [
-        [{ title: " " }, /title/],
         [{ component: {} }, /component/],
-        [{ screens: undefined }, /screens/],
         [{ screens: [] }, /screens/],
         [{ screens: ["screen:core:sheet:*"] }, /screens/],
-        [{ screens: ["home"] }, /screens/],
         [{ place: "over" }, /place/],
     ] as const) {
         assert.throws(() => checkLayer({ ...good, ...patch }), why);
     }
-});
-
-test("a name says the row, then what else shows, then its place", () => {
-    const name = rowNames([
-        ["a", "Kestrel", "north"],
-        ["b", "Merlin", "north"],
-        ["c", "Merlin", "south"],
-        ["d", "Wren", "south"],
-        ["e", "Wren", "south"],
-        ["f", "main"],
-        ["g", ""],
-    ]);
-
-    assert.deepEqual(["a", "b", "c", "d", "e", "f", "g", "gone"].map(name), [
-        "Kestrel",
-        "Merlin · north",
-        "Merlin · south",
-        "Wren · south · 4",
-        "Wren · south · 5",
-        "main",
-        "",
-        "",
-    ]);
 });

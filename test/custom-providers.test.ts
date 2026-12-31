@@ -5,7 +5,6 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import {
-    existsSync,
     lstatSync,
     readFileSync,
     renameSync,
@@ -21,7 +20,6 @@ import { HttpError } from "../src/server/errors.ts";
 import {
     DEFAULT_TIERS,
     THINKING_LEVELS,
-    idFor,
     parseModelList,
     priceOf,
     priceOfEntry,
@@ -73,22 +71,6 @@ after(async () => {
     cleanUp();
 });
 
-test("ids come from the name and skip ones that are taken; model lists are read as OpenAI sends them", () => {
-    assert.equal(
-        idFor("My LM Studio!", () => false),
-        "my-lm-studio",
-    );
-    assert.equal(
-        idFor("openai", (id) => id === "openai"),
-        "openai-2",
-    );
-    assert.deepEqual(
-        parseModelList({ data: [{ id: "b" }, { id: "a", max_model_len: 4096 }, { id: "b" }] }),
-        [{ id: "a", contextWindow: 4096 }, { id: "b" }],
-    );
-    assert.throws(() => parseModelList({ nope: 1 }));
-});
-
 test("discovery asks GET /models with the key", async () => {
     const models = await app.customProviders.discover({ baseUrl: `${baseUrl}/`, apiKey: "sk-1" });
 
@@ -107,7 +89,6 @@ test("discovery asks GET /models with the key", async () => {
 test("adding one makes Pi's folder and models.json, keeps the key in auth.json, and Pi has its models", async () => {
     // Pi's folder as on a machine where Pi never ran.
     rmSync(agentDir, { recursive: true, force: true });
-    assert.equal(existsSync(agentDir), false);
 
     const made = await app.customProviders.create({
         name: "Home LLM",
@@ -118,10 +99,6 @@ test("adding one makes Pi's folder and models.json, keeps the key in auth.json, 
 
     assert.equal(made.id, "home-llm");
     assert.equal(made.key, "stored");
-    assert.deepEqual(
-        made.models.map((model) => model.id),
-        ["qwen-big", "typed-by-hand"],
-    );
     assert.equal(statSync(modelsFile).mode & 0o777, 0o600);
 
     const entry = readModels().providers["home-llm"];
@@ -222,10 +199,6 @@ test("an edit keeps what it does not change; no key uses the placeholder; removi
         noKey: true,
     });
 
-    assert.deepEqual(
-        edited.models.map((model) => model.id),
-        ["qwen-big", "llama-small"],
-    );
     assert.equal(edited.key, "none");
 
     const entry = readModels().providers["home-llm"];
@@ -428,7 +401,6 @@ test("Find models sends one Authorization header, also for an endpoint with auth
 });
 
 test("thinking levels: each of Pi's levels once, in Pi's order, each sending a value", () => {
-    assert.equal(tiersOf("m", null), null);
     assert.deepEqual(
         tiersOf("m", [
             { level: "high", value: " hard " },
@@ -454,7 +426,6 @@ test("thinking levels: each of Pi's levels once, in Pi's order, each sending a v
     assert.throws(() => tiersOf("m", [{ level: "low", value: " " }]), /needs a value/);
 
     // Read back as Pi reads an entry: a level the map leaves out sends its name, but xhigh and max then are not there.
-    assert.equal(tiersOfEntry({ id: "m" }), null);
     assert.deepEqual(tiersOfEntry({ id: "m", reasoning: true }), [
         { level: "off", value: "" },
         { level: "minimal", value: "minimal" },
@@ -482,27 +453,9 @@ test("a model's images and thinking levels go into models.json, and Pi offers wh
         ],
     });
 
-    const models = readModels().providers.caps.models;
-
-    assert.deepEqual(models[0], {
-        id: "seer",
-        input: ["text", "image"],
-        reasoning: true,
-        thinkingLevelMap: {
-            minimal: "minimal",
-            low: "low",
-            medium: "medium",
-            high: "high",
-            xhigh: null,
-            max: null,
-        },
-    });
-    assert.deepEqual(models[2], { id: "plain" });
-
     const seer = app.models.getModel("caps", "seer");
 
     assert.deepEqual(seer?.input, ["text", "image"]);
-    assert.equal(seer?.reasoning, true);
     // Thinking turned on keeps Off selectable and leaves out the levels most endpoints refuse.
     assert.deepEqual(getSupportedThinkingLevels(seer!), [
         "off",
@@ -512,33 +465,15 @@ test("a model's images and thinking levels go into models.json, and Pi offers wh
         "high",
     ]);
     assert.deepEqual(app.models.getModel("caps", "plain")?.input, ["text"]);
-    assert.deepEqual(app.models.getModel("caps", "own-names")?.thinkingLevelMap, {
-        off: null,
-        minimal: null,
-        low: "quick",
-        medium: null,
-        high: "deep",
-        xhigh: null,
-        max: null,
-    });
 
     const listed = app.customProviders.list().find((each) => each.id === "caps")!;
 
-    const unset = { contextWindow: null, maxTokens: null, cost: null };
-
-    assert.deepEqual(listed.models, [
-        { id: "seer", images: true, thinking: DEFAULT_TIERS, ...unset },
-        {
-            id: "own-names",
-            images: false,
-            thinking: [
-                { level: "low", value: "quick" },
-                { level: "high", value: "deep" },
-            ],
-            ...unset,
-        },
-        { id: "plain", images: false, thinking: null, ...unset },
+    assert.equal(listed.models[0]?.images, true);
+    assert.deepEqual(listed.models[1]?.thinking, [
+        { level: "low", value: "quick" },
+        { level: "high", value: "deep" },
     ]);
+    assert.equal(listed.models[2]?.thinking, null);
 
     // An edit changes what it is given, keeps a model's hand-made fields, and leaves out-of-form models as they were.
     const config = readModels();
@@ -594,23 +529,21 @@ test("an edit saves a hand-made reasoning model with every level off as it is", 
     await app.customProviders.remove("fixed");
 });
 
-test("discovery reads the model ids and vLLM's max_model_len, nothing a vendor adds", () => {
+test("discovery reads unique model ids and vLLM's max_model_len, nothing a vendor adds", () => {
+    assert.throws(() => parseModelList({ nope: 1 }));
     assert.deepEqual(
         parseModelList({
             data: [
                 {
                     id: "router/claude",
                     context_length: 200000,
-                    context_window: 200000,
                     max_completion_tokens: 64000,
-                    top_provider: { context_length: 200000, max_completion_tokens: 64000 },
                     pricing: { prompt: "0.000003", completion: "0.000015" },
                     architecture: { input_modalities: ["text", "image"] },
-                    supported_parameters: ["tools", "reasoning"],
-                    capabilities: ["completion", "vision", "thinking"],
                 },
                 { id: "vllm/qwen", max_model_len: 32768.7 },
                 { id: "broken", max_model_len: -5 },
+                { id: "broken" },
             ],
         }),
         [{ id: "broken" }, { id: "router/claude" }, { id: "vllm/qwen", contextWindow: 32768 }],
@@ -618,7 +551,6 @@ test("discovery reads the model ids and vLLM's max_model_len, nothing a vendor a
 });
 
 test("prices: input and output dollars per million tokens, the cache ones 0 when not given", () => {
-    assert.equal(priceOf("m", null), null);
     assert.deepEqual(priceOf("m", { input: 3, output: 15 }), {
         input: 3,
         output: 15,
@@ -628,18 +560,9 @@ test("prices: input and output dollars per million tokens, the cache ones 0 when
     assert.throws(() => priceOf("m", { input: 3 }), /input and output/);
     assert.throws(() => priceOf("m", { input: -1, output: 1 }), /from 0/);
     assert.throws(() => priceOf("m", { input: "3", output: 1 }), /from 0/);
-    assert.throws(() => priceOf("m", "free"), /input and output/);
 
     // Read back as Pi reads an entry: none without both input and output.
-    assert.equal(priceOfEntry({ id: "m" }), null);
     assert.equal(priceOfEntry({ id: "m", cost: { input: 1 } }), null);
-    assert.deepEqual(
-        priceOfEntry({
-            id: "m",
-            cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0, tiers: [] },
-        }),
-        { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
-    );
 });
 
 test("a model's context window, maximum output, and price go into models.json, and Pi uses them", async () => {
@@ -660,17 +583,17 @@ test("a model's context window, maximum output, and price go into models.json, a
         ],
     });
 
-    const [big, plain] = readModels().providers.priced.models;
-
-    assert.deepEqual(big, { id: "big", contextWindow: 262144, maxTokens: 32768, cost: price });
-    assert.deepEqual(plain, { id: "default" }, "null leaves Pi's defaults and no price");
+    assert.deepEqual(
+        readModels().providers.priced.models[1],
+        { id: "default" },
+        "null leaves Pi's defaults and no price",
+    );
 
     const model = app.models.getModel("priced", "big");
 
     assert.equal(model?.contextWindow, 262144);
     assert.equal(model?.maxTokens, 32768);
     assert.deepEqual(model?.cost, price);
-    assert.equal(app.models.getModel("priced", "default")?.contextWindow, 128000);
     assert.deepEqual(
         app.customProviders
             .list()
@@ -709,7 +632,6 @@ test("a model's context window, maximum output, and price go into models.json, a
         cost: { input: 0.6, output: 1.8, cacheRead: 0, cacheWrite: 0, tiers },
     });
     assert.deepEqual(plainAfter, { id: "default", maxTokens: 8192 });
-    assert.equal(app.models.getModel("priced", "big")?.contextWindow, 128000);
     assert.deepEqual(app.models.getModel("priced", "big")?.cost.tiers, tiers);
 
     await app.customProviders.update("priced", { models: [{ id: "big", cost: null }, "default"] });

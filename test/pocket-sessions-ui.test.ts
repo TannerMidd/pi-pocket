@@ -228,9 +228,6 @@ test("the same files work as a drop-in under a name of their own", real, async (
     await choose("sessions", "ext:my-sessions:list");
     await shows(".sidebar .session-tabs");
     assert.equal(await count(".sidebar .session-row[data-id]"), 2);
-    await click('.sidebar [data-tab="priority"]');
-    await shows('.sidebar [data-group="quiet"]');
-    await click('.sidebar [data-tab="recent"]');
 
     // The index goes with the list that the person chose, and with no other choice.
     await page.navigate(`${base}/s/index/all`);

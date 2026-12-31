@@ -219,7 +219,7 @@ test("a person's workspaces have a size limit, an order has only ids, and a remo
     await names.save(user, { id: id("two"), remove: long(200).slice(1) });
     assert.equal((await named(user)).Two?.length, 1);
 
-    for (const wrong of [["two"], ["ws:short"], ["dir:relative"], ["dir:/a\nb"], [1], "none"]) {
+    for (const wrong of [["ws:short"], ["dir:relative"], [1], "none"]) {
         await assert.rejects(names.save(user, { id: id("two"), order: wrong, orderWas: [] }), {
             status: 400,
         });

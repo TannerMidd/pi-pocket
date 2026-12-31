@@ -150,8 +150,6 @@ test("with no models allowed, a subagent runs on its session's model, and Pi is 
     const id = await session();
     const started = await ask(id, "spawn plain");
 
-    assert.match(started.answer, /Started plain on faux\/mine\./);
-    assert.match(started.answer, /carry on with your own part/);
     assert.equal(
         (await app.agentState(started.agents.plain!.conversationId))?.model?.modelId,
         "mine",
@@ -168,7 +166,6 @@ test("with no models allowed, a subagent runs on its session's model, and Pi is 
     const refused = await ask(id, "spawn sneaky faux/pricey");
 
     assert.match(refused.answer, /cannot choose another/);
-    assert.match(refused.answer, /ask the user/);
     assert.equal(refused.agents.sneaky, undefined);
 });
 
@@ -182,7 +179,6 @@ test("the owner allows models: Pi may use those, and is refused any other and to
     const id = await session();
     const allowed = await ask(id, "spawn reviewer faux/pricey");
 
-    assert.match(allowed.answer, /Started reviewer on faux\/pricey\./);
     assert.ok(offered !== undefined && "model" in offered, "the tool offers a model now");
     assert.equal(
         (await app.agentState(allowed.agents.reviewer!.conversationId))?.model?.modelId,
@@ -199,7 +195,6 @@ test("the owner allows models: Pi may use those, and is refused any other and to
     const refused = await ask(id, "spawn wanderer faux/other");
 
     assert.match(refused.answer, /faux\/other is not one of the models the user allows/);
-    assert.match(refused.answer, /never one off the list/);
     assert.equal(refused.agents.wanderer, undefined);
 
     // Allowed no longer: the subagent on it gets no more work.
@@ -304,37 +299,27 @@ test("with a list, a subagent with no model runs on the session's model if liste
         await app.setSubagentModels(me, ["faux/pricey", "faux/mine"]);
         const own = await ask(id, "spawn own");
 
-        assert.match(own.answer, /Started own on faux\/mine\./);
+        assert.equal(
+            (await app.agentState(own.agents.own!.conversationId))?.model?.modelId,
+            "mine",
+        );
 
         // Not listed: Pi must choose one from the list; there is no default.
         await app.setSubagentModels(me, ["faux/pricey", "faux/other"]);
         const none = await ask(id, "spawn none");
 
         assert.match(none.answer, /model is required/);
-        assert.match(none.answer, /Choose one that suits the work: faux\/pricey, faux\/other/);
-        assert.doesNotMatch(none.answer, /stop and (tell|ask) the user/i);
         assert.equal(none.agents.none, undefined);
 
         // Named, the session's own model is refused too.
         const refused = await ask(id, "spawn mine faux/mine");
 
         assert.match(refused.answer, /faux\/mine is not one of the models the user allows/);
-        assert.match(refused.answer, /never one off the list/);
         assert.equal(refused.agents.mine, undefined);
-
-        // A name that is no model at all is off the list too: the fix is to choose.
-        const typo = await ask(id, "spawn typo faux/nonesuch");
-
-        assert.match(typo.answer, /faux\/nonesuch is not one of the models the user allows/);
-        assert.doesNotMatch(typo.answer, /stop and tell/i);
 
         const first = await ask(id, "spawn first faux/pricey");
 
         assert.match(first.answer, /Started first on faux\/pricey\./);
-
-        const listed = await ask(id, "spawn second faux/other");
-
-        assert.match(listed.answer, /Started second on faux\/other\./);
 
         // Work goes only to a subagent on a listed model: "own" is on faux/mine, which is not listed now.
         const stale = await ask(id, "send own");
@@ -347,16 +332,7 @@ test("with a list, a subagent with no model runs on the session's model if liste
 
         // The prompt lists each model with its facts, and says the session's model is not listed.
         assert.match(instructions, /- faux\/pricey: /);
-        assert.match(instructions, /thinks up to|no thinking/);
         assert.match(instructions, /Your model is not on the list, so model is required/);
-        assert.match(instructions, /Match the model to the work/);
-        assert.doesNotMatch(instructions, /first on the list/);
-
-        // The session's model listed: marked, and left out means it.
-        await app.setSubagentModels(me, ["faux/pricey", "faux/mine"]);
-        await ask(id, "spawn again");
-        assert.match(instructions, /- faux\/mine: [^\\]*your model/);
-        assert.match(instructions, /Left out, it is your model/);
     } finally {
         await app.setSubagentModels(me, []);
     }

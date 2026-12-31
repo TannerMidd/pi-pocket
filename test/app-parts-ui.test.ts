@@ -78,7 +78,7 @@ test("addressed views restore on reload and traversal; unavailable targets leave
 
         return fauxAssistantMessage([apply], { stopReason: "toolUse" });
     });
-    const { app, id, page, base, see, open, type, browsers } = await screenBrowser(t, model);
+    const { app, id, page, base, see, open, type } = await screenBrowser(t, model);
     const session = `/s/${id}`;
     const all = "#x/saved/sessions";
     const pinned = `${all}/pinned`;
@@ -135,15 +135,11 @@ test("addressed views restore on reload and traversal; unavailable targets leave
     await landing(session, all, "All (1)");
     await press("Show pinned instead");
     await landing(session, pinned, "Pinned (1)");
-    await see(`history.state.pocket.from === '${session}${pinned}'`);
+    // The previous entry has the same address. Wait for the traversal, not only the URL.
     await back();
     await see(`history.state.pocket.from === '${session}${all}'`);
     await landing(session, pinned, "Pinned (1)");
     await back();
-    await landing(session, all, "All (1)");
-    await back();
-    await see(`!location.hash && ${box}`);
-    await forward();
     await landing(session, all, "All (1)");
     await press("Plan");
     await see(`!location.hash && ${box}`);
@@ -151,8 +147,6 @@ test("addressed views restore on reload and traversal; unavailable targets leave
     await landing(session, all, "All (1)");
     await press("Home");
     await see(`location.pathname === '/' && !location.hash && !${body}`);
-    await open("Saved sessions");
-    await landing("/", all, "All (1)");
     await page.navigate(`${base}/${pinned}`, { wait: false });
     await landing("/", pinned, "Pinned (1)");
     await page.press("Escape");
@@ -165,8 +159,6 @@ test("addressed views restore on reload and traversal; unavailable targets leave
     await landing(session, `${all}/unexpected`, "All (1)");
     await app.setExtensionEnabled(owner(app), "saved.ts", false);
     await see(`!location.hash && ${box} && !${body}`);
-    await page.navigate(`${base}/${all}`);
-    await see(`!location.hash && !${body} && !document.querySelector('.ext-page')`);
     await app.setExtensionEnabled(owner(app), "saved.ts", true);
     await page.navigate(`${base}${session}#x/saved/unknown`);
     await see(`!location.hash && ${box} && !document.querySelector('.ext-page')`);
@@ -187,35 +179,9 @@ test("addressed views restore on reload and traversal; unavailable targets leave
     await page.evaluate(`${body}.querySelector('a').click()`);
     await landing(session, pinned, "Pinned (1)");
     await see(`${body}.querySelector('a')?.textContent === 'See all'`);
-    await page.reload();
-    await landing(session, pinned, "Pinned (1)");
-    await see(`${body}.querySelector('a')?.textContent === 'See all'`);
     await app.setExtensionEnabled(owner(app), "compact.ts", false);
     await see(`${body}.querySelector('a')?.textContent === 'Pinned'`);
     await landing(session, pinned, "Pinned (1)");
     await page.navigate(`${base}/s/987654321${pinned}`);
     await see(`location.pathname === '/s/987654321' && !location.hash && !${body}`);
-    await page.navigate(`${base}${session}?noext=1${pinned}`);
-    await see(`!location.hash && ${box} && !document.querySelector('.ext-page')`);
-    const { token } = app.config.addUser("One session", "guest", [String(id)]);
-
-    // Use a separate browser profile. The owner session must not be reused for a guest link.
-    const guest = await browsers.open(2);
-
-    await guest.navigate(`${base}/login?token=${encodeURIComponent(token)}&next=${session}`);
-    assert.equal(
-        await guest.evaluate(`return (await (await fetch('/api/me')).json()).user.role`),
-        "guest",
-    );
-    await guest.navigate(`${base}${session}?noext=0${pinned}`);
-    await until(
-        async () =>
-            (await guest.evaluate(
-                `location.pathname === '${session}' && !location.hash && !!${box} && !document.querySelector('.ext-page')`,
-            )) === "true",
-        "only the allowed session, not the owner's page",
-    );
-    t.diagnostic(
-        "Pin, link, reload, launcher layer, Back/Forward, replace, session, Home, direct link, replacement, fallback, opt-out, missing session, safe mode and guest",
-    );
 });

@@ -2471,7 +2471,11 @@ export class PocketApp {
                       this.canSee(client.user, conversationId);
 
             if (reaches && client.user.id !== exceptUser) {
-                client.send("notice", { level, message });
+                client.send("notice", {
+                    level,
+                    message,
+                    ...(conversationId === undefined ? { global: true } : {}),
+                });
             }
         }
     }
@@ -2498,7 +2502,7 @@ export class PocketApp {
 
         for (const client of this.#clients) {
             if (client.user.role === "owner") {
-                client.send("notice", { level, message });
+                client.send("notice", { level, message, global: true });
             }
         }
     }
@@ -2597,7 +2601,7 @@ export class PocketApp {
         this.#sendUsage(client);
 
         if (client.user.role === "owner" && this.themes.failure !== undefined) {
-            client.send("notice", { level: "warning", message: this.themes.failure });
+            client.send("notice", { level: "warning", message: this.themes.failure, global: true });
         }
 
         if (arriving) {

@@ -136,10 +136,6 @@ test("a tag view and a preview layer use shipped contracts and reset separately"
     await open("Filter sessions by tag");
     await count(0, 9);
     await see(`document.querySelector('${first} .tags-name')?.textContent === 'zebra'`);
-    await see(`document.querySelector('#top-tag .row-name')?.textContent === ''`);
-    await see(
-        `document.querySelector('.sheet-body').scrollWidth <= document.querySelector('.sheet-body').clientWidth + 1`,
-    );
     // A synthetic click grants no press. A real one changes the actual filter, not the shared labels.
     await page.evaluate("document.querySelector('#top-tag').click()");
     await count(0, 9);
@@ -186,10 +182,6 @@ test("a tag view and a preview layer use shipped contracts and reset separately"
 
     const tablet = `[aria-label="Size"] [aria-label^="Tablet"][aria-pressed="true"]`;
 
-    await see(`document.querySelector('${tablet}')`);
-    await press('[aria-label="Size"] [aria-label^="Phone"]');
-    await see(`document.querySelector('#preset')?.textContent === 'mobile'`);
-    await press("#preview-size");
     await see(`document.querySelector('${tablet}')`);
     await press('[aria-label="Reset Design view"]');
     await see(

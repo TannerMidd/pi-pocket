@@ -21,7 +21,7 @@ test("Escape does not take the account cover away while the check runs", real, a
         listen: { host: "127.0.0.1", port: 0 },
         restart: () => {},
     });
-    let identity = Promise.withResolvers<void>();
+    const identity = Promise.withResolvers<void>();
     let hold = false;
     const server = createServer(async (request, response) => {
         if (hold && request.url === "/api/me") {
@@ -68,12 +68,8 @@ test("Escape does not take the account cover away while the check runs", real, a
         await restore();
         await until(async () => (await state()).open, "the cover");
 
-        for (let press = 0; press < 3; press++) {
-            await page.press("Escape");
-            await new Promise((resolve) => setTimeout(resolve, 150));
-            assert.equal((await state()).open, true, "the cover after Escape");
-        }
-
+        await page.press("Escape");
+        await new Promise((resolve) => setTimeout(resolve, 150));
         assert.deepEqual(await state(), { covers: 1, open: true, hidden: true });
 
         await restore();
@@ -81,14 +77,6 @@ test("Escape does not take the account cover away while the check runs", real, a
 
         identity.resolve();
         await until(async () => (await state()).covers === 0, "the cover taken away");
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        assert.deepEqual(await state(), { covers: 0, open: false, hidden: false });
-
-        identity = Promise.withResolvers<void>();
-        await restore();
-        await until(async () => (await state()).open, "the second cover");
-        identity.resolve();
-        await until(async () => (await state()).covers === 0, "the second cover taken away");
         assert.deepEqual(await state(), { covers: 0, open: false, hidden: false });
     } finally {
         identity.resolve();

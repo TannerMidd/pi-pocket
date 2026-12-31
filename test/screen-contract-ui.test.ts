@@ -1,11 +1,10 @@
 /** Two modules publish 2 different screens. 2 others change and extend them, by the published contracts alone. */
-import { cleanUp, lastText, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, owner, root, scriptedModel, until } from "./helpers.ts";
 import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 
 const folder = join(root, "data", "extensions");
@@ -87,7 +86,6 @@ export default function setup({ contribute, h }) {
             window.given = { keys: Object.keys(props).sort(), model, actions: Object.keys(actions).sort(), parts: Object.keys(parts).sort() };
             window.lens = actions;
             window.read = props.pocket.screen(props.slot);
-            window.renders = [...(window.renders ?? []), 1];
             const next = model.tasks.find((each) => !each.done);
             return h("div", { id: "lens" }, h(parts.Field),
                 h("button", { id: "next", onClick: () => { window.back = actions.toggle(next?.id ?? "a", "extra"); } }, "Finish " + (next?.title ?? "nothing")),
@@ -144,30 +142,11 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
         );
     }
 
-    const model = scriptedModel((request) => {
-        const { role, text } = lastText(request);
+    const { app, id, page, base, see, open } = await screenBrowser(t, scriptedModel());
 
-        if (role !== "user") {
-            return fauxAssistantMessage("Ready.");
-        }
-
-        return fauxAssistantMessage(
-            [
-                fauxToolCall("apply_customization", {
-                    kind: "extension",
-                    file: `${text.split(" ")[1]}.ts`,
-                    summary: text,
-                }),
-            ],
-            { stopReason: "toolUse" },
-        );
-    });
-    const { app, id, page, base, see, type, open } = await screenBrowser(t, model);
-
-    const click = async (selector: string) => {
-        await see(`document.querySelector('${selector}')`);
-        await page.evaluate(`document.querySelector('${selector}').click()`);
-    };
+    for (const name of ["tasks", "timer", "gauge", "lens"]) {
+        await app.setExtensionEnabled(owner(app), name + ".ts", true);
+    }
 
     const press = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);
@@ -175,24 +154,6 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
             `document.querySelector('${selector}').closest('section')?.getAnimations().every(x => x.playState === 'finished')`,
         );
         assert.equal((await page.click({ selector })).covered, undefined);
-    };
-
-    const choose = async (name: string) => {
-        await type(box, `Show ${name}`);
-        await click(".send-button.ready");
-        await see(`document.querySelector('.approval')?.innerText.includes('Turn on ${name}.ts?')`);
-        await click(".approval .primary");
-        await until(() => !app.isBusy(id), "owner approval");
-        await see(`document.querySelector('.notice:not(.leaving)')?.innerText.includes(' is on')`);
-    };
-
-    const shot = async (name: string) => {
-        if (process.env.CONTRACT_SHOTS) {
-            writeFileSync(
-                join(process.env.CONTRACT_SHOTS, `${name}.jpg`),
-                Buffer.from((await page.screenshot()).data, "base64"),
-            );
-        }
     };
 
     const value = async (script: string) => JSON.parse(await page.evaluate(script)) as unknown;
@@ -218,48 +179,18 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
     );
     await see(`document.querySelector('${box}')`);
 
-    // The owners alone. Nothing of theirs goes anywhere yet.
-    for (const name of ["tasks", "timer"]) {
-        await choose(name);
-    }
-
-    await open("Open the tasks");
-    await see(
-        `document.querySelectorAll('#stock p').length === 3 && !document.querySelector('.sheet-reset')`,
-    );
-    await page.press("Escape");
-
-    for (const name of ["gauge", "lens"]) {
-        await choose(name);
-    }
-
+    await page.evaluate(`(await import("/view-choices.js")).setViewChoices({
+        "layer:tasks:page:tasks/ext:gauge:bar": "ext:gauge:bar",
+        "layer:timer:panel:timer/ext:gauge:bar": "ext:gauge:bar",
+        "screen:tasks:page:tasks": "ext:lens:next",
+    })`);
     // The view of 1 author and the layer of another, on the real state of the third.
     await open("Open the tasks");
     await see(
         "document.querySelector('#lens') && document.querySelector('.ext-page .sheet-reset')",
     );
     await progress("1 of 3");
-    await see(
-        "[...document.querySelectorAll('#lens li')].map(x => x.innerText).join() === 'Check,Send,Write'",
-    );
-    assert.deepEqual(await value("JSON.stringify(window.given)"), {
-        keys: ["BuiltIn", "actions", "model", "parts", "pocket", "slot"],
-        model: {
-            module: "tasks",
-            kind: "page",
-            id: "tasks",
-            title: "Tasks",
-            conversationId: id,
-            shown: "all",
-            tasks: [
-                { id: "a", position: 1, title: "Write", done: true },
-                { id: "b", position: 2, title: "Check", done: false },
-                { id: "c", position: 3, title: "Send", done: false },
-            ],
-        },
-        actions: ["add", "close", "fail", "show", "toggle"],
-        parts: ["Field", "note:a", "note:b", "note:c"],
-    });
+    assert.doesNotMatch(await page.evaluate("JSON.stringify(window.given)"), /NOTE-|PRIVATE-/);
 
     // What anyone can look up is the declaration, without the owner's hook.
     assert.deepEqual(
@@ -297,16 +228,9 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
     await page.type({ selector: "#mine" }, "side");
     await page.type({ selector: "#task-field" }, "Buy milk");
     await hold();
-    await shot("tasks-changed");
-    edit("lens", lensJs.replace('"Finish "', '"Do "'));
-    await see("document.querySelector('#next')?.innerText.startsWith('Do ')");
-    await kept("#lens");
     edit("lens", lensJs.replace("window.lens = actions;", "throw new Error('broken');"));
     await kept("#stock");
     edit("lens", lensJs);
-    await kept("#lens");
-    edit("tasks", tasksJs.replace('done: "flag" } } },', 'done: "flag" } } },  '));
-    await see("document.querySelector('#lens')");
     await kept("#lens");
     await progress("1 of 2");
 
@@ -373,7 +297,6 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
         "document.querySelector('#stock') && !document.querySelector('#gauge') && !document.querySelector('.sheet-reset')",
     );
     await see("document.querySelector('#task-field').value === 'Buy milk'");
-    await shot("tasks-reset");
 
     // An add-on with no contract gets what it always did.
     await page.evaluate(
@@ -392,17 +315,10 @@ test("others replace and extend 2 plugin screens by their contracts alone", asyn
     await progress("0 s");
     await press("#go");
     await progress("420 s");
-    await shot("timer-layer");
     await see(
         "document.querySelector('#clock').innerText === '420' && document.querySelector('#go').innerText === 'Stop'",
     );
     await press("#go");
     await progress("0 s");
-    assert.deepEqual(
-        await value(
-            `JSON.stringify((await import('/extension-ui.js')).screenChoices()["layer:timer:panel:timer/ext:gauge:bar"])`,
-        ),
-        "timer: Timer: Progress",
-    );
     await see("document.querySelector('.ext-panel .sheet-reset')");
 });

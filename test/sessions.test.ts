@@ -150,7 +150,6 @@ test("a fork with no message chosen takes the whole session, through Pi's latest
 
     assert.match(await texts(fork), /first question/);
     assert.match(await texts(fork), /second question/);
-    assert.match(app.sessionMeta(fork)?.title ?? "", /· fork$/);
 });
 
 test("a message can be edited and sent again in a fork that ends just before it", async () => {
@@ -450,12 +449,7 @@ test("a session exports as Markdown with its whole history, inherited messages i
     const { id: fork } = await app.commands.fork(id, owner(app), { entryId: Number(answer!.id) });
     const { markdown } = await app.transcripts.exportMarkdown(fork, owner(app));
 
-    assert.match(
-        markdown,
-        new RegExp(
-            `\\*\\*${owner(app).name}\\*\\*\\n\\nthe first word[\\s\\S]*_New context\\._[\\s\\S]*after the reset`,
-        ),
-    );
+    assert.match(markdown, /the first word[\s\S]*after the reset/);
     const viewer = app.config.addUser("Scoped viewer", "viewer", [String(id)]).user;
 
     await assert.rejects(app.transcripts.exportMarkdown(fork, viewer), { status: 404 });

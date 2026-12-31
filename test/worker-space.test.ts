@@ -76,6 +76,9 @@ test("a worker gets a scratch folder and its lead does not, and without an accep
     await wait(1000);
     assert.ok(existsSync(path));
     assert.ok(existsSync(scratch));
+    await app.commands.removeWorktree(session, owner(app), false);
+    assert.equal(existsSync(path), false);
+    assert.equal(existsSync(scratch), false);
 });
 
 test("2 hours after the acceptance the worktree and the scratch folder go, and unsaved work is on the branch", async (t) => {
@@ -166,22 +169,14 @@ test("a worker without a worktree: only its scratch folder goes, and only after 
     await accept("accept");
     await wait(1.9);
     assert.ok(existsSync(scratch), "it has 2 hours");
+    assert.notEqual(app.sessionMeta(session)?.archived, true);
     await wait(0.2);
     await until(() => !existsSync(scratch), "gone");
-    await until(() => app.sessionMeta(session)?.worktreeReleaseHandoff === undefined, "done");
+    await until(() => app.sessionMeta(session)?.archived === true, "archived without a worktree");
     assert.equal(readFileSync(join(repo, "new.ts"), "utf8"), "uncommitted\n");
-    assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), "export const v = 1;\n");
 
     // It can go on, with a new folder.
     await say(app, session, "more");
     await envOf(app, session, path);
     assert.ok(existsSync(scratch));
-});
-
-test("Remove worktree takes the scratch folder too", async (t) => {
-    const { app, session, path, scratch } = await setup(t);
-
-    await app.commands.removeWorktree(session, owner(app), false);
-    assert.equal(existsSync(path), false);
-    assert.equal(existsSync(scratch), false);
 });

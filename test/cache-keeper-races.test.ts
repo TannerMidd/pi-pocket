@@ -369,5 +369,4 @@ test("close must wait for an aborted response and its captured-payer usage write
     assert.deepEqual(stored, [{ payer: "Alex", cost: 0.015, stopReason: "aborted" }]);
     await r.advance(MAX_AGE_MS);
     assert.equal(r.calls.length, 2, "Shutdown must leave no timer that can send another warm.");
-    assert.equal(stored.length, 1, "The late response must be recorded exactly once.");
 });

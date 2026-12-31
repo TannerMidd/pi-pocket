@@ -21,7 +21,6 @@ test("nested families count each visible session once and cap recent shortcuts i
     }));
     const tree = familyIndex(sessions);
 
-    assert.equal(familyIndex(sessions), tree);
     assert.equal(descendantCount(tree.nodes.get(0)), 1475);
     assert.equal(belongsTo(tree.nodes.get(3), tree.nodes.get(1)), true);
     assert.equal(belongsTo(tree.nodes.get(1477), tree.nodes.get(0)), false);

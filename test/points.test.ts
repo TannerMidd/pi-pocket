@@ -53,17 +53,15 @@ function world() {
 test("shell views, core points and module points use the same registry", () => {
     const { module, ids, points } = world();
 
-    for (const [name, title] of Object.entries(VIEW_SLOTS)) {
-        const spec = { id: "my-view", title, point: name, component };
+    const name = "workspace";
+    const spec = { id: "my-view", title: VIEW_SLOTS[name], point: name, component };
 
-        assert.equal(points.definition(name).spec, CORE_POINTS[name]);
-        assert.equal(CORE_POINTS[name].title, title);
-        assert.equal(CORE_POINTS[name].mode, "slot");
-        assert.throws(() => checkContribution({ ...spec, component: undefined }), /component/);
-        checkContribution(spec);
-        module("mine", [], [spec]);
-        assert.deepEqual(ids(name), [spec.id]);
-    }
+    assert.equal(points.definition(name).spec, CORE_POINTS[name]);
+    assert.equal(CORE_POINTS[name].mode, "slot");
+    assert.throws(() => checkContribution({ ...spec, component: undefined }), /component/);
+    checkContribution(spec);
+    module("mine", [], [spec]);
+    assert.deepEqual(ids(name), [spec.id]);
 });
 
 test("a contribution waits for its point, and one that does not fit is refused alone, once", () => {

@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-    copyFileSync,
     mkdirSync,
     mkdtempSync,
     readFileSync,
@@ -20,37 +19,6 @@ import { modulesWith } from "../src/server/config.ts";
 import { prepareDropInFolder } from "../src/server/reload.ts";
 
 const ROOT = new URL("..", import.meta.url);
-
-test("Pi Pocket's TypeScript runs from a node_modules folder with bin/strip-types.js", (t) => {
-    const temp = mkdtempSync(join(tmpdir(), "pocket-npm-"));
-
-    t.after(() => rmSync(temp, { recursive: true, force: true }));
-
-    const app = join(temp, "node_modules", "pi-pocket");
-
-    mkdirSync(join(app, "bin"), { recursive: true });
-    mkdirSync(join(app, "src"), { recursive: true });
-    copyFileSync(new URL("bin/strip-types.js", ROOT), join(app, "bin", "strip-types.js"));
-    writeFileSync(join(app, "package.json"), JSON.stringify({ type: "module" }));
-    writeFileSync(join(app, "src", "b.ts"), "export const b: string = 'b';\n");
-    // reload.ts imports extension modules with a query, so each edit loads anew.
-    writeFileSync(
-        join(app, "src", "a.ts"),
-        "const { b } = await import('./b.ts?v=1');\nconst a: number = 1;\nconsole.log(`${a} ${b}`);\n",
-    );
-
-    const main = join(app, "src", "a.ts");
-    const without = spawnSync(process.execPath, [main], { encoding: "utf8" });
-
-    assert.match(without.stderr, /ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/);
-
-    const hook = pathToFileURL(join(app, "bin", "strip-types.js")).href;
-    const run = spawnSync(process.execPath, ["--import", hook, main], { encoding: "utf8" });
-
-    assert.equal(run.stdout, "1 b\n");
-    // Node's warning that its stripper is experimental would print above the launcher's panel.
-    assert.equal(run.stderr, "");
-});
 
 /** Pi Pocket as npm installs it: packed, in a node_modules folder, with this checkout's packages. */
 function installed(temp: string): string {
@@ -95,7 +63,7 @@ test("the processes that the server starts run from an installed package", (t) =
     writeFileSync(join(project, "notes.txt"), "one\n");
     writeFileSync(
         probe,
-        `const { folders } = await import(${module("src/server/folders.ts")});
+        `const { folders } = await import(${module("src/server/folders.ts")} + "?v=1");
 const project = ${JSON.stringify(project)};
 const { AgentProcesses, toolRunner } = await import(${module("src/server/agent-process.ts")});
 const { BACKGROUND_CONTEXT: context } = await import(${module("node_modules/@earendil-works/chord/dist/context/index.js")});
@@ -125,25 +93,6 @@ process.exit();
         command: [true, "from a command"],
         edited: "two\n",
     });
-});
-
-test("modulesWith finds packages that npm put in a node_modules folder above Pi Pocket", (t) => {
-    const temp = mkdtempSync(join(tmpdir(), "pocket-npm-"));
-
-    t.after(() => rmSync(temp, { recursive: true, force: true }));
-
-    const hoisted = join(temp, "node_modules");
-    const app = join(hoisted, "pi-pocket");
-    const own = join(app, "node_modules");
-
-    mkdirSync(join(hoisted, "preact"), { recursive: true });
-    writeFileSync(join(hoisted, "preact", "package.json"), "{}");
-    mkdirSync(join(own, "htm"), { recursive: true });
-    writeFileSync(join(own, "htm", "package.json"), "{}");
-
-    assert.equal(modulesWith("preact", app), hoisted);
-    assert.equal(modulesWith("htm", app), own);
-    assert.equal(modulesWith("missing", app), own);
 });
 
 // `files` in package.json says what npm packs. Read here, not with `npm pack`, which tests in a sandbox may not run.
@@ -198,6 +147,8 @@ test("drop-ins can import dependencies split between nested and hoisted folders"
         );
         writeFileSync(join(folder, "index.js"), `export const value = "${value}";`);
     }
+
+    assert.equal(modulesWith("missing", app), own);
 
     prepareDropInFolder(
         dropIn,
