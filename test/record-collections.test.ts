@@ -177,7 +177,8 @@ const grant = (id: string, user: string, access: "read" | "edit" | null) => ({
 // An alternative workflow: the drop-in supplies its own roster, binds a project to a session and
 // uses ordinary managed rows, service calls and a real tool. No actor or decision comes from the module.
 const teamwork = lists.replace('const fruit = web.records("fruit", {', 'const fruit = web.records("fruit", {scope:"app",').replace('web.provide({read: fruit.read, save: save(fruit)});', `
-    web.provide({read: fruit.read, save: save(fruit), tree:fruit.sharing.read});
+    web.provide({read: fruit.read, save: save(fruit), tree:fruit.sharing.read, query:r => fruit.query(r)});
+    web.route("GET", "query", r => fruit.query(r), {access:"view"});
     for (const [path, access] of [["tree", "owner"], ["team", "steer"]]) {
         web.route("GET", path, r => fruit.sharing.read(r), {access});
         web.route("POST", path, r => fruit.sharing.change(r,r.body.revision,r.body.change), {access});
@@ -206,7 +207,13 @@ test("project managers, membership changes and inherited access stay scoped thro
     };
 
     await s.install("lists", teamwork);
-    await s.install("reader", consumer);
+    const peer = consumer.replace('const service =', `
+        web.route("GET", "query", r => service().query(r), {access:"view"});
+        web.route("GET", "tree", r => service().tree(r));
+        const service =`);
+
+    await s.install("reader", peer);
+    await s.install("editor", peer);
     const root = (await update({ create: "workspace", name: "Studio" })).places[0]!.id;
     const group = (await update({ create: "group", name: "Band" })).groups[0]!.id;
 
@@ -246,6 +253,16 @@ test("project managers, membership changes and inherited access stay scoped thro
     const visible = await api(teamPath, undefined, guest.token);
 
     assert.equal((await api(read, undefined, guest.token)).rows[0]?.id, row);
+    assert.equal((await api("lists/query", undefined, guest.token)).rows[0]?.place, project);
+
+    for (const service of ["reader", "editor"]) {
+        await api(`${service}/tree`, undefined, undefined, 403);
+        const warm = await api(`${service}/query`, undefined, guest.token);
+
+        assert.equal(warm.rows[0]?.id, row);
+        assert.equal(warm.rows[0]?.place, undefined);
+    }
+
     assert.equal((await api(teamPath, undefined, outsider.token)).rows.length, 0);
     assert.match(await tool("read"), /Rehearsal/);
     assert.match(JSON.stringify((await tree(`lists/row/${row}`)).record), /Band · Studio/);
@@ -259,6 +276,11 @@ test("project managers, membership changes and inherited access stay scoped thro
     assert.ok(events.mock.calls.at(-1)?.arguments[0].users?.has(user));
     assert.equal(s.app.canSee(guest.user, first), false);
     assert.deepEqual((await api(teamPath, undefined, guest.token)).rows, []);
+
+    for (const route of ["reader/query", "editor/query", "lists/query"]) {
+        assert.deepEqual((await api(route, undefined, guest.token)).rows, []);
+    }
+
     await api(read, undefined, guest.token, 404);
     await update({ session: Number(first), user, allow: true });
     assert.equal(await tool("read"), "[]");
