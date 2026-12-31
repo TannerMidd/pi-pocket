@@ -6,7 +6,7 @@
 // seams below. Each seam is a request to the track that owns it; until the track lands it, the test skips and says so.
 import { type App, openApp, owner, root, scriptedModel } from "../helpers.ts";
 import type { TestContext } from "node:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -161,7 +161,26 @@ export async function openWorld(
         },
         enable: (file, on) => app.setExtensionEnabled(owner(app), file, on),
         async applyStaged(file, files) {
-            write(files, beginStage(folder, file).folder);
+            // A refused change leaves its draft. As the owner would, move it away and stage again.
+            const begin = () => {
+                try {
+                    return beginStage(folder, file).folder;
+                } catch (error) {
+                    const left = /^(.*) already has changes that are not live/.exec(
+                        (error as Error).message,
+                    )?.[1];
+
+                    if (left === undefined) {
+                        throw error;
+                    }
+
+                    rmSync(left, { recursive: true, force: true });
+
+                    return beginStage(folder, file).folder;
+                }
+            };
+
+            write(files, begin());
 
             return app.loader.applyStaged(file, { still: () => {} });
         },
@@ -229,12 +248,16 @@ export interface StorePause {
 /** What a module's store holds, read by the host with no extension code (also while the module is off). */
 export interface OwnedStoreState {
     readonly ledger: StoreOpLedgerDoc & {
+        /** Track 2: counts the ledger commits that applied an op. */
+        readonly lastDurableSeq: number;
         readonly awaitingPin: Readonly<
             Record<string, readonly { readonly op: string; readonly opSeq: number }[]>
         >;
     };
     /** `pocket.store-mirror.<module>`, the target of `kv.patch`. */
-    readonly mirror: Readonly<Record<string, JsonValue>>;
+    readonly mirror: {
+        readonly namespaces: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
+    };
     readonly pendingIntents: readonly { readonly op: string; readonly opSeq: number }[];
     readonly quarantinedIntents: readonly {
         readonly op: string;

@@ -3,10 +3,18 @@
 // migration brings the store back; an op cut off by a crash inside `withDurable` is finished by the host alone, with the
 // extension off, and applied exactly once. The design's timings (indexed page < 5 ms) are Track 2's benchmarks.
 import { cleanUp, root } from "./helpers.ts";
-import { gate, openWorld, type StorePause } from "./fixtures/depth-kit.ts";
+import {
+    gate,
+    openWorld,
+    OWNED_STORES_SEAM,
+    type OwnedStoresSeam,
+    seamOf,
+    type StorePause,
+} from "./fixtures/depth-kit.ts";
 import {
     durable,
     eventsModule,
+    durableRecord,
     logCounts,
     ok,
     rowIds,
@@ -65,11 +73,18 @@ test("a failing migration rolls back at activation with no write lost; Undo reve
             return;
         }
 
-        const seam = storeSeam(t, world);
+        // The table version is read through Track 2's test seam; without it, only that part skips.
+        const seam = seamOf<OwnedStoresSeam>(world.app.depth.ownedStores, OWNED_STORES_SEAM);
+        const version = (expected: number, when: string) =>
+            t.test(`the store's table is at v${expected} ${when}`, async (part) => {
+                if (seam === undefined) {
+                    part.skip("Track 2 has not landed OwnedStores.state (depth-kit.ts)");
 
-        if (seam === undefined) {
-            return;
-        }
+                    return;
+                }
+
+                assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, expected);
+            });
 
         const before = ids("v1", 200);
 
@@ -93,12 +108,12 @@ test("a failing migration rolls back at activation with no write lost; Undo reve
             (await world.call<{ version: number }>(`x/${STORE_MODULE}/version`)).body.version,
             1,
         );
-        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 1);
+        await version(1, "after the rollback");
         assert.deepEqual(await rowIds(world), [...before, ...landedMeanwhile].sort());
 
         // A good v2: the probe has migrated every table before the first request.
         await world.applyStaged(STORE_FILE, { [STORE_FILE]: eventsModule({ version: 2 }) });
-        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 2);
+        await version(2, "before the first request");
 
         const migrated = await rowIds(world);
 
@@ -110,7 +125,7 @@ test("a failing migration rolls back at activation with no write lost; Undo reve
             (await world.call<{ version: number }>(`x/${STORE_MODULE}/version`)).body.version,
             1,
         );
-        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 1);
+        await version(1, "after Undo");
         assert.deepEqual(await rowIds(world), migrated);
         await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["after-undo"] } }));
     } finally {
@@ -133,6 +148,7 @@ test("the intent is kept until the Durable commit is checkpointed", async (t) =>
         }
 
         const seen: StorePause[] = [];
+        const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
 
         seam.pauseAt(STORE_MODULE, "before-step-3", (at) => {
             seen.push(at);
@@ -148,7 +164,8 @@ test("the intent is kept until the Durable commit is checkpointed", async (t) =>
 
         assert.deepEqual(state.pendingIntents, []);
         assert.ok(state.appliedOps.includes("op-barrier"));
-        assert.deepEqual(await logCounts(world), { "op-barrier": 1 });
+        assert.equal(state.mirror.namespaces.ops?.["op-barrier"], true);
+        assert.equal(state.ledger.lastDurableSeq, applied + 1, "applied once");
     } finally {
         await world.close();
     }
@@ -165,19 +182,23 @@ test("an op cut off by a crash is finished by the host alone, with the extension
             return;
         }
 
-        if (storeSeam(t, world) === undefined) {
+        const seam = storeSeam(t, world);
+
+        if (seam === undefined) {
             return;
         }
 
+        const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
         const config = join(data, "config.json");
         const loads = () =>
             existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n").length : 0;
-        const expected: Record<string, number> = {};
 
-        for (const [point, op] of [
-            ["after-step-1", "op-crash-1"],
-            ["after-step-2", "op-crash-2"],
-        ] as const) {
+        for (const [index, [point, op]] of (
+            [
+                ["after-step-1", "op-crash-1"],
+                ["after-step-2", "op-crash-2"],
+            ] as const
+        ).entries()) {
             await world.close();
             open = false;
 
@@ -236,14 +257,41 @@ test("an op cut off by a crash is finished by the host alone, with the extension
             );
 
             // The Durable side was applied exactly once: rolled forward after Step 1, not again after Step 2.
+            assert.equal(state.mirror.namespaces.ops?.[op], true, point);
+            assert.equal(
+                state.ledger.lastDurableSeq,
+                applied + index + 1,
+                `${point}: applied once`,
+            );
             await world.enable(STORE_FILE, true);
-            expected[op] = 1;
-            assert.deepEqual(await logCounts(world), expected, point);
             assert.ok((await rowIds(world)).includes(`d-${op}`), point);
         }
     } finally {
         if (open) {
             await world.close();
         }
+    }
+});
+
+test("a record.applyChanges op is applied once in Tier A", async (t) => {
+    const world = await openWorld(["ownedStores", "recordsV2"]);
+
+    try {
+        if (!(await startEvents(t, world))) {
+            return;
+        }
+
+        const reply = await durableRecord(world, ["op-record"]);
+
+        if (reply.status === 501) {
+            t.skip("Track 1 executor: record.applyChanges has no host records executor yet");
+
+            return;
+        }
+
+        assert.equal(reply.status, 200, reply.text);
+        assert.deepEqual(await logCounts(world), { "op-record": 1 });
+    } finally {
+        await world.close();
     }
 });

@@ -1,6 +1,8 @@
 // The owned-store drop-in of the Tier B acceptance tests (Track 2), and the calls that the tests make on it. `events.ts`
-// keeps an event log in its own store, and a Tier A log of the Durable side of each `withDurable`: replaying an op twice
-// adds a second log row, so a count of 1 proves that no op was applied again.
+// keeps an event log in its own store. The Durable side of each `withDurable` is a `kv.patch` of the store mirror by
+// default: it is idempotent, so the tests count applies through the ledger (`lastDurableSeq` goes up by exactly 1 for
+// each applied op). The `record` variant adds a row to a Tier A log instead, where a second apply adds a second row; it
+// needs Track 1's records executor.
 import assert from "node:assert/strict";
 import type {
     OwnedStoreRestoreResult,
@@ -83,7 +85,7 @@ export default (_host: any, web: any) => {
     web.route("POST", "delete", async (request: any) => {
         await store.tx(async (tx: any) => {
             for (const id of request.body.ids) {
-                tx.delete(Events, id);
+                tx.delete(Events, { id });
             }
         });
 
@@ -99,13 +101,15 @@ export default (_host: any, web: any) => {
         return { ids: rows.map((each) => each.id).sort(), labels: rows.map((each) => each.label ?? null) };
     });
     web.route("POST", "durable", async (request: any) => {
-        const { ops } = request.body;
+        const { ops, record } = request.body;
 
         for (const op of ops) {
             await store.withDurable(
                 op,
                 async (tx: any) => tx.put(Events, row("d-" + op)),
-                { kind: "record.applyChanges", collection: "log", changes: [{ add: { op } }] },
+                record === true
+                    ? { kind: "record.applyChanges", collection: "log", changes: [{ add: { op } }] }
+                    : { kind: "kv.patch", namespace: "ops", patch: { [op]: true } },
             );
         }
 
@@ -157,11 +161,15 @@ export async function ok<T>(reply: Promise<{ status: number; body: T; text: stri
     return body;
 }
 
-/** Ops through `withDurable`, one after the other. */
+/** Ops through `withDurable`, one after the other, each with a `kv.patch`. */
 export const durable = (world: DepthWorld, ops: readonly string[]) =>
     ok(world.call(`x/${STORE_MODULE}/durable`, { body: { ops } }));
 
-/** How many times the Durable side of each op was applied. */
+/** The same with `record.applyChanges`: the raw reply, as it is 501 until Track 1's executor is there. */
+export const durableRecord = (world: DepthWorld, ops: readonly string[]) =>
+    world.call(`x/${STORE_MODULE}/durable`, { body: { ops, record: true } });
+
+/** How many times the `record` Durable side of each op was applied (Track 1 executor). */
 export const logCounts = (world: DepthWorld) =>
     ok(world.call<Record<string, number>>(`x/${STORE_MODULE}/log`));
 

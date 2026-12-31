@@ -8,7 +8,6 @@ import type { DepthWorld } from "./fixtures/depth-kit.ts";
 import type { OwnedStoreSnapshotManifest } from "../src/server/api/owned-store.ts";
 import {
     durable,
-    logCounts,
     restore,
     snapshot,
     startEvents,
@@ -165,6 +164,8 @@ test("Undo to snapshots past the 1,024-op window never applies an op again", asy
         );
 
         // Case 1 on both restores: found in pinned, never applied again, and the intent is gone.
+        const applied = ledger.lastDurableSeq;
+
         for (const [id, op] of [
             [s0.id, "op-old-1"],
             [s1.id, "op-race-1"],
@@ -179,7 +180,7 @@ test("Undo to snapshots past the 1,024-op window never applies an op again", asy
 
             assert.deepEqual(state.pendingIntents, [], id);
             assert.deepEqual(state.quarantinedIntents, [], id);
-            assert.equal((await logCounts(world))[op], 1, `${op} applied once`);
+            assert.equal(state.ledger.lastDurableSeq, applied, `${op} not applied again`);
         }
     } finally {
         await world.close();
@@ -200,6 +201,7 @@ test("an untracked backup's aged-out op is quarantined and never applied again",
         await seam.forgetPins(STORE_MODULE, backup.id);
         await many(world, seam, "op", AFTER);
 
+        const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
         const result = await restore(world, backup.id);
         const state = await seam.state(STORE_MODULE);
 
@@ -210,7 +212,7 @@ test("an untracked backup's aged-out op is quarantined and never applied again",
             state.quarantinedIntents.map(({ op, reason }) => ({ op, reason })),
             [{ op: "op-lost-1", reason: "aged_out" }],
         );
-        assert.equal((await logCounts(world))["op-lost-1"], 1, "applied once");
+        assert.equal(state.ledger.lastDurableSeq, applied, "not applied again");
     } finally {
         await world.close();
     }
@@ -226,9 +228,11 @@ test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
 
         const ops = Array.from({ length: 8 }, (_, index) => `op-par-${index}`);
 
+        const applied = (await seam.state(STORE_MODULE)).ledger.lastDurableSeq;
+
         await Promise.all(ops.map((op) => durable(world, [op])));
 
-        const { recent } = (await seam.state(STORE_MODULE)).ledger;
+        const { recent, lastDurableSeq } = (await seam.state(STORE_MODULE)).ledger;
         const ours = recent.filter(({ op }) => ops.includes(op));
 
         assert.equal(ours.length, ops.length);
@@ -241,10 +245,7 @@ test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
             );
         }
 
-        assert.deepEqual(
-            Object.values(await logCounts(world)).filter((count) => count !== 1),
-            [],
-        );
+        assert.equal(lastDurableSeq, applied + ops.length, "each op applied once");
     } finally {
         await world.close();
     }
