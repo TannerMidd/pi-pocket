@@ -42,7 +42,8 @@ Try a failure: add `throw new Error("broken update");` inside `setup` in `my-tit
 
 `plugin.test.mjs` stays outside the pack. Export a default function (async is fine). Throw or use `node:assert/strict` to fail. It receives:
 
-- `request(path, { as, method, body })`: a relative path of **your module**, a trial user (`"owner"` by default, `"guest"` or `"viewer"`), an HTTP method (`"GET"` by default) and an optional JSON body. It answers `{ status, data }` for [JSON routes](routes.md), including error statuses. No token or app object is passed to your test.
+- `request(path, { as, method, body })`: a relative path of **your module**, a trial user (`"owner"` by default, `"guest"`, `"guest2"` or `"viewer"`), an HTTP method (`"GET"` by default) and an optional JSON body. It answers `{ status, data }` for [JSON routes](routes.md), including error statuses. No token or app object is passed to your test.
+- `userIds`: the account IDs for those same names, shared by all peers and phases of this trial. The 2 guests have the same role but different IDs. In the [chart test](npm/chart/plugin.test.mjs), the owner picks `userIds.guest` from the table's recipients and shares 1 of 2 rows. `{ as: "guest" }` sees `plum ▇`, `{ as: "guest2" }` sees no bars, and revoking the grant clears the first guest's chart too.
 - `declares`: a copy of [what the module registered](reference/gallery-entry.md#what-an-entry-declares). `phase` is `"current"` unless testing an update as above.
 - `provider(name)`: the name of the current server service provider, or `undefined`. An optional peer can be absent. For a required one, assert `assert.ok(provider("cap:formatter"), "Needs a formatter")`. [Discovery](reference/web.md#provide) never gives access.
 - `sessionId`: the scripted session. `peer(packageName)` returns `{ request }` for a supplied npm peer or `undefined`. These requests use the same trial users and [route access checks](routes.md#who-may-use-it) as `request`.

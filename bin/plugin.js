@@ -193,7 +193,7 @@ function routes(port, name, tokens) {
 
         if (!url.href.startsWith(base) || !tokens.has(as)) {
             throw new Error(
-                "Use a route in your module and the owner, guest or viewer of this trial.",
+                "Use a route in your module and the owner, guest, guest2 or viewer of this trial.",
             );
         }
 
@@ -372,8 +372,12 @@ export async function prepare(command, root, options, dropIns) {
         const tokens = new Map([
             ["owner", app.config.ownerToken],
             ["guest", app.config.addUser("Guest", "guest").token],
+            ["guest2", app.config.addUser("Guest 2", "guest").token],
             ["viewer", app.config.addUser("Viewer", "viewer").token],
         ]);
+        const userIds = Object.fromEntries(
+            Array.from(tokens, ([as, token]) => [as, app.config.userByToken(token).id]),
+        );
         const request = routes(port, name, tokens);
         const provider = (service) => app.webs.provider(service);
         const peers = new Map();
@@ -419,6 +423,7 @@ export async function prepare(command, root, options, dropIns) {
                 request,
                 provider,
                 sessionId: sample,
+                userIds: { ...userIds },
                 peer: (id) => peers.get(id),
                 declares: structuredClone(entry.declares),
             });
