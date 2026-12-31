@@ -1,7 +1,13 @@
 /** Versioned drop-in records. Only a live route or checked tool can write, never registration or activation. */
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { defineDoc, type ConversationId, type Storage } from "@earendil-works/pi-durable";
+import {
+    defineDoc,
+    type ConversationId,
+    type DocumentReader,
+    type Storage,
+    type Tx,
+} from "@earendil-works/pi-durable";
 import type {
     AdoptedRecords,
     ConversationRecords,
@@ -23,10 +29,10 @@ import {
     writeSharing,
     type SharingContext,
 } from "./record-sharing.ts";
-import { recordLimits, rowId } from "./record-fields.ts";
+import { recordLimits, reference, rowId, validName } from "./record-fields.ts";
 import { nativeTree } from "./sharing-docs.ts";
 import { type BaseRead, BaseTables, RecordIndexes } from "./record-index.ts";
-import type { RecordChangeSet } from "./api/records-v2.ts";
+import type { RecordChange as RecordEdit, RecordChangeSet } from "./api/records-v2.ts";
 import { prepareQuery } from "./record-query.ts";
 import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
 import {
@@ -418,6 +424,12 @@ export class RecordStores {
     ) {
         this.#onChange = onChange;
         this.#bindings = bindings;
+    }
+
+    /** Drop what a write outside a save can change, with no event (`recordApplyChangesExecutor`). */
+    dropCached(change: RecordChange) {
+        this.#indexes.invalidate(change.module, change);
+        this.#tables.invalidate(change.module, change);
     }
 
     /**
@@ -1179,4 +1191,147 @@ export class RecordStores {
             },
         };
     }
+}
+
+/** The host-declared Durable op that applies record changes (Track 2's `DurableIntentOp`). */
+export type RecordIntent = {
+    readonly kind: "record.applyChanges";
+    readonly collection: string;
+    readonly conversationId?: number;
+    readonly changes: readonly RecordEdit[];
+};
+
+/** Track 2's `DurableIntentExecutor` (`owned-store-intents.ts`), by shape, with `committed` added. */
+export interface RecordIntentExecutor {
+    check(module: string, op: { readonly kind: string }): void;
+    precheck(
+        harness: Pick<DocumentReader, "snapshot">,
+        module: string,
+        op: { readonly kind: string },
+    ): Promise<void>;
+    apply(tx: Tx, module: string, op: { readonly kind: string }): Promise<void>;
+    /** After the commit of `apply` settled: drop cached views and tell live watches. */
+    committed(module: string, op: { readonly kind: string }): void;
+}
+
+const intentRefused = (message: string) => new HttpError(409, `record.applyChanges: ${message}`);
+
+/**
+ * The stored history of the op's collection, and refusals of what a host op cannot decide alone: a protected collection
+ * needs an actor for its sharing, and a link needs the rows of another collection, which a transaction cannot read
+ * without making the document.
+ */
+function intentSet(sets: History[], op: RecordIntent) {
+    const set = sets.find((entry) => entry.name === op.collection);
+
+    if (!set || set.mode === "adopt") {
+        throw intentRefused("the collection has no stored records history.");
+    }
+
+    if ((set.scope === "app") !== (op.conversationId === undefined)) {
+        throw intentRefused("give a conversationId only for a conversation collection.");
+    }
+
+    if (set.grants) {
+        throw intentRefused("a collection with item grants needs a person's request.");
+    }
+
+    const linked = (entry: History) =>
+        entry.versions.flatMap((step) => Object.values(step.fields).map(reference));
+
+    if (
+        linked(set).some(Boolean) ||
+        sets.some((entry) => entry !== set && linked(entry).includes(set.name))
+    ) {
+        throw intentRefused("a collection with links needs a person's request.");
+    }
+
+    return set;
+}
+
+function intentEdits(set: History, op: RecordIntent) {
+    const edits = checkedChanges(op.changes, set);
+
+    if (edits.some((edit) => !("add" in edit || "replace" in edit || "remove" in edit))) {
+        throw intentRefused("only add, replace and remove changes.");
+    }
+
+    return edits;
+}
+
+function asIntent(op: { readonly kind: string }): RecordIntent {
+    const intent = op as RecordIntent;
+
+    if (
+        intent.kind !== "record.applyChanges" ||
+        !validName(intent.collection) ||
+        (intent.conversationId !== undefined &&
+            (!Number.isSafeInteger(intent.conversationId) || intent.conversationId <= 0)) ||
+        !Array.isArray(intent.changes)
+    ) {
+        throw new HttpError(400, "Check the record.applyChanges op.");
+    }
+
+    return intent;
+}
+
+/**
+ * The host executor of `record.applyChanges` (`ops.register("record.applyChanges", recordApplyChangesExecutor(stores))`).
+ * It applies add, replace and remove changes of one plain collection in the ledger's Durable transaction, against the
+ * stored history only: no module code runs, and the module may be off (recovery).
+ */
+export function recordApplyChangesExecutor(stores: RecordStores): RecordIntentExecutor {
+    const change = (module: string, op: RecordIntent): RecordChange => ({
+        module,
+        collection: op.collection,
+        ...(op.conversationId === undefined
+            ? {}
+            : { source: op.conversationId as unknown as ConversationId }),
+    });
+
+    return {
+        check(_module, op) {
+            asIntent(op);
+        },
+        async precheck(harness, module, op) {
+            const intent = asIntent(op);
+            const { ledger } = ledgerDocument(module);
+            const doc = await harness.snapshot(ledger, context);
+
+            if (doc === undefined) {
+                throw intentRefused("the module has no stored records.");
+            }
+
+            intentEdits(intentSet(decode(doc, module), intent), intent);
+        },
+        async apply(tx, module, op) {
+            const intent = asIntent(op);
+            const { fresh, ledger } = ledgerDocument(module);
+            const meta = await tx.doc(ledger);
+
+            if (meta.schema === fresh) {
+                throw intentRefused("the module has no stored records.");
+            }
+
+            const sets = decode(meta, module);
+            const set = intentSet(sets, intent);
+            const edits = intentEdits(set, intent);
+            const docs = documents(module, { reader: set, catalog: sets });
+            const draft =
+                intent.conversationId === undefined
+                    ? await tx.doc(docs.shared)
+                    : await tx.doc(
+                          docs.records,
+                          intent.conversationId as unknown as ConversationId,
+                      );
+            const data = openRows(draft.schema === docs.fresh ? undefined : draft, set, set);
+
+            applyChanges(data, edits, set, set);
+            Object.assign(draft, data);
+            stores.dropCached(change(module, intent));
+        },
+        committed(module, op) {
+            stores.publish(change(module, asIntent(op)));
+        },
+    };
 }

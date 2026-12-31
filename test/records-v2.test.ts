@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type {
     QueryDeltaOp,
     RecordQueryDeltaEvent,
@@ -13,6 +14,7 @@ import { HttpError } from "../src/server/errors.ts";
 import { createHandler } from "../src/server/http.ts";
 import { BaseTable, SPLICE_ROWS, sortSliced } from "../src/server/record-index.ts";
 import type { SavedRows } from "../src/server/record-rows.ts";
+import { recordApplyChangesExecutor } from "../src/server/record-stores.ts";
 import { cleanUp, fakeTab, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import {
     HISTORY_BYTES,
@@ -509,4 +511,87 @@ test("multi-join queries and live query deltas for the owner and a guest with ro
     useRecordsV2(false);
     await api("x/work/query", { joins }, undefined, 400);
     useRecordsV2(true);
+});
+
+const notes = `export const pocketApi = 2;
+export default (_, web) => {
+    const notes = web.records("notes", { scope: "app", versions: [{ version: 1, fields: { text: "string" } }] });
+    web.records("secret", { scope: "app", grants: true, versions: [{ version: 1, fields: { text: "string" } }] });
+    web.route("POST", "add", async (r) => notes.save(r, (await notes.read(r)).revision, [{ add: { text: r.body.text } }]));
+    web.route("GET", "read", (r) => notes.read(r));
+};`;
+
+test("record.applyChanges applies host-only changes with the module off, against the stored history", async (t) => {
+    const data = join(root, "record-intents");
+    const folder = join(data, "extensions");
+
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "notes.ts"), notes);
+    const app = await openApp(scriptedModel(), data);
+
+    t.after(() => app.close());
+    const enabled = (on: boolean) => app.setExtensionEnabled(owner(app), "notes.ts", on);
+
+    await enabled(true);
+
+    const listen = { host: "127.0.0.1", port: 0 };
+    const server = createServer(createHandler({ app, listen, restart: () => {} }));
+
+    await new Promise<void>((done) => server.listen(listen, done));
+    t.after(() => {
+        server.closeAllConnections();
+        server.close();
+    });
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+    const call = async (path: string, body?: object) => {
+        const response = await fetch(`${base}/api/x/notes/${path}`, {
+            headers: {
+                authorization: `Bearer ${app.config.ownerToken}`,
+                "x-pocket": "1",
+                "content-type": "application/json",
+            },
+            ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+        });
+
+        assert.equal(response.status, 200);
+
+        return (await response.json()) as { rows: { id: string; fields: { text: string } }[] };
+    };
+
+    const [kept] = (await call("add", { text: "kept" })).rows;
+
+    await call("add", { text: "gone" });
+    const gone = (await call("read")).rows.find((row) => row.fields.text === "gone")!;
+
+    await enabled(false);
+    const executor = recordApplyChangesExecutor(app.webs.stores);
+    const op = {
+        kind: "record.applyChanges",
+        collection: "notes",
+        changes: [
+            { add: { text: "from the host" } },
+            { replace: kept!.id, fields: { text: "kept, changed" } },
+            { remove: gone.id },
+        ],
+    };
+
+    executor.check("notes", op);
+    await executor.precheck(app.harness, "notes", op);
+    await app.harness.commit((tx) => executor.apply(tx, "notes", op), BACKGROUND_CONTEXT);
+    executor.committed("notes", op);
+
+    // A protected collection needs a person's sharing decision; a bad change refuses the op before any write.
+    for (const bad of [
+        { ...op, collection: "secret" },
+        { ...op, changes: [{ add: { text: 1 } }] },
+        { ...op, conversationId: 1 },
+    ]) {
+        await assert.rejects(executor.precheck(app.harness, "notes", bad), HttpError);
+    }
+
+    await enabled(true);
+    const texts = (await call("read")).rows.map((row) => row.fields.text).sort();
+
+    assert.deepEqual(texts, ["from the host", "kept, changed"]);
 });
