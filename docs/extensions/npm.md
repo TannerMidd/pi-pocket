@@ -17,7 +17,21 @@ These are example package names. Use the name from a publisher you trust. Give a
 - **In the terminal**, type `yes` to accept. `--preview` stops before that. Piped input cannot approve. The command uses the local launcher's numeric loopback address and owner sign-in. If you use a different data folder, set `PI_POCKET_DIR` to the same folder as the launcher. On a remote server or Unix socket, use chat instead. The terminal does not try browser setup in a tab.
 - **Both** check the release and requirements again. If anything changed, start with a new preview. Install turns the drop-in on. Update needs a newer version with the same package and module names. The prompt says if it will turn an off extension on again. Files go live together. A failed server setup leaves the prior files in place. Direct effects of approved code cannot be undone.
 
-Under **Tools → Extensions → Installed**, use the ordinary switch to turn it off or on. The source line shows its npm version and requirements. Updates are never automatic. Ask Pi to undo the last staged installation or update to restore the files, not stored data. Removal turns it off and removes its files, not its records or any other extension. The receipt `<module>.npm.json` is part of the same change. Keep your own edits under another name: npm updates and removal stop if files differ from the installed version.
+## Which extension satisfies a requirement?
+
+A string range such as `"@orchard/table": "^1.0.0"` needs that exact package, at a compatible version. For a requirement with both `version` and `contract`, the named package must satisfy **both** ranges. The author also allows another implementation: a different npm package or a local drop-in must satisfy the **contract** range, not the other publisher's package version. The preview names the provider it found. An incompatible or ambiguous installation of the named package stops the change.
+
+For example, a locally maintained `fruit-table.ts` can provide the same typed service through `web.provide`. Put `{"name":"fruit-table","version":"1.0.0"}` in `fruit-table.contract.json` beside it. Use the actual service name and exact version you implement. The name must match the file and the `web.use("fruit-table")` lookup. Review the code and turn the drop-in on separately. Reload it after a change to the declaration. The host checks the running service, declaration and files, not the behavior of every method. The declaration does not prove who wrote the code, confer npm ownership or grant access to data.
+
+In **Tools → Extensions → Installed**, the source line shows the installed npm version and requirements. Before you switch off a provider, the app names enabled npm extensions that need it. Choose **Keep it on** or **Turn off**. Other extensions stay on and may stop working.
+
+## Update, undo or remove
+
+Updates are never automatic. After an update in chat, tap **Undo** in the notice in the tab that asked. It restores the previous files and npm receipt. If the update turned the extension on, Undo also turns it off. An already enabled extension stays on. A reload, another switch, a newer edit or leaving the original tab can invalidate that Undo.
+
+For a terminal update, or after the notice goes away, ask Pi in an owner conversation: **“Undo the last staged update of `fruit-chart.ts`.”** Use your module's file name. This uses `extension_staged` → `undo`, not an npm downgrade. Check that the last staged change is the one you mean. Undo restores files, **not stored data or direct effects**.
+
+Removal turns it off and removes its files, not its records or any other extension. Keep the host's `<module>.npm.json` receipt and `.staged/` journal with the installation. Do not copy them to claim a package name. Keep your own edits separately: npm updates and removal stop if files differ from the installed version.
 
 ## Publish an ordinary drop-in
 

@@ -19,7 +19,7 @@ import { mayUse } from "../extension-web.ts";
 import type { GuardStatus } from "../lancet.ts";
 import { LOCAL_CLASSIFIER_SPEC, type LocalClassifierStatus } from "../local-classifier.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "../models.ts";
-import { npmSource } from "../npm-extensions.ts";
+import { npmDetails } from "../npm-extensions.ts";
 import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
@@ -68,13 +68,13 @@ export async function extensions(
     const owner = user.role === "owner";
     // A load error can name the server's folders too.
     // Modules' routes are the owner's to know: others see only whose tabs load a browser module.
-    const modules = app.loader.list().map(({ path, error, web, edit, ...module }) =>
+    const installed = app.loader.list();
+    const details = owner ? npmDetails(app, installed) : undefined;
+    const modules = installed.map(({ path, error, web, edit, ...module }) =>
         owner
             ? {
                   ...module,
-                  ...(path === undefined
-                      ? {}
-                      : { path, npm: npmSource(join(app.dataDir, "extensions"), module.file) }),
+                  ...(path === undefined ? {} : { path, ...details?.get(module.file) }),
                   ...(web === undefined ? {} : { web }),
                   ...(error === undefined ? {} : { error }),
                   ...(edit === undefined ? {} : { edit }),

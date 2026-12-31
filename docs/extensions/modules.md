@@ -19,7 +19,7 @@ Open **Tools → Extensions → Installed**. Select a name to inspect it: the [d
 
 - A drop-in appears in Installed when its file is there. It is off.
 - When the owner turns it on, Pi Pocket loads it.
-- When the owner turns it off, Pi Pocket removes all that it installed, its routes and browser module too.
+- When the owner turns it off, Pi Pocket removes all that it installed, its routes and browser module too. If enabled [npm extensions](npm.md) require it, the switch names them first. Choose **Keep it on** or **Turn off**. The other extensions stay on.
 
 An agent cannot turn on a drop-in by itself. For a change that the owner asked for, call `apply_customization`: the owner allows it with 1 tap in the conversation ([Changing the app with Pi](customize.md#3-show-it-in-the-app)). Else, the owner turns it on in **Tools → Extensions → Installed**.
 

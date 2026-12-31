@@ -14,7 +14,7 @@ import {
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -150,6 +150,34 @@ async function request(path: string, body?: unknown, token = app.config.ownerTok
 
 const npm = (action: string, spec: string, digest?: string) =>
     request("extensions/npm", { action, spec, digest });
+
+function publishPeer(
+    name: string,
+    module: string,
+    options: { version?: string; contract?: string; requires?: Record<string, unknown> } = {},
+) {
+    const { version = "1.0.0", requires, contract } = options;
+
+    publish(
+        name,
+        version,
+        tar({
+            "package.json": JSON.stringify({
+                name,
+                version,
+                ...(contract && { exports: { "./contract": { types: "./contract.d.ts" } } }),
+                piPocket: {
+                    module,
+                    api: 2,
+                    requires,
+                    ...(contract && { contract: { name: module, version: contract } }),
+                },
+            }),
+            ...(contract && { "contract.d.ts": "export interface Service { count(): number }" }),
+            [`${module}.ts`]: "export default (_, web) => { web.provide({ count: () => 1 }); };",
+        }),
+    );
+}
 
 const good = async (reply: ReturnType<typeof request>) => {
     const { status, body } = await reply;
@@ -350,7 +378,9 @@ test("CLI and conversation share verified releases, consent and the live table/c
     assert.doesNotMatch(readFileSync(file("fruit-chart.ts"), "utf8"), /new release/);
     const again = await good(npm("update", terrace));
 
-    await good(npm("update", terrace, again.digest));
+    const updated = await good(npm("update", terrace, again.digest));
+
+    assert.match(updated.result!, /Ask Pi .* undo the last staged update of fruit-chart.ts/);
     const remove = await card("remove");
 
     assert.match(remove.approval.customization!.title, /Remove @terrace\/chart@1.2.0/);
@@ -363,6 +393,112 @@ test("CLI and conversation share verified releases, consent and the live table/c
     writeFileSync(file("fruit-chart.ts"), "// owner's own drop-in");
     assert.equal((await npm("install", terrace)).status, 409);
     assert.equal(readFileSync(file("fruit-chart.ts"), "utf8"), "// owner's own drop-in");
+});
+
+test("a local contract needs explicit consent, exact live identity and a compatible version, never npm provenance", async () => {
+    const spec = "@fruit/pie";
+    const provider = "@fruit/garden";
+    const service = "garden";
+    const source = "garden.ts";
+    const declaration = file("garden.contract.json");
+    const need = { version: "^1", contract: { name: service, version: "^2" } };
+    const declare = (name: string, version: string) =>
+        writeFileSync(declaration, JSON.stringify({ name, version }));
+    const preview = () => npm("install", spec);
+
+    publishPeer(spec, "pie", { requires: { [provider]: need } });
+    declare(service, "2.1.0");
+    writeFileSync(
+        file(source),
+        `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'ran');`,
+    );
+    assert.equal((await preview()).status, 409);
+    assert.ok(!existsSync(marker), "a preview never loads an off provider");
+    writeFileSync(file(source), "export default () => ({name: 'no-service'});");
+    await app.setExtensionEnabled(owner(app), source, true);
+    assert.match((await preview()).body.error!, /provides the garden service/);
+    writeFileSync(file("_garden.ts"), "export const count = () => 1;");
+    writeFileSync(
+        file(source),
+        `import { count } from "./_garden.ts"; export default (_, web) => { web.provide({ count }); };`,
+    );
+    declare("not-garden", "2.1.0");
+    await app.reloadExtension(source);
+    assert.equal((await preview()).status, 409);
+    declare(service, "1.9.0");
+    await app.reloadExtension(source);
+    assert.match((await preview()).body.error!, /1.9.0 does not satisfy/);
+    declare(service, "2.1.0");
+    assert.equal(
+        (await preview()).status,
+        409,
+        "a new declaration is not part of the live revision",
+    );
+    await app.reloadExtension(source);
+    publishPeer(spec, "pie", { requires: { [provider]: "^1" } });
+    assert.equal((await preview()).status, 409, "package-only means package-only");
+    publishPeer(spec, "pie", { requires: { [provider]: need } });
+    const first = await good(preview());
+
+    assert.match(first.summary, /local garden contract 2.1.0, not npm/);
+    await app.setExtensionEnabled(owner(app), source, false);
+    await app.setExtensionEnabled(owner(app), source, true);
+    assert.equal(
+        (await npm("install", spec, first.digest)).status,
+        409,
+        "off and on retires the preview",
+    );
+    const changed = await good(preview());
+
+    declare(service, "2.2.0");
+    assert.equal((await npm("install", spec, changed.digest)).status, 409);
+    await app.reloadExtension(source);
+    const withHelper = await good(preview());
+
+    writeFileSync(file("_garden.ts"), "export const count = () => 2;");
+    assert.equal((await npm("install", spec, withHelper.digest)).status, 409);
+    await app.reloadExtension(source);
+    const fresh = await good(preview());
+
+    await good(npm("install", spec, fresh.digest));
+    assert.equal((await npm("remove", provider)).status, 409);
+    assert.equal((await request(`extensions/${source}`, { enabled: false })).status, 409);
+    assert.ok(app.loader.enabled(source));
+    await good(request(`extensions/${source}`, { enabled: false, dependents: [spec] }));
+    assert.ok(app.loader.enabled("pie.ts") && !app.loader.enabled(source));
+});
+
+test("alternate npm providers match the service, not the package range; reject ambiguity and forged receipts", async () => {
+    const name = "@publisher/tree";
+    const other = "@alternate/tree";
+    const spec = "@publisher/basket";
+    const need = { version: "^1", contract: { name: "tree", version: "^2" } };
+    const preview = () => npm("install", spec);
+    const install = async (pkg: string) =>
+        good(npm("install", pkg, (await good(npm("install", pkg))).digest));
+
+    publishPeer(spec, "basket", { requires: { [name]: need } });
+    publishPeer(other, "tree", { version: "3.0.0", contract: "2.1.0" });
+    await install(other);
+    assert.match((await good(preview())).summary, /@alternate\/tree@3.0.0/);
+    const path = file("tree.npm.json");
+    const before = readFileSync(path, "utf8");
+
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(before), name, version: "1.1.0" }));
+    assert.equal((await preview()).status, 409);
+    assert.equal(
+        (await npm("remove", name)).status,
+        409,
+        "a claimed name cannot transfer ownership",
+    );
+    writeFileSync(path, before);
+    publishPeer(name, "wrong-tree", { contract: "2.1.0" });
+    await install(name);
+    assert.match((await preview()).body.error!, /ambiguous provider/);
+    publishPeer(spec, "basket", { requires: { [other]: { ...need, version: "^1" } } });
+    assert.match((await preview()).body.error!, /found @alternate\/tree@3.0.0/);
+    publishPeer(spec, "basket", { requires: { [other]: "^3" } });
+    assert.match((await good(preview())).summary, /3.0.0 \(tree.ts\) is on/);
 });
 
 test(
@@ -439,7 +575,88 @@ test(
         release("1.1.0", 'export default function setup() { throw new Error("bad setup"); }');
         await approve("update", "Update @orchard/banner@1.1.0?");
         assert.equal(readFileSync(file("banner.js"), "utf8"), js);
-        await approve("remove", "Remove @orchard/banner@1.0.0?");
+        const newer = js + " // changed";
+        const undo = `[...document.querySelectorAll('.notice:not(.leaving)')].find(n => n.innerText.includes('banner updated. Undo restores files, not data.'))`;
+
+        const restore = async () => {
+            await see(`${undo}?.querySelector('.notice-action')?.innerText === 'Undo'`);
+            await page.evaluate(`${undo}.click()`);
+            await until(
+                () => readFileSync(file("banner.js"), "utf8") === js,
+                "restored prior browser files",
+            );
+            assert.equal(
+                JSON.parse(readFileSync(file("banner.npm.json"), "utf8")).version,
+                "1.0.0",
+            );
+        };
+
+        release("1.2.0", newer);
+        await approve("update", "Update @orchard/banner@1.2.0?");
+        assert.equal(readFileSync(file("banner.js"), "utf8"), newer);
+        await restore();
+        assert.ok(app.loader.enabled("banner.ts"));
+        await see(
+            `(await import('/extension-ui.js')).browserModuleState('banner')?.status === 'ready'`,
+        );
+        await app.setExtensionEnabled(owner(app), "banner.ts", false);
+        await approve("update", "Update and turn on @orchard/banner@1.2.0?");
+        await see(`${undo}?.innerText.includes('Undo also turns it off')`);
+        await restore();
+        assert.ok(!app.loader.enabled("banner.ts"));
+        await app.setExtensionEnabled(owner(app), "banner.ts", true);
+        await approve("update", "Update @orchard/banner@1.2.0?");
+        await see(`${undo}?.querySelector('.notice-action')`);
+        writeFileSync(file("banner.css"), "/* local edit */");
+        await page.evaluate(`${undo}.click()`);
+        await see(`document.body.innerText.includes('Keep newer work')`);
+        assert.equal(readFileSync(file("banner.css"), "utf8"), "/* local edit */");
+        assert.equal(readFileSync(file("banner.js"), "utf8"), newer);
+        unlinkSync(file("banner.css"));
+        release("1.3.0", js + " // latest");
+        await approve("update", "Update @orchard/banner@1.3.0?");
+        await see(`${undo}?.querySelector('.notice-action')`);
+        await app.reloadExtension("banner.ts");
+        await page.evaluate(`${undo}.click()`);
+        await see(`document.body.innerText.includes('original tab left')`);
+        assert.match(readFileSync(file("banner.js"), "utf8"), /latest/);
+
+        // This installed dependent requires a package, not a contract. Keep it on even when the owner turns its peer off.
+        const consumer = "@orchard/flag";
+
+        publishPeer(consumer, "flag", { requires: { [spec]: "^1" } });
+        await good(npm("install", consumer, (await good(npm("install", consumer))).digest));
+        await page.evaluate(
+            `(await import('/store.js')).openSheet({type:'extensions', tab:'installed'})`,
+        );
+        const row = `document.querySelector('.library-row[data-file="banner.ts"]')`;
+        const toggle = `document.querySelector('.switch[aria-label="banner: on"]')`;
+        const question = `document.querySelector('.guard-confirm')`;
+
+        await see(row);
+        await page.evaluate(`${row}.click()`);
+        await see(toggle);
+        await page.evaluate(`${toggle}.click()`);
+        await see(`${question}?.innerText.includes('@orchard/flag')`);
+        await page.evaluate(`${question}.querySelector('.button:not(.primary)').click()`);
+        await see(`!${question}`);
+        assert.ok(app.loader.enabled("banner.ts"));
+        await page.evaluate(`${toggle}.click()`);
+        await see(`${question}?.innerText.includes('may stop working')`);
+        await page.evaluate(`${question}.querySelector('.primary').click()`);
+        await until(() => !app.loader.enabled("banner.ts"), "turn off despite the warning");
+        assert.ok(app.loader.enabled("flag.ts"));
+        assert.deepEqual(
+            page
+                .logs()
+                .filter((entry) => entry.level === "error" && entry.text.startsWith("Uncaught")),
+            [],
+        );
+        await page.navigate(`${base}/s/${id}`);
+        await see(
+            `document.querySelector('.composer textarea') && (await import('/store.js')).viewSynced(${id})`,
+        );
+        await approve("remove", "Remove @orchard/banner@1.3.0?");
         assert.ok(!existsSync(file("banner.ts")));
     },
 );

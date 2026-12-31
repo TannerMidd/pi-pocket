@@ -1,6 +1,7 @@
 /** npm distributes a drop-in. The normal staged transaction owns its live files, activation and recovery. */
 import { readdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { HttpError } from "./errors.ts";
@@ -22,6 +23,7 @@ import {
     read,
     recordedNpm,
     type Staged,
+    stageHelpers,
     versionOf,
 } from "./staged-dropins.ts";
 import { hash, load } from "./staged-group-paths.ts";
@@ -35,33 +37,30 @@ const rangeOf = (need: Requirement) => (typeof need === "string" ? need : need.v
 const namesPeer = (item: Receipt, name: string, need: Requirement) =>
     item.name === name || (typeof need !== "string" && need.contract.name === item.module);
 
-function installedAt(directory: string, module: string) {
-    try {
-        const bytes = load(join(directory, module + ".npm.json"));
-        const item = receipt(bytes);
+function installedAt(directory: string, module: string, strict = false) {
+    let bytes: Buffer;
+    let item: Receipt;
 
-        if (item.module === module && recordedNpm(directory, module, hash(bytes))) {
-            return item;
-        }
+    try {
+        bytes = load(join(directory, module + ".npm.json"));
+        item = receipt(bytes);
     } catch {
         // Unrelated or damaged local files are not evidence of an install. checkFree protects them.
+        return;
     }
 
-    return undefined;
+    if (item.module === module && recordedNpm(directory, module, hash(bytes))) {
+        return item;
+    }
+
+    if (strict && item.module !== module) {
+        throw conflict(`Check the npm receipts for ${item.name} in the extensions folder.`);
+    }
 }
 
-/** Source information for the owner's ordinary Installed inspector and turn-on prompt. */
-export function npmSource(directory: string, file: string): string | undefined {
-    if (!/^[a-z0-9][a-z0-9_-]{1,63}\.ts$/.test(file)) {
-        return;
-    }
+const dropIn = /^[a-z0-9][a-z0-9_-]{1,63}\.ts$/;
 
-    const item = installedAt(realpathSync.native(directory), file.slice(0, -3));
-
-    if (!item) {
-        return;
-    }
-
+function source(item: Receipt) {
     const needs = Object.entries(item.requires).map(([name, need]) =>
         typeof need === "string"
             ? name + " " + need
@@ -69,6 +68,17 @@ export function npmSource(directory: string, file: string): string | undefined {
     );
 
     return `npm · ${item.name}@${item.version}${needs.length ? ". Requires " + needs.join(", ") : ""}`;
+}
+
+/** Source information for the owner's turn-on prompt. */
+export function npmSource(directory: string, file: string): string | undefined {
+    if (!dropIn.test(file)) {
+        return;
+    }
+
+    const item = installedAt(realpathSync.native(directory), file.slice(0, -3));
+
+    return item && source(item);
 }
 
 /** Look up by publisher's exact package name, never just the local file name. */
@@ -80,7 +90,7 @@ function installed(directory: string) {
             continue;
         }
 
-        const item = installedAt(directory, path.slice(0, -".npm.json".length));
+        const item = installedAt(directory, path.slice(0, -".npm.json".length), true);
 
         if (!item) {
             continue;
@@ -96,36 +106,39 @@ function installed(directory: string) {
     return list;
 }
 
-/** Dependents are advisory. Read their declarations once, even if a provider is no longer healthy. */
-export function npmDependents(directory: string, enabled: ReadonlySet<string>) {
-    const result = new Map<string, string[]>();
-    const items = [...enabled]
-        .filter((file) => /^[a-z0-9][a-z0-9_-]{1,63}\.ts$/.test(file))
-        .map((file) => installedAt(directory, file.slice(0, -3)))
-        .filter((item) => item !== undefined);
+/** Owner-only inspector details. Even a damaged provider can still have active dependents. */
+export function npmDetails(app: PocketApp, modules = app.loader.list()) {
+    const details = new Map<string, { npm?: string; dependents?: string[] }>();
+    const active = new Map<string, Receipt>();
 
-    for (const item of items) {
+    for (const { file, enabled, path } of modules) {
+        if (!path || !dropIn.test(file)) {
+            continue;
+        }
+
+        const item = installedAt(dirname(path), file.slice(0, -3));
+
+        details.set(file, item ? { npm: source(item) } : {});
+
+        if (item && enabled) {
+            active.set(item.name, item);
+        }
+    }
+
+    for (const item of active.values()) {
         for (const [name, need] of Object.entries(item.requires)) {
             const provider =
-                typeof need === "string"
-                    ? items.find((each) => each.name === name)?.module
-                    : need.contract.name;
-            const file = provider + ".ts";
+                typeof need === "string" ? active.get(name)?.module : need.contract.name;
+            const detail = provider && details.get(provider + ".ts");
 
-            if (!provider || !enabled.has(file)) {
-                continue;
-            }
-
-            const names = result.get(file) ?? [];
-
-            if (!names.includes(item.name)) {
-                names.push(item.name);
-                result.set(file, names.sort());
+            if (detail && !detail.dependents?.includes(item.name)) {
+                (detail.dependents ??= []).push(item.name);
+                detail.dependents.sort();
             }
         }
     }
 
-    return result;
+    return details;
 }
 
 function unchanged(directory: string, item: Receipt) {
@@ -185,7 +198,13 @@ function resolvePeer(
         const files = read(directory, file);
         const bytes = files.get(module + ".contract.json");
 
-        if (!service || !bytes || files.has(module + ".npm.json")) {
+        if (files.has(module + ".npm.json")) {
+            throw conflict(
+                `check the npm receipt for ${file}. It does not match the installed release.`,
+            );
+        }
+
+        if (!service || !bytes) {
             throw conflict(
                 `not installed. Install a compatible version or provide ${module} contract ${service?.version} locally.`,
             );
@@ -199,7 +218,7 @@ function resolvePeer(
             );
         }
 
-        digests = digestsOf(files);
+        digests = { ...digestsOf(files), ...stageHelpers(directory, files).sharedDigests };
         source = `local ${module} contract ${offered.version}, not npm`;
     }
 
@@ -209,7 +228,12 @@ function resolvePeer(
 
     const revision = app.loader.checkPeer(file, digests, !peer);
 
-    return { pin: hash(JSON.stringify([revision, digests])), source: `${source} (${file}) is on.` };
+    const range = service ? ` (need ${service.version})` : "";
+
+    return {
+        pin: hash(JSON.stringify([revision, digests])),
+        source: `${source}${range} (${file}) is on.`,
+    };
 }
 
 /** The same check runs again just before the loader starts and before publication. No implicit installs. */
@@ -313,6 +337,7 @@ export async function prepareNpm(
 
     const file = `${item.module}.ts`;
     const on = app.loader.enabled(file);
+    const revision = app.loader.runningVersion(file);
     const base = old ? unchanged(directory, old) : {};
     const change = packageStage(directory, file, release?.files ?? new Map(), base, !on);
     const target = `${item.name}@${item.version}`;
@@ -342,6 +367,7 @@ export async function prepareNpm(
             item.integrity,
             versionOf(change),
             on,
+            revision,
             needs,
             summary,
             reason,
@@ -350,12 +376,15 @@ export async function prepareNpm(
     const preview: NpmPreview = { action, file, title, summary, reason, digest };
 
     function still() {
+        const latest = installed(directory);
+
         if (
             signal?.aborted ||
             app.closing ||
             app.loader.enabled(file) !== on ||
-            JSON.stringify(peers(app, directory, item, installed(directory), remove)) !==
-                JSON.stringify(needs)
+            app.loader.runningVersion(file) !== revision ||
+            !isDeepStrictEqual(latest.get(spec.name), old) ||
+            !isDeepStrictEqual(peers(app, directory, item, latest, remove), needs)
         ) {
             throw changed();
         }
@@ -370,7 +399,7 @@ export async function applyNpm(
     user: User,
     plan: Awaited<ReturnType<typeof prepareNpm>>,
     digest: unknown,
-    trial?: { still(): void; attempt(client: StagedClient): Promise<void> },
+    trial?: { still(): void; attempt(client: StagedClient): Promise<void>; published(): void },
 ) {
     const { change, preview, target } = plan;
     const { file } = change;
@@ -410,6 +439,7 @@ export async function applyNpm(
             ...(change.first ? { first: { change, turnOn: () => turnOn(app, change) } } : {}),
         });
         app.customizations.switched(file);
+        trial?.published();
 
         if (change.first) {
             await app.extensionTurnedOn(user, file);
@@ -420,7 +450,7 @@ export async function applyNpm(
 
     return preview.action === "remove"
         ? `Removed ${target}. Stored data stays.`
-        : `${target} (${file}) is on. Its server part loaded. Staged Undo restores files, not data.`;
+        : `${target} (${file}) is on. Its server part loaded. Staged Undo restores files, not data.${!trial && preview.action === "update" ? ` Ask Pi in an owner conversation to undo the last staged update of ${file}.` : ""}`;
 }
 
 /** Called by the staged transaction after all its checks. Restore a former off choice on rollback. */
