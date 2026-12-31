@@ -33,7 +33,7 @@ import type {
 } from "pi-pocket";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Role, User } from "./config.ts";
-import type { ApprovalCall, ToolApprovals } from "./api/approvals.ts";
+import type { ApprovalCall, ApprovalChoice, ToolApprovals } from "./api/approvals.ts";
 import type { FetchPublic } from "./public-fetch.ts";
 import type { BrowserControl } from "./browser/page.ts";
 import type { CommandEnvProvider, HiddenValue } from "./hidden.ts";
@@ -349,6 +349,8 @@ export interface ApprovalRequest {
     requestedBy?: string;
     /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
+    /** A finite owner-only decision. Core gives each presentation its own id, even after a restart. */
+    choice?: ApprovalChoice & { id: string };
     /** Turning on a new drop-in that Pi made: only its own card allows it (`customizations.ts`). Always `ownerOnly`. */
     customization?: {
         file: string;
@@ -384,6 +386,7 @@ export type ApprovalAnswer = {
     by: string;
     userId?: string;
     values?: Record<string, string>;
+    choice?: { value: string; variant: string };
 };
 
 /** An answer to pick on an ask's card (`AskField.choices`): a button with its label, and a line under it. */

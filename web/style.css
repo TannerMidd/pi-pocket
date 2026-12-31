@@ -4090,7 +4090,27 @@ pre.diff .del {
     color: var(--muted);
 }
 
-.ask-field input {
+.approval-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+
+    & .ask-field {
+        flex: 1 1 110px;
+        min-width: 0;
+    }
+
+    & .ask-field:first-child {
+        flex: 3 1 200px;
+    }
+
+    & select {
+        width: 100%;
+    }
+}
+
+.ask-field input,
+.approval-picker select {
     min-height: 40px;
     padding: 8px 10px;
     border: 1px solid var(--line);

@@ -101,6 +101,42 @@ test("a module asks for one live call without deciding, copying forms, taking ov
     assert.deepEqual(approvals.all(), []);
 });
 
+test("an approval choice is a bounded owner-only snapshot, not a form", async () => {
+    const { api, approvals } = fixture();
+    const item = { value: "a", label: "A", variants: ["low", "high"] };
+    const choice = { label: "Option", variantLabel: "Level", options: [item] };
+
+    await assert.rejects(api.request({ ...call, choice }, context));
+
+    for (const options of [
+        [],
+        [item, item],
+        [{ ...item, label: "not\none line" }],
+        [{ ...item, variants: [""] }],
+    ]) {
+        await assert.rejects(
+            api.request({ ...call, ownerOnly: true, choice: { ...choice, options } }, context),
+        );
+    }
+
+    const shown = Promise.withResolvers<void>();
+    const stop = approvals.subscribe(() => shown.resolve());
+    const pending = api.request({ ...call, ownerOnly: true, choice }, context);
+
+    item.variants.push("after");
+    await shown.promise;
+    stop();
+    assert.deepEqual(approvals.all()[0]?.choice?.options[0]?.variants, ["low", "high"]);
+    assert.ok(
+        approvals.answer(call.id, {
+            allow: false,
+            by: "Owner",
+            choice: { value: "a", variant: "low" },
+        }),
+    );
+    assert.deepEqual(await pending, { allow: false, by: "Owner" });
+});
+
 test("approval limits affect only scoped nested calls until released", async () => {
     const { api, approvals } = fixture();
     const release = api.limit(call, 0, "no more");

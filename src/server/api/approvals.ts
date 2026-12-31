@@ -9,6 +9,18 @@ export interface ApprovalCall {
     readonly callId: string;
 }
 
+/** One owner-only decision from a fixed list. The first option and its first variant are the proposal. */
+export interface ApprovalChoice {
+    readonly label: string;
+    readonly variantLabel: string;
+    readonly options: readonly {
+        readonly value: string;
+        readonly label: string;
+        /** No variants means the option stands alone: its answer has an empty variant. */
+        readonly variants: readonly string[];
+    }[];
+}
+
 export interface ApprovalRequest extends ApprovalCall {
     readonly id: string;
     readonly tool: string;
@@ -16,12 +28,14 @@ export interface ApprovalRequest extends ApprovalCall {
     readonly reason: string;
     readonly createdAt: number;
     readonly score?: number;
+    readonly choice?: ApprovalChoice;
     readonly ownerOnly?: boolean;
 }
 
 export type ApprovalAnswer = {
     readonly allow: boolean;
     readonly by: string;
+    readonly choice?: { readonly value: string; readonly variant: string };
 };
 
 export interface ApprovalWait {

@@ -42,7 +42,8 @@ const real = {
     skip:
         chromium === undefined
             ? "no Chromium-based browser on this machine"
-            : existsSync("/proc/self/stat")
+            : existsSync("/proc/self/stat") ||
+                (process.platform === "darwin" && !process.env.NIX_BUILD_TOP)
               ? false
               : "no /proc on this machine",
 } as const;
@@ -68,6 +69,7 @@ const route: FauxResponseStep = async (request) => {
 const fakeDir = join(root, "fake-agy-ui");
 const fake = join(fakeDir, "agy");
 const convCountFile = join(fakeDir, "conv-count");
+const argvFile = join(fakeDir, "argv");
 const catalogCountFile = join(fakeDir, "catalog-count");
 
 const reportBlock = [
@@ -120,11 +122,13 @@ function writeFake(): void {
             '  if [ "$1" = "models" ]; then',
             `    printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\n'`,
             `    printf 'gemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\n'`,
+            `    printf 'nova\\tNova\\n'`,
             "  else",
             `    printf 'pi-worker\\tPocket steering and structured report worker\\n'`,
             "  fi",
             "  exit 0",
             "fi",
+            `printf '%s\\0' "$@" > ${shellQuote(argvFile)}`,
             `conv=; agent=; prev=; for a in "$@"; do [ "$prev" = "--conversation" ] && conv=$a; [ "$prev" = "--agent" ] && agent=$a; prev=$a; done`,
             `if [ -z "$conv" ]; then n=0; [ -f ${shellQuote(convCountFile)} ] && n=$(cat ${shellQuote(convCountFile)}); n=$((n + 1)); printf '%s' "$n" > ${shellQuote(convCountFile)}; conv=$(printf '00000000-0000-4000-8000-%012d' "$n"); fi`,
             `printf '{"event":"init","conversation_id":"%s","init":{"cwd":".","model":"gemini-4-neon-high","agent":"%s","permission_mode":"accept-edits"}}\\n' "$conv" "$agent"`,
@@ -847,3 +851,103 @@ test(
         await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
     },
 );
+
+test("Antigravity approval edits one launch on desktop and mobile", real, async () => {
+    const id = await newSession(app);
+
+    await loadTools(app, id, "antigravity");
+    await app.setExtensionSettings(owner(app), "antigravity", {
+        approve: true,
+        model: "nova",
+        effort: "medium",
+    });
+
+    for (const mobile of [false, true]) {
+        await page.setViewport(
+            mobile
+                ? { ...VIEWPORTS.mobile, width: 340 }
+                : { width: 1280, height: 800, scale: 1, mobile: false },
+        );
+        await page.navigate(`${base}/s/${id}`);
+        const task = {
+            action: "start",
+            task: mobile ? "mobile defaults" : "desktop named run",
+            ...(mobile ? {} : { model: "gemini-4-neon-high" }),
+        };
+        const { submissionId } = await app.commands.submit(id, owner(app), {
+            text: `ag ${JSON.stringify(task)}`,
+            requestId: crypto.randomUUID(),
+        });
+
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(!!document.querySelector('.approval-picker select'))`,
+                ),
+            "model approval",
+            15_000,
+        );
+        const picker = () =>
+            inPage<{ values: string[]; overflow: boolean; model: string }>(
+                page,
+                `
+            const card = document.querySelector('.approval');
+            const fields = [...card.querySelectorAll('select')];
+            const box = card.getBoundingClientRect();
+            return JSON.stringify({
+                model: fields[0].selectedOptions[0].textContent,
+                values: fields.map((field) => field.value),
+                overflow: box.left < 0 || box.right > innerWidth + 1 || card.scrollWidth > card.clientWidth + 1,
+            });`,
+            );
+        const choose = async (index: number, value: string) =>
+            page.evaluate(`
+            const field = document.querySelectorAll('.approval-picker select')[${index}];
+            field.value = ${JSON.stringify(value)};
+            field.dispatchEvent(new Event('change', {bubbles: true}));`);
+
+        assert.deepEqual(
+            await picker(),
+            mobile
+                ? { values: ["nova", "medium"], model: "Nova", overflow: false }
+                : {
+                      values: ["gemini-4-neon-high"],
+                      model: "Gemini 4 Neon (High)",
+                      overflow: false,
+                  },
+        );
+        await choose(0, mobile ? "gemini-4-neon-xhigh" : "nova");
+
+        if (!mobile) {
+            await choose(1, "max");
+        }
+
+        assert.deepEqual(
+            await picker(),
+            mobile
+                ? {
+                      values: ["gemini-4-neon-xhigh"],
+                      model: "Gemini 4 Neon (XHigh)",
+                      overflow: false,
+                  }
+                : { values: ["nova", "max"], model: "Nova", overflow: false },
+        );
+        await page.evaluate(`document.querySelector('.approval .button.primary').click()`);
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+        await until(
+            async () =>
+                (await runsOf(id)).filter((item) => item.status === "exited").length ===
+                (mobile ? 2 : 1),
+            "approved fake agy run",
+        );
+        const argv = readFileSync(argvFile, "utf8").split("\0");
+
+        assert.equal(argv[argv.indexOf("--model") + 1], mobile ? "gemini-4-neon-xhigh" : "nova");
+        assert.equal(
+            argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : null,
+            mobile ? null : "max",
+        );
+        assert.ok(argv.includes(task.task));
+    }
+});

@@ -457,6 +457,47 @@ function changesOf({ file, group }) {
     ].join("\n");
 }
 
+function pick(choice, option = choice.options[0]) {
+    return { choiceId: choice.id, value: option.value, variant: option.variants[0] ?? "" };
+}
+
+function ApprovalPicker({ choice, selected, change, busy }) {
+    const { value, variant } = selected;
+    const { variants } = choice.options.find((each) => each.value === value);
+
+    return html`<div class="approval-picker">
+        <label class="ask-field">
+            <span>${choice.label}</span>
+            <select
+                disabled=${busy}
+                value=${value}
+                onChange=${(event) => {
+                    const next = choice.options[event.currentTarget.selectedIndex];
+
+                    change(pick(choice, next));
+                }}
+            >
+                ${choice.options.map(
+                    (option) => html`<option value=${option.value}>${option.label}</option>`,
+                )}
+            </select>
+        </label>
+        ${
+            variants.length > 0 &&
+            html`<label class="ask-field">
+                <span>${choice.variantLabel}</span>
+                <select
+                    disabled=${busy}
+                    value=${variant}
+                    onChange=${(event) => change({ ...selected, variant: event.currentTarget.value })}
+                >
+                    ${variants.map((entry) => html`<option value=${entry}>${entry}</option>`)}
+                </select>
+            </label>`
+        }
+    </div>`;
+}
+
 export function ApprovalCard({ approval }) {
     const [fresh] = useState(() => settledFor === approval.conversationId);
 
@@ -470,13 +511,16 @@ export function ApprovalCard({ approval }) {
     const { me, server } = store.state;
     const [busy, setBusy] = useState(false);
 
+    const [edited, change] = useState(null);
+    const choice = approval.ownerOnly && approval.choice;
+    const selected = choice && (edited?.choiceId === choice.id ? edited : pick(choice));
     const customization =
         approval.ownerOnly && approval.tool === "apply_customization" && approval.customization;
 
     const answer = (allow) => {
         setBusy(true);
         attempt(async () => {
-            const result = await actions.approve(approval.id, allow, undefined, {
+            const result = await actions.approve(approval.id, allow, allow && selected, {
                 customization: Boolean(customization),
                 // Only this card shows all that such a change reaches, so only it can name it.
                 group:
@@ -521,7 +565,9 @@ export function ApprovalCard({ approval }) {
               : `Turn on ${customization.file}?`
         : review
           ? "Review worker command"
-          : `Lancet Guard asks before this ${approval.tool} call`;
+          : choice
+            ? `Allow this ${approval.tool} call?`
+            : `Lancet Guard asks before this ${approval.tool} call`;
 
     return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
         <div class="approval-head">
@@ -532,6 +578,16 @@ export function ApprovalCard({ approval }) {
             </div>
         </div>
         <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(subject)}${edit && `\n\n${edit.files.join("\n")}`}${group && `\n\n${changesOf(customization)}`}</pre>
+        ${
+            choice &&
+            html`<${ApprovalPicker}
+                key=${choice.id}
+                choice=${choice}
+                selected=${selected}
+                change=${change}
+                busy=${busy || !canSteer()}
+            />`
+        }
         ${
             !canSteer()
                 ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`

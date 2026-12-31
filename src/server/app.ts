@@ -215,6 +215,7 @@ import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
 import { AppEventBus } from "./app-events.ts";
+import { approvedChoice } from "./extension-approvals.ts";
 import { checkValues } from "./extension-points.ts";
 import { PublicLinks } from "./public-links.ts";
 import { Shell } from "./shell.ts";
@@ -4860,6 +4861,19 @@ export class PocketApp {
             throw new HttpError(403, refused);
         }
 
+        // An older choice card must not approve a replacement that reuses the same tool call id.
+        if (
+            allow &&
+            !request.form &&
+            !request.choice &&
+            values &&
+            typeof values === "object" &&
+            "choiceId" in values
+        ) {
+            throw new HttpError(409, "That approval card has changed. Open the current card.");
+        }
+
+        const choice = allow && request.choice ? approvedChoice(request.choice, values) : undefined;
         let given: Record<string, string> | undefined;
 
         // An ask's answer is what was typed, each field filled in: a plain Allow (from a notification, say) is not one.
@@ -4877,6 +4891,7 @@ export class PocketApp {
                 by: user.name,
                 ...(request.ownerOnly === true ? { userId: current.id } : {}),
                 ...(given === undefined ? {} : { values: given }),
+                ...(choice === undefined ? {} : { choice }),
             })
         ) {
             return false;

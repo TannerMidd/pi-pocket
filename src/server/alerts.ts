@@ -345,6 +345,7 @@ export class Alerts {
                     // Turning code on is for its card alone: this only says that it waits.
                     const may =
                         approval.customization === undefined &&
+                        approval.choice === undefined &&
                         app.cannotAllow(user, approval) === undefined;
                     const message: PushMessage = {
                         title: `Pi needs approval · ${title}`,

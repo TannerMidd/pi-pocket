@@ -130,7 +130,12 @@ export function backgroundApi(app: PocketApp): Background {
     };
 
     /** Lancet Guard's word on the command, and a person's where it asks. */
-    const check = async (call: ToolCallRef, command: string, context: Context) => {
+    const check = async (
+        call: ToolCallRef,
+        command: string,
+        context: Context,
+        requester?: string,
+    ) => {
         if (!app.guardOn()) {
             return;
         }
@@ -157,6 +162,10 @@ export function backgroundApi(app: PocketApp): Background {
 
         const by = app.attribution.requesterOf(conversationId);
 
+        if (requester !== undefined && requester !== by) {
+            throw new HttpError(403, "Pi works for someone else in this session now.");
+        }
+
         if (app.steeringUser(conversationId, by) === undefined) {
             throw new HttpError(
                 403,
@@ -171,6 +180,11 @@ export function backgroundApi(app: PocketApp): Background {
                 taskId: call.taskId,
                 callId: call.callId,
                 tool: "background",
+                // A different verdict on an edited command (or a restart) can require another review.
+                // A launch pinned to the owner must not expose that command or its decision to a guest.
+                ...(requester !== undefined && app.config.userById(requester)?.role === "owner"
+                    ? { ownerOnly: true }
+                    : {}),
                 subject: command,
                 reason,
                 ...(verdict.score === undefined ? {} : { score: verdict.score }),
@@ -209,7 +223,7 @@ export function backgroundApi(app: PocketApp): Background {
         const again = (await background.list(conversationId)).some((item) => item.key === key);
 
         if (!again && command !== "") {
-            await check(call, command, context);
+            await check(call, command, context, requester);
         }
 
         // Whom Pi worked for when it asked: someone who writes while the card waits does not get the command.
