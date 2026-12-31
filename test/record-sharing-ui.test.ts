@@ -31,6 +31,12 @@ export default (_, web) => {
     const versions = [{ version: 1, fields: { name: "string" } }];
     const items = web.records("items", { versions, grants: true, services: { chart: "read" } });
     const catalog = web.records("catalog", { versions, grants: true, scope: "app" });
+    const orders = web.records("orders", {
+        versions: [{ version: 1, fields: { item: { ref: "items" } } }], grants: true,
+    });
+    web.conversationRoute("GET", "orders/:id", orders.read, { conversation: "id", access: "view" });
+    web.conversationRoute("POST", "orders/:id", (r) =>
+        orders.save(r, r.body.revision, [{ add: { item: r.body.item } }]), { conversation: "id" });
     const save = (list) => (r) => {
         const { revision, name, id } = r.body;
         return list.save(r, revision, [id ? { replace: id, fields: { name } } : { add: { name } }]);
@@ -308,17 +314,33 @@ test(
 
         await openChart(ada);
         await openChart(beth);
-        assert.equal(
-            await ada.evaluate(
-                `inventory.shareRecord({ collection: "items", row: "${first}", conversationId: ${id} })`,
-            ),
-            "false",
-        );
-        await page.evaluate(
-            `inventory.shareRecord({ collection: "items", row: "${first}", conversationId: ${id} })`,
-        );
+        const target = {
+            collection: "items",
+            row: first,
+            conversationId: id,
+            label: ` Pear\n\u202e<b>lot</b> ${"x".repeat(2000)}`,
+        };
+        const open = `inventory.shareRecord(${JSON.stringify(target)})`;
+
+        assert.equal(await ada.evaluate(open), "false");
+        assert.equal(await ada.evaluate(`!!document.querySelector('.widget-form')`), "false");
+        assert.equal(await page.evaluate(open), "true");
         await ready(picker);
+        assert.match(
+            await page.evaluate(`document.querySelector('.widget-form').innerText`),
+            /inventory · items/i,
+        );
+        const label = await page.evaluate(
+            `document.querySelector('.widget-form strong').textContent`,
+        );
+
+        assert.match(label, /^Pear <b>lot<\/b> x+…$/);
+        assert.equal(label.length, 100);
         await see(page, `innerWidth === 390 && document.documentElement.scrollWidth <= innerWidth`);
+        await see(
+            page,
+            `document.querySelector('.widget-form').scrollWidth <= document.querySelector('.widget-form').clientWidth`,
+        );
         await page.select({ selector: picker }, guest.user.id);
         await save("Invisible change", hidden);
         await click(share);
@@ -358,6 +380,89 @@ test(
                 (line) =>
                     !line.source?.endsWith(`/rows/${first}/share`) || !line.text.includes("409"),
             ),
+            [],
+        );
+    },
+);
+
+test(
+    "the owner sheet explains which linked collection to share first and revoke last",
+    browser,
+    async (t) => {
+        const { app, api, id, guest, first, list, tab } = await setup(t, "linked");
+        const orders = `x/inventory/orders/${id}`;
+        const created = await api(orders, { revision: (await api(orders)).revision, item: first });
+        const order = created.rows[0]!.id;
+        const page = await tab(1, app.config.ownerToken);
+
+        const open = async (collection: string, row: string, label?: string) => {
+            const target = { collection, row, conversationId: id, label };
+
+            assert.equal(
+                await page.evaluate(`inventory.shareRecord(${JSON.stringify(target)})`),
+                "true",
+            );
+            await see(
+                page,
+                `document.querySelector('.widget-form .muted')?.textContent.includes('· ${collection}') === true`,
+            );
+        };
+
+        const picker = ".widget-form label select";
+        const alert = `document.querySelector('.widget-form [role=alert]')?.textContent`;
+        const revoke = 'button[aria-label="Revoke access for Ada"]';
+
+        const click = async (selector: string) => {
+            await see(page, `document.querySelector('${selector}')?.disabled === false`);
+            await clickNavigation(page, { selector });
+        };
+
+        await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await open("orders", order);
+        await see(page, `document.querySelector('${picker}')?.disabled === false`);
+        assert.equal(
+            await page.evaluate(`!!document.querySelector('.widget-form strong')`),
+            "false",
+        );
+        await page.select({ selector: picker }, guest.user.id);
+        await click(".widget-form .button.primary");
+        await see(page, `/Share.*items.*first/.test(${alert})`);
+        assert.deepEqual((await api(orders, undefined, guest.token)).rows, []);
+        assert.deepEqual((await api(list, undefined, guest.token)).rows, []);
+
+        // Share the target and then the source. The failed grant did not consume the revision.
+        const grant = (collection: string, row: string, revision: string) =>
+            api(`extension-records/inventory/${collection}/rows/${row}/share`, {
+                revision,
+                user: guest.user.id,
+                access: "read",
+                conversationId: id,
+            });
+
+        await click('.sheet [aria-label="Close"]');
+        await see(page, `!document.querySelector('.widget-form')`);
+        await grant("items", first, (await api(list)).revision);
+        await grant("orders", order, created.revision);
+        await open("items", first, "Pear");
+        await click(revoke);
+        await see(page, `/orders.*Revoke.*first/.test(${alert})`);
+        await see(page, `document.querySelector('${revoke}')?.disabled === false`);
+        assert.deepEqual(
+            (await api(list, undefined, guest.token)).rows.map(({ id }) => id),
+            [first],
+        );
+        assert.deepEqual(
+            (await api(orders, undefined, guest.token)).rows.map(({ id }) => id),
+            [order],
+        );
+        assert.deepEqual(
+            page
+                .logs()
+                .filter(
+                    (line) =>
+                        line.level === "error" &&
+                        !(line.source?.endsWith("/share") && line.text.includes("409")),
+                ),
             [],
         );
     },

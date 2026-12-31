@@ -603,12 +603,25 @@ Calls `run` with the data of each `event` that the module sends with `web.send`.
 ### `shareRecord`
 
 ```ts
-shareRecord(target: { collection: string; row: string; conversationId?: number }): boolean;
+shareRecord(target: {
+    collection: string;
+    row: string;
+    label?: string;
+    conversationId?: number;
+}): boolean;
 ```
 
 Since 1.0.0 · Experimental
 
-Opens the host's sharing sheet for one row of a [`web.records`](web.md#records) collection with `grants: true` declared by this module. Pass the row's `id`. Give `conversationId` for a conversation collection and omit it for an app collection. Show the button only to the owner. Returns `false` if the browser cannot open the sheet. Opening it grants nothing. The host checks access, lists eligible people and saves the owner's choice of read, edit or no access. A stale save (409) requires a new choice. [Example](../records.md#share-individual-rows).
+Opens the host's sharing sheet for one row of a [`web.records`](web.md#records) collection with `grants: true` declared by this module. Show the button only to the owner. Pass the row's `id`. Give `conversationId` for a conversation collection and omit it for an app collection.
+
+```js
+pocket.shareRecord({ collection: "tasks", row: task.id, label: task.fields.title, conversationId });
+```
+
+The optional `label` helps the owner recognize the row. The sheet shows it as plain text (up to 100 characters) alongside the module and collection. It stays in this tab and never selects a row or grants access.
+
+Returns `false` if the browser cannot open the sheet. Opening it grants nothing. The host checks access, lists eligible people and saves the owner's choice of read, edit or no access. If the list changed, review the current access before trying again. If a link blocks the change, the sheet names the collection to check first. For example, share a project before its tasks and revoke access to the tasks before the project. [Share button example](../records.md#share-individual-rows).
 
 ### `onRecords`
 

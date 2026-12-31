@@ -573,7 +573,7 @@ export class RecordStores {
                     return { binding, full, name, data, affected, audience, edits };
                 });
 
-                checkReferences(after, rows, changed);
+                checkReferences(after, rows, results);
                 await checkpointRecords(tx, module, scope, before, after, originals);
                 authorizeBatch(bindings, entries, access);
 

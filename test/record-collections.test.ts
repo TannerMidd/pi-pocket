@@ -357,7 +357,9 @@ test("grants and delegated access cover every reference, including single saves 
     const item = created.tasks.rows[0]!.id;
     const shareTask = save(created.tasks, grant(item, guest.user.id, "edit"));
 
-    await api(tasks, shareTask, undefined, 409);
+    const blocked = await api<{ error: string }>(tasks, shareTask, undefined, 409);
+
+    assert.match(blocked.error, /Share.*projects.*first/);
     assert.deepEqual((await api(read, undefined, guest.token)).rows, []);
     assert.equal(events.mock.callCount(), 2);
     const shared = await api<Plan>(batch, {
@@ -371,10 +373,10 @@ test("grants and delegated access cover every reference, including single saves 
     const good = { projects: save(targets, change(project, "edited")), tasks: replace(project) };
 
     assert.deepEqual(visible.rows, [{ id: item, fields: { ...task(project), due: "Friday" } }]);
-    assert.deepEqual(
-        await api(read, replace(hidden), guest.token, 409),
-        await api(read, replace(randomUUID()), guest.token, 409),
-    );
+    const filtered = await api<{ error: string }>(read, replace(hidden), guest.token, 409);
+
+    assert.deepEqual(filtered, await api(read, replace(randomUUID()), guest.token, 409));
+    assert.doesNotMatch(filtered.error, /projects|tasks/);
     await api(edit, { ...good, tasks: replace(hidden) }, guest.token, 409);
     await api(edit, good, viewer.token, 404);
     await api(edit, good, limited.token, 404);
@@ -386,7 +388,14 @@ test("grants and delegated access cover every reference, including single saves 
     );
     await api(edit, { ...good, projects: save(targets, { remove: project }) }, guest.token, 403);
     await api(`reader/list/${first}`, good, guest.token, 403);
-    await api(projects, save(shared.projects, grant(project, guest.user.id, null)), undefined, 409);
+    const revoke = await api<{ error: string }>(
+        projects,
+        save(shared.projects, grant(project, guest.user.id, null)),
+        undefined,
+        409,
+    );
+
+    assert.match(revoke.error, /tasks.*Revoke.*first/);
     assert.equal(events.mock.callCount(), 4);
     assert.deepEqual(await api(projectList, undefined, guest.token), targets);
     const edited = await api<Plan>(editor, good, guest.token);

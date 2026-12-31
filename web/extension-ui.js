@@ -2825,12 +2825,20 @@ function pocketFor(record) {
                 return false;
             }
 
+            // Only a display hint. Keep it out of the sheet key and the request.
+            const { label } = target;
+            const text =
+                typeof label === "string"
+                    ? label.slice(0, 1000).replace(/[\s\p{Cc}\p{Cs}\p{Bidi_Control}\u200b]+/gu, " ")
+                    : "";
+
             openSheet({
                 type: "record-share",
                 id: `${record.module}:${collection}:${row}:${conversationId ?? ""}`,
                 module: record.module,
                 moduleLoad: /^\/x\/[^/]+\/(\d+)-/.exec(record.url)?.[1],
                 title: record.title,
+                label: cutText(text, 100),
                 collection,
                 row,
                 conversationId,

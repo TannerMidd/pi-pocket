@@ -80,6 +80,7 @@ export function RecordShareSheet({ sheet }) {
                 setPerson("");
             }
         } catch (reason) {
+            // Keep the specific reason across a refresh. A 409 can be a blocked link, not a stale list.
             setNotice(reason.message);
 
             if (reason.status === 409 || reason.status === 404) {
@@ -103,8 +104,11 @@ export function RecordShareSheet({ sheet }) {
 
     return html`<${Sheet} title="Share record" onClose=${closeSheet} size="form">
         <div class="widget-form">
-            <div class="muted small">
-                ${title || module} · ${collection}${conversationId === undefined ? " · App" : ""}
+            <div>
+                ${sheet.label && html`<strong dir="auto">${sheet.label}</strong>`}
+                <div class="muted small">
+                    ${title || module} · ${collection}${conversationId === undefined ? " · App" : ""}
+                </div>
             </div>
             ${!online && html`<div role="status">Offline. Reconnecting…</div>`}
             ${
