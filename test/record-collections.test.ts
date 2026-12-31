@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createHandler } from "../src/server/http.ts";
-import type { RecordRecipient, RecordSnapshot } from "../types/pocket.d.ts";
+import type { RecordRecipient, RecordSharingView, RecordSnapshot } from "../types/pocket.d.ts";
 
 after(cleanUp);
 
@@ -172,6 +172,114 @@ const grant = (id: string, user: string, access: "read" | "edit" | null) => ({
     grant: id,
     user,
     access,
+});
+
+// An alternative workflow: the drop-in supplies its own roster, binds a project to a session and
+// uses ordinary managed rows, service calls and a real tool. No actor or decision comes from the module.
+const teamwork = lists.replace('const fruit = web.records("fruit", {', 'const fruit = web.records("fruit", {scope:"app",').replace('web.provide({read: fruit.read, save: save(fruit)});', `
+    web.provide({read: fruit.read, save: save(fruit), tree:fruit.sharing.read});
+    for (const [path, access] of [["tree", "owner"], ["team", "steer"]]) {
+        web.route("GET", path, r => fruit.sharing.read(r), {access});
+        web.route("POST", path, r => fruit.sharing.change(r,r.body.revision,r.body.change), {access});
+        web.route("GET", path+"-rows", fruit.read, {access});
+        web.route("POST", path+"-rows", save(fruit), {access});
+    }
+    web.route("GET", "row/:row", r => fruit.sharing.read(r,r.params.row));
+    web.route("GET", "native", r => web.sharing.read(r));
+    web.route("POST", "native", r => web.sharing.change(r,r.body.revision,r.body.change));
+`);
+
+test("project managers, membership changes and inherited access stay scoped through removal and restart", async (t) => {
+    const s = await setup(t, "teamwork");
+    const { api, first, second, guest, tool } = s;
+    const manager = s.app.config.addUser("Project manager", "guest");
+    const outsider = s.app.config.addUser("Outside", "guest");
+    const user = guest.user.id;
+    const rowPath = "lists/tree-rows";
+    const teamPath = "lists/team-rows";
+    const spaces = "../extension-records/spaces";
+    const tree = (path = "lists/tree", token?: string) => api<RecordSharingView>(path, undefined, token);
+    const update = async (change: object, token?: string, status = 200, path = token ? "lists/team" : "lists/tree") => {
+        const { revision } = await tree(path, token);
+
+        return api<RecordSharingView>(path, { revision, change }, token, status);
+    };
+
+    await s.install("lists", teamwork);
+    await s.install("reader", consumer);
+    const root = (await update({ create: "workspace", name: "Studio" })).places[0]!.id;
+    const group = (await update({ create: "group", name: "Band" })).groups[0]!.id;
+
+    await update({ roster: group, users: [user] });
+    await update({ grant: root, group, access: "edit" });
+    const project = (await update({ create: "project", parent: root, name: "Live" })).places.find((p) => p.parent)!.id;
+
+    await update({ grant: project, user: manager.user.id, access: "manage" });
+    await update({ candidate: project, user, allow: true });
+    const view = await tree("lists/team", manager.token);
+
+    assert.deepEqual(view.recipients.map((r) => r.id), [user]);
+    assert.equal(view.places.length, 1);
+    assert.doesNotMatch(JSON.stringify(view), /Band|Studio|Outside/);
+    assert.deepEqual((await tree("lists/team", outsider.token)).places, []);
+    await update({ grant: root, user, access: "edit" }, manager.token, 403);
+    await update({ grant: project, user, access: "manage" }, manager.token, 403);
+    await update({ grant: project, user: outsider.user.id, access: "edit" }, manager.token, 404);
+    await update({ member: group, user, include: false }, manager.token, 403);
+    await update({ session: Number(first), place: project }, manager.token, 403);
+    await update({ grant: project, user, access: "read" }, manager.token);
+    await update({ grant: project, user, access: null }, manager.token);
+    const subgroup = (await update({create:"group",parent:project,name:"Guests"},manager.token)).groups[0]!.id;
+
+    await update({ member: subgroup, user, include: true }, manager.token);
+    await update({ grant: project, group: subgroup, access: "read" }, manager.token);
+    await update({ grant: root, group: subgroup, access: "edit" }, undefined, 404);
+    await update({ member: subgroup, user, include: false }, manager.token);
+    await update({ move: root, parent: project }, undefined, 409);
+    await update({ session: Number(first), place: project });
+    await update({ session: Number(second), place: "private" });
+    assert.equal(s.app.canSee(guest.user, first), true);
+    assert.equal(s.app.canSee(guest.user, second), false);
+    assert.equal(s.app.canSee(outsider.user, first), false);
+    const row = (await api(teamPath, save(await api(teamPath, undefined, manager.token), { ...add("Rehearsal"), place: project }), manager.token)).rows[0]!.id;
+    const read = `reader/list/${first}`;
+    const visible = await api(teamPath, undefined, guest.token);
+
+    assert.equal((await api(read, undefined, guest.token)).rows[0]?.id, row);
+    assert.equal((await api(teamPath, undefined, outsider.token)).rows.length, 0);
+    assert.match(await tool("read"), /Rehearsal/);
+    assert.match(JSON.stringify((await tree(`lists/row/${row}`)).record), /Band · Studio/);
+    const events = t.mock.method(s.app.recordWatch, "recordChanged");
+
+    await update({ grant: root, group, access: "read" });
+    await api(teamPath, save(visible, change(row, "stale")), guest.token, 409);
+    await api(teamPath, save(await api(teamPath, undefined, guest.token), change(row, "read only")), guest.token, 404);
+    await update({ grant: root, group, access: "edit" });
+    await update({ roster: group, users: [] });
+    assert.ok(events.mock.calls.at(-1)?.arguments[0].users?.has(user));
+    assert.equal(s.app.canSee(guest.user, first), false);
+    assert.deepEqual((await api(teamPath, undefined, guest.token)).rows, []);
+    await api(read, undefined, guest.token, 404);
+    await update({ session: Number(first), user, allow: true });
+    assert.equal(await tool("read"), "[]");
+    assert.deepEqual((await api(read, undefined, guest.token)).rows, []);
+    await update({ roster: group, users: [user] });
+    await api(teamPath, save(visible, change(row, "still stale")), guest.token, 409);
+    await api(rowPath, save(await api(rowPath), grant(row, user, "read")));
+    await update({ roster: group, users: [] });
+    assert.equal((await api(read, undefined, guest.token)).rows[0]?.id, row);
+    assert.equal(s.app.canSee(guest.user, first), true);
+    await update({ session: Number(first), user, allow: false });
+    await s.restart();
+    assert.equal(s.app.canSee(guest.user, first), false);
+    assert.equal((await api(teamPath, undefined, guest.token)).rows[0]?.id, row);
+    await s.app.setExtensionEnabled(owner(s.app), "lists.ts", false);
+    assert.equal(s.app.canSee(guest.user, first), false);
+    await update({ roster: group, users: [user] }, undefined, 200, `${spaces}?module=lists`);
+    assert.equal(s.app.canSee(guest.user, first), true);
+    assert.equal(s.app.canSee(guest.user, second), false);
+    await update({ roster: group, users: [] }, undefined, 200, `${spaces}?module=lists`);
+    assert.equal(s.app.canSee(guest.user, first), false);
 });
 
 const linked = `export default (_, web) => {

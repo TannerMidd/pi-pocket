@@ -9,12 +9,15 @@ import type {
     RecordBatch,
     RecordRecipient,
     RecordSnapshot,
+    RecordSharingChange,
     ToolCallRef,
     WebRequest,
 } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
 import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
+import { inspectSharing, readAudience, saveSharing, writeSharing, type SharingContext } from "./record-sharing.ts";
+import { rowId } from "./record-fields.ts";
 import { bindReferences, checkReferences } from "./record-references.ts";
 import {
     type Adoption,
@@ -51,6 +54,7 @@ export type RecordChange = {
     collection: string;
     source?: ConversationId;
     users?: ReadonlySet<string>;
+    sharing?: boolean;
 };
 
 export type RecordAccess = Pick<WebRequest, "snapshot" | "commit" | "context"> & {
@@ -62,6 +66,9 @@ export type ManagedAccess = Omit<RecordAccess, "source"> & {
     audience: Audience;
     authorize?: () => Promise<void>;
     recipients?: () => RecordRecipient[];
+    directory?: () => RecordRecipient[];
+    viewer?: (id: string) => boolean;
+    delegate?: boolean;
 };
 export type RecordBinding = RecordPolicy & {
     reader: History;
@@ -489,6 +496,61 @@ export class RecordStores {
         };
     }
 
+    publish(change: RecordChange) {
+        this.#onChange?.(change);
+    }
+
+    /** Native and module sharing both use the module fence, the same checks and post-commit publication. */
+    sharing(context: SharingContext, bindings: RecordBinding[], binding?: RecordBinding) {
+        const { module, access, app } = context;
+
+        return {
+            read: (row?: string) => this.#run(module, async () => {
+                if (row === undefined) {
+                    return inspectSharing(context);
+                }
+
+                const { snapshot: read, context: ctx, source, audience } = access(false);
+
+                if (!binding || !audience.manage || !rowId(row) || !binding.reader.grants) {
+                    throw new HttpError(403, "This call cannot inspect a record.");
+                }
+
+                const { ledger, records, shared } = documents(module, binding);
+                const full = verify(binding, await read(ledger, ctx), module);
+                const data = app ? await read(shared, ctx) : await read(records, source!, ctx);
+                const grants = openRows(data, binding.stored, full).grants?.[row];
+
+                if (!grants) {
+                    throw new HttpError(404, "No such record.");
+                }
+
+                return inspectSharing(context, { id: row, grants });
+            }),
+            change: (revision: string, change: RecordSharingChange) => this.#run(module, async () => {
+                const source = app ? undefined : access(true).source;
+                const { view, users } = await saveSharing(context, revision, change);
+
+                let first = true;
+
+                for (const { reader } of bindings) {
+                    if (reader.grants && (reader.scope === "app") === app) {
+                        this.publish({ module, collection: reader.name, source, users, sharing: first });
+                        first = false;
+                    }
+                }
+
+                // Native spaces and a disabled module still have a live host sheet.
+                if (first) {
+                    this.publish({ module, collection: "", source, users, sharing: true });
+                }
+
+                access(true);
+                return view;
+            }),
+        };
+    }
+
     /** Single saves and batches use the same fence, ledger, access checks, transaction and events. */
     save(
         module: string,
@@ -556,9 +618,13 @@ export class RecordStores {
                     );
                 }
 
+                const sharing = writes.some(({ full }) => full.grants)
+                    ? await writeSharing(module, scope === undefined, tx, scope)
+                    : undefined;
+
                 authorizeBatch(bindings, entries, access);
                 const results = writes.map(({ binding, full, name, expected, edits }) => {
-                    const { audience } = access(binding, true);
+                    const audience = { ...access(binding, true).audience, sharing };
                     const data = rows.get(name)!;
 
                     if (expected !== revision(data, source, binding.load!, audience)) {
@@ -586,13 +652,13 @@ export class RecordStores {
                 authorizeBatch(bindings, entries, access);
 
                 for (const { binding, name, data, audience, edits } of results) {
-                    const current = access(binding, true).audience;
+                    const current = { ...access(binding, true).audience, sharing };
 
                     if (
                         JSON.stringify(current) !== JSON.stringify(audience) ||
                         edits.some(
                             (edit) =>
-                                "grant" in edit && edit.access && !current.eligible?.(edit.user),
+                                "grant" in edit && "user" in edit && edit.access && !current.eligible?.(edit.user),
                         )
                     ) {
                         throw new HttpError(403, "This call cannot use these records.");
@@ -615,18 +681,18 @@ export class RecordStores {
             }
 
             for (const { name, affected } of saved) {
-                this.#onChange?.({ module, collection: name, source: scope, users: affected });
+                this.publish({ module, collection: name, source: scope, users: affected });
             }
 
             return Object.fromEntries(
-                saved.map(({ name, binding, data, full }) => [
+                saved.map(({ name, binding, data, full, audience }) => [
                     name,
                     snapshot(
                         data,
                         binding.reader,
                         source,
                         binding.load!,
-                        access(binding, true).audience,
+                        { ...access(binding, true).audience, sharing: audience.sharing },
                         full,
                     ),
                 ]),
@@ -648,7 +714,15 @@ export class RecordStores {
         const access = (request: WebRequest | ToolCallRef, write: boolean) =>
             authorizeRequest(request, binding, write);
 
+        const sharing = (request: WebRequest) => this.sharing({
+            module, app: reader.scope === "app", load: binding.load!, access: (write) => access(request, write),
+        }, bindings, binding);
+
         return {
+            sharing: {
+                read: (request, row) => sharing(request).read(row),
+                change: (request, revision, change) => sharing(request).change(revision, change),
+            },
             read: (request) =>
                 this.#run(module, async () => {
                     const { snapshot: read, source, context, authorize } = access(request, false);
@@ -663,7 +737,7 @@ export class RecordStores {
                             ? await read(shared, context)
                             : await read(records, source!, context);
 
-                    const { audience } = access(request, false);
+                    const audience = await readAudience(module, binding, () => access(request, false));
 
                     return snapshot(
                         openRows(saved, binding.stored, full),

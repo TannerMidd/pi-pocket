@@ -74,7 +74,7 @@ function changedGrant(
 
     return (
         write?.audience.manage &&
-        write.edits.some((edit) => "grant" in edit && edit.grant === row && edit.user === user)
+        write.edits.some((edit) => "grant" in edit && "user" in edit && edit.grant === row && edit.user === user)
     );
 }
 
@@ -124,7 +124,17 @@ export function checkReferences(
                     throw invalidLink();
                 }
 
-                const readers = target.grants[value]!.users;
+                // Compare grant sources, not today's expanded user sets. A later roster or place
+                // change must not give a source reader a hidden target id.
+                const from = data.grants![id]!;
+                const to = target.grants[value]!;
+
+                if ((from.place && from.place !== to.place) ||
+                    Object.keys(from.groups ?? {}).some((group) => !to.groups?.[group])) {
+                    throw invalidLink();
+                }
+
+                const readers = to.users;
                 const missing = Object.keys(grants).find((user) => !Object.hasOwn(readers, user));
 
                 if (missing === undefined) {

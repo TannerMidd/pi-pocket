@@ -145,6 +145,19 @@ export class RecordWatch {
         this.#tabs.delete(client);
     }
 
+    /** A session gate closed. Signal its old subscribers once so they discard already displayed results. */
+    revalidate(client: Client) {
+        for (const watch of this.#tabs.get(client)?.watches ?? []) {
+            const actor = this.#actor(watch);
+            const allowed = !!actor && this.#allowed(watch.spec, this.#provider(watch.spec.module), actor);
+
+            if (watch.authorized !== allowed) {
+                watch.authorized = allowed;
+                client.send("records", watch.spec);
+            }
+        }
+    }
+
     /** Visit only listeners for this particular list. Resolve the capability at most once per write. */
     recordChanged({ module, collection, source, users }: RecordChange) {
         const key = scopeKey(collection, source === undefined ? undefined : Number(source));

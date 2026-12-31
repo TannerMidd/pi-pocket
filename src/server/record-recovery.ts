@@ -9,6 +9,8 @@ import { checkpointDocuments, unsafe, unseal } from "./record-checkpoint.ts";
 import { checkReferences } from "./record-references.ts";
 import { digest, openRows, type SavedRows } from "./record-rows.ts";
 import type { History } from "./record-schema.ts";
+import { readSharing, writeSharing } from "./record-sharing.ts";
+import type { RecordSharing } from "./record-roles.ts";
 import { decode, documents, encode, ledgerDocument } from "./record-stores.ts";
 
 type Point = Awaited<ReturnType<typeof unseal>>;
@@ -110,6 +112,7 @@ function impact(
     source: ConversationId | undefined,
     current: SavedRows,
     item: Entry,
+    graph: RecordSharing,
 ) {
     const previous = item.original;
     const ids = new Set([...Object.keys(current.rows), ...Object.keys(previous?.rows ?? {})]);
@@ -127,8 +130,8 @@ function impact(
             replace++;
         }
 
-        const now = current.grants?.[id]?.users ?? {};
-        const next = previous?.grants?.[id]?.users ?? {};
+        const now = graph.readers(current.grants?.[id]);
+        const next = graph.readers(previous?.grants?.[id]);
 
         for (const key of new Set([...Object.keys(now), ...Object.keys(next)])) {
             const user = app.config.userById(key);
@@ -217,6 +220,7 @@ export async function recoverRecords(
             storage.conversation(id, scope.context),
         );
         const others = await otherVersions(storage, scope, module, source, catalog, point);
+        const graph = await readSharing(module, source === undefined, { source, snapshot: scope.snapshot, context: scope.context });
         const entries = new Map(point.entries.map((each) => [each.name, each]));
         const live = new Map<string, Readonly<SavedRows>>();
         const proposed = new Map<string, Readonly<SavedRows>>();
@@ -255,7 +259,7 @@ export async function recoverRecords(
                     restoreVersion: item.original?.version ?? 0,
                     ledgerVersion: version,
                     pinned: version > desired,
-                    ...impact(app, source, data, item),
+                    ...impact(app, source, data, item, graph),
                 });
             }
 
@@ -287,6 +291,7 @@ export async function recoverRecords(
                     module,
                     source,
                     saved.seal,
+                    graph.tree,
                     meta.schema,
                     encode(target),
                     changes,
@@ -312,6 +317,7 @@ export async function recoverRecords(
 
             // A fork may have inherited newer rows while the owner reviewed the snapshot or during our last scan.
             if (
+                digest((await writeSharing(module, source === undefined, tx, source)).tree) !== digest(graph.tree) ||
                 current.schema !== meta.schema ||
                 digest(doc) !== digest(saved) ||
                 (source !== undefined &&
@@ -357,7 +363,7 @@ export async function recoverRecords(
             }
 
             for (const item of entries.values()) {
-                impact(app, source, live.get(item.name)!, item);
+                impact(app, source, live.get(item.name)!, item, graph);
             }
 
             check();

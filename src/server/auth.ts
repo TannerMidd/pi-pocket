@@ -125,7 +125,10 @@ export class Auth {
 
     readonly #push?: PushStore;
 
-    constructor(config: ConfigStore, push?: PushStore) {
+    readonly #mayInvite?: (creator: User, session: string) => boolean;
+
+    constructor(config: ConfigStore, push?: PushStore, mayInvite?: (creator: User, session: string) => boolean) {
+        this.#mayInvite = mayInvite;
         this.#config = config;
         this.#push = push;
     }
@@ -288,6 +291,10 @@ export class Auth {
         const creator = this.#config.userById(invite.createdBy);
 
         if (creator === undefined || creator.role === "viewer" || creator.sessions !== undefined) {
+            return undefined;
+        }
+
+        if (invite.session && this.#mayInvite?.(creator, invite.session) === false) {
             return undefined;
         }
 

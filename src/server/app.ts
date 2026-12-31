@@ -128,6 +128,7 @@ import { type LiveRow, type LiveWish, WidgetLive } from "./widget-live.ts";
 import { WidgetWatch } from "./widget-watch.ts";
 import { PaneWatch } from "./pane-watch.ts";
 import { RecordWatch } from "./record-watch.ts";
+import { SessionSharing, SharingDoc, type AppSharing } from "./sharing-docs.ts";
 import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
@@ -742,6 +743,7 @@ export class PocketApp {
     /** Linked-session parent id → direct child session ids, kept in sync with `#sessions` for O(team) family lookups. */
     readonly #linkedChildren = new Map<number, Set<number>>();
     #sessions: Record<string, SessionMeta> = {};
+    #sharing = new SessionSharing();
     /** Removed conversations and the only background folders their watches or sweeper may still use. */
     #removed = new Map<string, ManagedFolderProof | undefined>();
     /** The session each removed session was forked from: a live fork still reads its uploads through it. */
@@ -986,11 +988,24 @@ export class PocketApp {
 
                 return !!user && eligibleRecordRecipient(user, source);
             },
+            recordViewer: (id) => this.config.userById(id)?.role === "viewer",
             recordRecipients: (source) =>
                 this.config.users
                     .filter((user) => eligibleRecordRecipient(user, source))
                     .map(({ id, name }) => ({ id, name })),
-            recordChanged: (change) => this.recordWatch.recordChanged(change),
+            recordChanged: (change) => {
+                if (change.sharing) {
+                    for (const client of this.#clients) {
+                        if (client.user.role === "owner" || change.users?.has(client.user.id)) {
+                            client.send("sharing", {});
+                        }
+                    }
+                }
+
+                if (change.collection) {
+                    this.recordWatch.recordChanged(change);
+                }
+            },
             serviceChanged: (name) => this.recordWatch.serviceChanged(name),
             changed: (access) => this.#websChanged(access),
             deliver: (part, access, event, data, to) => {
@@ -1508,6 +1523,7 @@ export class PocketApp {
 
         this.#restoredThrough = Number(newest.items[0]?.id ?? 0);
         this.#noteRemoved((await this.harness.snapshot(DeletedDoc, context))?.items);
+        this.#sharing = new SessionSharing(await this.harness.snapshot(SharingDoc, context));
         this.#sessions = { ...((await this.harness.snapshot(SessionsDoc, context))?.items ?? {}) };
         this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
@@ -1814,6 +1830,39 @@ export class PocketApp {
         // A retired document reads as none.
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
+
+        if (kind === SharingDoc.definition.kind && value) {
+            const before = this.#sharing;
+
+            this.#sharing = new SessionSharing(value as AppSharing);
+
+            if (before.restricted || this.#sharing.restricted) {
+                for (const user of this.config.users) {
+                    if (user.role === "owner" || user.sessions !== undefined) {
+                        continue;
+                    }
+
+                    const lost = Object.keys(this.#sessions).some((key) => {
+                        const root = Number(key) as unknown as ConversationId;
+
+                        return before.allows(user, root) && !this.#sharing.allows(user, root);
+                    });
+
+                    if (lost) {
+                        void this.#accessChanged(user.id);
+                    }
+                }
+
+                for (const client of this.#clients) {
+                    this.#recheckTab(client, client.user);
+                    this.recordWatch.revalidate(client);
+                }
+
+                this.things.revalidateAll();
+                this.#peopleChanged();
+                sessionsChanged = true;
+            }
+        }
 
         if (kind === ThingsDoc.definition.kind) {
             this.things.indexCommitted(
@@ -2465,7 +2514,7 @@ export class PocketApp {
             // about PiP reaches the tabs with its panel open too: the panel has no notices of its own.
             const reaches =
                 conversationId === undefined
-                    ? client.user.sessions === undefined
+                    ? client.user.sessions === undefined && (client.user.role === "owner" || !this.#sharing.restricted)
                     : (client.conversationId === conversationId ||
                           client.pip?.conversationId === conversationId) &&
                       this.canSee(client.user, conversationId);
@@ -3301,8 +3350,8 @@ export class PocketApp {
             .filter(
                 (each) =>
                     scope === undefined ||
-                    each.sessions === undefined ||
-                    each.sessions.some((id) => scope.includes(id)),
+                    (each.sessions === undefined && scope.some((id) => this.canSee(each, Number(id) as unknown as ConversationId))) ||
+                    each.sessions?.some((id) => scope.includes(id)),
             )
             .map((each) => ({
                 id: each.id,
@@ -3313,7 +3362,7 @@ export class PocketApp {
                 ...(each.lastSeen === undefined ? {} : { lastSeen: each.lastSeen }),
                 ...(each.sessions === undefined || scope !== undefined
                     ? {}
-                    : { sessions: each.sessions.map(Number) }),
+                    : { sessions: each.sessions.map(Number).filter((id) => this.canSee(viewer, id as unknown as ConversationId)) }),
             }));
     }
 
@@ -3368,7 +3417,12 @@ export class PocketApp {
             return false;
         }
 
-        return user.sessions === undefined || user.sessions.includes(String(root));
+        // A single-session invitation is an independent grant and an absolute upper bound.
+        return user.sessions === undefined ? this.#sharing.allows(user, root) : user.sessions.includes(String(root));
+    }
+
+    mayInviteToSession(user: User, session: string) {
+        return user.role === "owner" || !this.#sharing.bound(session);
     }
 
     /** Resolve the recorded person again before deferred work acts. A removed session or person grants no access. */
@@ -3621,7 +3675,7 @@ export class PocketApp {
         if (
             startMeta === undefined ||
             startMeta.pip !== undefined ||
-            (user.sessions !== undefined && !user.sessions.includes(String(start)))
+            !this.canSee(user, source)
         ) {
             return [];
         }
@@ -3633,7 +3687,7 @@ export class PocketApp {
             return (
                 meta !== undefined &&
                 meta.pip === undefined &&
-                (user.sessions === undefined || user.sessions.includes(key))
+                this.canSee(user, id as unknown as ConversationId)
             );
         };
 
@@ -3823,7 +3877,7 @@ export class PocketApp {
         const all: SubagentEntry[] = [];
 
         for (const [id, list] of this.#subagentsBySession(user)) {
-            if (user?.sessions !== undefined && !user.sessions.includes(id)) {
+            if (user && !this.canSee(user, Number(id) as unknown as ConversationId)) {
                 continue;
             }
 
@@ -4099,7 +4153,7 @@ export class PocketApp {
             for (const client of this.#clients) {
                 const scope = client.user.sessions;
 
-                if (scope === undefined && (!privateReview || client.user.role !== "owner")) {
+                if (scope === undefined && (!this.#sharing.restricted || client.user.role === "owner") && (!privateReview || client.user.role !== "owner")) {
                     this.#sendSessions(client, all, allJson);
                 } else {
                     // Scoped lists need their own metadata projection, not just a filter over the global list.
@@ -4117,9 +4171,9 @@ export class PocketApp {
                     board ??= this.subagents();
                     this.#sendBoard(
                         client,
-                        scope === undefined
+                        scope === undefined && !this.#sharing.restricted
                             ? board
-                            : board.filter((entry) => scope.includes(String(entry.id))),
+                            : board.filter((entry) => this.canSee(client.user, entry.id as unknown as ConversationId)),
                     );
                 }
             }
@@ -4273,7 +4327,7 @@ export class PocketApp {
                 ([id, meta]) =>
                     // PiP is not a session people pick: it shows in its own panel (`pip.ts`).
                     meta.pip === undefined &&
-                    (user?.sessions === undefined || user.sessions.includes(id)),
+                    (!user || this.canSee(user, Number(id) as unknown as ConversationId)),
             )
             .map(([id, meta]) => {
                 const model = this.#agents.get(Number(id) as unknown as ConversationId)?.model;
@@ -4301,7 +4355,7 @@ export class PocketApp {
                 const queued = this.#inbox.get(Number(id) as unknown as ConversationId);
                 const step = this.#steps.get(Number(id) as unknown as ConversationId);
                 // Which of Pi's sessions it continues is the owner's to know (the Pi sessions sheet), not the list's.
-                const { fromPi: _fromPi, linkedFrom, step: _step, ...shown } = meta;
+                const { fromPi: _fromPi, linkedFrom, step: _step, forkedFrom, ...shown } = meta;
                 // Linking does not share the origin: do not leak its id to someone who only sees the new chat.
                 const origin =
                     linkedFrom === undefined ? undefined : this.#sessions[String(linkedFrom.id)];
@@ -4321,6 +4375,7 @@ export class PocketApp {
                 return {
                     id: Number(id),
                     ...shown,
+                    ...(forkedFrom && (!user || this.canSee(user, forkedFrom.id as unknown as ConversationId)) ? { forkedFrom } : {}),
                     ...linkage,
                     ...(teams?.strictDelegation?.(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
@@ -5061,21 +5116,8 @@ export class PocketApp {
                 continue;
             }
 
-            if (
-                client.conversationId !== undefined &&
-                !this.canSee(updated, client.conversationId)
-            ) {
-                this.#evict(client, "This session is no longer shared with you.");
-            }
-
-            this.paneWatch.revalidate(client);
-
-            for (const id of client.peeks ?? []) {
-                if (!this.canSee(updated, id)) {
-                    client.peeks?.delete(id);
-                    this.#unpeek(client, id);
-                }
-            }
+            this.#recheckTab(client, updated);
+            this.recordWatch.revalidate(client);
         }
 
         this.things.revalidateAll();
@@ -5156,6 +5198,21 @@ export class PocketApp {
         this.#peopleChanged();
 
         return Promise.all([cleanup, forgotten]).then(() => {});
+    }
+
+    #recheckTab(client: Client, updated: User) {
+        if (client.conversationId !== undefined && !this.canSee(updated, client.conversationId)) {
+            this.#evict(client, "This session is no longer shared with you.");
+        }
+
+        this.paneWatch.revalidate(client);
+
+        for (const id of client.peeks ?? []) {
+            if (!this.canSee(updated, id)) {
+                client.peeks?.delete(id);
+                this.#unpeek(client, id);
+            }
+        }
     }
 
     /** Take a tab out of a conversation it may no longer see; it keeps app-wide events. */

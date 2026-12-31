@@ -2,8 +2,15 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
+import { SharingPanel, SharingSheet } from "./sharing.js";
 
 export function RecordShareSheet({ sheet }) {
+    return sheet.row === undefined
+        ? html`<${SharingSheet} sheet=${sheet} />`
+        : html`<${RowShareSheet} sheet=${sheet} />`;
+}
+
+function RowShareSheet({ sheet }) {
     const { module, title, collection, row, conversationId, moduleLoad } = sheet;
     const basePath = `extension-records/${encodeURIComponent(module)}/${encodeURIComponent(collection)}/rows/${encodeURIComponent(row)}/share`;
     const readPath =
@@ -15,6 +22,7 @@ export function RecordShareSheet({ sheet }) {
     const [person, setPerson] = useState("");
     const [access, setAccess] = useState("read");
     const [refresh, setRefresh] = useState(0);
+    const [more, setMore] = useState(false);
     const online = store.state.connection === "open";
 
     // The sheet is keyed by module, collection, row and scope. Do not show a stale choice during a reload.
@@ -54,7 +62,8 @@ export function RecordShareSheet({ sheet }) {
         return () => request.abort();
     }, [readPath, online, refresh]);
 
-    const saveGrant = async (targetUser, nextAccess) => {
+    const saveGrant = (user, access) => save({ user, access });
+    const save = async (change) => {
         if (pending || !data || !online) {
             return;
         }
@@ -67,8 +76,7 @@ export function RecordShareSheet({ sheet }) {
                 basePath,
                 {
                     revision: data.revision,
-                    user: targetUser,
-                    access: nextAccess,
+                    ...change,
                     conversationId,
                 },
                 { moduleLoad },
@@ -76,7 +84,7 @@ export function RecordShareSheet({ sheet }) {
 
             setData(updated);
 
-            if (targetUser === person) {
+            if (change.user === person) {
                 setPerson("");
             }
         } catch (reason) {
@@ -158,7 +166,9 @@ export function RecordShareSheet({ sheet }) {
                                       </button>
                                   </div>`;
                               })
-                            : html`<div class="muted small">Private to you.</div>`
+                            : html`<div class="muted small">
+                                  ${data.inherited ? "No direct person grants." : "Private to you."}
+                              </div>`
                     }
                     ${
                         available.length > 0
@@ -200,6 +210,24 @@ export function RecordShareSheet({ sheet }) {
                             : data.recipients.length === 0 &&
                               html`<div class="muted small">No other eligible people available.</div>`
                     }
+                    <button
+                        class="button"
+                        aria-expanded=${more}
+                        onClick=${() => setMore(!more)}
+                    >
+                        Groups & inherited access
+                    </button>
+                    ${more && html`<${SharingPanel}
+                        sheet=${sheet}
+                        rowSave=${save}
+                        rowRevision=${data.revision}
+                        saved=${async () => {
+                            const latest = await api(readPath, undefined, { moduleLoad });
+
+                            setData((current) => current === data ? latest : current);
+                        }}
+                        pending=${pending}
+                    />`}
                 `
             }
         </div>

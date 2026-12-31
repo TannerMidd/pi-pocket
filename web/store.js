@@ -596,6 +596,7 @@ const handlers = {
     widget: (data) => widgetListener?.(data),
     // A payload-free invalidation for watched extension records (`record-live.js`).
     records: (data) => recordsListener?.(data),
+    sharing: () => window.dispatchEvent(new Event("pocket:sharing")),
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
         for (const listener of extensionListeners) {
