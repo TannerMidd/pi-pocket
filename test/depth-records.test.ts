@@ -58,8 +58,10 @@ async function tab(world: DepthWorld, user: User, who: string): Promise<Tab> {
     return { events, connection: client.connection, who };
 }
 
+/** The `records.delta` events of one watch. */
 function deltas(tab: Tab, watchId: string): RecordQueryDeltaEvent[] {
     return tab.events
+        .filter(({ event }) => event === "records.delta")
         .map(({ data }) => data as unknown as RecordQueryDeltaEvent)
         .filter((data) => data?.watchId === watchId);
 }
@@ -269,6 +271,44 @@ test("live joined queries send each audience exact deltas and no hidden data", a
         );
 
         assert.deepEqual(removes, [{ op: "remove", id: t2 }]);
+
+        // Each watch's events come in order, with no gap: seq goes up by 1 from the first answer's 1.
+        for (const [who, watchId] of [
+            [tabs.owner, first.watchId],
+            [tabs.jay, second.watchId],
+        ] as const) {
+            assert.deepEqual(
+                deltas(who, watchId).map((event) => event.seq),
+                deltas(who, watchId).map((_, index) => index + 2),
+                who.who,
+            );
+        }
+
+        // A stopped watch sends nothing more.
+        const stop = await world.call(
+            `extension-records/watch-query/${first.watchId}?connection=${tabs.owner.connection}`,
+            { method: "DELETE" },
+        );
+
+        assert.equal(stop.status, 200, stop.text);
+
+        const stopped = deltas(tabs.owner, first.watchId).length;
+        const jaySaw = deltas(tabs.jay, second.watchId).length;
+
+        await save("tasks", [
+            {
+                replace: t1,
+                fields: {
+                    title: "T1",
+                    status: "open",
+                    priority: 8,
+                    projectId: mobile,
+                    assigneeId: ada,
+                },
+            },
+        ]);
+        await settled(tabs.jay, second.watchId, jaySaw + 1);
+        assert.equal(deltas(tabs.owner, first.watchId).length, stopped);
 
         // Nothing Jay may not see ever reached Jay's tab.
         const told = JSON.stringify(tabs.jay.events);

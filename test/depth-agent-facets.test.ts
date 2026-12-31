@@ -113,7 +113,15 @@ function facetModel(seen: Seen[]) {
             tools?: { name: string }[];
         };
 
-        seen.push({ system: systemPrompt ?? "", tools: (tools ?? []).map(({ name }) => name) });
+        // The scripted model gets the prompt as `system` messages, and only the last one counts.
+        seen.push({
+            system:
+                (systemPrompt ?? "") +
+                JSON.stringify(
+                    messages.filter((message) => message.role === "system").at(-1) ?? "",
+                ),
+            tools: (tools ?? []).map(({ name }) => name),
+        });
 
         const asked = messages.findLast((message) => message.role === "user");
         const plan = /use (.+)$/.exec(lastText({ messages: asked ? [asked] : [] }).text)?.[1];
@@ -277,16 +285,17 @@ test("no facet loads in an isolated workspace, and one that opens SQLite itself 
     try {
         const id = await newSession(world.app, "sandbox://facets/workspace");
 
-        await say(world.app, id, "hello");
+        await say(world.app, id, "use search");
         assert.equal(
             lines().some((line) => line.endsWith(` ${id}`)),
             false,
             "the facet did not load",
         );
-        assert.equal(
-            seen.at(-1)!.tools.some((name) => name.startsWith("notes__")),
-            false,
-        );
+        // A call to the facet's tool fails there, and the prompt has no facet section.
+        const [result] = await toolTexts(world, id);
+
+        assert.ok(result, "the model called notes__search");
+        assert.doesNotMatch(result, /search:g/);
         assert.doesNotMatch(seen.at(-1)!.system, /active-notes/);
 
         for (const [imports, name] of [
