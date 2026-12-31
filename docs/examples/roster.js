@@ -3,7 +3,21 @@ export const pocketApi = 2;
 export default function setup(pocket) {
     const { html, useState, useEffect } = pocket;
 
-    // Two mounts of the same drawing: the person's choice in People, and a separate admin page.
+    // In People, arrange the host's protected controls. No names or callbacks cross this point.
+    pocket.contribute("core:roster", {
+        id: "cast",
+        title: "Cast",
+        component({ parts }) {
+            return html`<div class="widget-form">
+                <strong>On stage</strong>
+                <${parts.Members} />
+                <strong>Off stage</strong>
+                <${parts.Candidates} />
+            </div>`;
+        },
+    });
+
+    // The separate admin page uses this module's own owner-only route.
     function Members({ model, actions }) {
         return html`<div class="widget-form">
             ${model.people.map(
@@ -20,8 +34,6 @@ export default function setup(pocket) {
             )}
         </div>`;
     }
-
-    pocket.contribute("core:roster", { id: "cast", title: "Cast", component: Members });
 
     function Cast() {
         const [view, show] = useState(null);

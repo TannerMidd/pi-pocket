@@ -6,7 +6,59 @@ import { test } from "node:test";
 const load = (name: string) => import(new URL(`../web/${name}.js`, import.meta.url).href);
 const { contractProblem, readArgs, readContract, readScreen } = await load("screen-contract");
 const { checkContribution, checkLayer, createPoints, versionProblem } = await load("points");
-const { screenInfo } = await load("screens");
+const { screenInfo, screenSlot } = await load("screens");
+const { readTree, CONTROL_FLOWS } = await load("control-tree");
+
+test("control registrations are per flow; an invalid structure never produces a partial drawing", () => {
+    const spec = {
+        id: "test",
+        title: "Brief",
+        point: "core:controls",
+        key: "approval",
+        run: () => null,
+    };
+
+    for (const key of Object.keys(CONTROL_FLOWS)) {
+        checkContribution({ ...spec, key });
+        assert.equal(screenSlot({ ...spec, key }), `core:controls/${key}`);
+    }
+
+    for (const patch of [
+        { key: "*" },
+        { key: ["approval", "question"] },
+        { component: () => null },
+        { data: {} },
+        { run: null },
+    ]) {
+        assert.throws(() => checkContribution({ ...spec, ...patch }), /core:controls/);
+    }
+
+    const read = (tree: unknown) => readTree(tree, ["Title", "Cancel", "Confirm"], ["Shield"]);
+    const actions = { layout: "split", children: ["Cancel", "Confirm"] };
+    const valid = { layout: "stack", children: ["Shield", "Title", actions] };
+    const copy = read(valid);
+
+    assert.deepEqual(copy.children[2].children, actions.children);
+    assert.notEqual(copy.children[2], actions);
+
+    const cycle: unknown[] = [];
+
+    cycle.push({ layout: "stack", children: cycle });
+
+    for (const children of [
+        cycle,
+        [actions],
+        [actions, "Title"],
+        ["Title", "Title", actions],
+        ["Title", "Allow", actions],
+        ["Title", "Confirm", "Cancel"],
+        ["Title", { layout: "row", children: ["Cancel"] }, "Confirm"],
+        ["Title", { ...actions, onClick: () => {} }],
+        ["Title", { ...actions, tone: "hide" }],
+    ]) {
+        assert.throws(() => read({ layout: "stack", children }), /Invalid control tree/);
+    }
+});
 
 const tasks = {
     version: 2,

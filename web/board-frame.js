@@ -2,9 +2,33 @@
 // each board has a way out. A question before something stops or goes is the app's too (`useQuestion`).
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
+import { control } from "./control-view.js";
 import { Confirm } from "./model-confirm.js";
 import { store } from "./store.js";
-import { html, usePresence } from "./ui.js";
+import { html, Icon, usePresence } from "./ui.js";
+
+/** Only the host can create a button with the session-specific meaning and request. */
+export function stopPart(parts, flow, id, title, expanded, ask) {
+    const custom = control(
+        flow,
+        { Label: "Stop" },
+        {
+            active: expanded,
+            optional: { Icon: html`<${Icon} name="stop" size=${13} />` },
+        },
+    );
+
+    if (custom) {
+        parts[`stop:${id}`] = () => html`<button
+            type="button"
+            class=${flow === "team" ? "agent-stop" : "rb-stop"}
+            aria-label=${title}
+            aria-expanded=${expanded}
+            ...${custom.props}
+            onClick=${() => ask(id)}
+        >${custom.body}</button>`;
+    }
+}
 
 /** Close the board: back to the conversation, or the home screen, it took the place of. */
 export const closeBoard = () => store.set({ board: false, boardAgents: null });

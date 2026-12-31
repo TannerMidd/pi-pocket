@@ -454,9 +454,10 @@ test(
 
         await update({ grant: show, group: team, access: "edit" });
         await update({ session: Number(id), place: show });
-        const example = (extension: string) =>
-            readFileSync(new URL(`../docs/examples/roster.${extension}`, import.meta.url), "utf8");
+        const example = (extension: string, name = "roster") =>
+            readFileSync(new URL(`../docs/examples/${name}.${extension}`, import.meta.url), "utf8");
 
+        await install("control-room", example("ts", "control-room"), example("js", "control-room"));
         await install(
             "roster",
             example("ts"),
@@ -486,6 +487,18 @@ test(
         t.after(() => app.detach(member.client));
         await page.evaluate(`roster.closePage()`);
         await see(page, `!document.querySelector('${toggle}')`);
+        const area = "core:controls/sharing";
+        const field = `[...document.querySelectorAll('[data-area="${area}"] .layout-choice')].find(node => node.innerText.includes('Console strip'))`;
+
+        await page.evaluate(
+            `(await import('/store.js')).openSheet({type:'appearance',tab:'layout',area:'${area}'})`,
+        );
+        await see(page, `${field}?.innerText.includes('Reads')`);
+        await page.evaluate(`${field}.querySelector('input').focus()`);
+        await page.press("Space");
+        await see(page, `(await import('/views.js')).viewAccess('${area}', 'screens')`);
+        await page.evaluate(`(await import('/store.js')).closeSheet()`);
+        await see(page, `!document.querySelector('.sheet-host')`);
         await page.evaluate(`
             globalThis.notices = [];
             const stop = roster.onSharing((online) => notices.push(online));
@@ -505,17 +518,28 @@ test(
 
         await see(page, `!!document.querySelector('${picker}')`);
         await page.select({ selector: picker }, team);
-        const remove = '[aria-label="Member: Ada"]';
-        const cast = ".sheet .widget-form button[aria-pressed]";
+        const host = '[data-control="sharing"] [data-fact="Access"]';
+        const remove = `${host} [aria-label="Member: Ada"]`;
+        const add = `${host} [aria-label="Member: Beth"]`;
+        const cast = `document.querySelector('.sheet')?.innerText.includes('On stage')`;
 
-        await see(page, `document.querySelector('${cast}')?.innerText.includes('On stage')`);
-        assert.equal(await page.evaluate(`!!document.querySelector('${remove}')`), "false");
-        await clickNavigation(page, { selector: `${cast}:nth-child(2)` });
+        await see(page, `${cast} && !!document.querySelector('${add}')`);
+        assert.equal(
+            await page.evaluate(`document.querySelector('${remove}').innerText`),
+            "Remove",
+        );
+        await page.evaluate(`document.querySelector('${add}').click()`);
+        assert.equal(
+            app.canSee(other.user, id),
+            false,
+            "a synthetic press cannot grant membership",
+        );
+        await clickNavigation(page, { selector: add });
         await until(() => app.canSee(other.user, id), "People uses the host membership action");
         await see(page, `globalThis.liveCount > 1`);
         assert.equal(await page.evaluate(`JSON.stringify(notices)`), "[true]");
         await app.setExtensionEnabled(owner(app), "roster.ts", false);
-        await see(page, `document.querySelector('${remove}')?.innerText === 'Remove'`);
+        await see(page, `!${cast} && document.querySelector('${remove}')?.innerText === 'Remove'`);
         const count = await page.evaluate(`globalThis.liveCount`);
 
         assert.equal(app.canSee(other.user, id), true);

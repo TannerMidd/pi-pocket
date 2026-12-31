@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
-import { copyText, html, Loader, Sheet } from "../ui.js";
+import { control, decisionProps } from "../control-view.js";
+import { accessRow, grantForm } from "./sharing.js";
+import { copyText, html, Icon, Loader, Sheet } from "../ui.js";
 import { widgetLink } from "../widget-target.js";
 
 function Link({ href, label }) {
@@ -139,40 +141,50 @@ function Grants({ grants, change, pending }) {
         <summary>People · ${grants.length}</summary>
         <div class="widget-form">
             <div class="muted small">Viewers can see source, change shared data and request messages. Participants and editors can publish scripts. Admins can also share and delete.</div>
-            ${grants.map(
-                (g) => html`<div class="widget-row" key=${g.personId}>
-                <span class="grow">${g.name}</span>
-                <span class="muted">${g.owner ? "Creator" : g.role}</span>
-                ${
+            ${grants.map((g) =>
+                accessRow(
+                    g.personId,
+                    g.name,
+                    html`<span class="muted">${g.owner ? "Creator" : g.role}</span>`,
                     !g.owner &&
-                    html`<button
-                    class="button"
-                    aria-label=${`Remove grant for ${g.name}`}
-                    onClick=${() => update(g.personId, "none")}
-                    disabled=${pending}
-                >Remove</button>`
-                }
-            </div>`,
+                        html`<button
+                            class="button"
+                            aria-label=${`Remove grant for ${g.name}`}
+                            onClick=${() => update(g.personId, "none")}
+                            disabled=${pending}
+                        >Remove</button>`,
+                    pending,
+                ),
             )}
             ${
                 users.length
-                    ? html`<label>Give or change access
-                <select value=${person} onChange=${(e) => setPerson(e.target.value)}>
-                    <option value="" disabled>Choose a person…</option>
-                    ${users.map((u) => html`<option key=${u.id} value=${u.id}>${u.name}</option>`)}
-                </select>
-            </label>
-            <div class="widget-row">
-                <select class="grow" aria-label="Widget role" value=${role} onChange=${(e) => setRole(e.target.value)}>
-                    <option value="viewer">Viewer</option>
-                    <option value="participant">Participant</option>
-                    <option value="editor">Editor</option>
-                    <option value="admin">Admin</option>
-                </select>
-                <button class="button" disabled=${pending || !person} onClick=${() => update(person, role)}>
-                    Set access
-                </button>
-            </div>`
+                    ? grantForm(
+                          html`<label>Give or change access
+                              <select value=${person} onChange=${(e) => setPerson(e.target.value)}>
+                                  <option value="" disabled>Choose a person…</option>
+                                  ${users.map((u) => html`<option key=${u.id} value=${u.id}>${u.name}</option>`)}
+                              </select>
+                          </label>`,
+                          html`<select
+                              class="grow"
+                              aria-label="Widget role"
+                              value=${role}
+                              onChange=${(e) => setRole(e.target.value)}
+                          >
+                              <option value="viewer">Viewer</option>
+                              <option value="participant">Participant</option>
+                              <option value="editor">Editor</option>
+                              <option value="admin">Admin</option>
+                          </select>`,
+                          html`<button
+                              class="button"
+                              disabled=${pending || !person}
+                              onClick=${() => update(person, role)}
+                          >
+                              Set access
+                          </button>`,
+                          pending,
+                      )
                     : html`<div class="muted">No other people available.</div>`
             }
         </div>
@@ -185,33 +197,68 @@ function Shares({ version, shares, change, pending }) {
     const create = () =>
         change("/shares", { ...(pin ? { version } : {}), hours: hours || null }, "POST");
 
+    const fields = {
+        Notice: html`<div class="muted small">Anyone with a link can run this HTML and see its source, without signing in. Public pages cannot use the widget bridge, shared data or agent. Some scripts may not work.</div>`,
+        Version: html`<select
+            aria-label="Public version"
+            value=${pin ? "pin" : "follow"}
+            onChange=${(e) => setPin(e.target.value === "pin")}
+        >
+            <option value="pin">Only v${version}</option>
+            <option value="follow">Follow latest, including future scripts</option>
+        </select>`,
+        Expiry: html`<select
+            class="grow"
+            aria-label="Expiry"
+            value=${hours}
+            onChange=${(e) => setHours(Number(e.target.value))}
+        >
+            <option value="24">1 day</option>
+            <option value="168">7 days</option>
+            <option value="720">30 days</option>
+            <option value="0">Until revoked</option>
+        </select>`,
+        Confirm: html`<button class="button" disabled=${pending} onClick=${create}>
+            Create public link
+        </button>`,
+    };
+    const custom = control("publish", fields, {
+        busy: pending,
+        optional: { Icon: html`<${Icon} name="shield" size=${14} />` },
+    });
+
+    const original = html`${fields.Notice}${fields.Version}
+        <div class="widget-row">${fields.Expiry}${fields.Confirm}</div>`;
+    const props = decisionProps(custom, "publish");
+
+    const linkRow = (share) => {
+        const Version = html`<span class="grow">${share.version ? `v${share.version}` : "Latest"} · ${share.expiresAt ? new Date(share.expiresAt).toLocaleString() : "No expiry"}</span>`;
+        const Confirm = html`<button
+            class="button danger"
+            disabled=${pending}
+            onClick=${() => change(`/shares/${encodeURIComponent(share.token)}`, undefined, "DELETE")}
+        >Revoke</button>`;
+        const row = control(
+            "publish",
+            { Version, Confirm },
+            {
+                busy: pending,
+                optional: { Icon: html`<${Icon} name="shield" size=${14} />` },
+            },
+        );
+
+        return html`<div class="widget-row" ...${decisionProps(row, "publish")}>
+            ${row?.body ?? [Version, Confirm]}
+        </div>`;
+    };
+
     return html`<details data-review-section="links">
         <summary>Public links · ${shares.length}</summary>
         <div class="widget-form">
-            <div class="muted small">Anyone with a link can run this HTML and see its source, without signing in. Public pages cannot use the widget bridge, shared data or agent. Some scripts may not work.</div>
-            <select aria-label="Public version" value=${pin ? "pin" : "follow"} onChange=${(e) => setPin(e.target.value === "pin")}>
-                <option value="pin">Only v${version}</option>
-                <option value="follow">Follow latest, including future scripts</option>
-            </select>
-            <div class="widget-row">
-                <select class="grow" aria-label="Expiry" value=${hours} onChange=${(e) => setHours(Number(e.target.value))}>
-                    <option value="24">1 day</option>
-                    <option value="168">7 days</option>
-                    <option value="720">30 days</option>
-                    <option value="0">Until revoked</option>
-                </select>
-                <button class="button" disabled=${pending} onClick=${create}>Create public link</button>
-            </div>
+            ${props ? html`<div ...${props}>${custom?.body ?? original}</div>` : original}
             ${shares.map(
                 (share) => html`<div key=${share.token}>
-                <div class="widget-row">
-                    <span class="grow">${share.version ? `v${share.version}` : "Latest"} · ${share.expiresAt ? new Date(share.expiresAt).toLocaleString() : "No expiry"}</span>
-                    <button
-                        class="button danger"
-                        disabled=${pending}
-                        onClick=${() => change(`/shares/${encodeURIComponent(share.token)}`, undefined, "DELETE")}
-                    >Revoke</button>
-                </div>
+                ${linkRow(share)}
                 <${Link} label="Public link" href=${new URL(share.path, location.origin).href} />
             </div>`,
             )}

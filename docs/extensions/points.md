@@ -71,6 +71,8 @@ pocket.contribute("tasks.action", {
 
 ## Share a contract
 
+To replace protected control bodies without receiving privileged actions or text, see [`core:controls`](screen-replacements.md#host-control-trees). Each control has a separate local choice.
+
 A literal target gives the editor its props through [`PointMap`](reference/pocket.md#pointmap). For example, `pocket.contribute("pocket-sessions.row", …)` supplies `session`. To do the same for your point, publish the props in a declaration file. The module name here is `tasks`:
 
 ```ts
@@ -591,7 +593,7 @@ Only the owner with PiP gets the PiP and Assistant facts and controls. A retaine
 
 ## Group members
 
-`core:roster` draws the selected group's member list in **Workspaces & groups**. Choose a provider in Appearance → Layout. `model` has the group's `id`, `name`, a `busy` flag and `people`, the permitted candidates as `{ id, name, member }`. A manager gets only visible candidates. Do not infer that this is the complete roster. `actions.member(id, include)` requests one change for this group. The host keeps the sheet, identity, revision, checks and delivery. Removing the provider restores the native list. See [Cast](../examples/roster.js) for both this drawing and an independent live roster page.
+`core:roster` arranges the selected group's lists in **Workspaces & groups**. Choose a provider in Appearance → Layout. Mount `parts.Members` and `parts.Candidates` once each, or `BuiltIn`. A manager sees only permitted candidates. `model.busy` tells you when a change is pending. The host supplies the names, buttons and checks, including any separately selected [`core:controls`](screen-replacements.md#host-control-trees) layout. The view gets no roster facts or grant callbacks. Removing the provider restores the native list. See [Cast](../examples/roster.js) for both this drawing and an independent live roster page.
 
 ## Plans, checks, summaries and lessons
 

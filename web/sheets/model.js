@@ -13,7 +13,7 @@ import {
     uid,
     worktreeReleasedOf,
 } from "../store.js";
-import { listRow, replaces, sheetBody } from "../screen-view.js";
+import { listRow, moveInBody, replaces, sheetBody } from "../screen-view.js";
 import { rowNames } from "../screens.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
@@ -303,10 +303,16 @@ export function ModelPicker() {
     // Arrows and Enter move through the models, and Tab switches scoped and all, from the search box or the picker
     // itself, not from its other buttons: there Tab and Shift+Tab move the focus as anywhere else.
     const onKeyDown = (event) => {
+        if (replacement) {
+            moveInBody(event, list.current, search.current);
+
+            return;
+        }
+
         if (
             event.isComposing ||
             event.keyCode === 229 ||
-            (event.target !== search.current && (replacement || event.target !== list.current))
+            (event.target !== search.current && event.target !== list.current)
         ) {
             return;
         }
@@ -430,7 +436,7 @@ export function ModelPicker() {
                         aria-expanded="true"
                         aria-autocomplete="list"
                         aria-controls="model-options"
-                        aria-activedescendant=${highlighted}
+                        aria-activedescendant=${replacement ? undefined : highlighted}
                         aria-keyshortcuts=${scopedModels.length > 0 ? "Tab" : undefined}
                         value=${query}
                         onInput=${(event) => {
@@ -538,7 +544,10 @@ export function ModelPicker() {
                         usable: Boolean(allowed(id)),
                     };
                 },
-                parts: { Search: () => controls },
+                parts: {
+                    Search: () =>
+                        html`<div style="display:contents" data-search-tools>${controls}</div>`,
+                },
                 actions: {
                     input(value) {
                         setQuery(value);
@@ -656,7 +665,7 @@ export function ModelPicker() {
                 role="listbox"
                 aria-label="Models"
                 tabindex="-1"
-                aria-activedescendant=${highlighted}
+                aria-activedescendant=${replacement ? undefined : highlighted}
             >
                 ${
                     models.length === 0 &&

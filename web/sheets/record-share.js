@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
-import { SharingPanel, SharingSheet } from "./sharing.js";
+import { accessRow, grantForm, SharingPanel, SharingSheet } from "./sharing.js";
 
 export function RecordShareSheet({ sheet }) {
     return sheet.row === undefined
@@ -148,37 +148,36 @@ function RowShareSheet({ sheet }) {
                                   const label = nameOf(userId);
                                   const eligible = recipientById.has(userId);
 
-                                  return html`<div
-                                      class="widget-row"
-                                      key=${userId}
-                                      data-review-section="grants"
-                                  >
-                                      <span class="grow">${label}</span>
-                                      ${
-                                          eligible
-                                              ? html`<select
-                                                    aria-label=${`Access for ${label}`}
-                                                    value=${role}
-                                                    disabled=${pending}
-                                                    onChange=${(e) =>
-                                                        saveGrant(userId, e.target.value)}
-                                                >
-                                                    <option value="read">Read</option>
-                                                    <option value="edit">Edit</option>
-                                                </select>`
-                                              : html`<span class="muted small">
-                                                    ${role === "edit" ? "Edit" : "Read"}
-                                                </span>`
-                                      }
-                                      <button
+                                  const select = eligible
+                                      ? html`<select
+                                          aria-label=${`Access for ${label}`}
+                                          value=${role}
+                                          disabled=${pending}
+                                          onChange=${(e) => saveGrant(userId, e.target.value)}
+                                      >
+                                          <option value="read">Read</option>
+                                          <option value="edit">Edit</option>
+                                      </select>`
+                                      : html`<span class="muted small">
+                                          ${role === "edit" ? "Edit" : "Read"}
+                                      </span>`;
+                                  const remove = html`<button
                                           class="button"
                                           aria-label=${`Revoke access for ${label}`}
                                           disabled=${pending}
                                           onClick=${() => saveGrant(userId, null)}
                                       >
                                           Revoke
-                                      </button>
-                                  </div>`;
+                                      </button>`;
+
+                                  return accessRow(
+                                      userId,
+                                      label,
+                                      select,
+                                      remove,
+                                      pending,
+                                      "grants",
+                                  );
                               })
                             : html`<div class="muted small">
                                   ${data.inherited ? "No direct person grants." : "Private to you."}
@@ -186,24 +185,24 @@ function RowShareSheet({ sheet }) {
                     }
                     ${
                         available.length > 0
-                            ? html`<label data-review-section="add">
-                                  Share with
-                                  <select
-                                      value=${person}
-                                      disabled=${pending}
-                                      onChange=${(e) => setPerson(e.target.value)}
-                                  >
-                                      <option value="" disabled>Choose a person…</option>
-                                      ${available.map(
-                                          (each) =>
-                                              html`<option key=${each.id} value=${each.id}>
-                                                  ${each.name}
-                                              </option>`,
-                                      )}
-                                  </select>
-                              </label>
-                              <div class="widget-row">
-                                  <select
+                            ? grantForm(
+                                  html`<label data-review-section="add">
+                                      Share with
+                                      <select
+                                          value=${person}
+                                          disabled=${pending}
+                                          onChange=${(e) => setPerson(e.target.value)}
+                                      >
+                                          <option value="" disabled>Choose a person…</option>
+                                          ${available.map(
+                                              (each) =>
+                                                  html`<option key=${each.id} value=${each.id}>
+                                                      ${each.name}
+                                                  </option>`,
+                                          )}
+                                      </select>
+                                  </label>`,
+                                  html`<select
                                       class="grow"
                                       aria-label="Record access"
                                       value=${access}
@@ -212,15 +211,16 @@ function RowShareSheet({ sheet }) {
                                   >
                                       <option value="read">Read</option>
                                       <option value="edit">Edit</option>
-                                  </select>
-                                  <button
+                                  </select>`,
+                                  html`<button
                                       class="button primary"
                                       disabled=${pending || !person}
                                       onClick=${() => saveGrant(person, access)}
                                   >
                                       Share
-                                  </button>
-                              </div>`
+                                  </button>`,
+                                  pending,
+                              )
                             : data.recipients.length === 0 &&
                               html`<div class="muted small">No other eligible people available.</div>`
                     }

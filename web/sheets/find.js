@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import { jumpToEntry } from "../chat.js";
 import { matcher, STOCK_MATCH } from "../find-match.js";
-import { listRow, replaces, sheetBody, useScreenIds } from "../screen-view.js";
+import { listRow, moveInBody, replaces, sheetBody, useScreenIds } from "../screen-view.js";
 import { rowNames, screenTarget } from "../screens.js";
 import { fromServer } from "../seen.js";
 import { actions, closeSheet, collab, isRow, loadEarlier, openSheet, store } from "../store.js";
@@ -313,7 +313,9 @@ export function FindSheet({ initial }) {
     useEffect(() => {
         const element = box.current;
 
-        if (!element) {
+        // A replacement can mount both Search and a field of its own. Do not take focus
+        // back from a control it or the person already focused while the sheet opened.
+        if (!element || document.activeElement?.closest("[data-screen-body]")) {
             return;
         }
 
@@ -588,7 +590,7 @@ export function FindSheet({ initial }) {
     };
 
     useLayoutEffect(() => {
-        if (!current()) {
+        if (replacement || !current()) {
             keys.current = [];
         } else if (keys.current.length > 0 && press(keys.current[0])) {
             keys.current.shift();
@@ -598,6 +600,11 @@ export function FindSheet({ initial }) {
 
     const onKey = (event) => {
         if (!current() || event.isComposing || event.keyCode === 229) {
+            return;
+        }
+
+        if (replacement) {
+            // The replacement's container handles the field and its mounted result buttons.
             return;
         }
 
@@ -699,7 +706,10 @@ export function FindSheet({ initial }) {
                     snippet: results[index].snippet,
                     speaker: speaker(results[index].entry),
                 }),
-                parts: { Search: () => searchField },
+                parts: {
+                    Search: () =>
+                        html`<div style="display:contents" data-search-tools>${searchField}</div>`,
+                },
                 actions: { input, toggle },
             }),
             model: { activeId: rows[active]?.id ?? null, results: Object.freeze(rows) },
@@ -734,7 +744,8 @@ export function FindSheet({ initial }) {
             Pinned
         </button>`;
 
-    const searchField = html`<label class="search find-search">
+    const replacement = replaces("find");
+    const searchField = html`<label class="search find-search" data-search-tools>
             <${Icon} name="search" size=${16} />
             <input
                 class="find-input"
@@ -748,7 +759,7 @@ export function FindSheet({ initial }) {
                 aria-expanded="true"
                 aria-autocomplete="list"
                 aria-controls="find-results"
-                aria-activedescendant=${chosen ? `find-match-${chosen.entry.id}` : undefined}
+                aria-activedescendant=${!replacement && chosen ? `find-match-${chosen.entry.id}` : undefined}
                 placeholder="Messages, commands, file paths…"
                 value=${query}
                 onInput=${(event) => input(event.currentTarget.value)}
@@ -798,7 +809,6 @@ export function FindSheet({ initial }) {
             </div>`
         }
     `;
-    const replacement = replaces("find");
     const matches = (children) => html`<div
         class="find-results"
         id="find-results"
@@ -868,14 +878,20 @@ export function FindSheet({ initial }) {
         }
         ${
             replacement
-                ? sheetBody(
-                      sheet,
-                      "Find in session",
-                      closeSheet,
-                      [searchField, matches(results.map(row))],
-                      describe,
-                      unfinished,
-                  )
+                ? html`<div
+                      style="display:contents"
+                      onKeyDown=${(event) =>
+                          current() && moveInBody(event, event.currentTarget, box.current)}
+                  >
+                      ${sheetBody(
+                          sheet,
+                          "Find in session",
+                          closeSheet,
+                          [searchField, matches(results.map(row))],
+                          describe,
+                          unfinished,
+                      )}
+                  </div>`
                 : matches(
                       sheetBody(
                           sheet,

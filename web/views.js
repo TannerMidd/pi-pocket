@@ -209,6 +209,25 @@ export function readBehavior(slot, read) {
     }
 }
 
+/** A selected control presenter gets no VNodes or actions. Quarantine a broken tree just like
+ * a broken view, without waiting a frame or mounting any of its output. */
+export function readControl(slot, read) {
+    const view = active(slot);
+
+    if (!view?.spec.run || !slot.startsWith("core:controls/")) {
+        return null;
+    }
+
+    try {
+        return read(view.spec.run, view.key);
+    } catch (error) {
+        failed.add(view.spec);
+        source.failed(view, error);
+
+        return null;
+    }
+}
+
 /** The version that decides now, as `readBehavior` names it: null for the app's own. */
 export const behaviorKey = (slot) => {
     const view = viewChoice(slot) ? active(slot) : standard(slot);
@@ -449,11 +468,13 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
             model.key,
             data.instance,
             data.reader?.visit,
+            data.reader?.accessStamp,
             data.reader?.key,
         ],
     );
     // Only the exact chosen drawing, never its BuiltIn, fallback or a separately drawn part. An
     // unmount cancels reads even when an extension kept the previous model or an action from it.
+    const [connection, refreshReader] = useReducer((n) => n + 1, 0);
     const reader = useMemo(
         () =>
             data.reader && data.reader.key === view.key
@@ -462,7 +483,7 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
                       view.record.lifetime.signal,
                   )
                 : undefined,
-        [target],
+        [target, connection],
     );
     const parts = {};
     const actions = {};
@@ -486,7 +507,7 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
             }
         };
     }, []);
-    useLayoutEffect(() => reader?.mount(), [reader]);
+    useLayoutEffect(() => reader?.mount(refreshReader), [reader]);
 
     if (reader?.active()) {
         model.transcript = reader.show(data.reader.source);

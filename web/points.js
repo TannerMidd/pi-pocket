@@ -3,6 +3,7 @@
 // (`pocket.contribute`): a `slot` draws 1 contribution, a `list` all of them in order, a `keyed` point 1 for each key.
 // A service is an object that a module offers (`pocket.provide`). `extension-ui.js` keeps what each module added, for
 // as long as that version runs, and `views.js` draws. This says what is there now, and what fits.
+import { CONTROLS, CONTROL_FLOWS, controlSlot } from "./control-tree.js";
 import { readPreset } from "./layout-format.js";
 import { checkVersion, contractProblem } from "./screen-contract.js";
 import { CORE_SCREENS, LAYER_PLACES, screenAddress, screenInfo } from "./screens.js";
@@ -40,6 +41,7 @@ const fixed = {
     running: shell("Running now"),
     subagents: shell("Subagents board"),
     peeks: shell("Peek tiles"),
+    [CONTROLS]: slot("Host controls", { runs: true, selectable: false }),
     "core:artifacts": slot("Artifact lists"),
     "core:artifact-viewer": slot("Artifact viewer"),
     "core:artifact-card": slot("Artifact cards"),
@@ -107,7 +109,12 @@ const titles = (flag) =>
     );
 
 export const VIEW_SLOTS = titles("shell");
-export const LAYOUT_VIEWS = titles("layout");
+export const LAYOUT_VIEWS = Object.freeze({
+    ...titles("layout"),
+    ...Object.fromEntries(
+        Object.entries(CONTROL_FLOWS).map(([key, [title]]) => [controlSlot(key), title]),
+    ),
+});
 
 export const pointName = (module, id) => `${module}.${id}`;
 export const isPointName = (name) =>
@@ -252,6 +259,17 @@ export function checkContribution(spec) {
 
     // Reject impossible host registrations at setup, even when their page is not open. A module's
     // point, or the exact contract of a screen, can arrive later and is checked by its definition.
+    if (
+        spec.point === CONTROLS &&
+        (typeof spec.key !== "string" ||
+            !Object.hasOwn(CONTROL_FLOWS, spec.key) ||
+            spec.component !== undefined ||
+            spec.data !== undefined ||
+            typeof spec.run !== "function")
+    ) {
+        throw refuse("core:controls needs one known flow key and only a run function");
+    }
+
     const screen = screenAddress(spec.point);
     const rule = screen && (spec.behavior !== undefined || spec.data !== undefined);
 

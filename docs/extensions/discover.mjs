@@ -3,6 +3,7 @@
 import "../../bin/strip-types.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { readStatus } from "./discover-status.mjs";
+import { CONTROL_FLOWS, CONTROLS, controlSlot } from "../../web/control-tree.js";
 import { CORE_POINTS } from "../../web/points.js";
 import { DEFAULTS } from "../../web/shipped-points.js";
 import { flowFor, REVIEW } from "../../web/protected-layout.js";
@@ -31,7 +32,19 @@ for (const { id: target, title, mode, runs, selectable, follows, shell } of Obje
         mode,
         run: runs,
         follows,
-        selectable: selectable === true,
+        selectable: selectable === true || target === CONTROLS,
+        ...(target === CONTROLS && {
+            client: { screens: true },
+            selection: "One local choice per key. No actions, text or VNodes.",
+            flows: Object.entries(CONTROL_FLOWS).map(([key, [label, fields, extras]]) => ({
+                key,
+                label,
+                slot: controlSlot(key),
+                fields: fields.split(" "),
+                optional: extras.split(" "),
+            })),
+            guide: "docs/extensions/screen-replacements.md#host-control-trees",
+        }),
         source: "web/points.js",
         contract: shell ? `types/pocket.d.ts ViewMap["${target}"]` : "docs/extensions/points.md",
     });
@@ -297,6 +310,7 @@ const matches = (row) =>
         row.id,
         row.title,
         row.description,
+        ...(row.flows ?? []).map(({ key, label }) => `${key} ${label}`),
         row.tools,
         row.commands,
         ...Object.values(row.data ?? {}).map((schema) => schema?.title),
@@ -321,7 +335,7 @@ console.log(
             replacement:
                 "For a full body use the same target, contract: 2, web.client screens: true and a local choice. Keep the original version for layers. See docs/extensions/ui-points.md#replace-the-controls.",
             presentation:
-                "A data.layout rule changes a host review. Optional navigator components require screens: true and local choice. Never request a decision or credential.",
+                "For protected controls choose a core:controls tree per flow. Trees and optional review navigators need screens: true and local choice. A data.layout rule changes the surrounding review. Never request a decision or credential.",
             liveState:
                 "Optional --status < extensions/.status.json: last loads only. Off is not active. Check held or failed edits before drafting. No load proves a view registered, was chosen or drew.",
             contribution:

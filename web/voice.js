@@ -2,6 +2,7 @@
 // (the Web Speech API). Words show in the box as they are heard and stay once the recognizer settles on them; nothing is
 // ever sent by itself. Chrome sends the audio to Google's servers to be recognised; Safari on iOS has it too; Firefox
 // has none, and there the mic shows only with a module's recognizer.
+import { control, decisionProps } from "./control-view.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { keyHint } from "./keys.js";
 import { notify } from "./store.js";
@@ -687,7 +688,19 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
           ? `Dictate with ${by}${hint}`
           : `Dictate${hint}`;
 
+    const icon = html`<${Icon} name="mic" size=${size} />`;
+    const custom = control(
+        "mic",
+        { Icon: icon },
+        {
+            active: listening,
+            busy: disabled,
+            optional: { Label: listening ? "Listening" : "Dictate" },
+        },
+    );
+
     return html`<button
+        ...${decisionProps(custom, "mic")}
         type="button"
         class=${`icon-button mic-button ${listening ? "listening" : ""} ${className}`}
         data-part=${part}
@@ -698,6 +711,6 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
         onMouseDown=${(event) => event.preventDefault()}
         onClick=${toggle}
     >
-        <${Icon} name="mic" size=${size} />
+        ${custom?.body ?? icon}
     </button>`;
 }

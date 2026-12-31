@@ -3743,6 +3743,18 @@ export interface ConversationRecords<F = RecordValues> {
     query(request: WebRequest | ToolCallRef, query?: RecordQuery<F>): Promise<RecordQueryResult<F>>;
     /** The declaring owner's view of the physical rows before a required rewrite. */
     prior(request: WebRequest): Promise<RecordSnapshot & { version: number }>;
+    /** Compute and stage at most one page on the declaring owner's write route. Never publishes rows. */
+    rewritePage(
+        request: WebRequest,
+        options: { key: string; limit?: number; after?: string; restart?: true },
+        compute: (page: {
+            version: number;
+            offset: number;
+            rows: { id: string; fields: RecordValues }[];
+        }) => readonly { id: string; fields: F }[] | Promise<readonly { id: string; fields: F }[]>,
+    ): Promise<{ revision: string; token: string; staged: number; total: number; ready: boolean }>;
+    /** Discard only the named unfinished generation. Does not alter the collection or its recovery point. */
+    discardRewrite(request: WebRequest, token: string): Promise<void>;
     save(
         request: WebRequest | ToolCallRef,
         revision: string,
@@ -3780,6 +3792,7 @@ export type RecordBatch = Readonly<
                 | Parameters<ConversationRecords["save"]>[2][number]
                 | { add: Record<string, string | number | boolean>; as: string; place?: string }
                 | { rewrite: readonly { id: string; fields: RecordValues }[] }
+                | { rewriteStaged: string }
             )[];
         }
     >
@@ -5981,6 +5994,7 @@ export type ViewMap = {
         | "Pins"
         | "Tiles"
         | "Avatar"
+        | "Account"
         | `core:${string}`
         | `ext:${string}`
         | `widget:${string}`
@@ -6358,7 +6372,7 @@ export type ViewMap = {
             clear(): void;
         },
         /** `call:<key>` has the words of a call that waits, `answer:<key>` its Deny and Allow. */
-        "Question" | `call:${string}` | `answer:${string}`
+        "Question" | `call:${string}` | `answer:${string}` | `stop:${string}`
     >;
     /** A session's lead, and the sessions it leads, over its transcript. */
     links: ViewData<
@@ -6416,7 +6430,7 @@ export type ViewMap = {
             pause(key: string): void;
             remove(key: string): void;
         },
-        "Question"
+        "Question" | `stop:${number}`
     >;
     /** The board of the subagents in every session. */
     subagents: ViewData<
@@ -7549,7 +7563,17 @@ export type ComposerEditor = ViewData<
         /** Hold the editor read-only while the host waits for a receipt. */
         sending: boolean;
         busy: boolean;
+        /** False until this connection has an authorized session view. Local edits still work. */
+        online: boolean;
+        canStop: boolean;
         mode: "steer" | "followUp" | "interrupt";
+        /** In delivery order. No message bodies, identifiers or other people's names. */
+        queue: readonly Readonly<{
+            mode: "steer" | "followUp" | "note" | "report";
+            mine: boolean;
+        }>[];
+        /** Separate draft quotes. Inline quotes remain in text. */
+        strips: readonly Readonly<{ text: string }>[];
         placeholder: string;
         sendLabel: string;
         canSubmit: boolean;
@@ -7577,6 +7601,12 @@ export type ComposerEditor = ViewData<
         attach(): void;
         remove(key: string): void;
         retry(key: string): void;
+        /** Pass an item from the current model.strips, not its text or position. */
+        removeQuote(strip: Readonly<{ text: string }>): void;
+        /** While busy, on a real click on the editor's button[data-composer-mode] naming this mode. */
+        setMode(mode: "steer" | "followUp" | "interrupt", event: MouseEvent): void;
+        /** Request host Stop from a real click on this editor's button[data-composer-stop]. */
+        stop(event: MouseEvent): void;
         /** Only this editor's real Enter keydown or click on its button[data-composer-submit]. */
         submit(event: KeyboardEvent | MouseEvent): void;
     },
@@ -8078,6 +8108,54 @@ type LayoutPreset = {
     views?: Partial<Record<PresetPart, `ext:${string}:${string}` | null>>;
 };
 
+// These are names, never values or components. Only the current model says which names exist.
+type ControlFields = {
+    approval: [
+        "Title" | "Reason" | "Subject" | "Choice" | "Notice" | "Cancel" | "Confirm",
+        "Shield",
+    ];
+    question: ["Title" | "Reason" | "Fields" | "Notice" | "Cancel" | "Confirm", "Shield"];
+    peek: ["Tool" | "Subject" | "Reason", "Shield"];
+    call: ["Tool" | "Subject" | "Reason", "Shield"];
+    answer: ["Cancel" | "Confirm", "Shield"];
+    running: ["Label", "Icon"];
+    team: ["Label", "Icon"];
+    confirm: ["Title" | "Reason" | "Cancel" | "Confirm", "Shield"];
+    "team-confirm": ["Title" | "Jobs" | "Cancel" | "Confirm", "Icon"];
+    mode: ["Steer" | "Queue" | "Interrupt", "Label"];
+    mic: ["Icon", "Label"];
+    stop: ["Label", "Icon"];
+    navigation: ["Mark" | "Label" | "Badge", "Hint"];
+    account: ["Mark" | "Label", "Hint"];
+    sharing: ["Identity" | "Access" | "Remove" | "Confirm", "Hint"];
+    publish: ["Notice" | "Version" | "Expiry" | "Copy" | "Open" | "Help" | "Confirm", "Icon"];
+};
+type ControlRegion<Field> = {
+    readonly layout: "stack" | "row" | "grid" | "split";
+    readonly tone?: "plain" | "panel" | "stripe" | "strong" | "outline";
+    readonly children: readonly (Field | ControlRegion<Field>)[];
+};
+type ControlChoice = {
+    [Flow in keyof ControlFields]: {
+        id: string;
+        title: string;
+        key: Flow;
+        component?: never;
+        data?: never;
+        run(
+            model: Readonly<{
+                flow: Flow;
+                required: readonly ControlFields[Flow][0][];
+                optional: readonly ControlFields[Flow][1][];
+                active: boolean;
+                busy: boolean;
+                compact: boolean;
+                mode: Flow extends "mode" ? "steer" | "followUp" | "interrupt" : null;
+            }>,
+        ): ControlRegion<ControlFields[Flow][number]> | null;
+    };
+}[keyof ControlFields];
+
 type SessionPart = ContributionSpec<Pick<ViewMap["sessions"], "model" | "actions">>;
 type FileAction = {
     readonly file: FileViewerProps["file"] & {
@@ -8124,6 +8202,8 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
         >
     >;
     "browser.start": ContributionSpec<{ readonly steer: boolean }>;
+    /** One independently selected host tree. Requires screens access and a local choice. */
+    "core:controls": ControlChoice;
     "core:open-file": ContributionSpec<object, unknown, OpenFileInput>;
     "core:composer-editor": ContributionSpec<ComposerEditor>;
     "core:suggest-mentions": ContributionSpec<object, unknown, SuggestMentionsInput>;
@@ -8144,19 +8224,8 @@ export interface PointMap extends Drawings<ViewMap & MediaViews & AutomationView
     "core:goal-bar": ContributionSpec<GoalBar>;
     "core:context-summary": ContributionSpec<ContextSummary>;
     "core:memory": ContributionSpec<MemorySheet>;
-    /** The selected group's visible candidates. The host checks every membership change. */
-    "core:roster": ContributionSpec<
-        ViewData<
-            {
-                id: string;
-                name: string;
-                busy: boolean;
-                people: readonly Readonly<{ id: string; name: string; member: boolean }>[];
-            },
-            { member(user: string, include: boolean): void },
-            never
-        >
-    >;
+    /** Mount both host lists once. No account facts or grant callbacks go to the drawing. */
+    "core:roster": ContributionSpec<ViewData<{ busy: boolean }, object, "Members" | "Candidates">>;
     "pocket-home.welcome": ContributionSpec<Pick<ViewMap["home"], "model" | "actions">>;
     "pocket-sessions.header": SessionPart;
     "pocket-sessions.search": SessionPart;

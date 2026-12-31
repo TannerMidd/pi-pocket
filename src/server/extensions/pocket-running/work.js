@@ -259,15 +259,17 @@ export function createWork(pocket) {
                 </button>
                 ${
                     stoppable &&
-                    html`<button
-                        class="agent-stop"
-                        aria-label=${`Stop ${item.busy ? "" : "the jobs of "}${item.title}`}
-                        aria-expanded=${asking !== null && !asking.closing}
-                        onClick=${() => actions.stop(key)}
-                    >
-                        <${Icon} name="stop" size=${13} />
-                        <span>Stop</span>
-                    </button>`
+                    (parts[`stop:${key}`]
+                        ? html`<${parts[`stop:${key}`]} />`
+                        : html`<button
+                              class="agent-stop"
+                              aria-label=${`Stop ${item.busy ? "" : "the jobs of "}${item.title}`}
+                              aria-expanded=${asking !== null && !asking.closing}
+                              onClick=${() => actions.stop(key)}
+                          >
+                              <${Icon} name="stop" size=${13} />
+                              <span>Stop</span>
+                          </button>`)
                 }
             </div>
             ${state === "waiting" && steer && item.call && html`<${Answer} />`}

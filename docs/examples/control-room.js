@@ -22,6 +22,72 @@ function cost(label, letters) {
 }
 
 export default function setup({ h, contribute, useState }) {
+    // No command, answers, input events or callback cross this point. Put the review facts
+    // next to the title and leave the real decisions in one group at the end.
+    for (const key of ["approval", "question", "confirm", "team-confirm", "publish"]) {
+        contribute("core:controls", {
+            id: `brief-${key}`,
+            key,
+            title: "Decision brief",
+            run({ required, optional, busy }) {
+                const heading = [...optional, ...required.filter((field) => field === "Title")];
+                const decisions = required.filter((field) => ["Cancel", "Confirm"].includes(field));
+                const facts = required.filter(
+                    (field) => ![...heading, ...decisions].includes(field),
+                );
+                const children = [];
+
+                if (heading.length) {
+                    children.push({ layout: "row", tone: "strong", children: heading });
+                }
+
+                if (facts.length) {
+                    children.push({ layout: "stack", tone: "stripe", children: facts });
+                }
+
+                if (decisions.length) {
+                    children.push({
+                        layout: "split",
+                        tone: busy ? "panel" : "outline",
+                        children: decisions,
+                    });
+                }
+
+                return { layout: "stack", children };
+            },
+        });
+    }
+
+    for (const key of [
+        "mode",
+        "mic",
+        "stop",
+        "running",
+        "team",
+        "answer",
+        "peek",
+        "call",
+        "sharing",
+        "account",
+        "navigation",
+    ]) {
+        contribute("core:controls", {
+            id: `console-${key}`,
+            key,
+            title: "Console strip",
+            run({ flow, required, optional, active, compact }) {
+                const fields = flow === "mode" ? ["Queue", "Steer", "Interrupt"] : required;
+                const children = compact ? fields : [...optional, ...fields];
+
+                return {
+                    layout: compact ? "stack" : "row",
+                    tone: active ? "stripe" : "plain",
+                    children,
+                };
+            },
+        });
+    }
+
     contribute("screen:core:panel:launcher", {
         id: "jump",
         title: "Fuzzy destinations",

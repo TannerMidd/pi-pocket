@@ -169,7 +169,7 @@ const summary = await jobs.query(request, {
 
 For an ordered page, put equality columns first in the index, then the range and remaining sort columns, in order. A row id breaks ties. For the first example `board` seeks both bounds, then walks only the requested window plus a lookahead. The next page resumes there. A join looks up each partner by id. Counting, grouping and measures must visit the matches; unmatched orders, including sorts on partners, sort the matches in memory. Do not ask for totals on each page unless you need them.
 
-The first query reads and verifies the full collection, builds an authorized projection and builds the chosen order. Repeated queries on unchanged data reuse these indexes. The host rechecks access each time. A write drops the module's projections before notifying readers. Reload and restart start cold. The cache evicts old projections after 64 entries or 96 MiB of estimated weight; larger entries work without caching. Writes, recovery, and the original `read` still handle full snapshots. Keep responses small: query pages rather than returning an entire large save result. To change or remove indexes append a version with the same fields, `migrate: {}`, `earlier: "project"` and the **complete** new index map. Never change an existing version.
+The first query reads and verifies the full collection, builds an authorized projection and builds the chosen order. Repeated queries on unchanged data reuse these indexes. The host rechecks access each time. A write drops every projection of the changed collection in that scope before notifying readers. For app data this includes calls from every conversation. A sharing tree change drops all of the module's projections. Reload and restart start cold. The cache evicts old projections after 64 entries or 96 MiB of estimated weight; larger entries work without caching. Writes, recovery, and the original `read` still handle full snapshots. Keep responses small: query pages rather than returning an entire large save result. To change or remove indexes append a version with the same fields, `migrate: {}`, `earlier: "project"` and the **complete** new index map. Never change an existing version.
 
 ### Try a live dashboard
 
@@ -250,7 +250,7 @@ For example, grant Cast Edit on a native workspace. Link an app project to the w
 
 For sessions, **Session access** binds an existing session to one app tree. Choose **Private** to stop inheritance while keeping direct access. **Normal access** explicitly returns to ordinary server access and clears this session's binding. A session-specific invite remains an independent grant and a ceiling: it never opens other sessions or managed collections. Only the owner can issue new invites into a restricted session. Full-account viewers need Read or stronger; steering accounts need Edit or stronger, because they can steer any session they can open. Forks and linked children copy the source binding and direct grants at creation. A later group removal affects them all. A later change to one session's **direct** grants affects just that session. Binding an old session cannot retract already delivered data, existing invitations or public links.
 
-**Replace the workflow.** Copy [roster.ts](../examples/roster.ts) and [roster.js](../examples/roster.js) into the extensions folder. Create a group in People, give it Edit on a workspace, and bind a test session to that workspace. Enable the module. In **Cast**, choose the group and toggle someone on stage. The module submits its own complete roster through the typed `web.sharing` contract. Its [`pocket.onSharing`](reference/pocket.md#onsharing) listener refreshes it when another tab edits People. In **Appearance → Layout**, choose **Cast** for **Group members** to use the same drawing in People via [`core:roster`](points.md#group-members). Here it calls the host's single-member action instead. Disable it and return to People: the same membership, session rules and owner controls remain. Use ids, not display names, for external roster imports.
+**Replace the workflow.** Copy [roster.ts](../examples/roster.ts) and [roster.js](../examples/roster.js) into the extensions folder. Create a group in People, give it Edit on a workspace, and bind a test session to that workspace. Enable the module. In **Cast**, choose the group and toggle someone on stage. The module submits its own complete roster through the typed `web.sharing` contract. Its [`pocket.onSharing`](reference/pocket.md#onsharing) listener refreshes it when another tab edits People. In **Appearance → Layout**, choose **Cast** for **Group members** to arrange the roster in People via [`core:roster`](points.md#group-members). Here the host renders the member controls, not the module. Disable it and return to People: the same membership, session rules and owner controls remain. Use ids, not display names, for external roster imports.
 
 ```ts
 // web.sharing targets the native People tree. Use list.sharing instead for that module's own app tree.
@@ -425,6 +425,54 @@ web.route("POST", "upgrade", async (request) => {
 `prior` returns detached rows at the **actual stored version**. Handle every version your users can have, including skipped releases. Transform directly to the latest schema. Do not assume the stored version is the last one you shipped. No old rows means the normal first save can start at the latest version. Until the rewrite, normal reads and edits of a collection with old rows fail rather than showing incompatible data.
 
 Give every id once. The host checks current authority, revision, version history, final fields, links, sharing and size again. Row ids, order and grants stay. Group related rewrites or edits in the same `saveRecords` call. A thrown calculation, stale revision or rejected row commits nothing. No extension callback runs inside the commit. External effects in your own code are **not** rolled back; keep the computation pure. A committed rewrite blocks older code and creates a recovery point.
+
+### Stage a large rewrite in pages
+
+For a long calculation use `rewritePage` instead of passing every row to your own code at once. Run **one page per owner action or request**. Here is the paged alternative for `budgets` above. The client only sends a progress token and receives counts, never a page of old or replacement fields.
+
+```ts
+web.route("POST", "price-page", async (request) => {
+    const after = request.body.after;
+
+    if (after !== undefined && typeof after !== "string") {
+        throw web.error(400, "Check the progress token.");
+    }
+
+    const page = await budgets.rewritePage(
+        request,
+        { key: "dollars-to-cents-v1", limit: 500, after },
+        ({ version, rows }) => {
+            if (version !== 1) {
+                throw web.error(409, "Check the source version.");
+            }
+
+            return rows.map(({ id, fields }) => {
+                const amount = Number(fields.budget);
+                const cents = Number.isFinite(amount)
+                    ? Math.round(Math.max(0, Math.min(1e6, amount)) * 100)
+                    : 0;
+
+                return { id, fields: { title: String(fields.title), cents } };
+            });
+        },
+    );
+
+    if (page.ready) {
+        await web.saveRecords(request, {
+            budgets: { revision: page.revision, changes: [{ rewriteStaged: page.token }] },
+        });
+    }
+
+    return { token: page.token, staged: page.staged, total: page.total, saved: page.ready };
+});
+```
+
+- Repeat the POST with `after` set to the last returned `token`. Stop on `saved: true`. A competing advance makes the old token stale. To resume after losing a response, omit `after`. This resumes the current generation, **not** a second copy. If the final response was lost, first check whether the new schema already reads successfully.
+- Give the calculation a stable `key`. Change it when its logic changes. Use 1–1,000 rows per call (default 500). Each invocation receives the stored `version`, zero-based `offset` and detached `{ id, fields }` rows. Return a complete replacement per input in the same order, synchronously or asynchronously. No grants are passed to the calculation. A failed page leaves the last complete page intact.
+- A new host process can resume with the same key, owner, schemas, source, rows and sharing. A ready generation returns its current `revision` and `token` without computing again. Never reuse a pre-reload collection revision. For a conversation collection, run the same bound owner route for each source. Keep each source's progress separate. A fork starts with no staged pages. App data has one staging slot even when called from different conversations; use the same source throughout.
+- `ready` means **staged**, not published. Finish with the matching revision and token. A batch can publish up to 4 related collections in the same scope together. The host rechecks the current writer, source, schema, sharing, progress and final rows under the same checks as the one-shot rewrite. All rows, references, recovery and cleanup commit together. Failure publishes nothing. A partial generation is never a view or a recovery point.
+- On 409 inspect the cause. A changed source, target schema, calculation or sharing requires a fresh calculation. After deliberate confirmation, pass `restart: true` (and `after` if known) to replace progress on the first successful new page. To abandon a generation without replacing it call `await budgets.discardRewrite(request, token)` from an owner-only POST. An obsolete token cannot discard a newer generation.
+- The host keeps one private staging document per collection and scope, not an author-readable document. No staged fields go to watches, queries, services, sharing or row exports. A full store backup can include unfinished work. Stopping calls does not erase it. Successful publication, a successful one-shot rewrite or an explicit discard clears it. Staged page JSON is limited to the collection's byte budget. Cold validation, the final atomic save and recovery still operate on full documents.
 
 ## Recover records
 

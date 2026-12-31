@@ -1,5 +1,6 @@
 // Full accounts can inspect their own places. Management controls come from the server, never from a module.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { control, decisionProps } from "../control-view.js";
 import { reviewIndex } from "../review.js";
 import { api, closeSheet, store } from "../store.js";
 import { html, Loader, Sheet } from "../ui.js";
@@ -37,55 +38,51 @@ function Inheritance({ view, current, busy, save }) {
         ...view.native.groups.map((group) => ({ ...group, kind: "group" })),
     ];
 
-    return html`
-        ${
-            links?.length > 0 &&
-            html`<label>
-            Access from People
-            <select
-                aria-label="Access from People"
-                disabled=${busy}
-                value=${source ? `${source.id}:${source.access}` : ""}
-                onChange=${(event) => {
-                    const [key, access] = event.target.value.split(":");
-                    const match = links.find((link) => link.id === key);
+    const bind = (event) => {
+        const [key, access] = event.target.value.split(":");
+        const match = links.find((link) => link.id === key);
 
-                    save({
-                        bind: id,
-                        source: match ? { id: key, kind: match.kind, access } : null,
-                    });
-                }}
-            >
-                <option value="">Not linked</option>
-                ${links.map(
-                    (link) => html`<optgroup label=${`${link.name} · ${link.kind}`}>
-                    <option value=${`${link.id}:read`}>${link.name} · Read only</option>
-                    <option value=${`${link.id}:edit`}>${link.name} · Up to Edit</option>
-                </optgroup>`,
-                )}
-            </select>
-        </label>`
-        }
+        save({ bind: id, source: match ? { id: key, kind: match.kind, access } : null });
+    };
+
+    const sources = () => html`<select
+        aria-label="Access from People"
+        disabled=${busy}
+        value=${source ? `${source.id}:${source.access}` : ""}
+        onChange=${bind}
+    >
+        <option value="">Not linked</option>
+        ${links.map(
+            (link) => html`<optgroup label=${`${link.name} · ${link.kind}`}>
+                <option value=${`${link.id}:read`}>${link.name} · Read only</option>
+                <option value=${`${link.id}:edit`}>${link.name} · Up to Edit</option>
+            </optgroup>`,
+        )}
+    </select>`;
+
+    const limit = ({ id: user, name }) => {
+        const select = html`<select
+            aria-label=${`Limit for ${name}`}
+            disabled=${busy}
+            value=${limits[user] ?? ""}
+            onChange=${(e) => save({ limit: id, user, access: e.target.value || null })}
+        >
+            <option value="">No limit</option>
+            <option value="edit">Up to Edit</option>
+            <option value="read">Read only</option>
+            <option value="none">None</option>
+        </select>`;
+
+        return accessRow(user, name, select, null, busy);
+    };
+
+    return html`
+        ${links?.length > 0 && accessRow("source", "Access from People", sources(), null, busy)}
         <details>
             <summary>Personal limits${count ? ` · ${count}` : ""}</summary>
             <div class="widget-form">
-                <span class="muted small">Limits apply to parent, group and linked access. Direct grants still apply.</span>
-                ${view.recipients.map(
-                    ({ id: user, name }) => html`<div key=${user} class="widget-row">
-                    <span class="grow">${name}</span>
-                    <select
-                        aria-label=${`Limit for ${name}`}
-                        disabled=${busy}
-                        value=${limits[user] ?? ""}
-                        onChange=${(e) => save({ limit: id, user, access: e.target.value || null })}
-                    >
-                        <option value="">No limit</option>
-                        <option value="edit">Up to Edit</option>
-                        <option value="read">Read only</option>
-                        <option value="none">None</option>
-                    </select>
-                </div>`,
-                )}
+                <span class="muted small">Limits cover parent, group and linked access. Direct grants still apply.</span>
+                ${view.recipients.map(limit)}
             </div>
         </details>
     `;
@@ -129,11 +126,12 @@ function SharingControls({ view, save, rowSave, busy }) {
         }
     };
 
-    const personToggle = (label, ids, change) =>
-        people.map(
-            ({ id, name }) => html`<div class="widget-row" key=${id}>
-                <span class="grow">${name}</span>
-                <button
+    const personToggle = (label, ids, change, candidates = people) =>
+        candidates.map(({ id, name }) =>
+            accessRow(
+                id,
+                name,
+                html`<button
                     class="button small"
                     aria-label=${`${label}: ${name}`}
                     aria-pressed=${ids.includes(id)}
@@ -141,29 +139,54 @@ function SharingControls({ view, save, rowSave, busy }) {
                     onClick=${() => save(change(id, !ids.includes(id)))}
                 >
                     ${ids.includes(id) ? "Remove" : "Add"}
-                </button>
-            </div>`,
+                </button>`,
+                null,
+                busy,
+            ),
         );
+
+    const roster = () => {
+        const { members } = current;
+        const toggle = (user, include) => ({ member: chosen, user, include });
+        const section = (included) => () =>
+            personToggle(
+                "Member",
+                members,
+                toggle,
+                people.filter(({ id }) => members.includes(id) === included),
+            );
+
+        // The view arranges whole lists. Even with a custom roster the host renders every identity
+        // and action, with the person's separate core:controls/sharing choice and press checks.
+        return renderView(
+            "core:roster",
+            () => personToggle("Member", members, toggle),
+            () => ({
+                model: { busy },
+                parts: { Members: section(true), Candidates: section(false) },
+                required: ["Members", "Candidates"],
+            }),
+        );
+    };
 
     const grant = ({ id, name }, type, edges, row = false, allowManage = false) => {
         const role = edges[id];
         const change = (access) =>
             row ? rowSave({ group: id, access }) : save({ grant: chosen, [type]: id, access });
 
-        return html`<div class="widget-row" key=${id}>
-            <span class="grow">${name}</span>
-            <select
-                aria-label=${`${row ? "Record group" : "Role"} for ${name}`}
-                value=${role ?? ""}
-                disabled=${busy || (!owner && role === "manage")}
-                onChange=${(event) => change(event.target.value || null)}
-            >
-                <option value="">No grant</option>
-                <option value="read">Read</option>
-                <option value="edit">Edit</option>
-                ${(allowManage || role === "manage") && html`<option value="manage">Manage</option>`}
-            </select>
-        </div>`;
+        const select = html`<select
+            aria-label=${`${row ? "Record group" : "Role"} for ${name}`}
+            value=${role ?? ""}
+            disabled=${busy || (!owner && role === "manage")}
+            onChange=${(event) => change(event.target.value || null)}
+        >
+            <option value="">No grant</option>
+            <option value="read">Read</option>
+            <option value="edit">Edit</option>
+            ${(allowManage || role === "manage") && html`<option value="manage">Manage</option>`}
+        </select>`;
+
+        return accessRow(id, name, select, null, busy);
     };
 
     return html`<div class="widget-form" ref=${root}>
@@ -248,39 +271,7 @@ function SharingControls({ view, save, rowSave, busy }) {
                 current.members &&
                 html`
                 <strong>Members</strong>
-                ${renderView(
-                    "core:roster",
-                    () =>
-                        personToggle("Member", current.members, (user, include) => ({
-                            member: chosen,
-                            user,
-                            include,
-                        })),
-                    () => ({
-                        instance: view.revision,
-                        model: {
-                            id: chosen,
-                            name: current.name,
-                            busy,
-                            people: people.map(({ id, name }) => ({
-                                id,
-                                name,
-                                member: current.members.includes(id),
-                            })),
-                        },
-                        actions: {
-                            member(user, include) {
-                                if (
-                                    !busy &&
-                                    typeof include === "boolean" &&
-                                    people.some((p) => p.id === user)
-                                ) {
-                                    save({ member: chosen, user, include });
-                                }
-                            },
-                        },
-                    }),
-                )}
+                ${roster()}
             `
             }
             ${
@@ -430,6 +421,34 @@ function SharingControls({ view, save, rowSave, busy }) {
         </details>`
         }
     </div>`;
+}
+
+export function grantForm(Identity, Access, Confirm, busy) {
+    const custom = control(
+        "sharing",
+        { Identity, Access, Confirm },
+        { busy, optional: { Hint: "Access" } },
+    );
+    const props = decisionProps(custom, "sharing");
+    const original = html`${Identity}<div class="widget-row">${Access}${Confirm}</div>`;
+
+    return props ? html`<div ...${props}>${custom?.body ?? original}</div>` : original;
+}
+
+export function accessRow(key, name, access, remove, busy, section) {
+    const fields = {
+        Identity: html`<span class="grow">${name}</span>`,
+        Access: access,
+        Remove: remove,
+    };
+    const custom = control("sharing", fields, { busy, optional: { Hint: "Access" } });
+
+    return html`<div
+        class="widget-row"
+        key=${key}
+        data-review-section=${section}
+        ...${decisionProps(custom, "sharing")}
+    >${custom?.body ?? [fields.Identity, access, remove]}</div>`;
 }
 
 export function SharingPanel({ sheet, rowSave, rowRevision, pending, saved }) {

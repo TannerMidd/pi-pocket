@@ -115,11 +115,12 @@ function recovery(model, controls, actions, body) {
 }
 
 export function ComposerLayout({ context, state, actions, controls, writable, dismiss }) {
-    const { agent, level, view, dictation } = context;
+    const { agent, level, view, dictation, conversationId } = context;
+    const local = view.conversation == null;
     const { busy, filled, sending, width, options } = state;
     const legacy = hasView("composer") && viewData("composer")?.frame !== true;
     const model = {
-        conversationId: view.conversation.id,
+        conversationId,
         busy,
         filled,
         sending,
@@ -127,13 +128,17 @@ export function ComposerLayout({ context, state, actions, controls, writable, di
         model: modelLabel(agent),
         thinking: level,
     };
-    const buttons = layoutItems("composer")
-        .filter(({ hidden }) => !hidden)
-        .map(({ item }) => item)
-        .filter((item) => item.shown?.(view) ?? true);
+    const buttons = local
+        ? []
+        : layoutItems("composer")
+              .filter(({ hidden }) => !hidden)
+              .map(({ item }) => item)
+              .filter((item) => item.shown?.(view) ?? true);
     const items = Object.freeze(buttons.map(({ id }) => id));
-    const places = layoutItems("places").filter(({ item, hidden }) => !hidden && item.module);
-    const entries = foldable(context);
+    const places = local
+        ? []
+        : layoutItems("places").filter(({ item, hidden }) => !hidden && item.module);
+    const entries = local ? [] : foldable(context);
     const details = {
         ...model,
         ...state,
@@ -245,7 +250,7 @@ export function ComposerLayout({ context, state, actions, controls, writable, di
         const required = [];
 
         if (!part || part === "Frame") {
-            parts.Hints = controls.Hints;
+            parts.Hints = local ? () => null : controls.Hints;
             parts.Options = () =>
                 html`<${Rows} active=${Boolean(options)}>${controls.Options()}<//>`;
             required.push("Hints", ...(options ? ["Options"] : []));

@@ -6164,6 +6164,89 @@ pre.diff .del {
         box-shadow var(--t-hover) var(--ease-out);
 }
 
+/* Closed host control trees. All leaves stay in DOM and focus order. Never clip facts or actions. */
+[data-control] {
+    & [data-region] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4em;
+        min-width: 0;
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    & [data-region="stack"] {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    & [data-region="split"] {
+        justify-content: space-between;
+    }
+    & [data-region="grid"] {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 9em), 1fr));
+    }
+    & [data-tone="panel"] {
+        padding: 0.4em;
+        background: var(--card-2);
+        border-radius: var(--r-control);
+    }
+    & [data-tone="stripe"] {
+        border-inline-start: 3px solid var(--accent);
+        padding-inline-start: 0.5em;
+    }
+    & [data-tone="strong"] {
+        font-weight: 650;
+    }
+    & [data-tone="outline"] {
+        border: 1px solid var(--line);
+        border-radius: var(--r-control);
+        padding: 0.3em;
+    }
+    & [data-fact] {
+        min-width: 0;
+        max-width: 100%;
+    }
+    & [data-fact] :is(input, select, button, code, pre) {
+        max-width: 100%;
+    }
+    & [data-fact] .stop-square {
+        display: block;
+    }
+    & [data-fact="Fields"] {
+        display: grid;
+        gap: 0.5em;
+        flex: 1 1 15em;
+    }
+    & [data-fact="Subject"] pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+    & [data-fact="Confirm"] button,
+    & [data-fact="Cancel"] button {
+        min-height: 36px;
+        white-space: normal;
+    }
+}
+:is(.team-ask, .peek-ask, .approval, .team-confirm, .models-confirm, .widget-row)[data-control]
+    > [data-region] {
+    width: 100%;
+}
+:is(.stop-button, .mic-button, .rb-stop, .agent-stop)[data-control] {
+    width: auto;
+    height: auto;
+    min-height: 32px;
+    padding: 0.25em;
+}
+[data-control="mode"] {
+    flex: 0 1 auto;
+    min-width: 0;
+    & button[aria-checked="true"] {
+        outline: 2px solid var(--accent);
+    }
+}
+
 /* Stop: a square in the failure color, on its soft tint. */
 .stop-button {
     background: var(--err-soft);

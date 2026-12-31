@@ -49,7 +49,11 @@ test("a local transcript grant reads across compaction, streams, retires and fal
                 "function Timeline({ reader }) {",
                 "function Timeline({ reader }) { globalThis.timeline = reader;",
             )
-            .replace("...${model.transcript}", "...${globalThis.card = model.transcript}"),
+            .replace("...${model.transcript}", "...${globalThis.card = model.transcript}")
+            .replace(
+                "({ model, BuiltIn }) =>\n            model.transcript",
+                "({ model, BuiltIn, actions }) => (globalThis.pageActions = actions, model.transcript)",
+            ),
     );
     const app = await openApp(
         scriptedModel(() => fauxAssistantMessage([fauxText("streaming ".repeat(1600))])),
@@ -88,13 +92,14 @@ test("a local transcript grant reads across compaction, streams, retires and fal
                 type: "toolCall",
                 name: "codemode",
                 id: "older",
-                arguments: { code: "print('old')", password: "HIDDEN" },
+                arguments: { code: "print('old')", patch: "+approved", password: "HIDDEN" },
             },
         ]),
         toolResultTurn("older", "codemode", "old output", {
             details: {
                 calls: [{ name: "bash", durationMs: 94, status: "error", error: "gone" }],
                 notes: "x".repeat(5200),
+                patch: { changes: ["+saved"], token: "HIDDEN" },
                 apiKey: "HIDDEN",
             },
         }),
@@ -174,6 +179,13 @@ test("a local transcript grant reads across compaction, streams, retires and fal
     );
     assert.equal(await read(`(await timeline.entry(${result})).nested[0].error`), "gone");
     assert.equal(
+        await read(`(await timeline.entry(${command})).blocks.at(-1).args.patch`),
+        "+approved",
+    );
+    assert.deepEqual(await read(`(await timeline.entry(${result})).details.patch`), {
+        changes: ["+saved"],
+    });
+    assert.equal(
         await read(`JSON.stringify(await timeline.entry(${result})).includes('HIDDEN')`),
         false,
     );
@@ -188,6 +200,106 @@ test("a local transcript grant reads across compaction, streams, retires and fal
         await read(`await timeline.entry(${foreign}).then(() => false, () => true)`),
         true,
     );
+    // Keep a real reconnect between its open/ping and its authorized view. Do not publish a
+    // fresh reader for the old cached session. A visible interruption must remove the drawing.
+    await page.evaluate(`
+        const {reconnectNow} = await import('/store.js');
+        globalThis.traceNode = document.querySelector('.trace');
+        const Source = EventSource;
+        globalThis.EventSource = class extends Source {
+            constructor(...args) {
+                super(...args);
+                globalThis.stream = this;
+                this.addEventListener('hello', event => {
+                    globalThis.resumeHello = () => this.dispatchEvent(new MessageEvent('hello', {data:event.data}));
+                }, {once:true});
+                this.addEventListener('view', event => {
+                    event.stopImmediatePropagation();
+                    globalThis.resumeView = () => this.dispatchEvent(new MessageEvent('view', {data:event.data}));
+                }, {once:true});
+            }
+        };
+        globalThis.lost = timeline;
+        globalThis.pending = lost.page().then(() => 'leaked', e => e.name);
+        reconnectNow();
+        globalThis.EventSource = Source;
+    `);
+    await see(`globalThis.resumeView && stream.readyState === 1`);
+    assert.equal(await read(`await pending`), "AbortError");
+    assert.equal(await read(`(await import('/store.js')).viewSynced(${id})`), false);
+    await see(`!traceNode.isConnected && !${present(".trace")}`);
+    assert.equal(await read(`timeline === lost && lost.signal.aborted`), true);
+    await page.evaluate(`resumeView()`);
+    await see(`timeline.signal !== lost.signal && !timeline.signal.aborted`);
+    assert.equal(await read(`(await timeline.entry(${result})).nested[0].error`), "gone");
+    assert.equal(await read(`await lost.page().then(() => false, () => true)`), true);
+    assert.equal(await read(`!!${present(`.trace #entry-${command}`)}`), false);
+    // A same-render reconnect renews the reader and its actions, but keeps local presentation state.
+    await page.click({ selector: ".trace nav .link" });
+    await see(`${present(".trace")}?.innerText.includes('old output')`);
+    await page.click({ selector: ".trace nav .button" });
+    await see(`${present(".trace nav .button")}?.getAttribute('aria-pressed') === 'true'`);
+    await page.evaluate(`
+        globalThis.traceNode = document.querySelector('.trace');
+        globalThis.lost = timeline;
+        globalThis.staleActions = pageActions;
+        stream.dispatchEvent(new Event('error'));
+        stream.dispatchEvent(new Event('open'));
+        stream.dispatchEvent(new MessageEvent('ping', {data:'{}'}));
+        resumeHello();
+        resumeView();
+    `);
+    await see(`lost.signal.aborted && timeline.signal !== lost.signal && !timeline.signal.aborted`);
+    assert.equal(
+        await read(
+            `traceNode.isConnected && traceNode.innerText.includes('old output') && traceNode.querySelector('[aria-pressed=true]') !== null`,
+        ),
+        true,
+    );
+    await page.evaluate(`
+        const {store} = await import('/store.js');
+        store.set({history:[]});
+        staleActions.current();
+    `);
+    assert.deepEqual(await read(`(await import('/store.js')).store.state.history`), []);
+    await page.evaluate(`pageActions.current()`);
+    assert.equal(await read(`(await import('/store.js')).store.state.history`), null);
+    await page.click({ selector: ".trace nav .button" });
+    // Keep recovery outside a fully independent body. Neither an answer nor an interrupted
+    // call may force the stock rows or dismiss the person's debugger.
+    await page.evaluate(`
+        const {store} = await import('/store.js');
+        const {view} = store.state;
+        globalThis.endRun = reason => {
+            const entries = new Map(view.entries);
+            const order = reason === 'call' ? view.order.slice(0,-1) : view.order;
+            const last = order.at(-1);
+            entries.set(last, {...entries.get(last), ...(reason === 'call'
+                ? {text:'Operation aborted',isError:true}
+                : {stopReason:reason, error:reason === 'error' ? 'Failed example' : undefined})});
+            store.set({view: reason ? {...view, entries, order} : view});
+        };
+    `);
+
+    for (const reason of ["error", "aborted", "call"]) {
+        await page.evaluate(`endRun('${reason}')`);
+        await see(
+            `${present(".transcript > .reply .turn-recovery")}?.innerText.includes('${reason === "error" ? "Resend" : "Continue"}')`,
+        );
+
+        if (reason === "call") {
+            await see(`timeline.entries.at(-1).kind === 'toolResult'`);
+        }
+
+        assert.equal(await read(`document.querySelectorAll('.turn-recovery').length`), 1);
+        assert.equal(
+            await read(`traceNode.isConnected && !${present(".activity-head, .step-body")}`),
+            true,
+        );
+        await page.evaluate(`endRun()`);
+        await see(`!${present(".turn-recovery")}`);
+    }
+
     const sent = say(app, id, "Authored here");
 
     await see(`timeline.live.blocks.some(item => item.text?.includes('streaming'))`);
@@ -198,10 +310,19 @@ test("a local transcript grant reads across compaction, streams, retires and fal
         const {store} = await import('/store.js');
         const {view} = store.state;
         const blocks = [{type:'toolCall', id:'live', name:'bash', args:{command:'running now', password:'HIDDEN'}}];
-        store.set({view: {...view, live: {busy:true, generation:{attempt:1, message:{blocks}}, tools:[{callId:'live',name:'bash',status:'running',output:'new chunk'}]}}});
+        blocks.push({type:'toolCall', id:'private', name:'apply_customization', args:{patch:'HIDDEN'}});
+        const tools = [
+            {callId:'live',name:'bash',status:'running',output:'new chunk',details:{patch:'+live'}},
+            {callId:'private',name:'edit',status:'running',details:{diff:'+display',patch:'HIDDEN'}},
+        ];
+        store.set({view: {...view, live: {busy:true, generation:{attempt:1, message:{blocks}}, tools}}});
     `);
     await see(`${present(".trace")}?.innerText.includes('new chunk')`);
     assert.equal(await read(`JSON.stringify(timeline).includes('HIDDEN')`), false);
+    assert.deepEqual(await read(`timeline.live.tools.map(tool => tool.details)`), [
+        { patch: "+live" },
+        { diff: "+display" },
+    ]);
     // Hold a real read over A → B → A within one render. No response may survive that visit.
     await page.evaluate(`
         const {store} = await import('/store.js');
@@ -239,6 +360,12 @@ test("a local transcript grant reads across compaction, streams, retires and fal
     await see(present('[data-call-id="new"] .trace-call'));
     assert.equal(await read(`(await card.full()).input.args.command`), "echo now");
     assert.equal(await read(`'page' in card || 'entry' in card`), false);
+    await page.evaluate(`
+        globalThis.oldCard = card;
+        (await import('/store.js')).reconnectNow();
+    `);
+    await see(`oldCard.signal.aborted && card.signal !== oldCard.signal && !card.signal.aborted`);
+    assert.equal(await read(`(await card.full()).input.args.command`), "echo now");
     assert.equal(await read(`!!${present('[data-call-id="new"] .step-body')}`), false);
     await app.setExtensionEnabled(owner(app), "trace.ts", false);
     await see(present('[data-call-id="new"] .step-head'));

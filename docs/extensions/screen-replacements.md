@@ -71,6 +71,56 @@ Use `screen:core:sheet:<id>` unless noted. These are **additional** capabilities
 
 **Other bodies** use existing contracts. The artifact lists, widgets, plans, account menu and automation lists have [child points](ui-points.md#smaller-points). The message menu exposes real row actions, not editable message contents. The viewer keeps the sandboxed page and bar; images keep the host image. Worktree removal, source edits, new context and private chat still require host parts or a whole built-in body. A module dialog with only `BuiltIn` is still a wrapper unless its author [publishes more](points.md#existing-screens). Discovery lists that distinction instead of assuming every module exports a controller.
 
+**Keyboard in a replacement.** When you mount the host's Search or use the branch picker or launcher, Enter in the field moves focus instead of running a hidden result. Up and Down follow mounted, visible, enabled buttons. Enter on a focused button activates that button. With your own field, implement focus traversal yourself. Do not call an action on a key event or manufacture a click.
+
+## Host control trees
+
+Use `core:controls` for the **inside** of a protected control. Choose a single `key` per contribution, with its own id. The host keeps the outer frame. This is separate from wrapping a screen, rearranging a list of cards or choosing a review navigator. A browser client must declare `screens: true` and each person must choose each flow in **Appearance → Layout**. A stored id, another flow's permission and editor/transcript access do not grant this permission. Reset that flow in Layout, or use the host's **Reset control layout** on an approval, question or board confirmation. The rest of the choices stay put.
+
+```js
+pocket.contribute("core:controls", {
+    id: "brief",
+    title: "Decision brief",
+    key: "approval",
+    run({ required, optional }) {
+        const decisions = required.filter((field) => ["Cancel", "Confirm"].includes(field));
+        const facts = required.filter((field) => !decisions.includes(field));
+        const children = [{ layout: "grid", tone: "stripe", children: [...optional, ...facts] }];
+
+        if (decisions.length) {
+            children.push({ layout: "split", tone: "outline", children: decisions });
+        }
+
+        return { layout: "stack", children };
+    },
+});
+```
+
+The synchronous `run(model)` gets a frozen object: `flow` (the key), `required` and `optional` (field names **present now**), `active`, `busy`, `compact` and `mode`. The flags default to false. Active means the Stop question or navigation destination is open, the mic is listening, or the tile can offer Allow. Busy means the host is processing the operation, leaving the confirmation or disabling the mic. Compact is the strip/mobile hint for a peek or navigation control. Mode is `steer`, `followUp` or `interrupt` on the send mode control, null elsewhere. No text, credentials, values, DOM nodes, event handlers or actions go to the presenter.
+
+Return null for the stock presentation or a tree of regions. Each region has a `layout` (`stack`, wrapping `row`, responsive `grid` or spaced `split`), an optional `tone` (`plain`, `panel`, `stripe`, `strong` or `outline`) and 1–20 `children`. A child is another region or a current field name. Use every required name exactly once, and optional names at most once. End with the available Cancel and Confirm fields together in that order in the same region. The limit is 40 nodes, 6 levels including leaves. Extra properties, duplicates, arbitrary text, invalid decisions, missing facts, promises and exceptions fall back to the app. The host inserts and binds the actual values, input widgets and actions. In particular, it decides whether an answer is Allow or Open. It checks permissions, command visibility and confirmation and keeps secrets out of this API. An extension is **not** sandboxed from the rest of the page.
+
+| Key            | Host location                  | Possible required fields                          | Optional |
+| -------------- | ------------------------------ | ------------------------------------------------- | -------- |
+| `approval`     | Approval card                  | Title Reason Subject Choice Notice Cancel Confirm | Shield   |
+| `question`     | Question card                  | Title Reason Fields Notice Cancel Confirm         | Shield   |
+| `peek`         | Peek request                   | Tool Subject Reason                               | Shield   |
+| `call`         | Work bar request               | Tool Subject Reason                               | Shield   |
+| `answer`       | Request buttons                | Cancel Confirm                                    | Shield   |
+| `running`      | Running board Stop             | Label                                             | Icon     |
+| `team`         | Work bar Stop                  | Label                                             | Icon     |
+| `confirm`      | Board and removal confirmation | Title Reason Cancel Confirm                       | Shield   |
+| `team-confirm` | Work bar confirmation          | Title Jobs Cancel Confirm                         | Icon     |
+| `mode`         | Send mode                      | Steer Queue Interrupt                             | Label    |
+| `mic`          | Microphone                     | Icon                                              | Label    |
+| `stop`         | Stop this run                  | Label                                             | Icon     |
+| `navigation`   | Navigation pins                | Mark Label Badge                                  | Hint     |
+| `account`      | Account control                | Mark Label                                        | Hint     |
+| `sharing`      | Share access                   | Identity Access Remove Confirm                    | Hint     |
+| `publish`      | Share links                    | Notice Version Expiry Copy Open Help Confirm      | Icon     |
+
+The two call bodies use `peek` and `call`. Their adjacent buttons share `answer`. The shipped and fallback Running and Work views mount `parts["stop:" + id]` (Work uses the item key) when present; a custom outer view can do the same. The navigation view can mount `parts.Account` when present. A custom outer view that does not mount the part does not show that control. The board question and team confirmation remain separate from the Stop request. The sharing rows cover direct roles and membership, record and widget grants. Publish covers widget and artifact public links and gallery submission controls, not the tokens or a submission API. The host retains native questions, permission dialogs, credential entry, warnings and recovery. Discovery: `node docs/extensions/discover.mjs core:controls`. Types: `PointMap["core:controls"]`.
+
 ## Change the organization of reviews
 
 Use `screen:core:panel:review` for **two independent choices**. Neither is a replacement approval card.
@@ -82,4 +132,4 @@ The host supplies the signed-in identity, original warning and target, trust, St
 
 ## Try a complete alternative
 
-Use the API 2 [server entry](../examples/control-room.ts) and [browser entry](../examples/control-room.js) together as an owner drop-in. Enable **Control Room**. In Layout select **Fuzzy destinations** for the launcher, **Version table** for artifacts, **Spacious review** for the review layout and **Review by topic** for navigation. Try `>nwsess` in the launcher, open a version from the table, then open Extensions. Disable the module with a view open: the ordinary launcher and artifact list return. The browser scenario in `test/replacements-ui.test.ts` also exercises a malformed rule, a synthetic approval attempt and a secret prompt.
+Use the API 2 [server entry](../examples/control-room.ts) and [browser entry](../examples/control-room.js) together as an owner drop-in. Enable **Control Room**. Try **Decision brief** for Approval card, **Console strip** for Send mode, or pick a different module for the Question card. `test/control-tree-ui.test.ts` exercises per-flow consent, rejection, real decisions and provider removal. In Layout select **Fuzzy destinations** for the launcher, **Version table** for artifacts, **Spacious review** for the review layout and **Review by topic** for navigation. Try `>nwsess` in the launcher, open a version from the table, then open Extensions. Disable the module with a view open: the ordinary launcher and artifact list return. The browser scenario in `test/replacements-ui.test.ts` also exercises a malformed rule, a synthetic approval attempt and a secret prompt.
