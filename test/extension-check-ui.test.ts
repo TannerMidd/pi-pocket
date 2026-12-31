@@ -13,14 +13,7 @@ import {
 import { noDirectoryWatch } from "./directory-watch.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import {
-    chmodSync,
-    copyFileSync,
-    mkdirSync,
-    readFileSync,
-    utimesSync,
-    writeFileSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -67,10 +60,10 @@ test(
     async (t) => {
         mkdirSync(join(folder, "notebook"), { recursive: true });
         copyFileSync("test/fixtures/notebook/server.ts.txt", join(folder, "notebook.ts"));
-        copyFileSync("test/fixtures/notebook/client.js.txt", client);
-        // Private, so that the checkpoint can put it back with the same mode under each umask.
-        chmodSync(client, 0o600);
-        const original = readFileSync(client);
+        const original = readFileSync("test/fixtures/notebook/client.js.txt");
+
+        // Match the staged file's group and mode. On macOS a copy can keep the source group.
+        writeFileSync(client, original, { mode: 0o600 });
 
         let call: { name: string; args: object } | undefined;
         const results: string[] = [];
