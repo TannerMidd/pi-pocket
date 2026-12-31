@@ -25,7 +25,7 @@ import { exists, textOf, type Written } from "./files.ts";
 import { readThemeFile } from "./themes.ts";
 
 /** The packages a browser module can import by name: the app's import map (`web/index.html`). */
-const BROWSER_PACKAGES = new Set([
+export const BROWSER_PACKAGES: ReadonlySet<string> = new Set([
     "preact",
     "preact/hooks",
     "htm",

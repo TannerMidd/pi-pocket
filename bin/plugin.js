@@ -23,20 +23,28 @@ const packages = new Set(Object.keys(pocketPackage.dependencies));
 const modulesForEditor = () =>
     Object.fromEntries([...packages].map((key) => [key, modulesWith(key)]));
 
-async function create(root, name, npm) {
+async function create(root, name, { npm, bundle }) {
     if (npm && packageSpec(npm).name !== npm) {
         throw new Error("Give --npm a package name without a version or prefix.");
     }
 
     const starter = new URL("../docs/examples/plugin-starter/", import.meta.url);
+    const client = bundle ? "src/client.js" : `${name}.js`;
     const files = await Promise.all(
         ["last-title.ts", "last-title.js", "plugin.test.mjs"].map(async (file) => ({
-            file: file.replace("last-title", name),
-            source: (await readFile(new URL(file, starter), "utf8")).replaceAll("last-title", name),
+            file: file === "last-title.js" ? client : file.replace("last-title", name),
+            source: (await readFile(new URL(file, starter), "utf8")).replaceAll(
+                "last-title.js",
+                bundle ? name : client,
+            ),
         })),
     );
 
     await mkdir(root);
+
+    if (bundle) {
+        await mkdir(join(root, "src"));
+    }
 
     for (const { file, source } of files) {
         await writeFile(join(root, file), source, { flag: "wx" });
@@ -47,22 +55,32 @@ async function create(root, name, npm) {
             name: npm,
             version: "1.0.0",
             type: "module",
-            files: [`${name}.ts`, `${name}.js`],
+            files: [`${name}.ts`, bundle ? `${name}/` : client],
             piPocket: { module: name, api: POCKET_API },
+            ...(bundle && { devDependencies: { esbuild: "^0.28.2" } }),
         };
 
         await writeFile(join(root, "package.json"), JSON.stringify(manifest, null, 4) + "\n", {
             flag: "wx",
         });
-        console.log(
-            `Created package.json for ${npm}. Next: pi-pocket plugin test ${name} --pack ${name}.tgz`,
-        );
+        console.log(`Created package.json for ${npm}.`);
+
+        if (bundle) {
+            console.log(
+                `Next: cd ${name} && npm install --ignore-scripts && pi-pocket plugin build .`,
+            );
+        } else {
+            console.log(`Next: pi-pocket plugin test ${name} --pack ${name}.tgz`);
+        }
     }
 
-    writeDropInConfig(root, modulesForEditor());
-    await writeFile(join(root, ".gitignore"), "/tsconfig.json\n/node_modules/\n", { flag: "wx" });
+    // Do not alias browser libraries to this installation's server packages in esbuild.
+    writeDropInConfig(root, bundle ? {} : modulesForEditor());
+    const ignored = "/tsconfig.json\n/node_modules/\n" + (bundle ? `/${name}/\n` : "");
+
+    await writeFile(join(root, ".gitignore"), ignored, { flag: "wx" });
     console.log(
-        `Created ${name}.ts, ${name}.js, plugin.test.mjs and local editor paths in tsconfig.json.`,
+        `Created ${name}.ts, ${client}, plugin.test.mjs and local editor paths in tsconfig.json.`,
     );
 }
 
@@ -244,7 +262,7 @@ async function pack(folder, files, entry) {
     console.log(`Packed ${entry.name} and its Gallery draft in ${folder}.`);
 }
 
-async function npmProject(root) {
+async function npmProject(root, building) {
     if (!(await lstat(root)).isDirectory()) {
         throw new Error(`Use a source folder, not a link: ${root}`);
     }
@@ -263,13 +281,13 @@ async function npmProject(root) {
 
     const manifest = JSON.parse(await readFile(path, "utf8"));
 
-    if (!Object.hasOwn(manifest, "piPocket")) {
+    if (!building && !Object.hasOwn(manifest, "piPocket")) {
         console.warn("No piPocket field in package.json. Checking this as a Gallery project only.");
 
         return false;
     }
 
-    return true;
+    return manifest;
 }
 
 function checkedRegistration(app, dropIns, entry) {
@@ -292,20 +310,26 @@ function checkedRegistration(app, dropIns, entry) {
 }
 
 export async function prepare(command, root, options, dropIns) {
+    const building = command === "build";
+    const manifest = command !== "new" && (await npmProject(root, building));
+
+    if (building && typeof manifest?.piPocket?.module !== "string") {
+        throw new Error("Build needs an npm project with piPocket.module in package.json.");
+    }
+
     const npm =
-        command !== "new" && (await npmProject(root))
-            ? await inspectNpm(root, options, modulesForEditor())
-            : undefined;
+        manifest && !building ? await inspectNpm(root, options, modulesForEditor()) : undefined;
 
     if (!npm && options.peers.length) {
         throw new Error("For npm, include a piPocket object in package.json.");
     }
 
+    const projectName = building ? manifest.piPocket.module : npm?.entry.module;
     const modules =
         command === "new"
             ? [`${basename(root)}.ts`]
-            : npm
-              ? [`${npm.entry.module}.ts`]
+            : projectName !== undefined
+              ? [`${projectName}.ts`]
               : moduleFiles(root);
 
     if (modules.length !== 1) {
@@ -318,7 +342,8 @@ export async function prepare(command, root, options, dropIns) {
     if (
         !NAME.test(name) ||
         name.startsWith("pocket-") ||
-        (options.npm && name === "node_modules") ||
+        ((options.npm || manifest) && name === "node_modules") ||
+        ((options.bundle || building) && name === "src") ||
         BUILT_IN_MODULES.has(name) ||
         fileProblem(file, name)
     ) {
@@ -328,7 +353,13 @@ export async function prepare(command, root, options, dropIns) {
     }
 
     if (command === "new") {
-        return create(root, name, options.npm);
+        return create(root, name, options);
+    }
+
+    if (building) {
+        const { buildClient } = await import("./plugin-build.js");
+
+        return buildClient(root, manifest);
     }
 
     const current = npm ?? (await inspect(root, name));

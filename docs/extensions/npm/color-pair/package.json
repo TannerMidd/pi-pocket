@@ -1,0 +1,17 @@
+{
+    "name": "@example/color-pair",
+    "version": "1.0.0",
+    "type": "module",
+    "files": [
+        "color-pair.ts",
+        "color-pair/"
+    ],
+    "piPocket": {
+        "module": "color-pair",
+        "api": 2
+    },
+    "devDependencies": {
+        "@silvia-odwyer/photon": "0.3.3",
+        "esbuild": "0.28.2"
+    }
+}

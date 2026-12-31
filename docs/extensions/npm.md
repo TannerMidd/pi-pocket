@@ -66,14 +66,31 @@ For checks without loading the extension, run `pi-pocket plugin check my-title`.
 
 Pi Pocket Web supplies exactly these [browser imports](browser-modules.md#browser-imports): `preact`, `preact/hooks`, `htm`, `marked`, `dompurify`, `pele` and `katex`. Prefer those names when they fit. A server package is not automatically available in the browser.
 
-For any other browser library, put it and your build tool in `devDependencies`. Import the library from `src/client.js` and keep the module's default setup export. Build a self-contained ES module **before** packing. For example, with esbuild on your path, run this inside the project:
+For other libraries, start with a source project **on your development machine**:
 
 ```sh
-esbuild src/client.js --bundle --platform=browser --format=esm --external:preact --external:preact/hooks --outfile=my-title.js
+pi-pocket plugin new my-title --npm @example/my-title --bundle
+cd my-title
+npm install --ignore-scripts
+pi-pocket plugin build .
 pi-pocket plugin test . --browser --pack ../my-title.tgz
 ```
 
-List `my-title.js` in `files` and call `web.client("my-title.js", { access: "owner" })` on the server. Leave Preact and its hooks external to share the app's copy. Ship the output and required licenses and notices, not your build tools. A single-file client cannot use relative imports. For local chunks, use the folder form above.
+Edit `src/client.js`, not `my-title/index.js`. Put browser libraries in `devDependencies` alongside esbuild. Run `build` again after each edit. `plugin check .` checks the packed output without loading the plugin. Neither `check` nor `test` rebuilds it. A failed build can leave a previous version on disk.
+
+**Build runs your project's esbuild with your rights.** Use a trusted project. The command reads `node_modules/esbuild` in this project only. It never downloads tools, invokes npm scripts or loads a JS build config. If esbuild is missing, run `npm install --save-dev --ignore-scripts esbuild` here, with optional packages enabled for your platform. No tool or library installation happens on the recipient's server.
+
+To use `build` in an existing project:
+
+- Keep one entry `src/client.js` or `src/client.ts` (`.mjs`, `.mts`, `.jsx` and `.tsx` also work). Keep the default setup export. JSX uses `h` and `Fragment` from `preact`. esbuild **transpiles**, not type-checks, these sources. Run your own source checks too.
+- List `"my-title/"` and `"my-title.ts"` in `files` and register `web.client("my-title", { access: "owner" })` in `my-title.ts`. Use your `piPocket.module` in place of `my-title`. Reserve the entire folder for generated files. Build replaces an unchanged build, removes old chunks and refuses links or edits there.
+- The result is browser ESM for ES2022. Only the exact host imports above stay external. A literal `import("./chart")` can split off a lazy chunk. Import CSS from the entry, then call `pocket.style("index.css")` in setup. CSS `url()` can name local images and `.woff2` fonts.
+- For images, fonts and WebAssembly, `new URL("./engine.wasm", import.meta.url)` follows the source module, including inside a dependency. With a file import like `import engine from "./engine.wasm"`, use `new URL(engine, import.meta.url)` before `fetch`. A bare relative string would resolve against the **app page**, not the versioned module. Computed paths are not bundled.
+- If the browser bundle pushes the install past 2 MiB, request the larger budget below explicitly: `"piPocket": { "module": "my-title", "api": 2, "browser": "large" }`. Build never changes the manifest. Include required licenses and notices with the release.
+
+**Try real WebAssembly.** Copy the `docs/extensions/npm/color-pair/` folder from Pi Pocket to your development folder. It has a [manifest](npm/color-pair/package.json), [server](npm/color-pair/color-pair.ts), [client](npm/color-pair/src/client.ts), [CSS](npm/color-pair/src/style.css) and [test](npm/color-pair/plugin.test.mjs). Inside the copy, run the last 3 commands above with `../color-pair.tgz` as the output. The test opens the sheet, presses **Invert color**, and waits for Photon to turn `#336699` into `#cc9966`. The JS chunk and its `.wasm` load only on that click.
+
+Already have a bundler, or need a worker or custom loaders? Keep it. Supply the same self-contained files and skip `plugin build`. A single-file client can still use `web.client("my-title.js", { access: "owner" })` but cannot use relative imports.
 
 **npm size limits** count bytes, not characters:
 

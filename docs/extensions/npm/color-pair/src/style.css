@@ -1,0 +1,16 @@
+.color-pair,
+.color-pair label,
+.color-pair output {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.color-pair input,
+.color-pair span {
+    width: 44px;
+    height: 44px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+}

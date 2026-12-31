@@ -29,10 +29,12 @@ import { parseArgs } from "node:util";
 const project = process.argv[2] === "plugin";
 const USAGE = project
     ? `Usage: pi-pocket plugin install|update|remove <npm-name[@version]> [--preview]
-       pi-pocket plugin new <folder> [--npm <package-name>]
+       pi-pocket plugin new <folder> [--npm <package-name> [--bundle]]
+       pi-pocket plugin build <folder>  (bundle src/client with the project's local esbuild)
        pi-pocket plugin check <folder> [peers...]  (files only)
        pi-pocket plugin test <folder> [peers...] [--browser] [--pack <output>] [--from <previous pack>]
 For npm, put npm and tsc on PATH. Give peers as project folders or .tgz files. Use .tgz for --from and --pack.
+--bundle makes an npm source project. Only build runs its esbuild, with your rights; check and test use the output.
 For Gallery, use pack folders. Undo restores files, not data.
 Test runs the plugin, peers, previous pack and plugin.test.mjs with your rights in a disposable Pi Pocket, not a sandbox.`
     : "Usage: node bin/try-extension.js <module.ts> [--check [--browser]] [--port <n>] [--host <address>]";
@@ -48,6 +50,7 @@ try {
                   from: { type: "string" },
                   pack: { type: "string" },
                   npm: { type: "string" },
+                  bundle: { type: "boolean" },
                   help: { type: "boolean" },
               }
             : {
@@ -73,11 +76,12 @@ if (project) {
 
     if (
         !folder ||
-        !["new", "check", "test"].includes(command) ||
-        (command === "new" && positionals.length !== 2) ||
+        !["new", "build", "check", "test"].includes(command) ||
+        (["new", "build"].includes(command) && positionals.length !== 2) ||
+        (values.bundle && !values.npm) ||
         positionals.length > 18 ||
         Object.keys(values).some((key) =>
-            key === "npm" ? command !== "new" : command !== "test",
+            key === "npm" || key === "bundle" ? command !== "new" : command !== "test",
         ) ||
         values.npm === "" ||
         values.from === "" ||
