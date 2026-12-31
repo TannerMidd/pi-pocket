@@ -286,11 +286,60 @@ Give 1 to 32 literal operations in order. Each operation uses names from the pre
 
 Check sizes with representative rows, including long text. The [record limits](reference/limits.md#versioned-records) still apply after transformation. A bad declaration stops loading. Reading a row that cannot migrate fails without changing storage; a failed save commits **none** of its changes.
 
+## Compute a migration
+
+For a change that needs your own code, append a version with `rewrite: true` and `earlier: "refuse"`. For example, replace a text budget with integer cents, cap old outliers and add a compound index:
+
+```ts
+const budgets = web.records("budgets", {
+    scope: "app",
+    typed: true,
+    versions: [
+        { version: 1, fields: { title: "string", budget: "string" } },
+        {
+            version: 2,
+            fields: { title: "string", cents: "number" },
+            indexes: { byCost: ["cents", "title"] },
+            rewrite: true,
+            earlier: "refuse",
+        },
+    ],
+});
+
+// An explicit owner-only action. Never run a migration during module loading.
+web.route("POST", "upgrade", async (request) => {
+    const old = await budgets.prior(request);
+
+    if (old.version !== 1) {
+        throw web.error(409, "Check the stored version.");
+    }
+
+    const rows = old.rows.map(({ id, fields }) => {
+        const dollars = Number(fields.budget);
+        const cents = Number.isFinite(dollars)
+            ? Math.round(Math.max(0, Math.min(1e6, dollars)) * 100)
+            : 0;
+
+        return { id, fields: { title: String(fields.title), cents } };
+    });
+
+    await web.saveRecords(request, {
+        budgets: { revision: old.revision, changes: [{ rewrite: rows }] },
+    });
+
+    return { upgraded: rows.length };
+});
+```
+
+`prior` returns detached rows at the **actual stored version**. Handle every version your users can have, including skipped releases. Transform directly to the latest schema. Do not assume the stored version is the last one you shipped. No old rows means the normal first save can start at the latest version. Until the rewrite, normal reads and edits of a collection with old rows fail rather than showing incompatible data.
+
+Give every id once. The host checks current authority, revision, version history, final fields, links, sharing and size again. Row ids, order and grants stay. Group related rewrites or edits in the same `saveRecords` call. A thrown calculation, stale revision or rejected row commits nothing. No extension callback runs inside the commit. External effects in your own code are **not** rolled back; keep the computation pure. A committed rewrite blocks older code and creates a recovery point.
+
 ## Recover records
 
 **Source Undo never restores data.** Before a save crosses a step that refuses older code, Pi Pocket saves the prior rows, ids, revisions, sharing and history positions for **all collections in that save**. This includes which lists did not yet exist, even on a first save in an empty scope.
 
-Separate saves in the same upgrade share one recovery point. For example, if both `orchards` and `fruit` declare a new `refuse` step, saving `orchards` first and `fruit` later lets you recover both together. Each collection keeps its state from just before its first inclusion, even if it appears again in a later batch. The time shown is when the point started. Each save and its point commit together, or neither does. The **combined** snapshot must fit in 16 MiB of compact UTF-8 JSON. If it does not fit, the save fails and the previous point stays intact.
+Separate saves in the same upgrade share one recovery point. For example, if both `orchards` and `fruit` declare a new `refuse` step, saving `orchards` first and `fruit` later lets you recover both together. Each collection keeps its state from just before its first inclusion, even if it appears again in a later batch. The time shown is when the point started. Each save and its point commit together, or neither does. The **combined** snapshot must fit in 16 MiB of compact UTF-8 JSON (64 MiB with a committed `large` collection in this scope). If it does not fit, the save fails and the previous point stays intact.
 
 Only the latest point is kept per module per session, plus a separate one for app-wide records. At the start of a point, Pi Pocket notes the last `refuse` step declared for each collection in that scope. A save that crosses a refusal outside those targets **replaces** the point. Reloading, adding a `project` step, saving at the same version or a failed save does not replace it. For an older point without targets, Pi Pocket keeps the point on the next incompatible save unless an included collection now declares a later refusal. A fork inherits the session point with the current records. This is not a backup or a change log. There is no point for migrations already committed before the feature was installed.
 

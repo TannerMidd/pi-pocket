@@ -11,12 +11,17 @@ import {
     exact,
     type Fields,
     type History,
+    large,
     plain,
     project,
 } from "./record-schema.ts";
 
 export const MOST = 1000;
 export const BYTES = 8 * 1024 * 1024;
+export const LARGE_BYTES = 32 * 1024 * 1024;
+const LARGE_ROWS = 100_000;
+
+export const maxChanges = (set: History) => (large(set) ? 10_000 : MOST);
 export { rowId } from "./record-fields.ts";
 
 type Change = Parameters<ConversationRecords["save"]>[2][number];
@@ -44,8 +49,10 @@ export function digest(value: unknown): string {
 }
 
 export function checkedChanges(changes: unknown, reader: History, aliases?: Aliases): Changes {
-    if (!Array.isArray(changes) || changes.length === 0 || changes.length > MOST) {
-        throw new HttpError(400, `Give 1 to ${MOST} record changes.`);
+    const limit = maxChanges(reader);
+
+    if (!Array.isArray(changes) || changes.length === 0 || changes.length > limit) {
+        throw new HttpError(400, `Give 1 to ${limit} record changes.`);
     }
 
     function fields(value: unknown) {
@@ -146,8 +153,9 @@ export function openRows(
                 ...(full.grants ? ["grants"] : []),
             ]) ||
             !plain(saved.rows) ||
-            Object.keys(saved.rows).length > MOST ||
-            Buffer.byteLength(JSON.stringify(saved)) > BYTES
+            Object.keys(saved.rows).length > (large(full, saved.version) ? LARGE_ROWS : MOST) ||
+            Buffer.byteLength(JSON.stringify(saved)) >
+                (large(full, saved.version) ? LARGE_BYTES : BYTES)
         ) {
             throw bad();
         }
@@ -365,13 +373,15 @@ export function applyChanges(
         }
     }
 
-    if (Object.keys(rows).length > MOST) {
-        throw new HttpError(409, `A collection holds at most ${MOST} records.`);
+    const limit = large(full) ? LARGE_ROWS : MOST;
+
+    if (Object.keys(rows).length > limit) {
+        throw new HttpError(409, `A collection holds at most ${limit} records.`);
     }
 
     data.revision = randomUUID();
 
-    if (Buffer.byteLength(JSON.stringify(data)) > BYTES) {
+    if (Buffer.byteLength(JSON.stringify(data)) > (large(full) ? LARGE_BYTES : BYTES)) {
         throw new HttpError(409, "The records do not fit in the collection.");
     }
 

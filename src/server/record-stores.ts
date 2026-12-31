@@ -15,6 +15,7 @@ import type {
 import { HttpError } from "./errors.ts";
 import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
+import { beforeRewrite, requireManager, requireRewrite, startRewrite } from "./record-rewrite.ts";
 import { bindReferences, checkReferences } from "./record-references.ts";
 import {
     type Adoption,
@@ -31,9 +32,9 @@ import {
     exact,
     history,
     type History,
+    HISTORY_BYTES,
     type RecordPolicy,
     SETS,
-    SIZE,
 } from "./record-schema.ts";
 import {
     applyChanges,
@@ -92,7 +93,7 @@ export function decode(doc: unknown, module: string): History[] {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
-        Buffer.byteLength(doc.schema) > (SIZE + 1) * SETS + 1
+        Buffer.byteLength(doc.schema) > (HISTORY_BYTES + 1) * SETS + 1
     ) {
         unavailable();
     }
@@ -297,6 +298,42 @@ async function existingRelatives(
     }
 
     return relatives;
+}
+
+/** One source of authorized, projected rows for reads, queries and explicit owner rewrites. */
+async function readPage(
+    module: string,
+    binding: RecordBinding,
+    access: () => ManagedAccess,
+    prior = false,
+) {
+    const { snapshot: read, source, context, authorize } = access();
+    const { reader } = binding;
+
+    if (prior) {
+        requireManager(access().audience);
+    }
+
+    await authorize?.();
+    const { ledger, records, shared } = documents(module, binding);
+    const full = verify(binding, await read(ledger, context), module);
+
+    access();
+    const saved =
+        reader.scope === "app"
+            ? await read(shared, context)
+            : await read(records, source!, context);
+    const { audience } = access();
+
+    if (prior) {
+        requireManager(audience);
+    }
+
+    const schema = prior ? requireRewrite(full, saved) : full;
+    const data = openRows(saved, binding.stored, schema);
+    const page = snapshot(data, prior ? schema : reader, source, binding.load!, audience, schema);
+
+    return { page, version: data.version };
 }
 
 export class RecordStores {
@@ -546,18 +583,25 @@ export class RecordStores {
                         unavailable();
                     }
 
+                    const write = writes.find((entry) => entry.name === name);
+                    const schema = write?.rewrite
+                        ? requireRewrite(full, original)
+                        : write
+                          ? full
+                          : beforeRewrite(full, original);
+
                     rows.set(
                         name,
                         openRows(
                             original,
                             before.find((set) => set.name === name),
-                            full,
+                            schema,
                         ),
                     );
                 }
 
                 authorizeBatch(bindings, entries, access);
-                const results = writes.map(({ binding, full, name, expected, edits }) => {
+                const results = writes.map(({ binding, full, name, expected, edits, rewrite }) => {
                     const { audience } = access(binding, true);
                     const data = rows.get(name)!;
 
@@ -566,6 +610,17 @@ export class RecordStores {
                             409,
                             "The list or module changed. Read the records again.",
                         );
+                    }
+
+                    if (rewrite) {
+                        if (full.versions.length !== binding.reader.versions.length) {
+                            throw new HttpError(
+                                409,
+                                "Restore the latest schema before rewriting records.",
+                            );
+                        }
+
+                        startRewrite(data, full, edits);
                     }
 
                     const affected = applyChanges(data, edits, binding.reader, full, audience);
@@ -650,29 +705,21 @@ export class RecordStores {
 
         return {
             read: (request) =>
+                this.#run(
+                    module,
+                    async () =>
+                        (await readPage(module, binding, () => access(request, false))).page,
+                ),
+            prior: (request) =>
                 this.#run(module, async () => {
-                    const { snapshot: read, source, context, authorize } = access(request, false);
-
-                    await authorize?.();
-                    const { ledger, records, shared } = documents(module, binding);
-                    const full = verify(binding, await read(ledger, context), module);
-
-                    access(request, false);
-                    const saved =
-                        reader.scope === "app"
-                            ? await read(shared, context)
-                            : await read(records, source!, context);
-
-                    const { audience } = access(request, false);
-
-                    return snapshot(
-                        openRows(saved, binding.stored, full),
-                        reader,
-                        source,
-                        binding.load!,
-                        audience,
-                        full,
+                    const { page, version } = await readPage(
+                        module,
+                        binding,
+                        () => access(request, false),
+                        true,
                     );
+
+                    return { ...page, version };
                 }),
             save: async (request, revision, changes) => {
                 const pages = await this.save(

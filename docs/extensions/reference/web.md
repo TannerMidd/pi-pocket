@@ -66,7 +66,7 @@ Register a route with an authorized conversation binding. `conversation` names a
 ### `records`
 
 ```ts
-records(name: string, versions: readonly RecordVersion[] | RecordOptions): ConversationRecords;
+records<const T extends readonly RecordVersion[] | RecordOptions>(name: string, versions: T): ConversationRecords<RecordFields<T>>;
 ```
 
 Since 1.0.0 · Experimental
@@ -88,6 +88,7 @@ Save [linked collections together](../records.md#link-collections-and-save-toget
 Since 1.0.0 · Experimental
 
 - One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`.
+- For an [explicit rewrite](../records.md#compute-a-migration), the only change for that collection must be `{ rewrite: rows }`. Give exactly the old ids with complete new fields.
 - Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
 
 ### `RecordField`
@@ -99,11 +100,18 @@ Since 1.0.0 · Experimental
 - `{ ref: "projects" }`: a row id in the named managed collection in this module and scope. Not a lookup or permission grant.
 - An enum or reference can also have `optional: true`. Omit the key, not `null` or `undefined`. Replacement clears omitted optional fields in the writer's schema. Adoption bridges accept only required scalars.
 
+### `RecordFields`
+
+Since 1.0.0 · Experimental
+
+`RecordFields<typeof options>` infers the fields of the last literal version when `typed: true`. This includes optional keys and enum choices. Dynamic histories and untyped lists keep `Record<string, string | boolean | number>`. References are string ids checked against the target collection on save.
+
 ### `RecordOptions`
 
 Since 1.0.0 · Experimental
 
 - `versions`: the complete array of `RecordVersion` declarations.
+- `typed: true`: opt into `RecordFields` inference for reads, saves and queries. Does not affect storage.
 - `scope`: `"conversation"` (default) or `"app"` (one list for the server).
 - `grants`: `true` for [owner-managed row grants](../records.md#share-individual-rows), otherwise off.
 - `services`: `"read"` to let any live consumer module read through this module's `web.provide` service without naming consumers, or a map of up to 32 exact **consumer module** names to `"read"` or `"edit"`. Use the original live route request. Without row grants, the consumer needs an owner-only route.
@@ -141,6 +149,9 @@ Since 1.0.0 · Experimental
 - `fields`: the complete map of field names to [RecordField](#recordfield) declarations.
 - `migrate` (after 1): a literal default for each new required field, and no others. Add a reference as optional; a fixed id cannot work in every scope.
 - `ops` (after 1, managed only): a list of [RecordOp](#recordop) declarations **instead of** `migrate`.
+- `rewrite: true` (after 1, managed only): instead of defaults or ops, require [author-computed rows](../records.md#compute-a-migration) and `earlier: "refuse"`.
+- `indexes` (managed only): complete map of names to ordered lists of distinct fields. Omit to drop all indexes. For just an index change use `migrate: {}`.
+- `large: true` (managed only): increase the [budgets](limits.md#versioned-records) starting with this version.
 - `earlier` (after 1): `"project"` allows earlier code to edit its own fields through additions and renames; `"refuse"` requires this version or later once written.
 
 ### `RecordOp`
@@ -171,6 +182,7 @@ Since 1.0.0 · Experimental
 Since 1.0.0 · Experimental
 
 - `read(request)` returns `Promise<RecordSnapshot>` without changing storage.
+- `prior(request)` gives the declaring owner's route the stored snapshot with its `version` when a rewrite is pending. Do not use as a fallback for a failed read.
 - `save(request, revision, changes)` returns `Promise<RecordSnapshot>` after one atomic change. Supply an array of `{ add: fields }`, `{ replace: id, fields }` or `{ remove: id }`. Give all required fields each time. The host makes ids.
 - `recipients(request)` returns `Promise<RecordRecipient[]>` for a protected (`grants: true`) collection on the declaring module's live owner-only route (bound conversation route for conversation scope; owner-only route for app scope). Lists only eligible non-owner full accounts (`{ id, name }`), excluding session-invite accounts, pending invites and, for conversation-scoped collections, users who cannot see the bound conversation. Non-owner routes, other modules and tools are refused.
 - A protected collection also accepts `{ grant: id, user: accountId, access: "read" | "edit" | null }` (`null` revokes). Only the module's owner-only route can grant or add protected rows. A reader cannot write. An editor can replace or remove that item.
