@@ -193,7 +193,7 @@ import { ModelProviders } from "./app/model-providers-api.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
-import { recordHistory } from "./record-stores.ts";
+import { recordApplyChangesExecutor, recordHistory } from "./record-stores.ts";
 import { recordTool } from "./app/record-tool.ts";
 import {
     type ExtensionInfo,
@@ -1288,6 +1288,11 @@ export class PocketApp {
         this.depth = openDepth(this, readDepthFlags(this.dataDir), registry);
         this.webs.depth = this.depth;
         useRecordsV2(this.depth.flags.recordsV2);
+        // Owned stores replay host-declared record changes with the module off (`record-stores.ts`).
+        this.depth.ownedStores?.ops.register(
+            "record.applyChanges",
+            recordApplyChangesExecutor(this.webs.stores),
+        );
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,
