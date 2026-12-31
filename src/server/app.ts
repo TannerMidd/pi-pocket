@@ -555,11 +555,11 @@ export interface DepthServices {
 }
 
 /** Each service of a flag that is on. With every flag off, none: the app is 1.0.0-beta.3. */
-function openDepth(app: PocketApp, flags: DepthFlags): DepthServices {
+function openDepth(app: PocketApp, flags: DepthFlags, registry: Registry): DepthServices {
     return Object.freeze({
         flags,
         ...(flags.ownedStores && { ownedStores: createOwnedStores(app) }),
-        ...(flags.agentFacets && { agentFacets: createAgentFacets(app) }),
+        ...(flags.agentFacets && { agentFacets: createAgentFacets(app, registry) }),
         ...(flags.depBuilder && { depBuilder: createDepBuilder(app) }),
         ...(flags.universalKnots && { knots: createKnots(app) }),
     });
@@ -1284,7 +1284,7 @@ export class PocketApp {
                 ],
             }),
         );
-        this.depth = openDepth(this, readDepthFlags(this.dataDir));
+        this.depth = openDepth(this, readDepthFlags(this.dataDir), registry);
         this.webs.depth = this.depth;
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
