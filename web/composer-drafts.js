@@ -193,6 +193,9 @@ export const expandPastes = (text, pastes) =>
 export const onTheWay = new Map();
 /** The boxes shown, each told when a message from its conversation went. */
 export const sentListeners = new Set();
+/** Another tab may have opened the draft during a send. Share only its confirmed request id. */
+export const receipts =
+    typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("pocket.composer.sent");
 /** The queued messages whose Edit is under way: a second tap meanwhile does nothing. */
 export const takingBack = new Set();
 /** How many queued messages were taken back (`keepBack`): a box looks for one when it grows. */
@@ -288,14 +291,16 @@ export function endSend(id, record, went) {
     onTheWay.delete(id);
     ended.add(record.requestId);
 
-    // It went: its request id is done with.
-    if (went && keptRequest(id)?.requestId === record.requestId) {
-        personStorage.set(requestKey(id), null);
-    }
-
     if (went) {
-        // The draft held only what went, unless another tab wrote it since: that stays.
-        if (drafts.get(id) === record.text) {
+        // An edit in another tab ends the request, even if the person retypes the same words.
+        const current = keptRequest(id)?.requestId === record.requestId;
+        const clear = (current || !record.requestId) && drafts.get(id) === record.text;
+
+        if (current) {
+            personStorage.set(requestKey(id), null);
+        }
+
+        if (clear) {
             drafts.set(id, "");
             savePastes(id, {});
         }
@@ -313,6 +318,10 @@ export function endSend(id, record, went) {
             loadAttached(id).filter((file) => !record.files.includes(file.attachment.path)),
         );
         sentListeners.forEach((listener) => listener(id, record));
+
+        if (clear && record.requestId) {
+            receipts?.postMessage(record.requestId);
+        }
     }
 
     store.set({});

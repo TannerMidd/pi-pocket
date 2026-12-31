@@ -94,6 +94,7 @@ import {
     pasteLabel,
     pasteTokens,
     rememberPreview,
+    receipts,
     requestKey,
     saveAttached,
     savePastes,
@@ -558,6 +559,60 @@ export function Composer({ focusOnOpen = true }) {
     // The request id kept for the box's words: a change ends the wait of what was taken back.
     const request = keptRequest(conversationId)?.requestId;
 
+    // Only a box that restored this pending request can take its receipt from another tab.
+    // Capture it at mount or sign-in, not on later renders: storage is already clear by delivery.
+    const restored = useRef(null);
+
+    useLayoutEffect(() => {
+        if (!personId || !request || sending || !receipts) {
+            return;
+        }
+
+        restored.current = request;
+
+        const received = ({ data }) => {
+            if (
+                data !== restored.current ||
+                !restored.current ||
+                store.state.me?.id !== personId ||
+                onTheWay.has(conversationId) ||
+                keptRequest(conversationId) ||
+                drafts.get(conversationId) !== ""
+            ) {
+                return;
+            }
+
+            // Refresh this untouched copy only. Do not write its old words back to storage.
+            restored.current = null;
+            setText("");
+            setCaret(0);
+            setPastes({});
+            piecesNow.current = [];
+            setPieces([]);
+            setStrips(loadStrips(conversationId));
+            setFiles((current) => {
+                const kept = loadAttached(conversationId);
+                const gone = current.filter(
+                    (file) =>
+                        file.attachment &&
+                        !kept.some((other) => other.attachment.path === file.attachment.path),
+                );
+
+                if (gone.length === 0) {
+                    return current;
+                }
+
+                forget(gone);
+
+                return [...kept, ...current.filter((file) => file.state !== "done")];
+            });
+        };
+
+        receipts.addEventListener("message", received);
+
+        return () => receipts.removeEventListener("message", received);
+    }, [conversationId, personId]);
+
     // What the person typed or attached in this box, as the last render has it: not the textarea, which an update made in
     // an effect does not change until the next render.
     const sinceDrawn = useRef({ text, files });
@@ -806,6 +861,8 @@ export function Composer({ focusOnOpen = true }) {
 
     const update = (value, at = value.length) => {
         const before = drafts.get(conversationId);
+
+        restored.current = null;
 
         // Each piece moves with the edit, by where it was; one the edit changed is plain text from now on, and kept as it
         // was (`removed`), so that undo, which puts its words back there, makes it a piece again.

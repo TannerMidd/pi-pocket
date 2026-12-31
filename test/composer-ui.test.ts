@@ -611,6 +611,80 @@ test("a keyboard resize follows the end caret but not a reader", real, async () 
     });
 });
 
+test("a second tab drops only the pending draft the sender confirms", real, async () => {
+    await withComposer(async (page) => {
+        // A second document shares local storage but has its own composer and in-flight sends.
+        const field = `window.other.contentDocument.querySelector(".composer textarea")`;
+        const file = `window.other.contentDocument.querySelector(".composer .chip-name")`;
+
+        const start = async (attached: boolean) => {
+            await page.evaluate(`
+                const { drafts, store } = await import("/store.js");
+                const { beginSend, chipOf, endSend, saveAttached } = await import("/composer-drafts.js");
+                const id = store.state.conversationId;
+                const text = "Check the example";
+                const files = ${attached} ? ["example.txt"] : [];
+
+                drafts.set(id, text);
+                saveAttached(id, files.map(path => chipOf({ path, name: path, size: 12 })));
+                window.send = () => beginSend(id, { text, files }, ["message", text, files]);
+                window.pending = send();
+                window.finish = ok => endSend(id, pending, ok);
+                window.saved = () => drafts.get(id);
+                window.other?.remove();
+                window.other = document.createElement("iframe");
+                other.src = location.href;
+                document.body.append(other);
+            `);
+            await until(
+                async () =>
+                    (await page.evaluate(`return ${field}?.value === "Check the example" &&
+                        Boolean(${file}) === ${attached}`)) === "true",
+                "the pending draft in the second tab",
+            );
+        };
+
+        await start(true);
+        assert.equal(
+            await page.evaluate(`
+                finish(false);
+                const first = pending.requestId;
+
+                window.pending = send();
+
+                return pending.requestId === first && saved() === ${field}.value && Boolean(${file});
+            `),
+            "true",
+            "a failed send keeps the draft and its retry id",
+        );
+        await page.evaluate(`finish(true)`);
+        await until(
+            async () =>
+                (await page.evaluate(`return ${field}?.value === "" && !${file} && !saved()`)) ===
+                "true",
+            "the receipt clears the restored draft without a remount",
+        );
+
+        await start(false);
+        const saved = await page.evaluate(`
+            const box = ${field};
+            const original = box.value;
+
+            for (const value of ["", original]) {
+                box.value = value;
+                box.dispatchEvent(new Event("input", { bubbles: true }));
+                await Promise.resolve();
+            }
+
+            finish(true);
+
+            return saved();
+        `);
+
+        assert.equal(saved, "Check the example", "the same words retyped are a new draft");
+    });
+});
+
 test("a cached box keeps its files when sign-in finishes before its effects", real, async () => {
     await withComposer(async (page) => {
         const restored = await page.evaluate(`
