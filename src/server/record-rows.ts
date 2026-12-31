@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ConversationRecords, RecordSnapshot } from "../../types/pocket.d.ts";
 import { HttpError } from "./errors.ts";
+import { optional, rowId } from "./record-fields.ts";
 import {
     advance,
     checkFields,
@@ -15,7 +16,7 @@ import {
 
 export const MOST = 1000;
 export const BYTES = 8 * 1024 * 1024;
-const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+export { rowId } from "./record-fields.ts";
 
 type Changes = Parameters<ConversationRecords["save"]>[2];
 export type Audience = {
@@ -37,10 +38,6 @@ export type SavedRows = {
 
 export function digest(value: unknown): string {
     return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
-export function rowId(value: unknown): value is string {
-    return typeof value === "string" && ID.test(value);
 }
 
 export function checkedChanges(changes: unknown, reader: History): Changes {
@@ -214,6 +211,7 @@ export function snapshot(
     source: ConversationId | undefined,
     load: string,
     audience?: Audience,
+    full = reader,
 ): RecordSnapshot {
     const rows: RecordSnapshot["rows"] = [];
 
@@ -223,7 +221,7 @@ export function snapshot(
         if (!item || permission(item, audience!)) {
             rows.push({
                 id,
-                fields: project(fields, reader),
+                fields: project(fields, reader, full),
                 ...(item && audience?.manage ? { grants: { ...item.users } } : {}),
             });
         }
@@ -323,7 +321,15 @@ export function applyChanges(
         }
 
         if ("replace" in change) {
-            rows[id] = checkFields({ ...old, ...change.fields }, full.versions, false);
+            const merged = { ...old, ...change.fields };
+
+            for (const [key, field] of Object.entries(reader.versions.at(-1)!.fields)) {
+                if (optional(field) && !Object.hasOwn(change.fields, key)) {
+                    delete merged[key];
+                }
+            }
+
+            rows[id] = checkFields(merged, full.versions, false);
         } else {
             delete rows[id];
         }

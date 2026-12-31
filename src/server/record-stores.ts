@@ -196,7 +196,7 @@ function ledgerDocument(module: string) {
     return { fresh, ledger };
 }
 
-function documents(module: string, binding: RecordBinding) {
+export function documents(module: string, binding: Pick<RecordBinding, "catalog" | "reader">) {
     const { fresh, ledger } = ledgerDocument(module);
     const options = {
         version: 1,
@@ -471,6 +471,7 @@ export class RecordStores {
                         source,
                         load,
                         audience,
+                        full,
                     );
                 }),
             save: (request, expected, changes) =>
@@ -525,7 +526,7 @@ export class RecordStores {
                     });
                     const { audience } = access(request, true);
 
-                    return snapshot(data, reader, source, load, audience);
+                    return snapshot(data, reader, source, load, audience, full);
                 }),
             recipients: async (request) => {
                 const { recipients } = access(request, false);

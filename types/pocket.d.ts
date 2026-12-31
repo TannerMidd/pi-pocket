@@ -3453,14 +3453,27 @@ export interface PresentEntry {
 }
 
 /**
+ * A scalar, optional scalar, string choice, or row id in a named collection in this module and scope.
+ * @since 1.0.0
+ * @experimental
+ */
+export type RecordField =
+    | "string"
+    | "number"
+    | "boolean"
+    | { readonly type: "string" | "number" | "boolean"; readonly optional: true }
+    | { readonly enum: readonly string[]; readonly optional?: true }
+    | { readonly ref: string; readonly optional?: true };
+
+/**
  * One complete, closed schema in the history of a drop-in's records. After v1, supply a default
- * for each added field. Opt in to projection only for independent additions.
+ * for each added required field. Opt in to projection only for independent additions.
  * @since 1.0.0
  * @experimental
  */
 export interface RecordVersion {
     readonly version: number;
-    readonly fields: Readonly<Record<string, "string" | "boolean" | "number">>;
+    readonly fields: Readonly<Record<string, RecordField>>;
     readonly migrate?: Readonly<Record<string, string | boolean | number>>;
     readonly earlier?: "project" | "refuse";
 }
