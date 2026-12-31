@@ -342,6 +342,7 @@ test("the registry shows a whole list at once, and tells each listener once", ()
 
 test("2 consumers and their helper change in 1 step, after 1 card that names them all", async () => {
     const before = [address("clock"), address("desk")];
+
     await said("begin");
     assert.equal(existsSync(join(draft, "solo.ts")), false);
     write(draft, two);

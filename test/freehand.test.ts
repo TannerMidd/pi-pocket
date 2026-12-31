@@ -62,6 +62,7 @@ test("Freehand (experimental) switches existing sessions, new sessions and forks
 
     try {
         const user = owner(app);
+
         assert.equal(
             (await app.extensions(user)).modules.find((item) => item.file === "freehand.ts")
                 ?.enabled,

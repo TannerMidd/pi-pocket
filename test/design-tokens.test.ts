@@ -348,6 +348,7 @@ test("invalid typed values produce errors rather than CSS", () => {
         ty: { $type: "typography", a: { $value: { fontSize: "1rem" } } },
         u: { $type: "weird", a: { $value: 1 } },
     });
+
     assert.ok(errors(system).length > 0);
     assert.deepEqual(
         system.tokens.map((each) => each.name),

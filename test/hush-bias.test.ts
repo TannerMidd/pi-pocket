@@ -198,6 +198,7 @@ test("terms.json is a list of token ids, and a model whose tokenizer decodes the
         assert.ok(term.ids.length > 0 && term.ids.every((id) => Number.isInteger(id) && id > 2));
         assert.ok(term.confusable === undefined || term.confusable === true);
     }
+
     assert.ok(list.terms.length > 0);
     assert.ok(list.startIds.every((id) => list.terms.some((term) => term.ids[0] === id)));
     assert.ok(list.everyday.length > 0);

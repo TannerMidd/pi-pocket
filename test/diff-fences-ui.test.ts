@@ -624,6 +624,7 @@ test(
                 ui: { module: string; url: string }[];
             }
         ).ui.find((each) => each.module === "pocket-diff-fences")!.url;
+
         assert.notEqual(editedUrl, stockUrl);
         assert.equal((await asSid(editedUrl)).status, 404);
 
