@@ -11,7 +11,7 @@ pi-pocket plugin test my-title --browser --pack my-title.tgz
 
 [The npm workflow](npm.md#publish-an-ordinary-drop-in) checks the real archive, including its manifest and types. Use `pi-pocket plugin check my-title` for those checks alone. Skip `--browser` to test just the server. [Test two extensions together](npm.md#test-a-service-and-its-consumer) by giving the consumer's folder first.
 
-**For a browser build**, add `--bundle` to `new … --npm …` above. This puts your editable client in `src/`. In the project, run `npm install --ignore-scripts` once, then `pi-pocket plugin build .` before `check` or `test`. Only `build` loads your local esbuild, with your rights. [Bundle libraries, CSS, fonts, WebAssembly and an optional module worker](npm.md#bundle-a-browser-library), or keep your own bundler.
+**For a browser build**, add `--bundle` to `new … --npm …` above. This puts your editable client in `src/`. In the project, run `npm install --ignore-scripts` once, then `pi-pocket plugin build .` before `check` or `test`. Only `build` loads your local esbuild, with your rights. [Bundle libraries, CSS, fonts, WebAssembly and module workers](npm.md#bundle-a-browser-library), or keep your own bundler. [Build an application](npm.md#build-an-application) adds a server ESM library, locked builds and checks of prebuilt archives.
 
 **For a local drop-in or Gallery**, omit `--npm`. No package tools are needed:
 

@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkNames } from "./dropin-digest.ts";
 import { MAX_FILES } from "./extension-web.ts";
 import { MAX_TOTAL_BYTES } from "./module-edits.ts";
+import { serverBundle } from "./npm-server-bundle.ts";
 
 const compatUrl = new URL("./extension-document-compat.ts", import.meta.url).href;
 const piAiUrl = new URL("./extension-pi-ai-compat.ts", import.meta.url).href;
@@ -41,6 +42,7 @@ type Owner = {
     root: string;
     version?: string;
     stage?: StagedSources | null;
+    serverBundle?: boolean;
 };
 const scopes = new Map<string, Scope>();
 const owners = new Map<string, Owner>();
@@ -93,6 +95,14 @@ function sourceOf(owner: Owner, name: string): boolean {
         parts.some((part) => !part || part.startsWith(".") || part.toLowerCase() === "node_modules")
     ) {
         return false;
+    }
+
+    if (name === `${owner.module}.mjs`) {
+        return (owner.serverBundle ??= serverBundle(
+            fileURLToPath(owner.root),
+            owner.module,
+            owner.stage?.files,
+        ));
     }
 
     return parts.length > 1

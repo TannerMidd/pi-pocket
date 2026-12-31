@@ -109,7 +109,18 @@ export function checkNpmCode(
     files: ReadonlyMap<string, Buffer>,
     packages: ReadonlySet<string>,
     records?: RecordCall[],
+    options: { application?: boolean; server?: boolean; bundled?: Record<string, string> } = {},
 ) {
+    const application = options.application === true;
+    const helper = options.server ? `${module}.mjs` : undefined;
+    let imported = false;
+
+    if (helper && (!files.has(helper) || files.has(`${module}.js`))) {
+        throw bad(
+            `Include ${helper} as the only server bundle sibling. Use ${module}/ for browser files.`,
+        );
+    }
+
     const registrations: { name: string; call: RecordCall }[] = [];
     const entries = new Set([`${module}.ts`]);
     const clients: {
@@ -122,6 +133,7 @@ export function checkNpmCode(
     }[] = [];
     const routes: { name: string; route: string; access: BrowserReview["client"] }[] = [];
     const pages = new Set<string>();
+    const workerFiles = new Set<string>();
     let workers = false;
     let wasm = false;
     const defaults = new Set<string>();
@@ -134,7 +146,7 @@ export function checkNpmCode(
         }
 
         const text = bytes.toString("utf8");
-        const browser = /\.m?js$/i.test(name);
+        const browser = name !== helper && /\.m?js$/i.test(name);
         const code = parseCode(name, text, 400);
 
         if (browser) {
@@ -151,6 +163,17 @@ export function checkNpmCode(
 
             if (typeof spec !== "string" || !spec) {
                 throw bad(`${name}: use literal module imports, not computed imports.`);
+            }
+
+            if (
+                options.bundled &&
+                Object.keys(options.bundled).some(
+                    (name) => spec === name || spec.startsWith(`${name}/`),
+                )
+            ) {
+                throw bad(
+                    `${name}: a library declared in piPocket.bundled must not remain an external import outside its drop-in.`,
+                );
             }
 
             if (spec.startsWith("node:") && !isBuiltin(spec)) {
@@ -176,15 +199,43 @@ export function checkNpmCode(
 
         for (const { kind, node, source } of code.references) {
             if (kind === "import") {
+                const spec = literal(source);
+
+                if (name === helper) {
+                    if (typeof spec !== "string" || !spec.startsWith("node:") || !isBuiltin(spec)) {
+                        throw bad(
+                            `${name}: bundle all dependencies. Only node: built-ins may remain external.`,
+                        );
+                    }
+
+                    continue;
+                }
+
+                if (
+                    helper &&
+                    name === `${module}.ts` &&
+                    spec === `./${helper}` &&
+                    node.type === "ImportDeclaration"
+                ) {
+                    imported = true;
+                }
+
                 add(source);
             } else if (kind === "URL") {
                 // A Worker or WebAssembly read from a server-reachable .js helper also counts.
                 const spec = literal(source);
 
-                if (typeof spec === "string" && /^\.\.?\/.*\.(?:m?js|wasm)(?:[?#]|$)/i.test(spec)) {
+                if (
+                    typeof spec === "string" &&
+                    (application ? /^\.\.?\// : /^\.\.?\/.*\.(?:m?js|wasm)(?:[?#]|$)/i).test(spec)
+                ) {
                     imports.set(spec.replace(/[?#].*$/, ""), false);
                 }
             } else if (kind === "require") {
+                if (name === helper) {
+                    throw bad(`${name}: bundle server dependencies as ESM without require().`);
+                }
+
                 if (browser) {
                     const { line, column } = getLineInfo(text, node.start);
 
@@ -203,7 +254,9 @@ export function checkNpmCode(
                     url?.type !== "NewExpression" ||
                     url.callee.type !== "Identifier" ||
                     url.callee.name !== "URL" ||
-                    !String(literal(url.arguments[0])).startsWith("./") ||
+                    !(application ? /^\.\.?\/.*\.m?js$/ : /^\.\//).test(
+                        String(literal(url.arguments[0])),
+                    ) ||
                     url.arguments[1]?.type !== "MemberExpression" ||
                     url.arguments[1].object.type !== "MetaProperty" ||
                     url.arguments[1].object.meta.name !== "import" ||
@@ -216,6 +269,12 @@ export function checkNpmCode(
                 }
 
                 add(url.arguments[0]);
+                workerFiles.add(posix.join(posix.dirname(name), String(literal(url.arguments[0]))));
+            } else if (browser && kind === "importScripts") {
+                throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
+            } else if (helper && name !== `${module}.ts`) {
+                // For a server bundle, only the typed entry declares access and migrations.
+                continue;
             } else if (records && (kind === "records" || kind === "adoptRecords")) {
                 registrations.push({ name, call: recordCall(module, kind, node.arguments) });
             } else if (kind === "route" || kind === "conversationRoute") {
@@ -228,8 +287,6 @@ export function checkNpmCode(
                 });
             } else if (kind === "publicPage") {
                 pages.add(name);
-            } else if (browser && kind === "importScripts") {
-                throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
             } else if (
                 !browser &&
                 kind === "client" &&
@@ -240,6 +297,7 @@ export function checkNpmCode(
                 const client = literal(source);
 
                 if (
+                    (helper && client !== module) ||
                     node.type !== "CallExpression" ||
                     (node.callee.computed && literal(node.callee.property) !== "client") ||
                     (client !== module && client !== `${module}.js` && client !== `${module}.mjs`)
@@ -268,6 +326,11 @@ export function checkNpmCode(
 
         return { name, text, imports };
     });
+
+    if (helper && !imported) {
+        throw bad(`Use a static import from "./${helper}" in ${module}.ts.`);
+    }
+
     const problems = importProblems(module, sources, packages);
 
     if (problems.length) {
@@ -282,9 +345,25 @@ export function checkNpmCode(
         }
     }
 
+    const imports = new Map(sources.map((source) => [source.name, source.imports]));
+
+    // A prebuilt application's worker graph also runs without the host page's import map.
+    if (application) {
+        for (const file of workerFiles) {
+            for (const spec of imports.get(file)?.keys() ?? []) {
+                if (!/^\.\.?\//.test(spec)) {
+                    throw bad(
+                        `${file}: workers cannot use the page import map. Bundle ${spec} locally.`,
+                    );
+                }
+
+                workerFiles.add(posix.join(posix.dirname(file), spec));
+            }
+        }
+    }
+
     // A client folder can contain shared .js helpers. Follow literal local imports from the server
     // entry, including re-exports and dynamic imports. The set visits each helper at most once.
-    const imports = new Map(sources.map((source) => [source.name, source.imports]));
     const server = new Set([`${module}.ts`]);
 
     for (const name of server) {
@@ -298,6 +377,8 @@ export function checkNpmCode(
                     // importProblems also accepts extensionless CommonJS and a folder's index.
                     server.add(`${target}.js`);
                     server.add(posix.join(target, "index.js"));
+                    server.add(`${target}.json`);
+                    server.add(posix.join(target, "index.json"));
                 }
             }
         }
@@ -338,12 +419,20 @@ export function checkNpmCode(
     let possible = 0;
     let bytes = 0;
     let bundle = 0;
+    let applicationBytes = 0;
+    let applicationFiles = 0;
 
     for (const [path, data] of files) {
         const type = extname(path).toLowerCase();
         const client =
             served.has(path) || (folder && path.startsWith(`${module}/`) && WEB_FILE_TYPES[type]);
-        const script = client && !server.has(path) && /\.(?:m?js|wasm)$/i.test(path);
+        const browserOnly = client && !server.has(path);
+        const script = browserOnly && /\.(?:m?js|wasm)$/i.test(path);
+
+        if (browserOnly) {
+            applicationBytes += data.length;
+            applicationFiles++;
+        }
 
         if (WEB_FILE_TYPES[type] && !server.has(path)) {
             possible += data.length;
@@ -368,9 +457,9 @@ export function checkNpmCode(
             wasm = true;
         }
 
-        if (data.length > LIMITS.file && !script) {
+        if (data.length > LIMITS.file && !(application ? browserOnly : script)) {
             throw bad(
-                `${path}: only browser JavaScript or WebAssembly declared with web.client and not imported by the server can exceed ${LIMITS.file} bytes.`,
+                `${path}: only browser ${application ? "files" : "JavaScript or WebAssembly"} declared with web.client and not imported by the server can exceed ${LIMITS.file} bytes.`,
             );
         }
 
@@ -389,15 +478,23 @@ export function checkNpmCode(
     // case, but never infer eligibility for the larger budget or WebAssembly from filenames.
     return {
         bytes: bytes || possible,
+        application,
+        ...(helper && { serverBytes: files.get(helper)!.length }),
+        applicationBytes,
+        applicationFiles,
         bundle,
         wasm,
         workers,
-        client: audienceLimit ?? (possible ? "unknown" : null),
+        client: audienceLimit ?? (possible && !helper ? "unknown" : null),
         ...(transcript && { transcript }),
         ...(editor && { editor }),
         ...(screens && { screens }),
         entries: served,
         routes: access,
         page: [...pages].some((path) => server.has(path)),
-    } satisfies BrowserReview & { bundle: number };
+    } satisfies BrowserReview & {
+        bundle: number;
+        applicationBytes: number;
+        applicationFiles: number;
+    };
 }

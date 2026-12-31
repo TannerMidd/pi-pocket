@@ -57,6 +57,8 @@ export function routeKey(method: unknown, path: unknown) {
 export interface BrowserReview {
     bytes: number;
     large?: boolean;
+    application?: boolean;
+    serverBytes?: number;
     workers: boolean;
     wasm: boolean;
     client: Audience;
@@ -84,9 +86,14 @@ export function browserSummary(next: BrowserReview, old: WebPart | undefined, up
     const lines = [];
     const before = old?.client?.access ?? null;
 
+    if (next.serverBytes !== undefined) {
+        lines.push(`Server ESM bundle: ${next.serverBytes} bytes. Runs with the server's rights.`);
+    }
+
     if (next.bytes) {
         const features = [
             next.large && "large tier (8 MiB limit)",
+            next.application && "application tier (24 MiB limit)",
             next.wasm && "WebAssembly",
             next.workers && "web workers",
         ].filter(Boolean);
@@ -156,7 +163,10 @@ export function withinReview(plan: BrowserReview, part: WebPart) {
     }
 
     return part.routes.every(({ method, path, access }) => {
-        const limit = plan.routes.get(routeKey(method, path)) ?? plan.routes.get("*") ?? "owner";
+        const limit =
+            plan.routes.get(routeKey(method, path)) ??
+            plan.routes.get("*") ??
+            (plan.serverBytes === undefined ? "owner" : null);
 
         return order.indexOf(access) <= order.indexOf(limit);
     });

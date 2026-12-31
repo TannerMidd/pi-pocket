@@ -9,6 +9,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -4348,7 +4349,23 @@ test(
         const handle = await openDesignBrowser(bundle, host, controller.signal);
 
         try {
-            assert.ok(handle.openAuxiliaryPage);
+            assert.ok(handle.openAuxiliaryPage && handle.adoptAuxiliaryPage);
+            const baseline = getEventListeners(controller.signal, "abort").length;
+            const promoted = await handle.openAuxiliaryPage(controller.signal);
+
+            assert.equal(getEventListeners(controller.signal, "abort").length, baseline + 2);
+
+            await handle.adoptAuxiliaryPage(promoted);
+            assert.equal(
+                getEventListeners(controller.signal, "abort").length,
+                baseline,
+                "promoted auxiliary target must remove its abort listeners",
+            );
+            assert.equal(handle.page, promoted.page);
+            await assert.rejects(handle.adoptAuxiliaryPage(promoted), /cannot be adopted/);
+            await promoted.close();
+            assert.equal(handle.page, promoted.page);
+
             const aux = await handle.openAuxiliaryPage(controller.signal);
             const connection = handle.browser.connection;
             const originalOnEvent = connection.onEvent;
