@@ -9,13 +9,22 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Tx } from "@earendil-works/pi-durable";
 import type { RecordValues, RecordWhere } from "./api/records-v2.ts";
 import type { PocketApp } from "./app.ts";
-import { KnotCatalogDoc, KnotRetireDoc, type KnotRetireJob, type KnotRow } from "./docs.ts";
+import {
+    KnotCatalogDoc,
+    KnotRetireDoc,
+    type KnotLink,
+    type KnotRetireJob,
+    type KnotRow,
+} from "./docs.ts";
 import { HttpError } from "./errors.ts";
 
 const context = BACKGROUND_CONTEXT;
 
 /** The most knots of the interim catalog. Records v2 raise it to 100,000. */
 export const MAX_KNOTS = 10_000;
+/** The most links of the interim catalog, and of one knot (from it and to it). */
+export const MAX_LINKS = 20_000;
+export const MAX_LINKS_PER_KNOT = 256;
 /** The most attempts of one cleanup job. */
 export const MAX_RETIRE_ATTEMPTS = 20;
 
@@ -26,6 +35,15 @@ export const isKnotId = (value: unknown): value is string =>
 
 /** A fresh knot id: `knt_` and a UUIDv7. */
 export function newKnotId(now = Date.now()): string {
+    return newId("knt", now);
+}
+
+/** A fresh link id: `kln_` and a UUIDv7. */
+export function newLinkId(now = Date.now()): string {
+    return newId("kln", now);
+}
+
+function newId(prefix: string, now: number): string {
     const bytes = randomBytes(16);
     const time = BigInt(now);
 
@@ -37,7 +55,7 @@ export function newKnotId(now = Date.now()): string {
     bytes[8] = (bytes[8]! & 0x3f) | 0x80;
     const hex = bytes.toString("hex");
 
-    return `knt_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    return `${prefix}_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 type Value = string | number | boolean;
@@ -211,9 +229,17 @@ export function page<T extends { id: string } & Record<KnotOrder, Value>>(
 
 export class KnotCatalog {
     readonly #app: PocketApp;
+    readonly #committed = new Set<() => void>();
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /** Hear each commit of the catalog, after it is stored. */
+    onCommitted(listener: () => void): () => void {
+        this.#committed.add(listener);
+
+        return () => this.#committed.delete(listener);
     }
 
     /** Every envelope, as committed. Detached: a caller may not change the store through it. */
@@ -227,13 +253,41 @@ export class KnotCatalog {
         return Object.hasOwn(items, id) ? items[id] : undefined;
     }
 
+    /** Every link, as committed. */
+    async links(): Promise<Readonly<Record<string, KnotLink>>> {
+        return (await this.#app.harness.snapshot(KnotCatalogDoc, context))?.links ?? {};
+    }
+
     /** One commit over the catalog and whatever else `change` reads through `tx`. */
-    commit<T>(change: (tx: Tx, items: Record<string, KnotRow>) => Promise<T>): Promise<T> {
-        return this.#app.harness.commit(async (tx) => {
+    async commit<T>(
+        change: (
+            tx: Tx,
+            items: Record<string, KnotRow>,
+            links: Record<string, KnotLink>,
+        ) => Promise<T>,
+    ): Promise<T> {
+        const result = await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(KnotCatalogDoc);
 
-            return change(tx, doc.items);
+            doc.links ??= {};
+
+            return change(tx, doc.items, doc.links);
         }, context);
+
+        for (const listener of this.#committed) {
+            listener();
+        }
+
+        return result;
+    }
+
+    /** Removes a knot's links, both ways, in the commit that deletes it. */
+    static unlinkAll(links: Record<string, KnotLink>, knotId: string): void {
+        for (const [id, link] of Object.entries(links)) {
+            if (link.from === knotId || link.to === knotId) {
+                delete links[id];
+            }
+        }
     }
 
     /** Refuses a new knot past the bound of the interim catalog. */

@@ -8,8 +8,11 @@
 import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { DurableIntentOp, OwnedStore, OwnedStoreTx } from "./api/owned-store.ts";
 import type {
     KnotCaller,
+    KnotLinkView,
     KnotCreate,
     KnotEnvelope,
     KnotId,
@@ -21,11 +24,25 @@ import type {
 import type { PocketApp } from "./app.ts";
 import { runningCall } from "./app/tool-call.ts";
 import type { User } from "./config.ts";
-import { KnotRolesDoc, type KnotRoleOverlay, type KnotRow } from "./docs.ts";
+import {
+    KnotCatalogDoc,
+    KnotRolesDoc,
+    type KnotLink,
+    type KnotRoleOverlay,
+    type KnotRow,
+} from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import type { ToolCallRef } from "pi-pocket";
 import type { ExtensionWeb, WebRequest } from "./host.ts";
-import { KnotCatalog, newKnotId, page, summaryFilter } from "./knot-catalog.ts";
+import {
+    KnotCatalog,
+    MAX_LINKS,
+    MAX_LINKS_PER_KNOT,
+    newKnotId,
+    newLinkId,
+    page,
+    summaryFilter,
+} from "./knot-catalog.ts";
 import {
     agentRole,
     atLeast,
@@ -33,6 +50,7 @@ import {
     isKnotRole,
     knotRole,
     placeRole,
+    staleOverlays,
     within,
     type KnotDecision,
     type KnotRole,
@@ -49,11 +67,36 @@ import { WIDGET_TYPE, WidgetKnots, widgetType } from "./knot-widget-adapter.ts";
 import { nameOf, type Tree } from "./record-roles.ts";
 import { rowId } from "./record-fields.ts";
 import { appGraph, nativeTree, SharingDoc } from "./sharing-docs.ts";
+import { KnotLive } from "./knot-live.ts";
 import { KnotSharing } from "./knot-sharing.ts";
 
 const context = BACKGROUND_CONTEXT;
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_PAGE = 200;
+const REL = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The ops of a store's intent journal that change knots (`api/owned-store.ts`). */
+export type KnotIntentOp = Extract<DurableIntentOp, { kind: "knot.upsertSummary" | "knot.retire" }>;
+
+/** A summary from a journal whose type is not loaded: scalars only, 8 fields at most, as any type allows. */
+function looseSummary(summary: unknown): KnotSummary {
+    if (
+        typeof summary !== "object" ||
+        summary === null ||
+        Object.keys(summary).length > 8 ||
+        !Object.values(summary).every(
+            (value) =>
+                typeof value === "boolean" ||
+                (typeof value === "number" && Number.isFinite(value)) ||
+                (typeof value === "string" && value.length <= 200),
+        )
+    ) {
+        throw new HttpError(400, "A knot summary is 8 scalar fields at most.");
+    }
+
+    return { ...(summary as KnotSummary) };
+}
+
 const RETIRE_DELAY_MS = 1000;
 const RETIRE_SWEEP_MS = 10 * 60 * 1000;
 
@@ -88,6 +131,17 @@ export interface Knots {
     /** The agent of a tool call that runs now. */
     agent(call: ToolCallRef): Promise<Principal>;
     readonly service: KnotService;
+    /** The live streams of knots whose type has `liveHub`. */
+    readonly live: KnotLive;
+    /**
+     * `SharingDoc` changed (`app.ts`): prune the overlays that no longer match a live edge, and check open streams again.
+     * Safe to call at any time; with nothing stale, it writes nothing.
+     */
+    sharingChanged(): Promise<void>;
+    /** The `participate` overlays as stored, by key (`<placeId>:<user|group>:<id>`), stale ones too. For tests. */
+    overlays(): Promise<Record<string, KnotRoleOverlay>>;
+    /** The knot ops of a module store's intent journal (`withDurable`, Track 2), inside its Durable commit. */
+    readonly intents: { apply(tx: Tx, module: string, op: KnotIntentOp): Promise<void> };
     /** The server stops. */
     close(): Promise<void>;
 }
@@ -654,6 +708,7 @@ export class KnotService {
             graph: Graph,
             items: Record<string, KnotRow>,
             tx: Tx,
+            links: Record<string, KnotLink>,
         ) => Promise<void> | void,
     ): Promise<KnotRow> {
         if (this.widgets.owns(id)) {
@@ -662,7 +717,7 @@ export class KnotService {
             return this.widgets.refuse("move, archive, or share");
         }
 
-        return this.catalog.commit(async (tx, items) => {
+        return this.catalog.commit(async (tx, items, links) => {
             const row = typeof id === "string" && Object.hasOwn(items, id) ? items[id] : undefined;
 
             if (row === undefined) {
@@ -680,7 +735,7 @@ export class KnotService {
                 throw new HttpError(403, "Your role on this knot does not allow that.");
             }
 
-            await change(row, graph, items, tx);
+            await change(row, graph, items, tx, links);
 
             return JSON.parse(JSON.stringify(row)) as KnotRow;
         });
@@ -801,13 +856,241 @@ export class KnotService {
             principal,
             id,
             () => "admin",
-            async (each, _graph, items, tx) => {
+            async (each, _graph, items, tx, links) => {
                 delete items[each.id];
+                KnotCatalog.unlinkAll(links, each.id);
                 await KnotCatalog.retire(tx, each.id, each.type, this.#app.now());
             },
         );
 
         await this.retire(row.type);
+    }
+
+    #rowIn(items: Record<string, KnotRow>, id: unknown): KnotRow | undefined {
+        if (typeof id !== "string") {
+            return undefined;
+        }
+
+        return this.widgets.owns(id)
+            ? this.widgets.row(id)
+            : Object.hasOwn(items, id)
+              ? items[id]
+              : undefined;
+    }
+
+    #linkView(link: KnotLink, other: KnotRow): KnotLinkView {
+        return {
+            id: link.id,
+            from: link.from,
+            to: link.to,
+            rel: link.rel,
+            createdAt: link.createdAt,
+            other: { id: other.id, type: other.type, name: other.name },
+        };
+    }
+
+    async links(
+        principal: Principal,
+        id: string,
+        options: { readonly direction?: unknown; readonly rel?: unknown } = {},
+    ): Promise<KnotLinkView[]> {
+        const direction = options.direction ?? "both";
+        const rel = options.rel;
+
+        if (
+            !["from", "to", "both"].includes(direction as string) ||
+            (rel !== undefined && (typeof rel !== "string" || !REL.test(rel)))
+        ) {
+            throw new HttpError(400, "direction is from, to, or both; rel is kebab-case.");
+        }
+
+        await this.open(principal, id);
+
+        const [graph, links, items] = await Promise.all([
+            this.graph(),
+            this.catalog.links(),
+            this.catalog.rows(),
+        ]);
+        const views: KnotLinkView[] = [];
+
+        for (const link of Object.values(links)) {
+            const outgoing = link.from === id && direction !== "to";
+            const incoming = link.to === id && direction !== "from";
+
+            if ((!outgoing && !incoming) || (rel !== undefined && link.rel !== rel)) {
+                continue;
+            }
+
+            const other = this.#rowIn(
+                items as Record<string, KnotRow>,
+                outgoing ? link.to : link.from,
+            );
+
+            if (other !== undefined && this.role(principal, other, graph).role !== "none") {
+                views.push(this.#linkView(link, other));
+            }
+        }
+
+        return views.sort(
+            (one, two) => one.createdAt - two.createdAt || one.id.localeCompare(two.id),
+        );
+    }
+
+    async link(principal: Principal, from: string, to: string, rel: string): Promise<KnotLinkView> {
+        if (typeof rel !== "string" || !REL.test(rel)) {
+            throw new HttpError(400, "rel is kebab-case, such as blocks or cites.");
+        }
+
+        if (from === to) {
+            throw new HttpError(400, "A knot does not link to itself.");
+        }
+
+        return this.catalog.commit(async (tx, items, links) => {
+            const graph = await KnotService.graphIn(tx);
+            const source = this.#rowIn(items, from);
+            const target = this.#rowIn(items, to);
+            const sourceRole =
+                source === undefined ? "none" : this.role(principal, source, graph).role;
+
+            if (source === undefined || sourceRole === "none") {
+                throw hidden();
+            }
+
+            if (!atLeast(sourceRole, "editor")) {
+                throw new HttpError(403, "Your role on this knot does not allow that.");
+            }
+
+            if (target === undefined || this.role(principal, target, graph).role === "none") {
+                throw hidden();
+            }
+
+            const all = Object.values(links);
+            const same = all.find(
+                (each) => each.from === from && each.to === to && each.rel === rel,
+            );
+
+            if (same !== undefined) {
+                return this.#linkView(same, target);
+            }
+
+            if (
+                all.length >= MAX_LINKS ||
+                all.filter((each) => [each.from, each.to].some((end) => end === from || end === to))
+                    .length >= MAX_LINKS_PER_KNOT
+            ) {
+                throw new HttpError(409, "Too many links. Remove some first.");
+            }
+
+            const now = this.#app.now();
+            const link: KnotLink = {
+                id: newLinkId(now),
+                from,
+                to,
+                rel,
+                createdBy: KnotService.actorOf(principal).id,
+                createdAt: now,
+            };
+
+            links[link.id] = link;
+
+            return this.#linkView(link, target);
+        });
+    }
+
+    async unlink(principal: Principal, linkId: string): Promise<void> {
+        await this.catalog.commit(async (tx, items, links) => {
+            const link =
+                typeof linkId === "string" && Object.hasOwn(links, linkId)
+                    ? links[linkId]
+                    : undefined;
+
+            if (link === undefined) {
+                throw new HttpError(404, "No such link.");
+            }
+
+            const graph = await KnotService.graphIn(tx);
+            // The end that still exists decides: the source, else the target of a link whose source is gone.
+            const end = this.#rowIn(items, link.from) ?? this.#rowIn(items, link.to);
+            const role = end === undefined ? "none" : this.role(principal, end, graph).role;
+
+            if (role === "none") {
+                throw new HttpError(404, "No such link.");
+            }
+
+            if (!atLeast(role, "editor")) {
+                throw new HttpError(403, "Your role on this knot does not allow that.");
+            }
+
+            delete links[linkId];
+        });
+    }
+
+    /**
+     * Applies an op of a module store's intent journal (`withDurable`) inside its Durable commit. The host runs it, also
+     * after a crash, with no module code: so it only changes knots of the module's own types that keep their payload in
+     * its store, and it is safe to run again.
+     */
+    async applyIntent(tx: Tx, module: string, op: KnotIntentOp): Promise<void> {
+        const doc = await tx.doc(KnotCatalogDoc);
+        const row = Object.hasOwn(doc.items, op.knotId) ? doc.items[op.knotId] : undefined;
+
+        if (row === undefined) {
+            return;
+        }
+
+        if (
+            !row.type.startsWith(`${module}.`) ||
+            row.storageRef.mode !== "store" ||
+            row.storageRef.module !== module
+        ) {
+            throw new HttpError(403, `The store of ${module} cannot change knot ${op.knotId}.`);
+        }
+
+        if (op.kind === "knot.retire") {
+            delete doc.items[op.knotId];
+            KnotCatalog.unlinkAll((doc.links ??= {}), op.knotId);
+
+            return;
+        }
+
+        const entry = this.types.live(row.type);
+        const summary =
+            entry === undefined ? looseSummary(op.summary) : checkSummary(entry.spec, op.summary);
+        const next = { ...row.summary, ...summary };
+
+        if (JSON.stringify(next) !== JSON.stringify(row.summary)) {
+            row.summary = next;
+            row.updatedAt = this.#app.now();
+            row.revision += 1;
+        }
+    }
+
+    /** The checks of `updateWithStore` and `removeWithStore`, before the store writes. */
+    async storeAccess(
+        principal: Principal,
+        entry: KnotTypeEntry,
+        id: string,
+        min: KnotRole,
+    ): Promise<void> {
+        if (this.types.live(entry.id) !== entry) {
+            throw new HttpError(503, `Knot type "${entry.id}" is currently disabled`);
+        }
+
+        if (entry.spec.storage.mode !== "store") {
+            throw new Error(
+                'updateWithStore: declare the knot type with storage: { mode: "store" }',
+            );
+        }
+
+        const { row, decision } = await this.open(principal, id);
+
+        if (row.type !== entry.id) {
+            throw hidden();
+        }
+
+        if (!atLeast(decision.role, min)) {
+            throw new HttpError(403, "Your role on this knot does not allow that.");
+        }
     }
 
     async setGrant(
@@ -971,8 +1254,28 @@ export function createKnots(app: PocketApp): Knots {
     const catalog = new KnotCatalog(app);
     const widgets = new WidgetKnots(app);
     const service = new KnotService(app, types, catalog, widgets);
-    const sharing = new KnotSharing(app);
+    const live = new KnotLive(app, service);
     const builtIn: KnotOwner = { module: "pocket", live: () => true };
+
+    const sharingChanged = async () => {
+        const graph = await service.graph();
+
+        if (staleOverlays(graph.tree, graph.overlays).length > 0) {
+            await app.harness.commit(async (tx) => {
+                const fresh = await KnotService.graphIn(tx);
+                const roles = await tx.doc(KnotRolesDoc);
+
+                for (const key of staleOverlays(fresh.tree, roles.overlays)) {
+                    delete roles.overlays[key];
+                }
+            }, BACKGROUND_CONTEXT);
+        }
+
+        await live.refresh();
+    };
+
+    const sharing = new KnotSharing(app, () => void sharingChanged().catch(() => {}));
+    const stopCommits = catalog.onCommitted(() => void live.refresh().catch(() => {}));
 
     types.define("pocket", widgetType(app), builtIn, true);
 
@@ -1000,6 +1303,8 @@ export function createKnots(app: PocketApp): Knots {
     interval.unref();
 
     const stop = () => {
+        stopCommits();
+        live.close();
         stopListening();
         clearInterval(interval);
         timers.forEach(clearTimeout);
@@ -1085,6 +1390,12 @@ export function createKnots(app: PocketApp): Knots {
             remove: async (caller, id) => service.remove(await principal(caller, true, web), id),
             setGrant: async (caller, id, target, role) =>
                 service.setGrant(await principal(caller, true, web), id, target, role),
+            links: async (caller, id, options) =>
+                service.links(await principal(caller, false, web), id, options),
+            link: async (caller, from, to, rel) =>
+                service.link(await principal(caller, true, web), from, to, rel),
+            unlink: async (caller, linkId) =>
+                service.unlink(await principal(caller, true, web), linkId),
         };
 
         return Object.freeze(api);
@@ -1106,7 +1417,62 @@ export function createKnots(app: PocketApp): Knots {
                     id: KnotId,
                     summary: Partial<KnotSummary>,
                 ) => service.updateSummary(await principal(caller, true, web), entry, id, summary),
+                updateWithStore: async <T>(
+                    caller: KnotCaller,
+                    id: KnotId,
+                    store: Pick<OwnedStore, "withDurable">,
+                    op: string,
+                    writeRows: (tx: OwnedStoreTx) => Promise<T>,
+                    summary: Partial<KnotSummary>,
+                ): Promise<T> => {
+                    await service.storeAccess(
+                        await principal(caller, true, web),
+                        entry,
+                        id,
+                        "participant",
+                    );
+
+                    const checked = checkSummary(entry.spec, summary);
+                    const result = await store.withDurable(op, writeRows, {
+                        kind: "knot.upsertSummary",
+                        knotId: id,
+                        summary: checked,
+                    });
+
+                    void live.refresh().catch(() => {});
+
+                    return result;
+                },
+                removeWithStore: async <T>(
+                    caller: KnotCaller,
+                    id: KnotId,
+                    store: Pick<OwnedStore, "withDurable">,
+                    op: string,
+                    writeRows: (tx: OwnedStoreTx) => Promise<T>,
+                ): Promise<T> => {
+                    await service.storeAccess(
+                        await principal(caller, true, web),
+                        entry,
+                        id,
+                        "admin",
+                    );
+
+                    const result = await store.withDurable(op, writeRows, {
+                        kind: "knot.retire",
+                        knotId: id,
+                    });
+
+                    void live.refresh().catch(() => {});
+
+                    return result;
+                },
+                publish: (id: KnotId, name: string, data: JsonValue) =>
+                    live.publish(entry, id, name, data),
             }) as KnotTypeHandle,
+        live,
+        sharingChanged,
+        overlays: async () => (await service.graph()).overlays,
+        intents: { apply: (tx, module, op) => service.applyIntent(tx, module, op) },
         person,
         agent,
         close: async () => {

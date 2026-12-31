@@ -20,10 +20,9 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { KnotRolesDoc } from "../src/server/docs.ts";
 import { RecordSharing } from "../src/server/record-roles.ts";
 import { nativeTree, SessionSharing, SharingDoc, treeKey } from "../src/server/sharing-docs.ts";
-import type { KnotTypeSpec } from "../src/server/api/knots.ts";
+import type { KnotTypeHandle, KnotTypeSpec } from "../src/server/api/knots.ts";
 
 process.env.PI_POCKET_DEPTH_UNIVERSAL_KNOTS = "1";
 
@@ -170,7 +169,13 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
     const reviewers = groupId(view, "Reviewers");
 
     await share(me, { member: reviewers, user: bob.user.id, include: true });
-    await share(me, { grant: engineering, user: alice.user.id, access: "participate" });
+    // A place grant in one step: the route reads the revision itself.
+    const granted = await call(me, "POST", `/api/knots/places/${engineering}/grants`, {
+        user: alice.user.id,
+        access: "participate",
+    });
+
+    assert.equal(granted.status, 200, granted.text);
     await share(me, { grant: mobile, user: alice.user.id, access: "edit" });
     view = await share(me, { grant: design, group: reviewers, access: "participate" });
     assert.deepEqual(
@@ -198,7 +203,7 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
         const got = await call(
             token,
             "GET",
-            `/api/knots/${id}${through ? `?through=${through}` : ""}`,
+            `/api/knots/${id}${through ? `?throughPlaceId=${through}` : ""}`,
         );
 
         return got.status === 200 ? got.json.access.role : got.status;
@@ -286,8 +291,7 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
     assert.doesNotThrow(() => new RecordSharing(sharing.trees[treeKey(nativeTree)]));
     assert.equal(JSON.stringify(sharing).includes("participate"), false);
 
-    const overlays = async () =>
-        Object.keys((await app.harness.snapshot(KnotRolesDoc, BACKGROUND_CONTEXT))!.overlays);
+    const overlays = async () => Object.keys(await app.depth.knots!.overlays());
 
     // Revoked on the app's own sheet, which leaves the overlay on disk: inert at once.
     await share(me, { grant: engineering, user: alice.user.id, access: null }, true);
@@ -376,4 +380,216 @@ test("the knot tools act with the lowest role of everyone who sees the session",
     await share(me, { session: Number(conversation), place: "private" });
     await say(app, conversation, `knot-get ${made.json.id}`);
     assert.match((await modelTexts(app, conversation)).join("\n"), /\\"role\\":\\"admin\\"/);
+});
+
+/** A knot's event stream, read as the browser reads it. */
+function stream(token: string, id: string) {
+    const controller = new AbortController();
+    const events: { event: string; data: any }[] = [];
+    const done = (async () => {
+        const response = await fetch(`http://127.0.0.1:${port}/api/knots/${id}/stream`, {
+            headers: { authorization: `Bearer ${token}` },
+            signal: controller.signal,
+        });
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        for (;;) {
+            const { value, done } = await reader.read();
+
+            if (done) {
+                return;
+            }
+
+            buffer += decoder.decode(value, { stream: true });
+
+            let end = buffer.indexOf("\n\n");
+
+            while (end >= 0) {
+                const frame = buffer.slice(0, end);
+
+                buffer = buffer.slice(end + 2);
+                end = buffer.indexOf("\n\n");
+
+                const event = /^event: (.*)$/m.exec(frame)?.[1];
+                const data = /^data: (.*)$/m.exec(frame)?.[1];
+
+                if (event !== undefined && data !== undefined) {
+                    events.push({ event, data: JSON.parse(data) });
+                }
+            }
+        }
+    })().catch(() => {});
+
+    const waitFor = async (event: string) => {
+        for (let tries = 0; tries < 200; tries++) {
+            const found = events.find((each) => each.event === event);
+
+            if (found !== undefined) {
+                return found.data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+
+        throw new Error(`No ${event}; saw ${events.map((each) => each.event).join(", ")}`);
+    };
+
+    return { events, waitFor, done, close: () => controller.abort() };
+}
+
+test("live streams, links, store intents, and the sharing prune", async () => {
+    const me = app.config.ownerToken;
+    const dana = app.config.addUser("Dana", "guest");
+    const erin = app.config.addUser("Erin", "guest");
+    const { intents } = app.depth.knots!;
+    const ops: string[] = [];
+    // Track 2's store, as its contract says: the rows, then the host's op in a Durable commit.
+    const store = {
+        withDurable: async <T>(
+            op: string,
+            writeRows: (tx: never) => Promise<T>,
+            durable: Parameters<typeof intents.apply>[2],
+        ): Promise<T> => {
+            const result = await writeRows({} as never);
+
+            ops.push(op);
+            await app.harness.commit(
+                (tx) => intents.apply(tx, "acme-board", durable),
+                BACKGROUND_CONTEXT,
+            );
+
+            return result;
+        },
+    };
+    let handle!: KnotTypeHandle<{ cards: number }>;
+
+    load("acme-board.ts", (web) => {
+        handle = web.defineKnotType!<{ cards: number }>({
+            name: "board",
+            schemaVersion: 1,
+            title: "Board",
+            description: "",
+            category: "content",
+            liveHub: true,
+            summaryFields: { cards: "number" },
+            capabilities: { read: { label: "Read", atLeast: "viewer" } },
+            actions: {},
+            storage: { mode: "store" },
+        });
+        web.route(
+            "POST",
+            "/bump/:id",
+            (request) =>
+                handle.updateWithStore(
+                    request,
+                    request.params.id!,
+                    store,
+                    "bump",
+                    async () => "ok",
+                    {
+                        cards: Number(request.body.cards),
+                    },
+                ),
+            { access: "steer" },
+        );
+        web.route("POST", "/drop/:id", (request) =>
+            handle.removeWithStore(request, request.params.id!, store, "drop", async () => "ok"),
+        );
+    });
+
+    const view = await share(me, { create: "workspace", name: "Boards" });
+    const boards = view.places.find((each: { name: string }) => each.name === "Boards").id;
+
+    await share(me, { grant: boards, user: dana.user.id, access: "read" });
+
+    const make = async (name: string) => {
+        const made = await call(me, "POST", "/api/knots", {
+            type: "acme-board.board",
+            name,
+            placeId: boards,
+        });
+
+        assert.equal(made.status, 201, made.text);
+
+        return made.json.id as string;
+    };
+
+    const board = await make("Roadmap");
+    const other = await make("Backlog");
+
+    // A stream: ready with the knot, then the type's own events.
+    const live = stream(dana.token, board);
+
+    assert.equal((await live.waitFor("ready")).knot.access.role, "viewer");
+    handle.publish(board, "moved", { card: 1 });
+    assert.deepEqual(await live.waitFor("event"), { name: "moved", data: { card: 1 } });
+    assert.equal((await call(erin.token, "GET", `/api/knots/${board}/stream`)).status, 404);
+
+    // Links: an editor links 2 knots; a viewer cannot; someone who cannot read an end sees nothing.
+    const linked = await call(me, "POST", `/api/knots/${board}/links`, {
+        to: other,
+        rel: "blocks",
+    });
+
+    assert.equal(linked.status, 201, linked.text);
+    assert.equal(
+        (await call(dana.token, "POST", `/api/knots/${board}/links`, { to: other, rel: "x" }))
+            .status,
+        403,
+    );
+    assert.deepEqual(
+        (await call(dana.token, "GET", `/api/knots/${other}/links`)).json.items.map(
+            (each: { rel: string; other: { id: string } }) => [each.rel, each.other.id],
+        ),
+        [["blocks", board]],
+    );
+    assert.equal((await call(erin.token, "GET", `/api/knots/${board}/links`)).status, 404);
+
+    // The store's rows and the summary in one step; a viewer may not; the host's op runs again with no change.
+    assert.equal(
+        (await call(dana.token, "POST", `/api/x/acme-board/bump/${board}`, { cards: 9 })).status,
+        403,
+    );
+
+    const bumped = await call(me, "POST", `/api/x/acme-board/bump/${board}`, { cards: 3 });
+
+    assert.equal(bumped.status, 200, bumped.text);
+
+    const after = (await call(me, "GET", `/api/knots/${board}`)).json;
+
+    assert.equal(after.summary.cards, 3);
+    await app.harness.commit(
+        (tx) =>
+            intents.apply(tx, "acme-board", {
+                kind: "knot.upsertSummary",
+                knotId: board,
+                summary: { cards: 3 },
+            }),
+        BACKGROUND_CONTEXT,
+    );
+    assert.equal((await call(me, "GET", `/api/knots/${board}`)).json.revision, after.revision);
+    // Another module's journal cannot touch this module's knots.
+    await assert.rejects(
+        app.harness.commit(
+            (tx) => intents.apply(tx, "acme-docs", { kind: "knot.retire", knotId: board }),
+            BACKGROUND_CONTEXT,
+        ),
+        { status: 403 },
+    );
+
+    // Revoked on the app's own sheet: the app tells knots, and the stream closes at once.
+    await share(me, { grant: boards, user: dana.user.id, access: null }, true);
+    await app.depth.knots!.sharingChanged();
+    assert.deepEqual(await live.waitFor("closed"), { reason: "forbidden" });
+    live.close();
+    // Nothing stale now: it writes nothing.
+    await app.depth.knots!.sharingChanged();
+
+    // Removed through the journal: the envelope and its links go in that commit.
+    assert.equal((await call(me, "POST", `/api/x/acme-board/drop/${other}`, {})).status, 200);
+    assert.equal((await call(me, "GET", `/api/knots/${other}`)).status, 404);
+    assert.deepEqual((await call(me, "GET", `/api/knots/${board}/links`)).json.items, []);
+    assert.deepEqual(ops, ["bump", "drop"]);
 });

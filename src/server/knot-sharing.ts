@@ -94,9 +94,12 @@ function intentOf(change: unknown): { command: unknown; intent: Intent } {
 
 export class KnotSharing {
     readonly #app: PocketApp;
+    readonly #changed: () => void;
 
-    constructor(app: PocketApp) {
+    /** `changed` runs after each change here: streams check their roles again. */
+    constructor(app: PocketApp, changed: () => void = () => {}) {
         this.#app = app;
+        this.#changed = changed;
     }
 
     read(user: User): Promise<KnotSharingView> {
@@ -113,9 +116,50 @@ export class KnotSharing {
         return this.#run(
             user,
             true,
-            (sharing) => sharing.change(revision, command as RecordSharingChange),
+            async (sharing) => {
+                const view = await sharing.change(revision, command as RecordSharingChange);
+
+                this.#changed();
+
+                return view;
+            },
             intent,
         );
+    }
+
+    /**
+     * Grants one person or group a role at a place of the native tree: `participate`, `read`, `edit`, `manage`, or
+     * `null` to remove the grant. It reads the current revision itself, so it fits a one-step call (a route, a test).
+     */
+    async grant(
+        user: User,
+        placeId: unknown,
+        target: { readonly user?: unknown; readonly group?: unknown },
+        access: unknown,
+    ): Promise<KnotSharingView> {
+        const given = typeof target === "object" && target !== null ? target : {};
+        const subject =
+            typeof given.user === "string"
+                ? { user: given.user }
+                : typeof given.group === "string"
+                  ? { group: given.group }
+                  : undefined;
+
+        if (
+            typeof placeId !== "string" ||
+            subject === undefined ||
+            (access !== null &&
+                !["participate", "read", "edit", "manage"].includes(access as string))
+        ) {
+            throw new HttpError(
+                400,
+                "Give a user or a group, and access: participate, read, edit, manage, or null.",
+            );
+        }
+
+        const { revision } = await this.read(user);
+
+        return this.change(user, revision, { grant: placeId, ...subject, access });
     }
 
     async #run(

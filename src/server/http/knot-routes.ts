@@ -7,11 +7,19 @@
  *   limit, after); `POST /api/knots` makes one.
  * - `GET /api/knots/types` lists the knot types the server knows.
  * - `GET|POST /api/knots/sharing` reads or changes the sharing of the native tree, where a grant can be `participate`.
- * - `GET /api/knots/:id` (query: through), `DELETE /api/knots/:id`.
+ * - `POST /api/knots/places/:placeId/grants` (`{ user | group, access: participate | read | edit | manage | null }`).
+ * - `GET /api/knots/:id` (query: throughPlaceId, or through), `DELETE /api/knots/:id`.
  * - `POST /api/knots/:id/actions/:action`, `PUT /api/knots/:id/place`, `PUT /api/knots/:id/archived`,
  *   `PUT /api/knots/:id/grants`.
+ * - `GET|POST /api/knots/:id/links` (query: direction, rel), `DELETE /api/knots/:id/links/:linkId`.
+ * - `GET /api/knots/:id/stream`: server-sent events of a knot whose type has `liveHub`: `ready`, `presence`, `knot`,
+ *   `event` (the type's own), `closed`, `deleted`. `GET|POST|DELETE /api/knots/:id/presence`.
  */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
+import { PRESENCE_MAX, ThingHub } from "../thing-hub.ts";
 import type { KnotQuery } from "../api/knots.ts";
 import type { Knots } from "../knot-mesh.ts";
 import { type ApiRequest, json, readJson } from "./io.ts";
@@ -55,6 +63,79 @@ function queryOf(url: URL): KnotQuery {
         ...(limit === undefined ? {} : { limit: Number(limit) }),
         ...(read("after") === undefined ? {} : { after: read("after") }),
     };
+}
+
+const PING_MS = 15_000;
+
+/** One knot's event stream. The hub checks the person's role before each frame; a slow tab is cut off. */
+async function knotStream(
+    knots: Knots,
+    user: User,
+    id: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+): Promise<void> {
+    await knots.live.ready();
+
+    const knot = knots.live.opened(id, user);
+    let closed = false;
+
+    const close = () => {
+        if (!closed) {
+            closed = true;
+            response.end();
+        }
+    };
+
+    const send = (event: string, data: unknown) => {
+        if (closed || response.destroyed || response.writableEnded) {
+            return false;
+        }
+
+        if (response.writableLength > ThingHub.maxBacklogBytes) {
+            response.destroy();
+            closed = true;
+
+            return false;
+        }
+
+        response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+        return true;
+    };
+
+    response.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+    });
+    send("ready", { knot, presence: knots.live.hub.people(id) });
+
+    const connection = knots.live.hub.add(id, user, knot.access.role, {
+        thingId: id,
+        userId: user.id,
+        role: knot.access.role,
+        send,
+        close,
+    });
+    const timer = setInterval(() => {
+        if (!closed && !response.destroyed) {
+            response.write(": ping\n\n");
+        }
+    }, PING_MS);
+
+    timer.unref();
+
+    const cleanup = () => {
+        clearInterval(timer);
+        closed = true;
+        knots.live.hub.remove(connection);
+    };
+
+    request.once("close", cleanup);
+    response.once("close", cleanup);
+    response.once("error", cleanup);
 }
 
 /** `parts`: the path after `/api/knots/`. */
@@ -107,6 +188,21 @@ export async function knotRoutes(
         }
     }
 
+    if (parts.length === 3 && first === "places" && third === "grants" && method === "POST") {
+        const body = await readJson<Record<string, unknown>>(request);
+
+        return json(
+            response,
+            200,
+            await knots.sharing.grant(
+                user,
+                second,
+                body,
+                body.access === undefined ? undefined : body.access,
+            ),
+        );
+    }
+
     if (first === undefined) {
         throw new HttpError(404, "Not found");
     }
@@ -116,7 +212,11 @@ export async function knotRoutes(
             return json(
                 response,
                 200,
-                await service.get(person, first, url.searchParams.get("through")),
+                await service.get(
+                    person,
+                    first,
+                    url.searchParams.get("throughPlaceId") ?? url.searchParams.get("through"),
+                ),
             );
         }
 
@@ -165,12 +265,60 @@ export async function knotRoutes(
         }
     }
 
-    if (parts.length === 2 && second === "stream") {
-        // Live presence and state for any knot type with liveHub: not in this release. Widgets keep their own stream.
-        throw new HttpError(
-            501,
-            "Knot streams are not implemented yet; widgets use /api/things/:id/stream.",
-        );
+    if (parts.length === 2 && second === "stream" && method === "GET") {
+        return knotStream(knots, user, first, request, response);
+    }
+
+    if (parts.length === 2 && second === "presence") {
+        await knots.live.ready();
+        knots.live.opened(first, user);
+
+        if (method === "GET") {
+            return json(response, 200, { people: knots.live.hub.people(first) });
+        }
+
+        if (method === "POST" || method === "DELETE") {
+            const body = method === "POST" ? await readJson<{ value?: unknown }>(request) : {};
+            const value = (body.value ?? null) as JsonValue;
+
+            if (Buffer.byteLength(JSON.stringify(value)) > PRESENCE_MAX) {
+                throw new HttpError(400, `Presence is ${PRESENCE_MAX} bytes of JSON at most.`);
+            }
+
+            knots.live.hub.setPresence(first, user, value);
+
+            return json(response, 200, { ok: true });
+        }
+    }
+
+    if (second === "links") {
+        if (parts.length === 2 && method === "GET") {
+            const direction = url.searchParams.get("direction") ?? undefined;
+            const rel = url.searchParams.get("rel") ?? undefined;
+
+            return json(response, 200, {
+                items: await service.links(person, first, {
+                    ...(direction === undefined ? {} : { direction }),
+                    ...(rel === undefined ? {} : { rel }),
+                }),
+            });
+        }
+
+        if (parts.length === 2 && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+
+            return json(
+                response,
+                201,
+                await service.link(person, first, body.to as string, body.rel as string),
+            );
+        }
+
+        if (parts.length === 3 && third !== undefined && method === "DELETE") {
+            await service.unlink(person, third);
+
+            return json(response, 200, { ok: true });
+        }
     }
 
     throw new HttpError(404, "Not found");
