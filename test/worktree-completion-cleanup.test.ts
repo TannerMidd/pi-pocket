@@ -940,7 +940,27 @@ test("commits of a detached HEAD, files that change during the save, and folders
 
 test("a removal that a stop cut off goes on, and releases of older versions are taken over once", async (t) => {
     const { dataDir, repo, app, lead } = await setupSuite(t, "pp-old-", { graceMs: 100_000 });
-    const worker = (title: string) => startFinishedWorker(app, lead.id, title, `old-${title}`);
+    // An idle worker can still be preparing its report: hasPendingReport only counts deferred ones.
+    // Let the lead finish each report before starting another worker or changing the worktrees.
+    const waitReported = (address: string, count = 1) =>
+        until(async () => {
+            const reports = (await modelTexts(app, lead.id)).filter(
+                (text) =>
+                    text.startsWith('"') &&
+                    text.includes(`Linked session ${address} finished its run`),
+            );
+
+            return reports.length === count && !app.isBusy(lead.id);
+        }, `the lead to answer report ${count} from ${address}`);
+
+    const worker = async (title: string) => {
+        const started = await startFinishedWorker(app, lead.id, title, `old-${title}`);
+
+        await waitReported(started.address);
+
+        return started;
+    };
+
     const cut = await worker("Cut");
     const cutTree = app.sessionMeta(cut.session)!.worktree!;
     const proof = app.managedStorage.captureWorktree(cutTree.path);
@@ -977,6 +997,7 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     await app.linkedSessions.accept(lead.id, { to: moreWork.address }, "old-more-1");
     await app.linkedSessions.send(lead.id, { to: moreWork.address, message: "more" }, "old-more-2");
     await waitWorkerIdle(app, moreWork.session, "more work done");
+    await waitReported(moreWork.address, 2);
     // More entries that say no time than one look reads: the work before them still counts.
     await app.harness.commit(async (tx) => {
         for (let n = 0; n < 70; n++) {
