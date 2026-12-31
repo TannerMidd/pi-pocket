@@ -1,0 +1,273 @@
+// Part 1, acceptance test 3 (Tier B, Track 2): restoring a snapshot never applies an op a second time, also when the op
+// aged out of the 1,024-op window of `pocket.store-op-ledger.<module>` long before, and also when its Step 2 committed
+// while the snapshot was being taken (the capture-vs-registration race). An untracked backup's aged-out op is
+// quarantined, never applied. `withDurable` commits in strict `opSeq` order.
+import { cleanUp, until } from "./helpers.ts";
+import { gate, openWorld, type OwnedStoresSeam } from "./fixtures/depth-kit.ts";
+import type { DepthWorld } from "./fixtures/depth-kit.ts";
+import {
+    durable,
+    logCounts,
+    restore,
+    snapshot,
+    startEvents,
+    STORE_MODULE,
+    storeSeam,
+} from "./fixtures/depth-store.ts";
+import assert from "node:assert/strict";
+import { after, test, type TestContext } from "node:test";
+
+after(cleanUp);
+
+const WINDOW = 1024;
+/** Enough ops after the old ones to push them out of the window. */
+const AFTER = 1050;
+
+async function setUp(t: TestContext): Promise<{ world: DepthWorld; seam?: OwnedStoresSeam }> {
+    const world = await openWorld(["ownedStores"]);
+
+    if (!(await startEvents(t, world))) {
+        return { world };
+    }
+
+    return { world, seam: storeSeam(t, world) };
+}
+
+/** Start `withDurable` of `op` and hold it after Step 1 until the returned `release` runs. */
+async function heldAfterStep1(world: DepthWorld, seam: OwnedStoresSeam, op: string) {
+    const reached = gate();
+    const release = gate();
+    const committed = gate();
+    const out = [
+        seam.pauseAt(STORE_MODULE, "after-step-1", async (at) => {
+            if (at.op === op) {
+                reached.open();
+                await release.promise;
+            }
+        }),
+        seam.pauseAt(STORE_MODULE, "after-step-2", (at) => {
+            if (at.op === op) {
+                committed.open();
+            }
+        }),
+    ];
+    const done = durable(world, [op]);
+
+    await reached.promise;
+
+    return {
+        done,
+        /** Let Step 2 go on, and wait until it committed. */
+        async release() {
+            release.open();
+            await committed.promise;
+        },
+        remove: () => out.forEach((take) => take()),
+    };
+}
+
+/**
+ * `count` more ops through `withDurable`, in batches. `recent` may keep more than 1,024 while ops wait for Step 3, so
+ * wait until none does, then one more op trims it.
+ */
+async function many(world: DepthWorld, seam: OwnedStoresSeam, prefix: string, count: number) {
+    for (let start = 0; start < count; start += 150) {
+        const ops = Array.from(
+            { length: Math.min(150, count - start) },
+            (_, index) => `${prefix}-${start + index}`,
+        );
+
+        await durable(world, ops);
+    }
+
+    await until(
+        async () => (await seam.state(STORE_MODULE)).pendingIntents.length === 0,
+        "every Step 3",
+    );
+    await durable(world, [`${prefix}-tail`]);
+}
+
+test("Undo to snapshots past the 1,024-op window never applies an op again", async (t) => {
+    const { world, seam } = await setUp(t);
+
+    try {
+        if (seam === undefined) {
+            return;
+        }
+
+        // S0: op-old-1 is pending (Step 1 only) while the snapshot is taken and registered: it waits in awaitingPin,
+        // and its Step 2 then moves it to pinned.
+        const old = await heldAfterStep1(world, seam, "op-old-1");
+        const s0 = await snapshot(world);
+        let ledger = (await seam.state(STORE_MODULE)).ledger;
+
+        assert.deepEqual(
+            s0.pendingIntentOps.map(({ op }) => op),
+            ["op-old-1"],
+        );
+        assert.ok(ledger.awaitingPin[s0.id]?.some(({ op }) => op === "op-old-1"));
+        await old.release();
+        await old.done;
+        old.remove();
+        ledger = (await seam.state(STORE_MODULE)).ledger;
+        assert.ok(ledger.pinned[s0.id]?.some(({ op }) => op === "op-old-1"));
+        assert.equal(ledger.awaitingPin[s0.id]?.length ?? 0, 0);
+
+        // S1, the race: op-race-1's Step 2 commits after VACUUM INTO captured it pending, before the pins register.
+        const race = await heldAfterStep1(world, seam, "op-race-1");
+        const unhook = seam.pauseAt(STORE_MODULE, "snapshot-captured", async () => {
+            await race.release();
+        });
+        const s1 = await snapshot(world);
+
+        unhook();
+        await race.done;
+        race.remove();
+        assert.deepEqual(
+            s1.pendingIntentOps.map(({ op }) => op),
+            ["op-race-1"],
+        );
+        ledger = (await seam.state(STORE_MODULE)).ledger;
+        assert.ok(
+            ledger.pinned[s1.id]?.some(({ op }) => op === "op-race-1"),
+            "backfilled at once",
+        );
+
+        // Both ops leave the window.
+        await many(world, seam, "op", AFTER);
+        ledger = (await seam.state(STORE_MODULE)).ledger;
+
+        const seqOf = (op: string) =>
+            [...Object.values(ledger.pinned).flat()].find((entry) => entry.op === op)!.opSeq;
+
+        assert.ok(ledger.recent.length <= WINDOW, String(ledger.recent.length));
+        assert.ok(ledger.evictedThroughOpSeq >= seqOf("op-old-1"));
+        assert.ok(ledger.evictedThroughOpSeq >= seqOf("op-race-1"));
+        assert.equal(
+            ledger.recent.some(({ op }) => op === "op-old-1" || op === "op-race-1"),
+            false,
+        );
+
+        // Case 1 on both restores: found in pinned, never applied again, and the intent is gone.
+        for (const [id, op] of [
+            [s0.id, "op-old-1"],
+            [s1.id, "op-race-1"],
+        ] as const) {
+            const result = await restore(world, id);
+
+            assert.deepEqual(result.alreadyAppliedOps, [op], id);
+            assert.deepEqual(result.rolledForwardOps, [], id);
+            assert.deepEqual(result.skippedAgedOutOps, [], id);
+
+            const state = await seam.state(STORE_MODULE);
+
+            assert.deepEqual(state.pendingIntents, [], id);
+            assert.deepEqual(state.quarantinedIntents, [], id);
+            assert.equal((await logCounts(world))[op], 1, `${op} applied once`);
+        }
+    } finally {
+        await world.close();
+    }
+});
+
+test("an untracked backup's aged-out op is quarantined and never applied again", async (t) => {
+    const { world, seam } = await setUp(t);
+
+    try {
+        if (seam === undefined) {
+            return;
+        }
+
+        const held = await heldAfterStep1(world, seam, "op-lost-1");
+        const backup = await snapshot(world);
+
+        await held.release();
+        await held.done;
+        held.remove();
+        // Without its pins the snapshot is like a backup that the owner copied in from elsewhere (Case 4).
+        await seam.forgetPins(STORE_MODULE, backup.id);
+        await many(world, seam, "op", AFTER);
+
+        const result = await restore(world, backup.id);
+        const state = await seam.state(STORE_MODULE);
+
+        assert.deepEqual(result.skippedAgedOutOps, ["op-lost-1"]);
+        assert.deepEqual(result.rolledForwardOps, []);
+        assert.deepEqual(state.pendingIntents, []);
+        assert.deepEqual(
+            state.quarantinedIntents.map(({ op, reason }) => ({ op, reason })),
+            [{ op: "op-lost-1", reason: "aged_out" }],
+        );
+        assert.equal((await logCounts(world))["op-lost-1"], 1, "applied once");
+    } finally {
+        await world.close();
+    }
+});
+
+test("concurrent withDurable calls commit in strict opSeq order", async (t) => {
+    const { world, seam } = await setUp(t);
+
+    try {
+        if (seam === undefined) {
+            return;
+        }
+
+        const ops = Array.from({ length: 8 }, (_, index) => `op-par-${index}`);
+
+        await Promise.all(ops.map((op) => durable(world, [op])));
+
+        const { recent } = (await seam.state(STORE_MODULE)).ledger;
+        const ours = recent.filter(({ op }) => ops.includes(op));
+
+        assert.equal(ours.length, ops.length);
+
+        for (let index = 1; index < ours.length; index++) {
+            assert.ok(ours[index]!.opSeq > ours[index - 1]!.opSeq, "opSeq rises");
+            assert.ok(
+                ours[index]!.durableSeq > ours[index - 1]!.durableSeq,
+                "Step 2 in opSeq order",
+            );
+        }
+
+        assert.deepEqual(
+            Object.values(await logCounts(world)).filter((count) => count !== 1),
+            [],
+        );
+    } finally {
+        await world.close();
+    }
+});
+
+/** Track 2's pure restore rule (`owned-store-intents.ts`), asked for by Track 6: one of the 4 cases of design §1(b). */
+type RestoreCase = (input: {
+    inLedger: boolean;
+    applied: boolean;
+    opSeq: number;
+    evictedThroughOpSeq: number;
+}) => 1 | 2 | 3 | 4;
+
+test("the restore rule: ledger first, then applied ops, then the window; out of order fails closed", async (t) => {
+    const path = "../src/server/owned-store-intents.ts";
+    const intents: { restoreCase?: RestoreCase } | undefined = await import(path).catch(
+        () => undefined,
+    );
+    const restoreCase = intents?.restoreCase;
+
+    if (restoreCase === undefined) {
+        t.skip("Track 2 has not landed restoreCase in owned-store-intents.ts");
+
+        return;
+    }
+
+    const c = (inLedger: boolean, applied: boolean, opSeq: number, evictedThroughOpSeq: number) =>
+        restoreCase({ inLedger, applied, opSeq, evictedThroughOpSeq });
+
+    assert.equal(c(true, false, 5, 10), 1);
+    assert.equal(c(true, true, 50, 0), 1);
+    assert.equal(c(false, true, 5, 10), 2);
+    assert.equal(c(false, false, 11, 10), 3);
+    assert.equal(c(false, false, 10, 10), 4);
+    // opE (opSeq 100) aged out while opL (opSeq 50) is still in `recent`: opE fails closed, opL is found.
+    assert.equal(c(false, false, 100, 100), 4);
+    assert.equal(c(true, false, 50, 100), 1);
+});

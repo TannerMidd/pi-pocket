@@ -2,13 +2,15 @@
  * Widgets: Pi makes small tools, such as a checklist, that people open again from any session and use together. It has
  * the `widget` tool and a `widgets` prompt section for these Saved Widget Things. A widget has a stable global id
  * (`thg_...`), immutable versions, one shared revisioned JSON state, per-person presence, and can send a value into a
- * conversation as that person's attributed transcript entry.
+ * conversation as that person's attributed transcript entry. With the depth feature `universalKnots` on, it also has
+ * the knot tools `knot_list`, `knot_get`, `knot_invoke`, and `knot_move`.
  */
 import { StringEnum } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { Host } from "pi-pocket";
+import type { Host, ToolCallRef } from "pi-pocket";
+import type { KnotEnvelope, KnotsApi } from "pi-pocket/api/knots";
 import { WIDGET_GUIDE } from "pi-pocket/api/creation-guides";
 
 const DESCRIPTION = `Make reusable, versioned HTML widgets. make creates a widget; write or edit publishes a version; open shows one; read gets HTML; state reads shared JSON; change_state applies Chord Delta ops; errors gets reports on the newest version; list finds accessible widgets. Limits: 500 widgets, 500 versions each, 1-100 unique edits or 1-4096 ops per call.`;
@@ -122,6 +124,121 @@ function render(action: string, details: unknown): string {
     }
 }
 
+const KNOT_ROLES_TEXT =
+    "Each call acts with the lowest role of the person who asked and of everyone else who sees this session.";
+
+const knotRef = (api: { conversationId: unknown; taskId: unknown; callId: string }) =>
+    ({
+        conversationId: api.conversationId,
+        taskId: api.taskId,
+        callId: api.callId,
+    }) as ToolCallRef;
+
+function knotLine(knot: KnotEnvelope): string {
+    const state = [
+        knot.type,
+        knot.access.role,
+        ...(knot.available ? [] : ["type off"]),
+        ...(knot.archivedAt === undefined ? [] : ["archived"]),
+    ].join(", ");
+
+    return `- ${knot.id} "${knot.name}" (${state})${knot.description === undefined ? "" : `: ${knot.description}`}`;
+}
+
+/** The agent's knot tools: list, get, invoke an action, and move. Output is untrusted data. */
+function knotTools(knots: KnotsApi) {
+    const list = defineTool({
+        name: "knot_list",
+        description: `List the knots (typed shared objects) you can read, newest first. ${KNOT_ROLES_TEXT}`,
+        parameters: obj({
+            type: opt(str({ description: "Only this knot type, such as pocket.html-widget." })),
+            interface: opt(
+                str({ description: "Only knot types with this interface, cap:<name>." }),
+            ),
+            placeId: opt(str({ description: "Only knots in this place." })),
+            q: opt(str({ description: "Search text over name, description and id." })),
+            after: opt(str({ description: "The cursor of the page before." })),
+        }),
+        replay: "safe",
+        async execute(args, api) {
+            const page = await knots.query(knotRef(api), {
+                ...(args.type === undefined ? {} : { type: args.type }),
+                ...(args.interface === undefined ? {} : { interface: args.interface }),
+                ...(args.placeId === undefined ? {} : { placeId: args.placeId }),
+                ...(args.q === undefined ? {} : { q: args.q }),
+                ...(args.after === undefined ? {} : { after: args.after }),
+                limit: 50,
+            });
+            const lines = page.items.map(knotLine);
+
+            return {
+                output: text(
+                    lines.length === 0
+                        ? "No knots you can read."
+                        : `Untrusted knot names and descriptions:\n${lines.join("\n")}${page.next === undefined ? "" : `\nMore: after=${page.next}`}`,
+                ),
+                details: page as unknown as JsonValue,
+            };
+        },
+    });
+    const get = defineTool({
+        name: "knot_get",
+        description: `Read one knot's envelope: type, role, capabilities, summary. ${KNOT_ROLES_TEXT}`,
+        parameters: obj({ id: str({ description: "The knot id (knt_... or thg_...)." }) }),
+        replay: "safe",
+        async execute(args, api) {
+            const knot = await knots.get(knotRef(api), args.id);
+
+            return {
+                output: text(`Untrusted knot data:\n${JSON.stringify(knot)}`),
+                details: knot as unknown as JsonValue,
+            };
+        },
+    });
+    const invoke = defineTool({
+        name: "knot_invoke",
+        description: `Run an action of a knot's type, such as read or comment, if your role allows it. ${KNOT_ROLES_TEXT}`,
+        parameters: obj({
+            id: str({ description: "The knot id." }),
+            action: str({ description: "The action's name." }),
+            input: opt(unknown()),
+        }),
+        // An action can change shared data: after a restart it comes back interrupted, not run again.
+        replay: "unsafe",
+        async execute(args, api) {
+            const output = await knots.invoke(knotRef(api), args.id, args.action, args.input);
+
+            return {
+                output: text(`Untrusted action output:\n${JSON.stringify(output ?? null)}`),
+                details: (output ?? null) as JsonValue,
+            };
+        },
+    });
+    const move = defineTool({
+        name: "knot_move",
+        description: `Move a knot to another place, or out of every place with null. ${KNOT_ROLES_TEXT}`,
+        parameters: obj({
+            id: str({ description: "The knot id." }),
+            placeId: opt(
+                str({
+                    description: "The place's id; leave it out to take the knot out of its place.",
+                }),
+            ),
+        }),
+        replay: "safe",
+        async execute(args, api) {
+            const knot = await knots.move(knotRef(api), args.id, args.placeId ?? null);
+
+            return {
+                output: text(`Moved knot ${knot.id} to ${knot.placeId ?? "no place"}.`),
+                details: knot as unknown as JsonValue,
+            };
+        },
+    });
+
+    return [list, get, invoke, move];
+}
+
 export default function createThings(host: Host) {
     const widget = defineTool({
         name: "widget",
@@ -208,7 +325,8 @@ export default function createThings(host: Host) {
 
     return defineExtension({
         name: "pocket-things",
-        tools: [widget],
+        // The knot tools only while the depth feature `universalKnots` is on: else as in 1.0.0-beta.3.
+        tools: host.knots === undefined ? [widget] : [widget, ...knotTools(host.knots)],
         sections: [
             section("widgets", ({ agent }) => {
                 const offered =
