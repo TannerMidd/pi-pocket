@@ -204,6 +204,58 @@ test("a command sent while a navigation swaps the page waits for it", real, asyn
 });
 
 test(
+    "a click waits for a moving target to stand still, and not for an endless animation",
+    real,
+    async () => {
+        const page = await browsers.open(4, { restore: false });
+
+        await page.navigate(`${base}/`);
+        await page.setViewport({ width: 800, height: 900, scale: 1, mobile: false });
+        // The button slides up fast, as a sheet does: a press sent to where it was measured
+        // mid-slide lands on the floor behind it.
+        await page.evaluate(`
+            document.body.innerHTML = \`
+                <style>
+                    body { margin: 0; height: 100vh; overflow: hidden; }
+                    #floor { position: fixed; inset: 0; }
+                    #slide, #spin { position: fixed; left: 100px; width: 80px; height: 16px; }
+                    #slide { top: 100px; }
+                    #spin { top: 400px; height: 80px; animation: spin 700ms linear infinite; }
+                    .moving #slide { animation: rise 500ms linear; }
+                    @keyframes rise { from { transform: translateY(600px); } }
+                    @keyframes spin { to { transform: rotate(360deg); } }
+                </style>
+                <button id="floor">Floor</button>
+                <button id="slide">Slide</button>
+                <button id="spin">Spin</button>\`;
+            window.clicks = [];
+            addEventListener("click", (event) => clicks.push(event.target.id));
+            1
+        `);
+
+        for (let round = 0; round < 3; round++) {
+            await page.evaluate("document.body.className = 'moving'; 1");
+            assert.equal((await page.click({ selector: "#slide" })).label, 'button#slide "Slide"');
+            await page.evaluate("document.body.className = ''; 1");
+        }
+
+        const started = Date.now();
+
+        await page.click({ selector: "#spin" });
+        assert.ok(
+            Date.now() - started < 3000,
+            `the spinner held the click for ${Date.now() - started} ms`,
+        );
+        assert.deepEqual(JSON.parse(await page.evaluate("JSON.stringify(clicks)")), [
+            "slide",
+            "slide",
+            "slide",
+            "spin",
+        ]);
+    },
+);
+
+test(
     "Pi uses the browser tool, and people watch and use the same page in the panel",
     real,
     async () => {
