@@ -766,6 +766,7 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     for (const id of [parentId, leadId, foreignBranchId, indexLockId, symlinkGitId, bgId]) {
         assert.ok(skippedById.get(Number(id)), "each protected worktree reports a reason");
     }
+
     assert.equal(existsSync(thresholdRaceTree.path), true, "threshold-raised worktree stays");
 
     await app.setExtensionEnabled(owner(app), "session-cleanup.ts", false);
