@@ -339,7 +339,17 @@ test(
         assert.deepEqual((await checkpoint("restore", "--slot", "1", "--check")).order, [
             "notebook/index.js",
         ]);
-        assert.equal((await checkpoint("restore", "--slot", "1")).state, "restored");
+        const { state, reason, conflicts } = await checkpoint("restore", "--slot", "1");
+
+        assert.equal(
+            state,
+            "restored",
+            JSON.stringify({
+                state: state ?? null,
+                reason: typeof reason === "string" ? reason.slice(0, 160) : null,
+                conflicts: Array.isArray(conflicts) ? conflicts.slice(0, 3) : [],
+            }).slice(0, 512),
+        );
         await see(`${whole} && !(${toggle})`, "the button gone, by the watch");
         assert.notEqual(address(), edited);
         assert.deepEqual(readFileSync(client), original);
