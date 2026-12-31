@@ -3,15 +3,17 @@ import {
     cleanUp,
     context,
     lastText,
+    loadTools,
     loopback,
     newSession,
     openApp,
     owner,
     root,
+    say,
     scriptedModel,
     until,
 } from "./helpers.ts";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -69,7 +71,24 @@ test("a workspace can compose independently navigable, interactive sessions and 
 
     const app = await openApp(
         scriptedModel((request) => {
-            const { text } = lastText(request as never);
+            const { text, role } = lastText(request as never);
+
+            if (role === "user" && text === "Start helper") {
+                return fauxAssistantMessage(
+                    [
+                        fauxToolCall("subagent", {
+                            action: "spawn",
+                            name: "scout",
+                            message: "Check notes",
+                        }),
+                    ],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            if (role !== "user" || text.includes("Check notes") || text.includes("scout")) {
+                return fauxAssistantMessage("Checked the notes.");
+            }
 
             return fauxAssistantMessage(`Reply to ${text} ` + "ongoing ".repeat(3000));
         }),
@@ -122,6 +141,7 @@ test("a workspace can compose independently navigable, interactive sessions and 
 export default function setup(pocket) {
     const { h } = pocket;
     let old;
+    pocket.page({ id: "notes", title: "Notes", component: () => h("p", { class:"pair-page" }, "Notes") });
     pocket.contribute("workspace", { id:"compare", title:"Compare", data:{panes:"interactive"},
         component({ model, actions, parts, BuiltIn }) {
             if (model.inPane && model.session) {
@@ -212,6 +232,19 @@ export default function setup(pocket) {
     assert.equal(await read(`${main}.value`), "Amber");
     assert.equal(await read("location.pathname"), `/s/${a}`);
     assert.equal(await read("window.history.length"), history);
+    // The primary page must not replace the document, local draft or Back stack of the other pane.
+    await write(1, "Local draft");
+    await page.evaluate(
+        `window.other = ${doc(1)}; (await import('/extension-ui.js')).openPage('pair','notes')`,
+    );
+    await see(q(".pair-page"));
+    assert.equal(
+        await read(`window.other === ${doc(1)} && ${side}.value === 'Local draft'`),
+        "true",
+    );
+    await page.evaluate(`(await import('/extension-ui.js')).closePage(); delete window.other`);
+    await see(`${main}?.value === 'Amber'`);
+    await write(1, "");
     await click(".switch", 1);
     await see(`${side}?.value === 'Blue' && ${q(".chip-name", 1)}?.textContent === 'blue.txt'`);
     await click(".old", 1);
@@ -301,6 +334,58 @@ export default function setup(pocket) {
     await see(
         `document.querySelectorAll('${frame}').length === 2 && ${q(".workspace-reader-scroll")}`,
     );
+    // The reader uses the primary connection. The other two panes have independent connections.
+    await loadTools(app, e, "subagent");
+    await say(app, e, "Start helper");
+    const child = app.subagents(owner(app)).find((entry) => entry.name === "scout")!.conversationId;
+    const go = (id: number | null) => page.evaluate(`(await import('/store.js')).navigate(${id})`);
+    const reader = q(".workspace-reader-scroll");
+    const paused = q('[aria-label="Pane 2"] [role="status"]');
+    const stream = q(".transcript", 1);
+    const room = await app.room(b);
+
+    await see(`${reader}?.textContent.includes('Blue')`);
+    await write(1, "Stay active");
+    await see(q(send, 1));
+    await click(send, 1);
+    await see(`${q(stop, 1)} && ${stream}?.textContent.includes('Reply to Stay active')`);
+    await write(1, "Next message");
+    await page.evaluate(
+        `window.sides = [${doc(1)}, ${doc(2)}]; (await import('/store.js')).store.set({board:'running'})`,
+    );
+    await see(`${q(".pane.boarded")} && ${reader}`);
+    const length = Number(await read(`${stream}.textContent.length`));
+
+    await go(null);
+    await see(
+        `${q(".layout.home")} && ${paused}?.textContent.includes('resume this reader') && !${reader}`,
+    );
+    await until(() => room.panes.size === 0, "Home releases the reader subscription");
+    await see(`${stream}?.textContent.length > ${length} && ${side}?.value === 'Next message'`);
+    await go(Number(child));
+    await see(
+        `(await import('/store.js')).store.state.view.conversation?.id === ${child} && ${paused} && !${reader}`,
+    );
+    assert.equal(
+        await read(
+            `document.querySelectorAll('[aria-label="Pane 1"] .workspace-tabs button').length`,
+        ),
+        "1",
+    );
+    await click('[aria-label="Pane 1"] .workspace-tabs button');
+    await see(
+        `${main}?.value === 'Keep me' && ${reader}?.textContent.includes('Blue') && !${paused}`,
+    );
+    assert.equal(
+        await read(
+            `window.sides[0] === ${doc(1)} && window.sides[1] === ${doc(2)} && ${side}.value === 'Next message'`,
+        ),
+        "true",
+    );
+    await page.evaluate("delete window.sides");
+    await click(stop, 1);
+    await until(() => !app.isBusy(c), "Stop still targets the streaming pane after navigation");
+    await write(1, "");
     await pick(2, "toggle");
     await see(`${side}?.value === 'On tab B'`);
     await pick(2, "move:2");

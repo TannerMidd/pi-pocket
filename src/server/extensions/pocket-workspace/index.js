@@ -338,7 +338,7 @@ export default function setup(pocket) {
     function Split({ model, parts, actions }) {
         const [groups, setGroups] = pocket.useState([]);
         const moving = pocket.useRef(null);
-        const { panes, conversationId: active, paneRoutes } = model;
+        const { panes, conversationId, paneRoutes } = model;
 
         if (!actions.arrange || !panes?.length || model.inPane) {
             return html`<${Workspace} model=${model} parts=${parts} />`;
@@ -348,11 +348,13 @@ export default function setup(pocket) {
         const tree = model.split ?? pair;
         const { leaves, edges } = measure(tree);
         const sessions = new Map(panes.map((session) => [session.id, session]));
+        // Home and unlisted routes occupy the first pane, but are not session tabs.
+        const active = sessions.has(conversationId) ? conversationId : null;
         const next = leaves.map((_, index) => {
             const group = groups[index] ?? blank();
             const tabs = group.tabs.filter((id) => sessions.has(id) && (!index || id !== active));
 
-            if (!index && !tabs.includes(active)) {
+            if (!index && active !== null && !tabs.includes(active)) {
                 tabs.push(active);
             }
 
@@ -577,6 +579,14 @@ export default function setup(pocket) {
                                   column=${column}
                               />`
                             : Part && html`<${Part} key=${shown} />`
+                    }
+                    ${
+                        reader &&
+                        shown &&
+                        !Part &&
+                        html`<p class="plain" role="status">
+                            Open a listed session in pane 1 to resume this reader.
+                        </p>`
                     }
                 </div>
             </section>`;
