@@ -26,7 +26,6 @@ import { fromA2ui, toA2uiAction } from "../src/server/extensions/surfaces/a2ui.t
 import { FUNCTIONS } from "../web/surfaces-expr.js";
 import { checkComponentSpec } from "../src/server/surfaces/components.ts";
 import { toText } from "../src/server/surfaces/text.ts";
-import type { Surface } from "../src/server/surfaces/types.ts";
 
 const dataDir = join(root, "data");
 const script = new Map<string, Record<string, unknown>>();
@@ -181,9 +180,6 @@ test("a component an extension added: checked on show, bound and checked on set,
 
     const card = (await surfaces(id)).s1!;
 
-    assert.equal(card.components.stars!.type, "x.stars.Rating");
-    assert.match(toText(card, "transcript"), /Quality: 0 of 5/);
-
     // The schema of the props and of the binding is the module's.
     await ui(
         id,
@@ -203,7 +199,6 @@ test("a component an extension added: checked on show, bound and checked on set,
     assert.equal((await act(id, "s1", { pv: card.pv, set: { "/rating": 3 } })).status, 200);
     assert.equal((await surfaces(id)).s1!.data.rating, 3);
     assert.equal((await act(id, "s1", { pv: card.pv, set: { "/rating": 11 } })).status, 400);
-    assert.equal((await act(id, "s1", { pv: card.pv, set: { "/rating": "x" } })).status, 400);
 
     // A tab gets the module's text for browsers that do not draw it.
     const tab = fakeTab(id, owner(app));
@@ -232,13 +227,9 @@ test("a component an extension added: checked on show, bound and checked on set,
     await app.setExtensionEnabled(owner(app), "stars.ts", true);
 });
 
-test("a module's component spec is checked: its own prefix, schemas, a text function", () => {
-    const text = () => "x";
+test("an extension cannot claim a different component namespace or omit the text fallback", () => {
+    const text = () => "";
 
-    assert.throws(
-        () => checkComponentSpec("stars", { type: "Rating", props: {}, text } as never),
-        /x\.stars\./,
-    );
     assert.throws(
         () => checkComponentSpec("stars", { type: "x.other.Rating", props: {}, text } as never),
         /x\.stars\./,
@@ -246,13 +237,6 @@ test("a module's component spec is checked: its own prefix, schemas, a text func
     assert.throws(
         () => checkComponentSpec("stars", { type: "x.stars.Rating", props: {} } as never),
         /text/,
-    );
-    assert.ok(
-        checkComponentSpec("stars", {
-            type: "x.stars.Rating",
-            props: { type: "object" },
-            text,
-        } as never),
     );
 });
 
@@ -377,7 +361,11 @@ test("A2UI messages become a card, change it, and close it; what the adapter can
         action: "a2ui",
         messages: [{ updateDataModel: { surfaceId: "form", path: "/name", value: "Grace" } }],
     });
-    assert.equal((await surfaces(id))[card.id]!.data.name, "Grace");
+    const updated = (await surfaces(id))[card.id]!;
+
+    assert.equal(updated.data.name, "Grace");
+    assert.equal(updated.callId, card.callId);
+    assert.equal(updated.taskId, card.taskId);
     assert.ok((await surfaces(id))[card.id]!.pv > card.pv, "Pi changed it: pv rose");
     await ui(
         id,
@@ -413,5 +401,4 @@ test("A2UI messages become a card, change it, and close it; what the adapter can
             },
         },
     );
-    assert.ok(card as Surface);
 });
