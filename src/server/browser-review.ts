@@ -85,7 +85,7 @@ export function browserSummary(next: BrowserReview, old: WebPart | undefined, up
     const lines = [];
     const before = old?.client?.access ?? null;
 
-    if (next.serverBytes) {
+    if (next.serverBytes !== undefined) {
         lines.push(`Server ESM bundle: ${next.serverBytes} bytes. Runs with the server's rights.`);
     }
 
@@ -157,7 +157,10 @@ export function withinReview(plan: BrowserReview, part: WebPart) {
     }
 
     return part.routes.every(({ method, path, access }) => {
-        const limit = plan.routes.get(routeKey(method, path)) ?? plan.routes.get("*") ?? "owner";
+        const limit =
+            plan.routes.get(routeKey(method, path)) ??
+            plan.routes.get("*") ??
+            (plan.serverBytes === undefined ? "owner" : null);
 
         return order.indexOf(access) <= order.indexOf(limit);
     });

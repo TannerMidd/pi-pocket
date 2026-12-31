@@ -116,6 +116,32 @@ test(
 
         const preview = () => prepareNpm(app, "install", "@example/poster");
 
+        const setup = read("poster.ts").toString();
+        const declare = (options: string) =>
+            setup.replace(
+                'web.client("poster", { access: "owner" });',
+                `web.client("poster", ${options});`,
+            );
+
+        publish(tar({ ...files, "poster.ts": declare("{ transcript: true, editor: true }") }));
+        assert.match((await preview()).preview.summary, /transcript history[\s\S]*unsent drafts/);
+
+        for (const [code, problem] of [
+            [declare("{ ...{ transcript: true } }"), /access outside its preview/],
+            [
+                setup.replace(
+                    'web.client("poster", { access: "owner" });',
+                    `if (false) web.client("poster"); const client = web.client; client("poster.mjs");`,
+                ),
+                /not a browser module/,
+            ],
+        ] as const) {
+            publish(tar({ ...files, "poster.ts": code }));
+            const hidden = await preview();
+
+            await assert.rejects(applyNpm(app, user, hidden, hidden.preview.digest), problem);
+        }
+
         publish(tar(files));
         const reviewed = await preview();
 

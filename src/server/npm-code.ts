@@ -269,8 +269,10 @@ export function checkNpmCode(
 
                 add(url.arguments[0]);
                 workerFiles.add(posix.join(posix.dirname(name), String(literal(url.arguments[0]))));
-            } else if (name === helper) {
-                // Client and route access must come from the entry, never the dependency bundle.
+            } else if (browser && kind === "importScripts") {
+                throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
+            } else if (helper && name !== `${module}.ts`) {
+                // For a server bundle, only the typed entry declares access and migrations.
                 continue;
             } else if (records && (kind === "records" || kind === "adoptRecords")) {
                 registrations.push({ name, call: recordCall(module, kind, node.arguments) });
@@ -284,8 +286,6 @@ export function checkNpmCode(
                 });
             } else if (kind === "publicPage") {
                 pages.add(name);
-            } else if (browser && kind === "importScripts") {
-                throw bad(`${name}: bundle worker scripts instead of calling importScripts().`);
             } else if (
                 !browser &&
                 kind === "client" &&
@@ -481,7 +481,7 @@ export function checkNpmCode(
         bundle,
         wasm,
         workers,
-        client: audienceLimit ?? (possible ? "unknown" : null),
+        client: audienceLimit ?? (possible && !helper ? "unknown" : null),
         ...(transcript && { transcript }),
         ...(editor && { editor }),
         entries: served,

@@ -64,6 +64,7 @@ export function buildInputs(root, manifest, { lock, locked }) {
         for (const path of [...packages].sort()) {
             const name = path.split("node_modules/").at(-1);
             const file = `${path}/package.json`;
+
             await input(join(root, file));
             const { version } = JSON.parse(await readFile(join(root, file), "utf8"));
 

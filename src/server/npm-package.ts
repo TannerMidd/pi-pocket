@@ -82,7 +82,9 @@ async function archive(bytes: Uint8Array, applicationAllowed: boolean) {
         }
 
         if (bytes.length > NPM_LIMITS.archive) {
-            throw bad(`The npm archive exceeds ${NPM_LIMITS.archive} bytes.${APP_HINT}`);
+            throw bad(
+                `The npm archive exceeds ${NPM_LIMITS.archive} bytes, the standard size limit, and is not a valid gzip file.`,
+            );
         }
 
         throw invalid();
