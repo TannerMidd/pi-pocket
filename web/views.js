@@ -449,11 +449,13 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
             model.key,
             data.instance,
             data.reader?.visit,
+            data.reader?.accessStamp,
             data.reader?.key,
         ],
     );
     // Only the exact chosen drawing, never its BuiltIn, fallback or a separately drawn part. An
     // unmount cancels reads even when an extension kept the previous model or an action from it.
+    const [connection, refreshReader] = useReducer((n) => n + 1, 0);
     const reader = useMemo(
         () =>
             data.reader && data.reader.key === view.key
@@ -462,7 +464,7 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
                       view.record.lifetime.signal,
                   )
                 : undefined,
-        [target],
+        [target, connection],
     );
     const parts = {};
     const actions = {};
@@ -486,7 +488,7 @@ function Provided({ view, original, describe, wrap, stands, broken, useDraft }) 
             }
         };
     }, []);
-    useLayoutEffect(() => reader?.mount(), [reader]);
+    useLayoutEffect(() => reader?.mount(refreshReader), [reader]);
 
     if (reader?.active()) {
         model.transcript = reader.show(data.reader.source);

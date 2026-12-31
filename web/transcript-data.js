@@ -3,7 +3,7 @@
 // metadata, hidden reasoning or references (even nested ones) into the view being drawn.
 const freeze = Object.freeze;
 const sensitive =
-    /password|passphrase|secret|credential|authorization|cookie|privatekey|apikey|accesskey|authkey|token$|^passwordhash$|^passwd$|^keymaterial$|^signature$|^thinking$|^reasoning$|^patch$/i;
+    /password|passphrase|secret|credential|authorization|cookie|privatekey|apikey|accesskey|authkey|token$|^passwordhash$|^passwd$|^keymaterial$|^signature$|^thinking$|^reasoning$/i;
 const secretKey = (name) => sensitive.test(name.replace(/[^a-z0-9]/gi, ""));
 const withheld = "[withheld]";
 
@@ -18,7 +18,7 @@ function scrub(text) {
         );
 }
 
-function valueOf(item, depth = 0) {
+function valueOf(item, depth = 0, context = null) {
     if (typeof item === "string") {
         return scrub(item);
     }
@@ -39,8 +39,13 @@ function valueOf(item, depth = 0) {
     }
 
     if (Array.isArray(item)) {
-        return freeze(item.map((child) => valueOf(child, depth + 1)));
+        return freeze(item.map((child) => valueOf(child, depth + 1, context)));
     }
+
+    // Edit details pair a display diff with a private patch (projection.ts). Other tools
+    // can take a patch as their primary input, or return it as ordinary structured data.
+    const privatePatch =
+        context === "edit" || (context === "details" && typeof item.diff === "string");
 
     return freeze(
         Object.fromEntries(
@@ -48,19 +53,25 @@ function valueOf(item, depth = 0) {
                 .filter(
                     ([name]) =>
                         !secretKey(name) &&
+                        !(privatePatch && name === "patch") &&
                         !["__proto__", "constructor", "prototype"].includes(name),
                 )
-                .map(([name, child]) => [name, valueOf(child, depth + 1)]),
+                .map(([name, child]) => [name, valueOf(child, depth + 1, context)]),
         ),
     );
 }
 
+const toolContext = (tool, field) =>
+    tool === "edit" || tool === "apply_customization" ? "edit" : field;
 const copy = (source, fields) =>
     Object.fromEntries(
         fields
             .split(" ")
             .filter((key) => source[key] !== undefined)
-            .map((key) => [key, valueOf(source[key])]),
+            .map((key) => [
+                key,
+                valueOf(source[key], 0, key === "details" ? toolContext(source.name, key) : null),
+            ]),
     );
 
 export function publicBlock(block, thought) {
@@ -69,7 +80,7 @@ export function publicBlock(block, thought) {
     }
 
     if (block.type === "toolCall") {
-        const args = valueOf(block.args);
+        const args = valueOf(block.args, 0, toolContext(block.name, "args"));
 
         return freeze({
             type: "toolCall",

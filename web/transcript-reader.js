@@ -24,11 +24,17 @@ export function transcriptReader(point, id, source) {
 
     const visit = sessionVisit();
     const key = viewKey(point);
+    const accessStamp = store.state.me?.accessStamp;
     const allowed = () =>
-        !visit.aborted && synced(id) && viewAccess(point, "transcript") && viewKey(point) === key;
+        !visit.aborted &&
+        store.state.me?.accessStamp === accessStamp &&
+        synced(id) &&
+        viewAccess(point, "transcript") &&
+        viewKey(point) === key;
 
     return {
         visit,
+        accessStamp,
         key,
         source,
         open: (current, lifetime) => reader(id, allowed, current, visit, lifetime),
@@ -215,7 +221,7 @@ function reader(id, allowed, current, visit, lifetime) {
     return {
         active,
         show: (source) => (source.call ? card(source) : snapshots(source)),
-        mount() {
+        mount(refresh) {
             // A long timeline can contain many cards. A streamed token, scroll or clock update
             // does not change access. Only re-resolve selections when their authority changes.
             let previous;
@@ -233,7 +239,12 @@ function reader(id, allowed, current, visit, lifetime) {
 
                 previous = { revision: extensionsRev, me, clients: server?.ui };
 
-                if (!active() || !current()) {
+                // A disconnect and a fresh authorized view can precede the same draw.
+                // Retire the old reads now and renew the reader, not the drawing, on that draw.
+                if (!synced(id)) {
+                    stop();
+                    refresh();
+                } else if (!active() || !current()) {
                     stop();
                 }
             };
