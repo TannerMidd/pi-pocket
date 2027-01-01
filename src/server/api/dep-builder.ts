@@ -45,8 +45,8 @@ export interface PocketBuildManifest {
                                 readonly package: string;
                                 readonly binaryPath: string;
                                 /**
-                                 * Sidecar shared libraries that the addon links (DuckDB's `libduckdb.dylib`): paths in
-                                 * the package, in the folder of `binaryPath` or below it. They stay beside the `.node`
+                                 * Sidecar shared libraries that the addon links (DuckDB's `libduckdb.dylib`): file
+                                 * names right beside `binaryPath` in the package, up to 8. They stay beside the `.node`
                                  * file (`@loader_path`, `$ORIGIN`, the same folder on Windows), with their own SHA-256.
                                  */
                                 readonly libraries?: readonly string[];
@@ -98,7 +98,7 @@ export interface PocketDepsLockfile {
         readonly binaryPath: string;
         readonly platform: SupportedPlatformArch;
         readonly tarballIntegrity: string;
-        /** Sidecar libraries, paths in the package. Absent when the addon has none (beta 4 lockfiles). */
+        /** Sidecar libraries, file names beside `binaryPath`. Absent when the addon has none (beta 4 lockfiles). */
         readonly libraries?: readonly string[];
     }[];
     readonly lockfileSha256: string;
@@ -142,7 +142,7 @@ export interface BuildReceipt {
                 readonly sha256: string;
                 readonly bytes: number;
                 readonly platform: SupportedPlatformArch;
-                /** Sidecar libraries by their path beside the addon. Absent when it has none. */
+                /** Sidecar libraries by their file name beside the addon. Absent when it has none. */
                 readonly libraries?: Readonly<
                     Record<
                         string,

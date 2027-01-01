@@ -85,41 +85,27 @@ export function nameAt(path: string): string {
     return rest;
 }
 
-/** Sidecar libraries of one native addon, at most. */
-export const MAX_LIBRARIES = 16;
+/** Sidecar libraries of one native addon, at most (as `dep-manifest.ts` takes them). */
+export const MAX_LIBRARIES = 8;
 
-const LIBRARY = /^(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*\/){0,5}[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
+/** A sidecar library: a file name right beside the `.node` (the same rule as `LIBRARY` in `dep-manifest.ts`). */
+const LIBRARY = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\.(?:dylib|dll|so(?:\.\d+)*)$/;
 
 /**
- * Where a sidecar library stays beside its addon: its path relative to the folder of `binaryPath` in the package, so a
- * link by `@loader_path`, `$ORIGIN` or the same folder on Windows finds it. Throws when it is not in that folder or
- * below it, or when it takes the addon's own name.
+ * Where a sidecar library is in its package: the file `name` right beside `binaryPath`. The build keeps it beside the
+ * addon under the same name, so a link by `@loader_path`, `$ORIGIN` or the same folder on Windows finds it. Throws when
+ * `name` is not a library file name.
  */
-export function besideAddon(addon: string, binaryPath: string, library: unknown): string {
-    const folder = binaryPath.includes("/")
-        ? binaryPath.slice(0, binaryPath.lastIndexOf("/") + 1)
-        : "";
-    const refuse = () =>
-        bad(
-            `The native addon ${addon}: each library must be a file in the folder of ${binaryPath} or below it, not ${JSON.stringify(library)}.`,
+export function libraryPath(addon: string, binaryPath: string, name: unknown): string {
+    if (typeof name !== "string" || !LIBRARY.test(name)) {
+        throw bad(
+            `The native addon ${addon}: each library must be a file name right beside its .node (.dylib, .so or .dll), not ${JSON.stringify(name)}.`,
         );
-
-    if (
-        typeof library !== "string" ||
-        library.length > 200 ||
-        library.split("/").includes("..") ||
-        !library.startsWith(folder)
-    ) {
-        throw refuse();
     }
 
-    const beside = library.slice(folder.length);
-
-    if (!LIBRARY.test(beside) || beside === `${addon}.node` || library === binaryPath) {
-        throw refuse();
-    }
-
-    return beside;
+    return binaryPath.includes("/")
+        ? `${binaryPath.slice(0, binaryPath.lastIndexOf("/") + 1)}${name}`
+        : name;
 }
 
 /** Check a lockfile read back from disk or memory, seal included. Throws in words for the owner. */
@@ -187,7 +173,7 @@ export function checkLockfile(value: unknown, module?: string): PocketDepsLockfi
 
         for (const library of binary.libraries ?? []) {
             try {
-                besideAddon(binary.addon, binary.binaryPath, library);
+                libraryPath(binary.addon, binary.binaryPath, library);
             } catch {
                 throw invalid(`library ${String(library)} of native binary ${binary.addon}`);
             }

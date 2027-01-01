@@ -27,7 +27,7 @@ process.env.PI_POCKET_DEPTH_UNIVERSAL_KNOTS = "1";
 
 const { beginStage, readFirst } = await import("../src/server/staged-dropins.ts");
 const groupStore = await import("../src/server/staged-groups.ts");
-const { KnotCatalogDoc, storeOpLedgerDoc } = await import("../src/server/docs.ts");
+const { storeOpLedgerDoc } = await import("../src/server/docs.ts");
 const { newKnotId } = await import("../src/server/knot-catalog.ts");
 const { storeFile } = await import("../src/server/owned-store-paths.ts");
 
@@ -141,15 +141,14 @@ test("a knot op of a store's journal applies once with its module off, and a ref
         grants: {},
         groupGrants: {},
     });
-    const knot = async (id: string) =>
-        (await app.harness.snapshot(KnotCatalogDoc, context))?.items[id];
+    // Knots are kept where their store says (`knot-store.ts`): the host tables on a new server.
+    const { store } = app.depth.knots!;
+    const knot = async (id: string) => (await store.view()).row(id);
 
-    await app.harness.commit(async (tx) => {
-        const doc = await tx.doc(KnotCatalogDoc);
-
-        doc.items[own] = row(own, "notes");
-        doc.items[other] = row(other, "other");
-    }, context);
+    await store.commit(async (draft) => {
+        draft.add(row(own, "notes"));
+        draft.add(row(other, "other"));
+    });
 
     // No module `notes` exists: the store opens with the host's own object only. The start's sweep is over first, or it
     // can close the store of a module that is off under the test.

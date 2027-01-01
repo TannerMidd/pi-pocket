@@ -1,21 +1,15 @@
 /**
- * The catalog of knot envelopes, and the cleanup jobs of deleted knots: one server-wide Durable document
- * (`KnotCatalogDoc`, stored data since 1.0.0-beta.4) and an in-memory scan, bounded by `MAX_KNOTS`. Its query takes the
- * filter of Tier A records v2 (`RecordWhere`, `api/records-v2.ts`), so a later move to `@pocket:knots` needs no change to
- * its callers. Beta 3 never reads these documents.
+ * The beta 4 catalog of knot envelopes (`KnotCatalogDoc`, stored data since 1.0.0-beta.4): its limits and helpers, the
+ * ids, the summary filter and the pages of a query, and the cleanup jobs of deleted knots. Until the move to the host
+ * tables (`knot-migration.ts`), this document is the authority, scanned in memory and bounded by `MAX_KNOTS`; after the
+ * switch it keeps its last content and is never written again. Beta 3 never reads these documents.
  */
 import { randomBytes } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Tx } from "@earendil-works/pi-durable";
 import type { RecordValues, RecordWhere } from "./api/records-v2.ts";
 import type { PocketApp } from "./app.ts";
-import {
-    KnotCatalogDoc,
-    KnotRetireDoc,
-    type KnotLink,
-    type KnotRetireJob,
-    type KnotRow,
-} from "./docs.ts";
+import { KnotRetireDoc, type KnotLink, type KnotRetireJob, type KnotRow } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -227,58 +221,15 @@ export function page<T extends { id: string } & Record<KnotOrder, Value>>(
     };
 }
 
+/**
+ * The beta 4 catalog's helpers, and the cleanup jobs of deleted knots (`KnotRetireDoc`). Reads and writes of envelopes,
+ * grants and links go through `KnotStore` (`knot-store.ts`): it decides whether this catalog is still the authority.
+ */
 export class KnotCatalog {
     readonly #app: PocketApp;
-    readonly #committed = new Set<() => void>();
 
     constructor(app: PocketApp) {
         this.#app = app;
-    }
-
-    /** Hear each commit of the catalog, after it is stored. */
-    onCommitted(listener: () => void): () => void {
-        this.#committed.add(listener);
-
-        return () => this.#committed.delete(listener);
-    }
-
-    /** Every envelope, as committed. Detached: a caller may not change the store through it. */
-    async rows(): Promise<Readonly<Record<string, KnotRow>>> {
-        return (await this.#app.harness.snapshot(KnotCatalogDoc, context))?.items ?? {};
-    }
-
-    async row(id: string): Promise<KnotRow | undefined> {
-        const items = await this.rows();
-
-        return Object.hasOwn(items, id) ? items[id] : undefined;
-    }
-
-    /** Every link, as committed. */
-    async links(): Promise<Readonly<Record<string, KnotLink>>> {
-        return (await this.#app.harness.snapshot(KnotCatalogDoc, context))?.links ?? {};
-    }
-
-    /** One commit over the catalog and whatever else `change` reads through `tx`. */
-    async commit<T>(
-        change: (
-            tx: Tx,
-            items: Record<string, KnotRow>,
-            links: Record<string, KnotLink>,
-        ) => Promise<T>,
-    ): Promise<T> {
-        const result = await this.#app.harness.commit(async (tx) => {
-            const doc = await tx.doc(KnotCatalogDoc);
-
-            doc.links ??= {};
-
-            return change(tx, doc.items, doc.links);
-        }, context);
-
-        for (const listener of this.#committed) {
-            listener();
-        }
-
-        return result;
     }
 
     /** Removes a knot's links, both ways, in the commit that deletes it. */
