@@ -4,8 +4,9 @@
  * on, and `app.ts` calls `createOwnedStores` once at start under the same flag.
  *
  * Each module version that calls `web.store(spec)` gets a binding. A version loaded at once (a start, a saved drop-in)
- * starts its binding right after its setup: its tables are served, and a version that raises a table version first
- * gets a fenced snapshot and the eager probe. A staged version (`part.staged`) waits for the loader's
+ * starts its binding once it is live (the loader's `onLoadPublish`), never while it loads: a version that fails a later
+ * check leaves the store to the version before. Its tables are then served, and a version that raises a table version
+ * first gets a fenced snapshot and the eager probe. A staged version (`part.staged`) waits for the loader's
  * `onBeforeStageActivate` hook, which runs after the tab's trial: it binds the version before its files go live and
  * refuses the change when that fails; the snapshot id goes into the applied change (`extraDigests`), and its Undo puts
  * the snapshot back before the old version binds. From that hook until the change goes live or is taken back, the
@@ -391,10 +392,10 @@ class OwnedStoresService implements OwnedStores {
         this.#bindings.set(binding.module, all);
         seam.part.depth.set(STORE_PART_KEY, binding);
 
-        if (seam.part.staged === undefined) {
-            void binding.start().catch(() => {});
-        } else {
-            binding.waiting = true;
+        // Nothing binds while the version loads: a version that fails a later check leaves the store as it was.
+        binding.waiting = true;
+
+        if (seam.part.staged !== undefined) {
             this.#staged.set(binding.module, binding);
         }
 
@@ -545,6 +546,14 @@ class OwnedStoresService implements OwnedStores {
                     release();
 
                     throw error;
+                }
+            },
+            onLoadPublish: ({ part }) => {
+                // A version loaded at once (a start, a save) binds once it is live, not before.
+                const binding = part.depth.get(STORE_PART_KEY);
+
+                if (binding instanceof StoreBinding && !binding.started && !binding.disposed) {
+                    void binding.start().catch(() => {});
                 }
             },
             onAfterStagePublish: (stage) => this.#release(stage.module),

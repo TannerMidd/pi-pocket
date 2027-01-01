@@ -6,6 +6,7 @@ import { openWorld } from "./fixtures/depth-kit.ts";
 import {
     eventsModule,
     ok,
+    rowIds,
     startEvents,
     STORE_FILE,
     STORE_MODULE,
@@ -91,6 +92,38 @@ test("a refused staged change keeps every write that the version before saved, i
             "during",
             "held",
         ]);
+    } finally {
+        await world.close();
+    }
+});
+
+test("a saved version that fails after web.store leaves the store to the version that runs", async (t) => {
+    const world = await openWorld(["ownedStores"]);
+
+    try {
+        await startEvents(t, world);
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["a", "b"] } }));
+
+        // A direct save: v2 raises the table's version, then its setup throws.
+        writeFileSync(
+            join(world.folder, STORE_FILE),
+            eventsModule({ version: 2 }).replace(
+                /\};\n$/,
+                '    throw new Error("later setup error");\n};\n',
+            ),
+        );
+        await assert.rejects(world.app.loader.apply(STORE_FILE), /later setup error/);
+
+        const seam = storeSeam(t, world);
+
+        assert.equal(
+            (await ok(world.call<{ version: number }>(`x/${STORE_MODULE}/version`))).version,
+            1,
+        );
+        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 1);
+        assert.deepEqual(await rowIds(world), ["a", "b"]);
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["c"] } }));
+        assert.deepEqual(await rowIds(world), ["a", "b", "c"]);
     } finally {
         await world.close();
     }

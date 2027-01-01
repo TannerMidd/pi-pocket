@@ -2738,6 +2738,11 @@ export class ExtensionLoader {
             );
             committed = true;
 
+            // Only now, when it is live: a version that fails a check before never touches what the one before uses.
+            if (swap?.staged === undefined) {
+                this.#hooks?.loadPublished({ module: part.module, file, part });
+            }
+
             this.#sendsToPip(new Map([[file, pip === true]]));
 
             return installed;
