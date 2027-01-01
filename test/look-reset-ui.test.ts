@@ -23,12 +23,17 @@ import { createHandler } from "../src/server/http.ts";
 const chromium = findBrowser();
 const real = { skip: chromium === undefined ? "no Chromium-based browser" : false } as const;
 
-/** A module with a whole-window view and a message box view. */
+/** A module with a whole-window view and a message box view. The desk also has a preset: a layout and a theme. */
 const viewsOf = (name: string) => `export const pocketApi = 2;
 export default function setup(pocket) {
     const { h } = pocket;
     pocket.view({ slot: "workspace", id: "${name}-window", title: "${name} window", component: ({ BuiltIn }) => h(BuiltIn) });
     pocket.view({ slot: "composer", id: "${name}-box", title: "${name} box", component: ({ BuiltIn }) => h(BuiltIn) });
+    if ("${name}" === "desk") {
+        pocket.contribute("core:layout", { id: "quiet", title: "Quiet", data: { preset: {
+            wide: { theme: "nord", density: "compact", layout: { topbar: { hidden: { "core:people": true } } } },
+        } } });
+    }
 }`;
 
 after(cleanUp);
@@ -77,6 +82,16 @@ test(
                 return { workspace: viewChoice('workspace'), composer: viewChoice('composer') };
             })())`),
             ) as { workspace: string | null; composer: string | null };
+        /** The preset's fields of this person's appearance. */
+        const looks = async () =>
+            JSON.parse(
+                await read(`JSON.stringify(await (async () => {
+                const { prefs } = await import('/theme.js');
+                const { theme, density, layout } = prefs();
+                return { theme: theme ?? null, density: density ?? null,
+                    people: layout?.topbar?.hidden?.['core:people'] ?? null };
+            })())`),
+            ) as { theme: string | null; density: string | null; people: boolean | null };
         const choose = (slot: string, view: string | null) =>
             page.evaluate(
                 `(await import('/view-choices.js')).setViewChoice(${JSON.stringify(slot)}, ${JSON.stringify(view)})`,
@@ -99,6 +114,12 @@ test(
         await choose("composer", "ext:other:other-box");
         assert.deepEqual(await choices(), { workspace: null, composer: "ext:other:other-box" });
 
+        const before = await looks();
+
+        assert.notEqual(before.theme, "nord");
+        assert.notEqual(before.density, "compact");
+        assert.notEqual(before.people, true);
+
         // Choose, then Undo: the earlier choices come back.
         assert.equal(
             await read(
@@ -110,8 +131,11 @@ test(
             workspace: "ext:desk:desk-window",
             composer: "ext:desk:desk-box",
         });
+        // The preset's layout and theme come with the look, and go with its Undo.
+        assert.deepEqual(await looks(), { theme: "nord", density: "compact", people: true });
         assert.equal(await read(`window.restore()`), "true");
         assert.deepEqual(await choices(), { workspace: null, composer: "ext:other:other-box" });
+        assert.deepEqual(await looks(), before);
         assert.equal(
             await read(`(await import('/view-choices.js')).chooseAppLook(['nothing-here'])`),
             "null",
