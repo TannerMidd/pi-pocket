@@ -13,6 +13,8 @@ import { scanFiles, SCAN_FILE, stripComments } from "../src/server/gallery/reach
 import { declarations, shareDraft } from "../src/server/gallery/share.ts";
 import { NPM_LIMITS, packageSpec, serviceKey } from "../src/server/npm-package.ts";
 import { moduleFiles } from "../src/server/plugin-metadata.ts";
+import { MANIFEST_API, MANIFEST_FILE, MANIFEST_KEYS } from "../src/server/api/manifest.ts";
+import { readManifest } from "../src/server/module-manifest.ts";
 import { BUILT_IN_MODULES } from "../src/server/reload.ts";
 import { pocketPackage, pocketVersion } from "../src/server/versions.ts";
 import { checkNpmTrial, inspectNpm, installNpmTrial } from "./plugin-npm.js";
@@ -74,14 +76,145 @@ async function create(root, name, { npm, bundle }) {
         }
     }
 
+    if (!npm) {
+        // The module's manifest (design §2.3): what it is and needs, for the card. An npm package keeps it in
+        // package.json#piPocket instead.
+        const manifest = {
+            name,
+            app: name,
+            api: MANIFEST_API,
+            server: `${name}.ts`,
+            browser: { entry: client, access: "owner" },
+        };
+
+        await mkdir(join(root, name));
+        await writeFile(join(root, name, MANIFEST_FILE), JSON.stringify(manifest, null, 4) + "\n", {
+            flag: "wx",
+        });
+    }
+
     // Do not alias browser libraries to this installation's server packages in esbuild.
     writeDropInConfig(root, bundle ? {} : modulesForEditor());
     const ignored = "/tsconfig.json\n/node_modules/\n" + (bundle ? `/${name}/\n` : "");
 
     await writeFile(join(root, ".gitignore"), ignored, { flag: "wx" });
     console.log(
-        `Created ${name}.ts, ${client}, plugin.test.mjs and local editor paths in tsconfig.json.`,
+        `Created ${name}.ts, ${client}, ${npm ? "" : `${name}/${MANIFEST_FILE}, `}plugin.test.mjs and local editor paths in tsconfig.json.`,
     );
+}
+
+/** The problems of a manifest's shape: the checks that need no code. The host checks the rest when it loads. */
+function manifestProblems(manifest, name) {
+    if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
+        return ["Use a JSON object."];
+    }
+
+    const problems = Object.keys(manifest)
+        .filter((key) => !MANIFEST_KEYS.includes(key))
+        .map((key) => `Unknown key "${key}". Use ${MANIFEST_KEYS.join(", ")}.`);
+
+    if (manifest.name !== name) {
+        problems.push(`"name" is "${name}", the module's name.`);
+    }
+
+    if (!Number.isInteger(manifest.api) || manifest.api < OLDEST_POCKET_API) {
+        problems.push(`"api" is a whole number, ${OLDEST_POCKET_API} to ${MANIFEST_API}.`);
+    }
+
+    for (const key of ["app", "server"]) {
+        if (manifest[key] !== undefined && typeof manifest[key] !== "string") {
+            problems.push(`"${key}" is a string.`);
+        }
+    }
+
+    for (const key of ["browser", "agent", "data", "knots", "companions", "build"]) {
+        const value = manifest[key];
+
+        if (
+            value !== undefined &&
+            (typeof value !== "object" || value === null || Array.isArray(value))
+        ) {
+            problems.push(`"${key}" is an object.`);
+        }
+    }
+
+    return problems;
+}
+
+/**
+ * The manifest of a module with none: what the host reads from its beta 4 literal forms, so an author can save it.
+ * It names only what a literal says; the host derives the rest when it loads the module.
+ */
+function derivedManifest(name, code) {
+    const server = code.find((each) => each.name === `${name}.ts`);
+    const source = stripComments(server ? strip(server.text) : "");
+    const api = /\bexport\s+const\s+pocketApi\s*=\s*(\d+)/.exec(source)?.[1];
+    const [, client, access] =
+        /\bweb\.client\s*\(\s*["']([^"'\n]+)["'](?:\s*,\s*\{[^}]*\baccess\s*:\s*["'](\w+)["'])?/.exec(
+            source,
+        ) ?? [];
+    const agent = /\bweb\.agentFacet\s*\(\s*["']([^"'\n]+)["']/.exec(source)?.[1];
+    const requires = [
+        ...new Set(
+            [...source.matchAll(/\bweb\.use\s*(?:<[^>]*>)?\s*\(\s*["']([^"'\n]+)["']/g)].map(
+                (match) => match[1],
+            ),
+        ),
+    ];
+
+    return {
+        name,
+        app: name,
+        api: api === undefined ? OLDEST_POCKET_API : Number(api),
+        server: `${name}.ts`,
+        ...(client && {
+            browser: { entry: client, ...(access && { access }) },
+        }),
+        ...(agent && { agent: { entry: agent } }),
+        ...(requires.length > 0 && { requires }),
+    };
+}
+
+/** Print the module's manifest: its own, checked, or the one derived from its beta 4 forms. Runs no module code. */
+async function showManifest(root, name, code) {
+    const path = join(root, name, MANIFEST_FILE);
+
+    if (!(await exists(path))) {
+        console.log(
+            `No ${name}/${MANIFEST_FILE}: the module loads as in beta 4. Its derived manifest, to save there:`,
+        );
+        console.log(JSON.stringify(derivedManifest(name, code), null, 4));
+
+        return;
+    }
+
+    const stat = await lstat(path);
+
+    if (!stat.isFile() || stat.size > LIMITS.index) {
+        throw new Error(`Use a regular ${name}/${MANIFEST_FILE} within ${LIMITS.index} bytes.`);
+    }
+
+    let manifest;
+
+    try {
+        manifest = JSON.parse(await readFile(path, "utf8"));
+    } catch (error) {
+        throw new Error(`${name}/${MANIFEST_FILE}: ${error.message}`);
+    }
+
+    const problems = manifestProblems(manifest, name);
+
+    if (problems.length) {
+        throw new Error(
+            problems.map((problem) => `${name}/${MANIFEST_FILE}: ${problem}`).join("\n"),
+        );
+    }
+
+    // The host's own reading, when it has one (Track B1); else the file as it is.
+    const read = readManifest({ module: name, directory: root, file: `${name}.ts` }) ?? manifest;
+
+    console.log(`${name}/${MANIFEST_FILE}:`);
+    console.log(JSON.stringify(read, null, 4));
 }
 
 /** An immutable input to both the trial and its output. Run only the files Gallery would share. */
@@ -199,7 +332,7 @@ async function inspect(root, name, packed = false) {
     );
     console.log("Possible reach (Gallery scan, not permissions):", scanFiles(code));
 
-    return { files, entry, pins, uses };
+    return { files, entry, pins, uses, code };
 }
 
 /** A request to this module only, through the real HTTP handler, as a user of this trial. */
@@ -372,6 +505,10 @@ export async function prepare(command, root, options, dropIns) {
     };
 
     if (command === "check") {
+        if (!npm) {
+            await showManifest(root, name, current.code);
+        }
+
         if (options.pack) {
             await packNpm();
         }

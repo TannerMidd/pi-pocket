@@ -62,6 +62,52 @@ test("check never runs the plugin, rejects private imports and reports missing d
     assert.match(run(1, "check", "my-check"), /pocketApi 999/);
 });
 
+test("new writes a manifest; check prints it, refuses a bad one, and derives one with no code run", () => {
+    run(0, "new", "my-shape");
+    const folder = join(root, "my-shape");
+    const manifest = join(folder, "my-shape", "pocket.json");
+
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), {
+        name: "my-shape",
+        app: "my-shape",
+        api: 3,
+        server: "my-shape.ts",
+        browser: { entry: "my-shape.js", access: "owner" },
+    });
+    assert.match(
+        run(0, "check", "my-shape"),
+        /my-shape\/pocket\.json:\n\{\n {4}"name": "my-shape"/,
+    );
+    writeFileSync(manifest, JSON.stringify({ name: "other", api: 3, surprise: true }));
+    const bad = run(1, "check", "my-shape");
+
+    assert.match(bad, /Unknown key "surprise"/);
+    assert.match(bad, /"name" is "my-shape"/);
+    rmSync(join(folder, "my-shape"), { recursive: true });
+    // With no manifest, the module's beta 4 literals give one. The module's code never runs.
+    const source = join(folder, "my-shape.ts");
+
+    writeFileSync(
+        source,
+        readFileSync(source, "utf8").replace(
+            "export default",
+            `web.use("cap:clock");\nthrow new Error("must not load");\nexport default`,
+        ),
+    );
+    const derived = JSON.parse(
+        /manifest, to save there:\n(\{[\s\S]*?\n\})/.exec(run(0, "check", "my-shape"))![1]!,
+    );
+
+    assert.deepEqual(derived, {
+        name: "my-shape",
+        app: "my-shape",
+        api: 2,
+        server: "my-shape.ts",
+        browser: { entry: "my-shape.js", access: "owner" },
+        requires: ["cap:clock"],
+    });
+});
+
 test("test the starter, pack only checked files, update then restore through the same server", () => {
     run(0, "new", "my-title");
     const folder = join(root, "my-title");
@@ -73,9 +119,11 @@ test("test the starter, pack only checked files, update then restore through the
     run(0, "test", "my-title", "--pack", "first");
     assert.deepEqual(readdirSync(join(root, "first")).sort(), [
         "entry.json",
+        "my-title",
         "my-title.js",
         "my-title.ts",
     ]);
+    assert.deepEqual(readdirSync(join(root, "first", "my-title")), ["pocket.json"]);
     assert.match(readFileSync(join(root, "first", "entry.json"), "utf8"), /GET latest/);
     writeFileSync(
         source,
