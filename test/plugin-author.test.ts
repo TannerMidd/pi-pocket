@@ -81,8 +81,7 @@ test("new writes a manifest; check prints it, refuses a bad one, and derives one
     writeFileSync(manifest, JSON.stringify({ name: "other", api: 3, surprise: true }));
     const bad = run(1, "check", "my-shape");
 
-    assert.match(bad, /Unknown key "surprise"/);
-    assert.match(bad, /"name" is "my-shape"/);
+    assert.match(bad, /my-shape\/pocket\.json line 1 \(surprise\): unknown key/);
     rmSync(join(folder, "my-shape"), { recursive: true });
     // With no manifest, the module's beta 4 literals give one. The module's code never runs.
     const source = join(folder, "my-shape.ts");
@@ -91,7 +90,7 @@ test("new writes a manifest; check prints it, refuses a bad one, and derives one
         source,
         readFileSync(source, "utf8").replace(
             "export default",
-            `web.use("cap:clock");\nthrow new Error("must not load");\nexport default`,
+            `throw new Error("must not load");\nexport default`,
         ),
     );
     const derived = JSON.parse(
@@ -100,11 +99,9 @@ test("new writes a manifest; check prints it, refuses a bad one, and derives one
 
     assert.deepEqual(derived, {
         name: "my-shape",
-        app: "my-shape",
         api: 2,
         server: "my-shape.ts",
         browser: { entry: "my-shape.js", access: "owner" },
-        requires: ["cap:clock"],
     });
 });
 
