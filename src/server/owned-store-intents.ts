@@ -565,6 +565,7 @@ export class IntentJournal {
             }
 
             await executor.precheck?.(harness, this.module, durableOp);
+            await this.#refuseUsed(harness, op);
 
             const opSeq = await this.#mint();
             const intent: IntentRow = {
@@ -621,6 +622,29 @@ export class IntentJournal {
 
             return result;
         });
+    }
+
+    /**
+     * An op id names one operation for good: one that waits, was applied, or is quarantined is refused before step 1.
+     * Its rows would be saved, and Durable would skip it as applied already (the ledger is idempotent by op).
+     */
+    async #refuseUsed(harness: Harness, op: string): Promise<void> {
+        const { intents, applied, quarantined } = this.#access.reserved();
+        const ledger =
+            (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
+
+        if (
+            this.#awaitingStep3.has(op) ||
+            (ledger !== undefined && ledgerEntry(ledger, op) !== undefined) ||
+            (await intents.get({ op }, context)) !== undefined ||
+            (await applied.get({ op }, context)) !== undefined ||
+            (await quarantined.get({ op }, context)) !== undefined
+        ) {
+            throw new HttpError(
+                409,
+                `${op} is the id of an earlier op of ${this.module}: give each operation its own id. Nothing was saved.`,
+            );
+        }
     }
 
     /** Resolves once no op of this process waits for step 3, or after `ms`. */

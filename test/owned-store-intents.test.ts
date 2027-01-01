@@ -438,3 +438,60 @@ test("a Case 1 intent goes only after a checkpoint proves its ledger entry on di
         await f.close();
     }
 });
+
+test("an op id that is pending, applied, or quarantined is refused before any row is written", async () => {
+    const f = await openFixture();
+
+    try {
+        const entry = await f.bind(checked);
+        const store = f.handle(checked);
+
+        const rows = async () => {
+            const { storeFile } = await import("../src/server/owned-store-paths.ts");
+            const db = new DatabaseSync(storeFile(f.dataDir, "ledger"), { readOnly: true });
+
+            try {
+                return (
+                    db
+                        .prepare(`SELECT id FROM "pocket.ext.ledger.store:items" ORDER BY id`)
+                        .all() as {
+                        id: string;
+                    }[]
+                ).map(({ id }) => id);
+            } finally {
+                db.close();
+            }
+        };
+
+        const save = (op: string, id: string) =>
+            store.withDurable(op, async (tx) => tx.put(Items, { id, amount: 1 }), patch(op));
+
+        // Pending: a reader holds the Durable WAL, so the first op waits for step 3.
+        const reader = new DatabaseSync(join(f.dataDir, "pocket.sqlite"), { readOnly: true });
+
+        reader.exec("BEGIN");
+        reader.prepare("SELECT count(*) FROM documents").get();
+        await save("save-text", "a");
+        await assert.rejects(save("save-text", "b"), { status: 409 });
+        reader.exec("COMMIT");
+        reader.close();
+
+        for (let wait = 0; wait < 100 && (await intents(entry)).length > 0; wait++) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+
+        // Applied: the same id again writes nothing, and Durable and the store agree.
+        await assert.rejects(save("save-text", "c"), {
+            status: 409,
+            message: /save-text is the id of an earlier op of ledger/,
+        });
+        assert.deepEqual(await rows(), ["a"]);
+        assert.deepEqual(await intents(entry), []);
+        assert.equal((await ledger(f))!.lastOpSeq, 1);
+        // A new id goes on.
+        await save("save-text-2", "d");
+        assert.deepEqual(await rows(), ["a", "d"]);
+    } finally {
+        await f.close();
+    }
+});

@@ -80,10 +80,14 @@ web.route("GET", "/read/:id", (request) => web.knots.invoke(request, request.par
 With `storage: { mode: "store" }` and [`web.store`](reference/web.md#store), write your rows and the knot's summary in one step. After a crash, the host finishes the summary itself, with no module code:
 
 ```ts
-await documents.updateWithStore(request, id, store, "save-text", async (tx) => tx.put(texts, row), {
+const op = `save-text:${crypto.randomUUID()}`;
+
+await documents.updateWithStore(request, id, store, op, async (tx) => tx.put(texts, row), {
     words,
 });
 ```
+
+Give each operation its own `op` id, such as a new UUID for each save. The host records each id once: an id that it saw before (one that waits, was applied, or was refused) gets a 409, and nothing is saved. A retry of the same save with the same id is refused too: make a new id for each try.
 
 `removeWithStore` deletes the rows and the knot the same way. Without a store, `lifecycle.onDelete` cleans up after a delete; the host runs it again until it succeeds.
 

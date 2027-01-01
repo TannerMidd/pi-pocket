@@ -474,6 +474,8 @@ A drop-in opens only the store that its approval card showed. Before its code ru
 - The argument is an object literal with `optIn: true`. `purpose`, `quotaMiB` and `durableIntents` are literals.
 - `tables` is an array literal. Each item is `table("name", { version: n, ... })` (or `defineTable`), `evolveTable(base, ...)` (one version above `base`), or a `const` set to one of them. The `const` can be in another server file of the module, exported by name and imported by a relative path with its extension (`import { Events } from "./notes/tables.ts"`).
 
+`withDurable(op, writeRows, durableOp)` saves rows and a host-declared Durable change together. `op` names one operation for good: give each operation its own id, such as a new UUID. An id that the store saw before gets a 409, and nothing is saved.
+
 A declaration with any other form, or two declarations that differ, count as made at run time: `web.store` refuses it, and nothing opens. A call in a helper that gets `web` under another name is not read. An npm release's review reads its files on its own terms.
 
 ### `agentFacet`

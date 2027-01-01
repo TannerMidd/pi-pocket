@@ -133,7 +133,7 @@ export interface KnotTypeHandle<S extends KnotSummary = KnotSummary> {
     /**
      * Writes the knot's rows in the module's own store and its summary in one step (`withDurable`, the store's intent
      * journal): after a crash the host finishes the summary, with no module code. The caller must be at least a
-     * participant, and the type's storage must be `store`.
+     * participant, and the type's storage must be `store`. `op` is a new id for each operation (409 for a used one).
      */
     updateWithStore<T>(
         request: KnotCaller,

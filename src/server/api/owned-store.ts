@@ -132,7 +132,10 @@ export interface OwnedStore<
             watch(args: ArgsOf<Q[Name]>, onChange: (seq: number) => void): () => void;
         };
     };
-    /** Rows and a host-declared Durable op, made consistent by the intent journal. Serialized per store. */
+    /**
+     * Rows and a host-declared Durable op, made consistent by the intent journal. Serialized per store. `op` names one
+     * operation for good: an id that the store saw before (waiting, applied, or quarantined) is refused with a 409.
+     */
     withDurable<T>(
         op: string,
         writeRows: (tx: OwnedStoreTx) => Promise<T>,
