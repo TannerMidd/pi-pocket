@@ -1,10 +1,14 @@
 /**
- * Machine builds of extensions (design §3): Stage A fetches a pinned source (npm or a git commit) and its locked
- * dependency tree as data; the owner approves the lockfile; Stage B bundles the declared entry points offline in an OS
- * sandbox with Pi Pocket's pinned esbuild (`--ignore-scripts` by construction: no package script ever runs); the owner
- * approves the exact built bytes; the drop-in goes live through the normal staged change, with its native addons in the
- * content-addressed `extensions/.artifacts/` store that Undo uses offline. A lockfile the owner approved before, whose
- * build gives the same bytes again, needs one card instead of two.
+ * Machine builds of extensions (design §3; beta 5 §2.4 rule 3). The preparation (`prepare`) runs before the first
+ * card. Stage A, on every platform: fetch a pinned source (npm or a git commit) and its locked dependency tree as data, in
+ * the caps of `FETCH_LIMITS`, and verify every input (the pinned commit, each SHA-512 integrity). No package code runs.
+ * Stage B unpacks and bundles the declared entry points offline, from the verified tarballs only, with Pi Pocket's
+ * pinned esbuild (`--ignore-scripts` by construction: no package script ever runs). Where an OS network sandbox exists
+ * (macOS, Linux with user namespaces), Stage B runs in it before the card too, and 1 card shows the lockfile and the
+ * built bytes. In `env-only-fallback` (Windows, Linux without user namespaces), Stage B waits for the owner's tap on
+ * the lockfile card, and a second card shows the built bytes. The drop-in goes live through the normal staged change, with
+ * its native addons and their sidecar libraries in the content-addressed `extensions/.artifacts/` store that Undo uses
+ * offline.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -28,12 +32,15 @@ import type {
     BuildAction,
     BuildArtifactPreview,
     BuildCombinedPreview,
+    BuildFetch,
     BuildLockfilePreview,
+    BuildPreparation,
     BuildPreview,
     BuildReceipt,
     BuildStatus,
     PocketBuildManifest,
     PocketDepsLockfile,
+    SandboxMode,
 } from "./api/dep-builder.ts";
 import type { PocketApp } from "./app.ts";
 import { browserSummary, withinReview } from "./browser-review.ts";
@@ -54,17 +61,27 @@ import {
     FETCH_LIMITS,
 } from "./dep-fetcher.ts";
 import { fetchGitSource, gitSpec, type GitTransport } from "./dep-git-source.ts";
-import { digestOf, hostPlatform, nodeAbi, sealLockfile, tarballUrl } from "./dep-lockfile.ts";
+import {
+    besideAddon,
+    digestOf,
+    hostPlatform,
+    MAX_LIBRARIES,
+    nodeAbi,
+    sealLockfile,
+    tarballUrl,
+} from "./dep-lockfile.ts";
 import { buildManifest } from "./dep-manifest.ts";
 import { checkNativeBinary, NATIVE_LIMIT, NativeAddons } from "./dep-native.ts";
 import {
     approveBuild,
+    addonPath,
     approvedBuilds,
     ARTIFACTS,
     artifactFolder,
     collectBuilds,
     liveReceipt,
     makeReceipt,
+    type NativeFiles,
     receiptBytes,
     receiptModule,
     receiptPath,
@@ -162,6 +179,7 @@ interface Plan {
     readonly on: boolean;
     readonly revision: string | undefined;
     readonly old: Receipt | undefined;
+    readonly fetched: BuildFetch;
 }
 
 /** What Stage B made. */
@@ -195,6 +213,70 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const short = (digest: string) => digest.slice(0, 16);
 
+/**
+ * `build` with the sidecar libraries of each native prebuild (`nativeAddons.<addon>.platforms.<platform>.libraries`),
+ * read from the raw `piPocket.build`, checked: at most `MAX_LIBRARIES` per addon, each a file in the folder of its
+ * `binaryPath` or below it, with no 2 at one place.
+ */
+function withLibraries(build: PocketBuildManifest, raw: unknown): PocketBuildManifest {
+    if (build.nativeAddons === undefined || !isObject(raw) || !isObject(raw.nativeAddons)) {
+        return build;
+    }
+
+    const addons = raw.nativeAddons;
+
+    return {
+        ...build,
+        nativeAddons: Object.fromEntries(
+            Object.entries(build.nativeAddons).map(([addon, spec]) => {
+                const given = isObject(addons[addon]) ? addons[addon].platforms : undefined;
+
+                return [
+                    addon,
+                    {
+                        ...spec,
+                        platforms: Object.fromEntries(
+                            Object.entries(spec.platforms).map(([platform, prebuild]) => {
+                                const entry = isObject(given) ? given[platform] : undefined;
+                                const libraries = isObject(entry) ? entry.libraries : undefined;
+
+                                if (libraries === undefined) {
+                                    return [platform, prebuild];
+                                }
+
+                                if (
+                                    !Array.isArray(libraries) ||
+                                    libraries.length === 0 ||
+                                    libraries.length > MAX_LIBRARIES
+                                ) {
+                                    throw bad(
+                                        `piPocket.build.nativeAddons.${addon}.platforms.${platform}.libraries: list 1 to ${MAX_LIBRARIES} library files.`,
+                                    );
+                                }
+
+                                const places = libraries.map((each) =>
+                                    besideAddon(addon, prebuild!.binaryPath, each),
+                                );
+
+                                if (new Set(places).size !== places.length) {
+                                    throw bad(
+                                        `piPocket.build.nativeAddons.${addon}.platforms.${platform}.libraries names a file twice.`,
+                                    );
+                                }
+
+                                return [
+                                    platform,
+                                    { ...prebuild!, libraries: libraries as string[] },
+                                ];
+                            }),
+                        ),
+                    },
+                ];
+            }),
+        ),
+    };
+}
+
 /** The module name of `piPocket.module`, as npm installs check it. */
 function moduleOf(value: unknown): string {
     if (
@@ -217,6 +299,11 @@ export interface MachineBuilderOptions {
     readonly fetch?: () => Fetcher;
     /** How git reaches an HTTPS repository; tests map it to a local one. Undefined: the network. */
     readonly git?: (url: string) => GitTransport | undefined;
+    /**
+     * Tests only: act as on a machine with no OS network sandbox (`env-only-fallback`), the 2-card path. It can only
+     * take the sandbox away, never give one.
+     */
+    readonly noSandbox?: () => boolean;
 }
 
 /** The app's machine builder (`app.depth.depBuilder`, through `dep-npm-bridge.ts`). */
@@ -252,68 +339,97 @@ export class MachineBuilder {
         return new TarballCache(join(this.directory, ARTIFACTS, ".fetch"));
     }
 
+    /** The sandbox that chooses the path: 1 card with an OS network sandbox, 2 cards without. */
+    #mode(): SandboxMode {
+        return this.#options.noSandbox?.() === true ? "env-only-fallback" : sandboxMode();
+    }
+
     status(): BuildStatus {
         return {
-            sandboxMode: sandboxMode(),
+            sandboxMode: this.#mode(),
             ...(pinnedBundler() && { bundler: `esbuild ${pinnedBundler()!.version}` }),
             restartRequired: this.native.restartRequired,
         };
     }
 
-    /** Stage A, and the first card: the lockfile, or one combined card when a known build repeats exactly. */
+    /**
+     * The preparation before the first card (design §2.4 rule 3). On every platform: Stage A, the bounded, verified
+     * fetch. With an OS network sandbox: Stage B too, offline, and 1 card (`combined`). In `env-only-fallback`: nothing
+     * is unpacked or bundled; the lockfile card, and `run` after its tap.
+     */
+    async prepare(
+        input: { spec?: unknown; action?: unknown },
+        signal?: AbortSignal,
+    ): Promise<BuildPreparation> {
+        const plan = await this.#plan(input, signal);
+        const mode = this.#mode();
+        const base = {
+            module: plan.module,
+            file: plan.file,
+            action: plan.action,
+            sandboxMode: mode,
+            fetched: plan.fetched,
+        };
+
+        if (mode === "env-only-fallback") {
+            const preview = this.#lockfilePreview(plan, mode);
+
+            this.#keep({ phase: "lockfile", plan, preview, expires: this.#expiry() });
+
+            return { ...base, cards: 2, preview };
+        }
+
+        const built = await this.#stageB(plan, signal);
+        const match = approvedBuilds(this.directory, plan.module).some(
+            (each) =>
+                each.lockfileSha256 === plan.lockfile.lockfileSha256 &&
+                each.buildDigest === built.receipt.buildDigest,
+        );
+        const preview = this.#combinedPreview(plan, built, mode, match);
+
+        this.#keep({ phase: "combined", plan, built, preview, expires: this.#expiry() });
+
+        return { ...base, cards: 1, preview, files: digestsOf(built.files) };
+    }
+
+    /** The first card of `prepare`: beta 4's `preview-lockfile`. */
     async preview(
         input: { spec?: unknown; action?: unknown },
         signal?: AbortSignal,
     ): Promise<BuildPreview> {
-        const plan = await this.#plan(input, signal);
-        const approved = approvedBuilds(this.directory, plan.module).findLast(
-            (each) => each.lockfileSha256 === plan.lockfile.lockfileSha256,
-        );
+        return (await this.prepare(input, signal)).preview;
+    }
 
-        // A git source always takes two cards (design §3); an npm lockfile approved before may take one.
-        if (approved !== undefined && plan.source.kind === "npm") {
-            // The owner approved this lockfile before: Stage B may run now. One card only if it gives the same bytes.
-            const built = await this.#stageB(plan, signal);
+    /** 1 card for the lockfile and the built bytes together. */
+    #combinedPreview(
+        plan: Plan,
+        built: Built,
+        mode: SandboxMode,
+        match: boolean,
+    ): BuildCombinedPreview {
+        const lockfile = this.#lockfilePreview(plan, mode);
+        const artifacts = this.#artifactPreview(plan, built);
 
-            if (built.receipt.buildDigest === approved.buildDigest) {
-                const lockfile = this.#lockfilePreview(plan);
-                const artifacts = this.#artifactPreview(plan, built);
-                const combined: BuildCombinedPreview = {
-                    phase: "combined",
-                    module: plan.module,
-                    title: artifacts.title,
-                    summary: [
-                        ...lockfile.summary.split("\n").slice(0, -1),
-                        ...artifacts.summary.split("\n").slice(1),
-                        "The same bytes as the build you approved before from this lockfile.",
-                    ].join("\n"),
-                    lockfile,
-                    artifacts,
-                    deterministicMatch: true,
-                    digest: digestOf({
-                        phase: "combined",
-                        lockfile: lockfile.digest,
-                        artifacts: artifacts.digest,
-                    }),
-                };
-
-                this.#keep({
-                    phase: "combined",
-                    plan,
-                    built,
-                    preview: combined,
-                    expires: this.#expiry(),
-                });
-
-                return combined;
-            }
-        }
-
-        const preview = this.#lockfilePreview(plan);
-
-        this.#keep({ phase: "lockfile", plan, preview, expires: this.#expiry() });
-
-        return preview;
+        return {
+            phase: "combined",
+            module: plan.module,
+            title: artifacts.title,
+            summary: [
+                ...lockfile.summary.split("\n").slice(0, -1),
+                ...artifacts.summary.split("\n").slice(1),
+                match
+                    ? "The same bytes as the build you approved before from this lockfile."
+                    : "Built before this card, offline: no package code ran, and nothing is live until you approve.",
+            ].join("\n"),
+            lockfile,
+            artifacts,
+            deterministicMatch: match,
+            digest: digestOf({
+                phase: "combined",
+                lockfile: lockfile.digest,
+                artifacts: artifacts.digest,
+            }),
+        };
     }
 
     /** The owner approved the lockfile card: Stage B, and the second card (the exact built bytes). */
@@ -437,7 +553,9 @@ export class MachineBuilder {
             rmSync(join(directory, ARTIFACTS, ".fetch"), { recursive: true, force: true });
         }
 
-        const restart = this.native.holds(module) && before !== built.receipt.buildDigest;
+        // Only a changed addon (or library) in this process needs a restart. The same bytes, or a first install, need
+        // none.
+        const restart = this.native.needsRestart(module);
 
         return `${plan.source.name}@${plan.source.version} (${file}) is on, built on this machine (${short(built.receipt.buildDigest)}).${restart ? " Restart required: the server still runs the old native addon." : ""}`;
     }
@@ -678,7 +796,7 @@ export class MachineBuilder {
             );
         }
 
-        const build = buildManifest(pocket.build);
+        const build = withLibraries(buildManifest(pocket.build), pocket.build);
         const file = `${module}.ts`;
 
         if (source.files.has(file) && build.serverEntry !== file) {
@@ -727,6 +845,7 @@ export class MachineBuilder {
         const native = new Set(binaries.map((each) => each.package));
         let total = 0;
 
+        // The bounded, verified fetch before card 1: each tarball once, checked against its SHA-512 integrity.
         for (const [, item] of tree) {
             const bytes = await this.#cache.get(
                 this.#fetcher,
@@ -781,14 +900,19 @@ export class MachineBuilder {
             on: this.#app.loader.enabled(file),
             revision: this.#app.loader.runningVersion(file),
             old,
+            fetched: {
+                source: lockfile.source,
+                lockfileSha256: lockfile.lockfileSha256,
+                packages: tree.size,
+                bytes: total,
+            },
         };
     }
 
-    #lockfilePreview(plan: Plan): BuildLockfilePreview {
+    #lockfilePreview(plan: Plan, mode: SandboxMode): BuildLockfilePreview {
         const { lockfile, source } = plan;
         const packages = Object.values(lockfile.packages);
         const scripts = packages.filter((each) => each.scripts).length;
-        const mode = sandboxMode();
         const title = `${plan.action === "install" ? "Build and install" : "Build and update"} ${source.name}@${source.version}`;
         const summary = [
             `${plan.file} · machine build · ${source.summary}${plan.old ? ` · replaces ${plan.old.version}` : ""}`,
@@ -801,11 +925,11 @@ export class MachineBuilder {
                 : "No package declares install scripts.",
             ...lockfile.nativeBinaries.map(
                 (each) =>
-                    `Native prebuild ${each.addon}: ${each.package} (${each.platform}), ${each.binaryPath}.`,
+                    `Native prebuild ${each.addon}: ${each.package} (${each.platform}), ${each.binaryPath}${each.libraries ? `, with the libraries ${each.libraries.join(", ")}` : ""}.`,
             ),
             SANDBOX_DISCLOSURE[mode],
             `Lockfile ${lockfile.lockfileSha256}.`,
-            "Next: Pi Pocket builds it offline, and you approve the exact built files.",
+            "Next: after your tap, Pi Pocket builds it from these verified downloads, and you approve the exact built files.",
         ].join("\n");
 
         return {
@@ -847,10 +971,13 @@ export class MachineBuilder {
             ...Object.entries(receipt.artifacts).map(
                 ([path, item]) => `${path}: ${item.bytes} bytes, SHA-256 ${item.sha256}.`,
             ),
-            ...native.map(
-                ([addon, item]) =>
-                    `Native addon ${addon} (${item.platform}): ${item.bytes} bytes, SHA-256 ${item.sha256}. In the server, a later update or Undo needs a restart.`,
-            ),
+            ...native.flatMap(([addon, item]) => [
+                `Native addon ${addon} (${item.platform}): ${item.bytes} bytes, SHA-256 ${item.sha256}. In the server, an update or Undo that changes it needs a restart.`,
+                ...Object.entries(item.libraries ?? {}).map(
+                    ([path, library]) =>
+                        `Library ${path} of ${addon}: ${library.bytes} bytes, SHA-256 ${library.sha256}.`,
+                ),
+            ]),
             `Built with ${receipt.builderVersion}, Node ABI ${receipt.nodeAbi}. ${SANDBOX_DISCLOSURE[receipt.sandboxMode]}`,
             `Build ${receipt.buildDigest}.`,
         ].join("\n");
@@ -914,18 +1041,20 @@ export class MachineBuilder {
 
             writeTree(root, plan.source.files);
 
-            const native = new Map<string, Buffer>();
+            const native = new Map<string, NativeFiles>();
             let nativeBytes = 0;
 
             for (const [path, item] of Object.entries(lockfile.packages)) {
                 const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
-                const bytes = await this.#cache.get(
-                    this.#fetcher,
-                    item.resolved,
-                    item.integrity,
-                    `${name}@${item.version}`,
-                    signal,
-                );
+                // Offline: only the tarballs that the fetch before the card verified. Stage B makes no connection.
+                const bytes = this.#cache.read(item.integrity);
+
+                if (bytes === undefined) {
+                    throw conflict(
+                        `${name}@${item.version} is no longer in the verified downloads. Review a new preview.`,
+                    );
+                }
+
                 const files = await readArchive(bytes, {
                     gzipped: true,
                     stripFirst: true,
@@ -958,13 +1087,42 @@ export class MachineBuilder {
                             `${binary.package}/${binary.binaryPath}`,
                         );
                         nativeBytes += found.length;
-                        native.set(binary.addon, found);
+
+                        const libraries = new Map<string, Buffer>();
+
+                        // The sidecar libraries it links, kept beside it, in the same native limit.
+                        for (const library of binary.libraries ?? []) {
+                            const bytes = files.get(library);
+
+                            if (bytes === undefined) {
+                                throw bad(`${name}@${item.version} has no ${library}.`);
+                            }
+
+                            checkNativeBinary(
+                                bytes,
+                                lockfile.platform,
+                                `${binary.package}/${library}`,
+                                false,
+                            );
+                            nativeBytes += bytes.length;
+                            libraries.set(
+                                besideAddon(binary.addon, binary.binaryPath, library),
+                                bytes,
+                            );
+                        }
+
+                        native.set(binary.addon, {
+                            binary: found,
+                            ...(binary.libraries !== undefined && { libraries }),
+                        });
                     }
                 }
             }
 
             if (nativeBytes > NATIVE_LIMIT) {
-                throw bad(`The native addons are larger than ${NATIVE_LIMIT} bytes.`);
+                throw bad(
+                    `The native addons and their libraries are larger than ${NATIVE_LIMIT} bytes.`,
+                );
             }
 
             for (const binary of lockfile.nativeBinaries) {
@@ -1079,7 +1237,7 @@ export class MachineBuilder {
     }
 
     /** The drop-in's files, their review, the receipt, and the kept artifacts of one build. */
-    #finish(plan: Plan, outputs: Map<string, Buffer>, native: Map<string, Buffer>): Built {
+    #finish(plan: Plan, outputs: Map<string, Buffer>, native: Map<string, NativeFiles>): Built {
         const { module, source, lockfile } = plan;
         const bundler = pinnedBundler()!;
         // Every file that ships: the author's own drop-in files (web assets), as they are, and the built ones. The
@@ -1168,7 +1326,7 @@ export class MachineBuilder {
         receipt: BuildReceipt,
         lockfile: PocketDepsLockfile,
         outputs: ReadonlyMap<string, Buffer>,
-        native: ReadonlyMap<string, Buffer>,
+        native: ReadonlyMap<string, NativeFiles>,
     ): void {
         const folder = artifactFolder(this.directory, receipt.module, receipt.buildDigest);
 
@@ -1194,9 +1352,12 @@ export class MachineBuilder {
                         Buffer.from(JSON.stringify(lockfile, null, 2) + "\n"),
                     ],
                     ...[...outputs].map(([path, bytes]): [string, Uint8Array] => [path, bytes]),
-                    ...[...native].map(([addon, bytes]): [string, Uint8Array] => [
-                        `native/${addon}.node`,
-                        bytes,
+                    ...[...native].flatMap(([addon, { binary, libraries }]) => [
+                        [addonPath(addon, libraries !== undefined), binary] as [string, Uint8Array],
+                        ...[...(libraries ?? [])].map(([path, bytes]): [string, Uint8Array] => [
+                            `native/${addon}/${path}`,
+                            bytes,
+                        ]),
                     ]),
                 ]),
             );

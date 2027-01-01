@@ -1,11 +1,17 @@
 /**
- * Track 4 contract: machine-built dependencies (locked fetch, offline build, prebuilt N-API addons). Types only. Owned
- * by Track 4 after Day 0. Nothing here runs while the `depBuilder` depth flag is off (`depth-flags.ts`).
+ * Machine-built dependencies (locked fetch, offline build, prebuilt N-API addons): types only. Beta 4 Track 4 made
+ * them; beta 5 Track C owns them. Nothing here runs while the `depBuilder` depth flag is off (`depth-flags.ts`).
  *
  * Outputs of a build, in the drop-in, all plain JavaScript: `serverEntry` becomes the module's entry `<module>.ts`,
  * `clientEntry` becomes `<module>/index.js`, and `agentEntry` becomes `<module>/agent.ts` (where an agent facet lives).
  * The receipt is the default export of `<module>/build.ts`. Native addons stay in
- * `extensions/.artifacts/<module>/<buildDigest>/native/`.
+ * `extensions/.artifacts/<module>/<buildDigest>/native/`: `native/<addon>.node`, or, for an addon with sidecar
+ * libraries, `native/<addon>/<addon>.node` with its libraries beside it.
+ *
+ * The preparation (design §2.4 rule 3, `BuildPreparation`): before card 1, on every platform, Pocket fetches the
+ * source, resolves the tree and downloads the tarballs, in the caps of `FETCH_LIMITS`, and verifies every input.
+ * Where an OS network sandbox exists, it also unpacks and bundles, offline, before the card: 1 card. In
+ * `env-only-fallback`, the unpacking and bundling wait for the tap on the lockfile card: 2 cards.
  */
 import type { OwnedStoreDisclosure } from "./owned-store.ts";
 
@@ -35,7 +41,16 @@ export interface PocketBuildManifest {
                     Partial<
                         Record<
                             SupportedPlatformArch,
-                            { readonly package: string; readonly binaryPath: string }
+                            {
+                                readonly package: string;
+                                readonly binaryPath: string;
+                                /**
+                                 * Sidecar shared libraries that the addon links (DuckDB's `libduckdb.dylib`): paths in
+                                 * the package, in the folder of `binaryPath` or below it. They stay beside the `.node`
+                                 * file (`@loader_path`, `$ORIGIN`, the same folder on Windows), with their own SHA-256.
+                                 */
+                                readonly libraries?: readonly string[];
+                            }
                         >
                     >
                 >;
@@ -83,6 +98,8 @@ export interface PocketDepsLockfile {
         readonly binaryPath: string;
         readonly platform: SupportedPlatformArch;
         readonly tarballIntegrity: string;
+        /** Sidecar libraries, paths in the package. Absent when the addon has none (beta 4 lockfiles). */
+        readonly libraries?: readonly string[];
     }[];
     readonly lockfileSha256: string;
 }
@@ -125,6 +142,17 @@ export interface BuildReceipt {
                 readonly sha256: string;
                 readonly bytes: number;
                 readonly platform: SupportedPlatformArch;
+                /** Sidecar libraries by their path beside the addon. Absent when it has none. */
+                readonly libraries?: Readonly<
+                    Record<
+                        string,
+                        {
+                            readonly relativePath: string;
+                            readonly sha256: string;
+                            readonly bytes: number;
+                        }
+                    >
+                >;
             }
         >
     >;
@@ -144,7 +172,10 @@ export interface BuildArtifactPreview {
     readonly digest: string;
 }
 
-/** One card, when the built bytes match an approved lockfile deterministically. */
+/**
+ * One card: the lockfile and the built bytes together. Where an OS network sandbox exists, every build has it: the build
+ * ran before the card, offline.
+ */
 export interface BuildCombinedPreview {
     readonly phase: "combined";
     readonly module: string;
@@ -152,8 +183,42 @@ export interface BuildCombinedPreview {
     readonly summary: string;
     readonly lockfile: BuildLockfilePreview;
     readonly artifacts: BuildArtifactPreview;
-    readonly deterministicMatch: true;
+    /** The owner approved these exact bytes from this lockfile before. */
+    readonly deterministicMatch: boolean;
     readonly digest: string;
+}
+
+/** What the fetch before card 1 pinned and verified: on every platform, with no package code run. */
+export interface BuildFetch {
+    readonly source: PocketDepsLockfile["source"];
+    readonly lockfileSha256: string;
+    /** Packages in the tree, in `FETCH_LIMITS.packages`. */
+    readonly packages: number;
+    /** Their tarballs, compressed, in `FETCH_LIMITS.total`; each checked against its SHA-512 integrity. */
+    readonly bytes: number;
+}
+
+/**
+ * The preparation API (design §2.4 rule 3): what Pocket did before the first card, and what the owner approves. The
+ * change card of an app binds `preview.digest` and, with `cards: 1`, `files`.
+ */
+export interface BuildPreparation {
+    readonly module: string;
+    /** The drop-in's entry, `<module>.ts`. */
+    readonly file: string;
+    readonly action: BuildAction;
+    /** The sandbox that chose the path. */
+    readonly sandboxMode: SandboxMode;
+    /**
+     * 1: an OS network sandbox exists; Pocket unpacked and bundled offline before the card, and `preview` shows the
+     * lockfile and the built bytes. 2: `env-only-fallback`; nothing was unpacked or bundled, `preview` is the lockfile
+     * card, and `run` builds after its tap.
+     */
+    readonly cards: 1 | 2;
+    readonly preview: BuildCombinedPreview | BuildLockfilePreview;
+    readonly fetched: BuildFetch;
+    /** `cards: 1` only: every file that goes live in the drop-in, with its SHA-256. Native files are in the receipt. */
+    readonly files?: Readonly<Record<string, string>>;
 }
 
 /** Loads an approved native addon after checking its SHA-256 against the module's `BuildReceipt`. */

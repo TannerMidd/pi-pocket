@@ -1,0 +1,115 @@
+{
+    "madeWith": "1.0.0-beta.4 (11f2a9df)",
+    "flags": ["recordsV2", "ownedStores", "agentFacets", "depBuilder", "universalKnots"],
+    "people": {
+        "sam": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
+        "ana": "7c23de68-d545-4bd1-9f32-03ab958063c9",
+        "gus": "4cffeca8-426d-4ffc-af55-c9aee598448f"
+    },
+    "tokens": {
+        "owner": "hAZYoYfuah9rkPTj0986TQF0LTiDz-ps",
+        "Sam": "Gx4jul0VS9Z69VX4jT3uq8JIRWsvMGtt",
+        "Ana": "vRgoOWlz90SGh5iMVjd86tWz6OELHm_t",
+        "Gus": "-de0iEFS5kXfL3sTLwbQ5k94nPcWwt4j"
+    },
+    "group": "ff31b97c-6460-4e75-9d72-13facf108b0c",
+    "session": 6,
+    "dataLab": {
+        "ready": true,
+        "place": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+        "board": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+        "runlog": {
+            "removed": 0,
+            "kept": 0
+        }
+    },
+    "scene": "knt_01a2d215-4cc4-7b8e-9a1b-db7ec08622f0",
+    "books": ["09f7c23d-baa4-41b9-bcc9-505bd73cad4d", "ab462018-f342-401e-a10d-7ef1581891eb"],
+    "activations": {
+        "sql-engine-stand-in.ts": "sql-engine-stand-in#3e6d8c1f7a02",
+        "wickshade-studio.ts": "wickshade-studio#5b4f1d2e9a10",
+        "wickshade-studio-shell.ts": "wickshade-studio#5b4f1d2e9a10",
+        "data-lab.ts": "data-lab#0c7e3a9b4d21",
+        "book-club.ts": "book-club#7a1f0e5c2b38"
+    },
+    "knots": [
+        {
+            "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+            "type": "data-lab.notebook"
+        },
+        {
+            "id": "knt_01a2d215-4b4f-7034-a586-4b82be0f1f78",
+            "type": "data-lab.dataset"
+        },
+        {
+            "id": "knt_01a2d215-4c99-7809-886f-414c6cf515a9",
+            "type": "wickshade-studio.scene"
+        },
+        {
+            "id": "knt_01a2d215-4ca4-770d-a8e7-c867382dd23c",
+            "type": "wickshade-studio.scene"
+        },
+        {
+            "id": "knt_01a2d215-4ca8-78ca-9f33-2372c050ad9f",
+            "type": "wickshade-studio.sprite"
+        },
+        {
+            "id": "knt_01a2d215-4cb1-7d86-b6f7-7b5c8f404e4d",
+            "type": "wickshade-studio.scene"
+        },
+        {
+            "id": "knt_01a2d215-4cc4-7b8e-9a1b-db7ec08622f0",
+            "type": "wickshade-studio.scene"
+        }
+    ],
+    "showcases": {
+        "data-lab.ts": "009f55d0eba8641a3cb5ba0df00035c8a1bd8c0f8ec3d2e43d10626853dc938a",
+        "data-lab/agent.ts": "647111ccc17d4998340a9d11459fa14672a51a2508e136823deb88b4cf04332d",
+        "data-lab/app.js": "34350e5919ceb4fb90bc440ad75dab1ae968275f7d11c66c0d9ce8fbb4f14aa6",
+        "data-lab/boards.ts": "b3cbee0facfb1d947ca248738427f733e065687f9a5e2282ef4d2019eedf1039",
+        "data-lab/canvas.js": "ea9932f86afd407c3fa39a8f680db63c03dfb203224666cbaae138d64b51e0ca",
+        "data-lab/card-types.js": "4b9ee6f4d29d73f6cc21eab3a10ff346dc14689799e863b8cfa676ef5d43b07e",
+        "data-lab/cards.js": "fd667b04f8dcd52197380c6731f379685e506591d3c3371ad721221da6b235fe",
+        "data-lab/charts.js": "5367cbc5a9884f3369ad36a18adab1720bf17abc52963622f0f349dd65f16d1e",
+        "data-lab/git.ts": "e8f09eaad1f2a48eeee90329f25094270334e374c25ba715847029227efb0ad1",
+        "data-lab/index.js": "021b8caae2f48c822af4c58045dbf77fe3851b1a2a3acac1e438acfc52c6583d",
+        "data-lab/lib.js": "4fede6bee6507e2dad5968d4e97a45be64c91bfe8c035bff5487465dbd96ba7e",
+        "data-lab/parts.js": "a9e951d065e6de9f1f069f2807b2b45e79f921a5555e051e4cf53ca9bde43314",
+        "data-lab/seed.ts": "bd97726d58a98e1fad9eba2067131fcdf4bc74175e493397341afc5a4935cd2f",
+        "data-lab/shell.js": "be848aa0fff9097717044bd8d4532b86133408b36e1dc9ce6626e965ebcaf75a",
+        "data-lab/sql-guard.ts": "59bd8d8eb9ff6d4651511963c9f7d63d41933f7b6a2b059a9417c05432157040",
+        "data-lab/style.css": "7310699149c65924cc547be93f4fa47613fa13ef24c7a80ded47c065d501ef66",
+        "data-lab/tables.ts": "4643dd929881e8acbcd2b1f38b0126928c92b92e249c2c1e99756cf0e8436b5f",
+        "wickshade-studio-shell.ts": "061d90ea5f60da6d6ccf6e61533100ff5223cda149e632f8b8544def47bdb58d",
+        "wickshade-studio-shell/index.js": "18256f131528ac7c7b495f7709be94cd0370216e4a886c8c84fdece4da8b3555",
+        "wickshade-studio-shell/style.css": "54e0fa00e7a791083c26fd772feed598cee181f072cc0ef8a0965b37beecce2f",
+        "wickshade-studio.ts": "7bf27a7025b1e6e5c2b781207ce6734ce7d9cc955ef7c4de8c00497d5fb9d077",
+        "wickshade-studio/agent.ts": "e6c95a7b0a6184d7bf6f77e0219e095475ec5001b25388af07a4aca1a2ba94ac",
+        "wickshade-studio/app.js": "0e0bd7dbbf03545eaa9336020b8f7bf1cd054ff30ca1c25dd6df2ea2ced2225a",
+        "wickshade-studio/bench.js": "b312bece5a307aae83c886ff15c86e008ff568b07add84afea9a178723e951d8",
+        "wickshade-studio/blood.ts": "617c7514ae3f497b1a9a950517f42b7f01fb460e40a37c9e376ed363fdea4a0f",
+        "wickshade-studio/canvas.js": "978e7af0bbcd546d69d3562977417ee90045d2a1c4f010ba66c4385cc1504c64",
+        "wickshade-studio/cards.js": "597d69ff8d71ceaeccd2e99f8d741389b6a2e63c58605c2849493d9a8e93cf16",
+        "wickshade-studio/compose.js": "14f1eec5dcf79b956172683a47a18d8ae0e4fa6bc46dc6e1ead032e1f1115fe3",
+        "wickshade-studio/gallery.js": "37fe085e7415bbc51dea2ef7ebbaebad85747ac39a551cf4a83527785442c13b",
+        "wickshade-studio/guard.ts": "bd0e5a73094f3cd207dd985b87b9f53aa7fd6edc5a095a6529287c8e5bd2f099",
+        "wickshade-studio/home.js": "4ba0a658fea870111c1da80fd6bbc7618709322755293791ec68a3d65a0da733",
+        "wickshade-studio/index.js": "095a9bd5497f42799f0c7278b8c7e34d8ad0879e556b9874da519d849d451a94",
+        "wickshade-studio/keys.js": "45b84bf9a3677bf1d6519cf2d9f77cd0529e8646fb291d68bf72c75fb5d6abba",
+        "wickshade-studio/lib.js": "9af6c88e411bb911e785f6cef0faa7786794b1894ea2081532b8bed2514e2cc5",
+        "wickshade-studio/panels.js": "c6c254a3981721826d7991ca1cff1d0ed8defe6ed6d05033a81613839c749b31",
+        "wickshade-studio/pi-events.ts": "c518e0a3c0eb9b8bb5e70ed341c5a4ccaf874a283a7bd72cf56018884a8b2d31",
+        "wickshade-studio/pixel.js": "bda292274651a1b763d7c89be2fd7f62bbae127b325ab5ba97baef751a2a1c39",
+        "wickshade-studio/png.ts": "bf45d4ca6eebaf11fd6ef0c5553cfc8f4fcbb9e9e97d921273655f594a01446c",
+        "wickshade-studio/proc.ts": "555bf8953ae40a15514cf90a8bba84f6f008896659699f0f6626357b6bd6a7b7",
+        "wickshade-studio/queue.js": "5a9497808eca0876cf730cc167cf26e041202b037fb8d1c8cd24d3427d92eaab",
+        "wickshade-studio/script.js": "14760a4a57dbb59d9597164e7cef321d1dd9fa9ad30c0413e93c35be359efcba",
+        "wickshade-studio/studio.css": "d2db8404a85412f52bf2d1416831ecdfcb9187d1dbf8984bdeac2204ce2e2ed0",
+        "wickshade-studio/studio.ts": "3530a8d7ac7cb64b5d9901ba068dda91e05a8d196b43833223bf2324bc15d193",
+        "wickshade-studio/style.css": "a9d708622d8e364a0143c6cbbb276361e96895b897eb9eb1dafd4a4e847dc80a",
+        "wickshade-studio/tables.ts": "19fa457d3818743f7491a12dfb31977f0dd23a80a0e68e0f8abb2bdc51050851",
+        "wickshade-studio/wks.ts": "fafb6de440a37da377484f9e653312bd4a50851333f4b0972451461c6608580c",
+        "wickshade-studio/world.css": "6e62255a2e4f0ce662e7461ac5591c61b529f5ab7ce5d5dbded561c7174b727a",
+        "wickshade-studio/world.js": "949c2621a5553cfa23cfcf3a79c4e42e32466c0b37f080c0dea27e192a7beb21"
+    }
+}

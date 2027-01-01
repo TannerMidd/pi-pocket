@@ -1,0 +1,141 @@
+// The showcase harness (design §5, Track F): it finds the 2 showcases, Wickshade Studio and Data Lab, and uses their
+// files unchanged. It copies their modules into a drop-in folder, checks that they are the files that a fixture was
+// made with, and runs each showcase's own tests against this checkout.
+//
+// The showcases are not in this repository. `PI_POCKET_SHOWCASES` names the folder that holds `wickshade-studio/` and
+// `data-lab/`; with no variable, the harness looks next to this checkout (the `pocket-malleable` layout). When they
+// are not there, the tests that need them skip and say why.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+/** The modules of each showcase, as entries of its `extensions/` folder. */
+export const SHOWCASES = {
+    "wickshade-studio": [
+        "wickshade-studio.ts",
+        "wickshade-studio",
+        "wickshade-studio-shell.ts",
+        "wickshade-studio-shell",
+    ],
+    "data-lab": ["data-lab.ts", "data-lab"],
+} as const;
+
+export type Showcase = keyof typeof SHOWCASES;
+
+/** Each showcase's own test files, and what they need. */
+export const OWN_TESTS: Readonly<Record<Showcase, readonly string[]>> = {
+    "wickshade-studio": ["test/studio.test.ts", "test/world.test.ts"],
+    // `test/live.test.mjs` needs a running server with its people and the Polars engine: see `liveTests` below.
+    "data-lab": ["test/safety.test.ts"],
+};
+
+/** The folder that holds both showcases, or undefined. */
+export const showcaseRoot: string | undefined = [
+    process.env.PI_POCKET_SHOWCASES,
+    resolve(checkout, ".."),
+].find(
+    (folder) =>
+        folder !== undefined &&
+        folder !== "" &&
+        Object.keys(SHOWCASES).every((name) => existsSync(join(folder, name, "extensions"))),
+);
+
+/** Why a showcase test cannot run here, or false when it can (for `test(..., { skip })`). */
+export const showcaseSkip: string | false =
+    showcaseRoot === undefined &&
+    "the showcases are not here: set PI_POCKET_SHOWCASES to the folder with wickshade-studio/ and data-lab/";
+
+function root(): string {
+    if (showcaseRoot === undefined) {
+        throw new Error(showcaseSkip || "No showcases.");
+    }
+
+    return showcaseRoot;
+}
+
+/** The SHA-256 of each module file of the showcases, by its path in a drop-in folder. */
+export function showcaseHashes(): Record<string, string> {
+    const sums: Record<string, string> = {};
+
+    for (const [name, entries] of Object.entries(SHOWCASES)) {
+        const base = join(root(), name, "extensions");
+
+        for (const entry of entries) {
+            const from = join(base, entry);
+            const paths = statSync(from).isDirectory()
+                ? readdirSync(from, { recursive: true, withFileTypes: true })
+                      .filter((each) => each.isFile())
+                      .map((each) => join(each.parentPath, each.name))
+                : [from];
+
+            for (const path of paths) {
+                sums[relative(base, path).split(sep).join("/")] = createHash("sha256")
+                    .update(readFileSync(path))
+                    .digest("hex");
+            }
+        }
+    }
+
+    return Object.fromEntries(Object.entries(sums).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** Copy the showcases' modules, unchanged, into a drop-in folder. They stay off until a test turns them on. */
+export function installShowcases(
+    folder: string,
+    names: readonly Showcase[] = ["wickshade-studio", "data-lab"],
+): void {
+    for (const name of names) {
+        for (const entry of SHOWCASES[name]) {
+            cpSync(join(root(), name, "extensions", entry), join(folder, entry), {
+                recursive: true,
+            });
+        }
+    }
+}
+
+export interface OwnTestRun {
+    readonly code: number | null;
+    readonly pass: number;
+    readonly fail: number;
+    readonly skipped: number;
+    readonly output: string;
+}
+
+/**
+ * Run a showcase's own tests, unchanged, in its folder, against this checkout: `pi-pocket` and `pi-pocket/*` resolve
+ * here (`showcase-resolve.mjs`) instead of the showcase's own hook, which points at another checkout.
+ */
+export function runOwnTests(name: Showcase, files = OWN_TESTS[name]): Promise<OwnTestRun> {
+    const hook = join(checkout, "test/fixtures/showcase-resolve.mjs");
+    // Under `node --test`, NODE_TEST_CONTEXT makes a child test run report to its parent: the child reports alone.
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    const child = spawn(process.execPath, ["--import", hook, "--test", ...files], {
+        cwd: join(root(), name),
+        env: { ...env, NODE_OPTIONS: "" },
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+
+    child.stdout.on("data", (chunk: Buffer) => (output += chunk));
+    child.stderr.on("data", (chunk: Buffer) => (output += chunk));
+
+    return new Promise((done, failed) => {
+        child.on("error", failed);
+        child.on("close", (code) => {
+            const count = (label: string) =>
+                Number(new RegExp(`^ℹ ${label} (\\d+)$`, "m").exec(output)?.[1] ?? NaN);
+
+            done({
+                code,
+                pass: count("pass"),
+                fail: count("fail"),
+                skipped: count("skipped"),
+                output,
+            });
+        });
+    });
+}
