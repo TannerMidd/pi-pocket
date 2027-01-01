@@ -1,0 +1,254 @@
+{
+    "manifest": {
+        "name": "wickshade-studio",
+        "api": 2,
+        "server": "wickshade-studio.ts",
+        "browser": {
+            "entry": "wickshade-studio/index.js",
+            "access": "owner",
+            "transcript": true
+        },
+        "agent": {
+            "entry": "wickshade-studio/agent.ts",
+            "timeoutMs": 300000
+        },
+        "data": {
+            "quotaMiB": 256,
+            "tables": {
+                "jobs": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "kind": "str",
+                        "lane": "str",
+                        "state": "str",
+                        "title": "str",
+                        "spec": "str",
+                        "engine": "str",
+                        "ref": "str",
+                        "order": "int",
+                        "createdAt": "int",
+                        "startedAt": "int",
+                        "endedAt": "int",
+                        "pid": "int",
+                        "exit": "int",
+                        "reason": "str",
+                        "tail": "str",
+                        "result": "str",
+                        "by": "str",
+                        "session": "int"
+                    },
+                    "indexes": {
+                        "by_state": ["state", "order"],
+                        "recent": ["createdAt"]
+                    }
+                },
+                "renders": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "job": "str",
+                        "scene": "str",
+                        "change": "str",
+                        "engine": "str",
+                        "variant": "str",
+                        "frame": "int",
+                        "w": "int",
+                        "h": "int",
+                        "bytes": "int",
+                        "sha": "str",
+                        "path": "str",
+                        "faults": "str",
+                        "metrics": "str",
+                        "kept": "bool",
+                        "shot": "str",
+                        "preview": "bool",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_scene": ["scene", "at"],
+                        "by_kept": ["kept", "at"],
+                        "by_job": ["job", "frame"]
+                    }
+                },
+                "sources": {
+                    "version": 1,
+                    "key": ["knot", "version"],
+                    "fields": {
+                        "knot": "str",
+                        "version": "int",
+                        "text": "str",
+                        "note": "str",
+                        "by": "str",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_knot": ["knot", "version"]
+                    }
+                },
+                "runners": {
+                    "version": 1,
+                    "key": ["rev"],
+                    "fields": {
+                        "rev": "str",
+                        "path": "str",
+                        "bytes": "int",
+                        "builtAt": "int",
+                        "buildMs": "int",
+                        "verbs": "str",
+                        "usedAt": "int"
+                    },
+                    "indexes": {
+                        "by_use": ["usedAt"]
+                    }
+                },
+                "testruns": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "change": "str",
+                        "rev": "str",
+                        "passed": "int",
+                        "failed": "int",
+                        "cached": "int",
+                        "executed": "int",
+                        "ok": "bool",
+                        "ms": "int",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_change": ["change", "at"]
+                    }
+                },
+                "tests": {
+                    "version": 1,
+                    "key": ["run", "name"],
+                    "fields": {
+                        "run": "str",
+                        "name": "str",
+                        "verdict": "str",
+                        "cached": "bool",
+                        "cone": "str"
+                    },
+                    "indexes": {
+                        "by_run": ["run", "name"]
+                    }
+                },
+                "compares": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "change": "str",
+                        "run": "str",
+                        "scene": "str",
+                        "sceneName": "str",
+                        "before": "str",
+                        "after": "str",
+                        "diff": "str",
+                        "changed": "int",
+                        "total": "int",
+                        "box": "str",
+                        "added": "int",
+                        "removed": "int",
+                        "dms": "int",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_change": ["change", "at"],
+                        "by_run": ["run", "scene"]
+                    }
+                },
+                "changes": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "knot": "str",
+                        "slug": "str",
+                        "name": "str",
+                        "summary": "str",
+                        "branch": "str",
+                        "worktree": "str",
+                        "base": "str",
+                        "baseRev": "str",
+                        "head": "str",
+                        "state": "str",
+                        "session": "int",
+                        "commits": "str",
+                        "lastBuild": "str",
+                        "lastTest": "str",
+                        "lastCompare": "str",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_state": ["state", "at"],
+                        "recent": ["at"]
+                    }
+                },
+                "facts": {
+                    "version": 1,
+                    "key": ["name"],
+                    "fields": {
+                        "name": "str",
+                        "value": "str"
+                    }
+                },
+                "queue": {
+                    "version": 1,
+                    "fields": {
+                        "job": "str",
+                        "kind": "str",
+                        "title": "str",
+                        "lane": "str",
+                        "state": "str",
+                        "order": "num",
+                        "reason": "str",
+                        "at": "num",
+                        "started": "num",
+                        "ended": "num",
+                        "ref": "str",
+                        "result": "str"
+                    },
+                    "indexes": {
+                        "recent": ["at"],
+                        "byJob": ["job", "at"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "shots": {
+                    "version": 1,
+                    "fields": {
+                        "render": "str",
+                        "job": "str",
+                        "scene": "str",
+                        "sceneName": "str",
+                        "change": "str",
+                        "engine": "str",
+                        "variant": "str",
+                        "frame": "num",
+                        "frames": "num",
+                        "w": "num",
+                        "h": "num",
+                        "ms": "num",
+                        "faults": "num",
+                        "kept": "bool",
+                        "at": "num"
+                    },
+                    "indexes": {
+                        "recent": ["at"],
+                        "kept": ["kept", "at"],
+                        "byScene": ["scene", "at"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                }
+            }
+        }
+    },
+    "origin": "derived"
+}

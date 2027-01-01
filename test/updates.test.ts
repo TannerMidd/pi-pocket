@@ -25,6 +25,7 @@ import {
     updatePaths,
     writePending,
 } from "../src/server/update-state.ts";
+import { BACKUP_MARKER, backupBeforeStart } from "../src/launcher/backup-step.ts";
 import {
     changedFiles,
     newer,
@@ -271,6 +272,102 @@ test("changes not committed, commits the release lacks, and no launcher each sto
     }).updates.check();
 
     assert.match(alone.blockers.join("\n"), /without its launcher/);
+});
+
+test("the new version starts only after a verified backup, with the server stopped", async () => {
+    // A launcher that cannot make the backup (an older one): the update waits for a new start.
+    const { upstream, app, first } = setUp();
+
+    release(upstream, "1.1.0");
+
+    const old = updater(app, upstream, () => releaseOf("1.1.0"), { backup: false }).updates;
+    const stopped = await old.check();
+
+    assert.match(stopped.blockers.join("\n"), /cannot make the verified backup/);
+    await assert.rejects(old.apply(), /cannot make the verified backup/);
+    assert.equal(readPending(app), undefined);
+
+    // A launcher that makes it: the update goes ahead, and the new version waits on disk for its start.
+    const { updates } = updater(app, upstream, () => releaseOf("1.1.0"), { backup: true });
+
+    assert.deepEqual((await updates.check()).blockers, []);
+    await updates.apply();
+    assert.equal(readPending(app)?.toVersion, "1.1.0");
+
+    const data = join(root, `backup-data-${made}`);
+    const marker = {
+        version: 1,
+        path: join(root, "the-backup"),
+        at: new Date(0).toISOString(),
+        knots: 2,
+        links: 1,
+        grants: 3,
+        documents: { "pocket.knot-catalog": "a".repeat(64) },
+    };
+    const ran: string[] = [];
+    const step = (backup: () => Promise<number | null>, rollBack = () => rollBackUpdate(app)) =>
+        backupBeforeStart({
+            appRoot: app,
+            data,
+            backup: () => {
+                ran.push("backup");
+
+                return backup();
+            },
+            pending: () => readPending(app),
+            rollBack,
+        });
+
+    mkdirSync(data, { recursive: true });
+
+    // The backup command fails (or writes no verified marker): 1.1.0 does not start. The update goes back.
+    writeFileSync(join(data, BACKUP_MARKER), JSON.stringify({ ...marker, documents: [] }));
+
+    const failed = await step(async () => 1);
+
+    assert.equal(failed.start, true);
+    assert.match(failed.line ?? "", /did not verify \(exit code 1\)\. The update does not start/);
+    assert.equal(run(app, ["rev-parse", "HEAD"]), first, "the version before is back");
+    assert.equal(readPending(app), undefined);
+
+    // Again, with a release whose notes warn of a step that cannot be undone: nothing starts.
+    const warned = updater(
+        app,
+        upstream,
+        () => releaseOf("1.1.0", { notes: "> [!WARNING]\n> One way." }),
+        {
+            backup: true,
+        },
+    ).updates;
+
+    await warned.check();
+    await warned.apply({ confirmWarning: true });
+
+    const waiting = readPending(app)!;
+    const stuck = await step(async () => 1);
+
+    assert.equal(stuck.start, false);
+    assert.match(stuck.line, /Pi Pocket 1\.1\.0 does not start without one/);
+
+    // The backup command makes and verifies the marker: the new version starts, and the update stays to finish.
+    writePending(app, { ...waiting, oneWay: false });
+    ran.length = 0;
+
+    const verified = await step(async () => {
+        writeFileSync(join(data, BACKUP_MARKER), JSON.stringify(marker));
+
+        return 0;
+    });
+
+    assert.deepEqual(verified, {
+        start: true,
+        line: `Made and verified a backup of the data folder, in ${marker.path}.`,
+    });
+    assert.equal(readPending(app)?.toVersion, "1.1.0");
+
+    // With a verified marker, nothing runs again.
+    assert.deepEqual(await step(async () => assert.fail("no second backup")), { start: true });
+    assert.deepEqual(ran, ["backup"]);
 });
 
 test("a tag whose version is not the release's, and a checkout ahead of the release, are not updated", async () => {

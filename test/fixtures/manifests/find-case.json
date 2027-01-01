@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "find-case",
+        "api": 2,
+        "server": "find-case.ts",
+        "browser": {
+            "entry": "find-case.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

@@ -1,0 +1,338 @@
+{
+    "manifest": {
+        "name": "data-lab",
+        "api": 2,
+        "server": "data-lab.ts",
+        "browser": {
+            "entry": "data-lab/index.js",
+            "access": "view",
+            "transcript": true,
+            "editor": true,
+            "screens": true
+        },
+        "agent": {
+            "entry": "data-lab/agent.ts",
+            "timeoutMs": 120000
+        },
+        "data": {
+            "quotaMiB": 1024,
+            "tables": {
+                "trips": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "int",
+                        "pickup": "int",
+                        "dropoff": "int",
+                        "passengers": "int",
+                        "distance": "num",
+                        "fare": "num",
+                        "tip": "num",
+                        "total": "num",
+                        "cents": "int",
+                        "pu": "int",
+                        "dropZone": "int",
+                        "payment": "int",
+                        "minutes": "num"
+                    },
+                    "indexes": {
+                        "by_pickup": ["pickup"],
+                        "by_zone": ["pu", "pickup"],
+                        "by_total": ["cents"]
+                    }
+                },
+                "commits": {
+                    "version": 1,
+                    "key": ["sha"],
+                    "fields": {
+                        "sha": "str",
+                        "repo": "str",
+                        "author": "str",
+                        "domain": "str",
+                        "at": "int",
+                        "subject": "str",
+                        "files": "int",
+                        "added": "int",
+                        "removed": "int"
+                    },
+                    "indexes": {
+                        "by_repo": ["repo", "at"],
+                        "by_at": ["at"]
+                    }
+                },
+                "calls": {
+                    "version": 2,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "at": "int",
+                        "session": "int",
+                        "title": "str",
+                        "model": "str",
+                        "provider": "str",
+                        "input": "int",
+                        "output": "int",
+                        "cacheRead": "int",
+                        "cacheWrite": "int",
+                        "cost": "num",
+                        "ms": "int",
+                        "ttft": "int",
+                        "tools": "int"
+                    },
+                    "indexes": {
+                        "by_at": ["at"],
+                        "by_session": ["session", "at"]
+                    }
+                },
+                "datasets": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "name": "str",
+                        "table": "str",
+                        "kind": "str",
+                        "path": "str",
+                        "source": "str",
+                        "rows": "int",
+                        "bytes": "int",
+                        "columns": "str",
+                        "stored": "int",
+                        "state": "str",
+                        "progress": "num",
+                        "knot": "str",
+                        "sourceRow": "str",
+                        "version": "int",
+                        "updatedAt": "int"
+                    },
+                    "indexes": {
+                        "by_at": ["updatedAt"]
+                    }
+                },
+                "cells": {
+                    "version": 1,
+                    "key": ["notebook", "id"],
+                    "fields": {
+                        "notebook": "str",
+                        "id": "str",
+                        "kind": "str",
+                        "name": "str",
+                        "source": "str",
+                        "chart": "str",
+                        "order": "int",
+                        "by": "str",
+                        "lastRun": "str",
+                        "version": "int",
+                        "updatedAt": "int",
+                        "x": "int",
+                        "y": "int",
+                        "w": "int",
+                        "h": "int",
+                        "inputs": "str"
+                    },
+                    "indexes": {
+                        "by_notebook": ["notebook", "order"]
+                    }
+                },
+                "runs": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "notebook": "str",
+                        "cell": "str",
+                        "kind": "str",
+                        "sql": "str",
+                        "by": "str",
+                        "who": "str",
+                        "agent": "int",
+                        "role": "str",
+                        "session": "int",
+                        "ms": "num",
+                        "rows": "int",
+                        "error": "str",
+                        "chart": "str",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_notebook": ["notebook", "at"],
+                        "by_at": ["at"]
+                    }
+                },
+                "results": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "body": "str",
+                        "bytes": "int",
+                        "at": "int"
+                    }
+                },
+                "comments": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "knot": "str",
+                        "cell": "str",
+                        "by": "str",
+                        "text": "str",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_knot": ["knot", "at"]
+                    }
+                },
+                "pending": {
+                    "version": 1,
+                    "key": ["id"],
+                    "fields": {
+                        "id": "str",
+                        "notebook": "str",
+                        "card": "str",
+                        "target": "str",
+                        "sql": "str",
+                        "by": "str",
+                        "session": "int",
+                        "state": "str",
+                        "result": "str",
+                        "at": "int"
+                    },
+                    "indexes": {
+                        "by_notebook": ["notebook", "at"],
+                        "by_state": ["state", "at"]
+                    }
+                },
+                "facts": {
+                    "version": 1,
+                    "key": ["name"],
+                    "fields": {
+                        "name": "str",
+                        "value": "str"
+                    }
+                },
+                "sources": {
+                    "version": 1,
+                    "fields": {
+                        "name": "str",
+                        "table": "str",
+                        "kind": "str",
+                        "rows": "num",
+                        "stored": "num",
+                        "state": "str",
+                        "progress": "num",
+                        "at": "num"
+                    },
+                    "indexes": {
+                        "recent": ["at"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "activity": {
+                    "version": 1,
+                    "fields": {
+                        "source": {
+                            "ref": "sources",
+                            "optional": true
+                        },
+                        "card": "str",
+                        "who": "str",
+                        "whoName": "str",
+                        "agent": "bool",
+                        "role": "str",
+                        "notebook": "str",
+                        "cell": "str",
+                        "ms": "num",
+                        "rows": "num",
+                        "at": "num"
+                    },
+                    "indexes": {
+                        "recent": ["at"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "spend": {
+                    "version": 1,
+                    "fields": {
+                        "day": "str",
+                        "model": "str",
+                        "calls": "num",
+                        "input": "num",
+                        "output": "num",
+                        "cost": "num",
+                        "at": "num"
+                    },
+                    "indexes": {
+                        "byDay": ["day"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "runlog": {
+                    "version": 1,
+                    "fields": {
+                        "source": "str",
+                        "card": "str",
+                        "who": "str",
+                        "whoName": "str",
+                        "agent": "bool",
+                        "role": "str",
+                        "notebook": "str",
+                        "cell": "str",
+                        "ms": "num",
+                        "rows": "num",
+                        "at": "num"
+                    },
+                    "indexes": {
+                        "recent": ["at"],
+                        "byBoard": ["notebook", "at"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "models": {
+                    "version": 1,
+                    "fields": {
+                        "name": "str",
+                        "provider": "str"
+                    },
+                    "indexes": {
+                        "byName": ["name"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "usage": {
+                    "version": 1,
+                    "fields": {
+                        "model": {
+                            "ref": "models"
+                        },
+                        "day": "str",
+                        "calls": "num",
+                        "input": "num",
+                        "output": "num",
+                        "cost": "num",
+                        "at": "num"
+                    },
+                    "indexes": {
+                        "byDay": ["day"],
+                        "byModel": ["model", "day"]
+                    },
+                    "scope": "app",
+                    "live": "deltas"
+                }
+            }
+        },
+        "knots": {
+            "notebook": {
+                "liveHub": true
+            },
+            "dataset": {}
+        }
+    },
+    "origin": "derived"
+}

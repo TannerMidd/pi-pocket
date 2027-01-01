@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "quiet-note",
+        "api": 2,
+        "server": "quiet-note.ts",
+        "browser": {
+            "entry": "quiet-note.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

@@ -13,6 +13,100 @@ import type { PocketApp } from "../app.ts";
 import { HttpError } from "../errors.ts";
 import { ExtensionRequest } from "../extension-request.ts";
 import type { ManagedAccess } from "../record-stores.ts";
+import type { User } from "../config.ts";
+import { runningCall } from "./tool-call.ts";
+
+/** The agent of a running tool call, as `web.data` reads and writes for it (`data-web.ts`). */
+export interface CallAudience {
+    readonly requester: User;
+    /** Everyone else who sees the session now, but the owner: the lowest role of all of them counts. */
+    readonly others: readonly User[];
+    /** Records access with that audience, over the call's session, for reads and writes. */
+    readonly access: ManagedAccess;
+    readonly close: () => void;
+}
+
+/**
+ * The audience of a tool call that runs now in its session (beta 5 design §2.1): the person who asked, while they may
+ * still steer, and everyone else who sees the session. Throws 403 when the call does not run, or nobody may steer.
+ * `live` runs before each use of the access too (the agent entry's step check).
+ */
+export async function callAudience(
+    app: PocketApp,
+    call: ToolCallRef,
+    live: () => void = () => {},
+): Promise<CallAudience> {
+    live();
+
+    const { conversationId: source } = await runningCall(app, call);
+    const denied = () =>
+        new HttpError(403, "A current tool call with steering access is required.");
+
+    const people = () => {
+        live();
+
+        const requester = app.steeringUser(source, app.attribution.requesterOf(source));
+
+        if (requester === undefined) {
+            throw denied();
+        }
+
+        const others = app.config.users.filter(
+            (user) => user.id !== requester.id && user.role !== "owner" && app.canSee(user, source),
+        );
+
+        return { requester, others };
+    };
+
+    const { requester, others } = people();
+    const scope = new ExtensionRequest(app, requester.id, "steer", source);
+
+    const check = () => {
+        const now = people();
+
+        if (
+            now.requester.id !== requester.id ||
+            now.others.map((user) => user.id).join() !== others.map((user) => user.id).join()
+        ) {
+            throw denied();
+        }
+
+        scope.current();
+    };
+
+    const access: ManagedAccess = {
+        source,
+        audience: {
+            actor: requester.id,
+            owner: requester.role === "owner",
+            manage: false,
+            others: others.map((user) => user.id),
+        },
+        context: scope.context,
+        snapshot: (async (...args: unknown[]) => {
+            check();
+
+            const answer = await Reflect.apply(scope.snapshot, scope, args);
+
+            check();
+
+            return answer;
+        }) as ManagedAccess["snapshot"],
+        commit: (change) =>
+            scope.commit(async (tx) => {
+                check();
+                await runningCall(app, call);
+
+                const result = await change(tx);
+
+                check();
+
+                return result;
+            }),
+    };
+
+    return { requester, others, access, close: scope.close };
+}
 
 export function recordTool(
     app: PocketApp,

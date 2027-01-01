@@ -1,0 +1,25 @@
+{
+    "manifest": {
+        "name": "book-club",
+        "api": 2,
+        "server": "book-club.ts",
+        "browser": {
+            "entry": "book-club.js",
+            "access": "view"
+        },
+        "data": {
+            "tables": {
+                "books": {
+                    "version": 1,
+                    "fields": {
+                        "title": "str"
+                    },
+                    "share": "rows",
+                    "scope": "app",
+                    "live": "deltas"
+                }
+            }
+        }
+    },
+    "origin": "derived"
+}

@@ -1591,5 +1591,102 @@ export const KnotRetireDoc = defineDoc<{ jobs: Record<string, KnotRetireJob> }>(
     initial: () => ({ jobs: {} }),
 });
 
+// ─── Knots on indexed records (beta 5, design §2.2): additive documents that beta 4 never reads ───
+
+/**
+ * A host table of the records tier, as the records engine stores an app-scope set (`SavedRows`): `revision` changes with
+ * each commit that changes a row, and `rows` holds the rows by key. The server keeps its indexes in memory
+ * (`knot-store.ts`).
+ */
+export type KnotTableDoc<F extends KnotTableRow = KnotTableRow> = {
+    revision: string;
+    version: number;
+    schema: string;
+    rows: Record<string, F>;
+};
+
+/** A row of a host table: scalar fields only. */
+export type KnotTableRow = { [field: string]: string | number | boolean };
+
+/** A row of `@pocket:knots`: the scalar fields of `KnotRow`; `summary` and `storageRef` are JSON strings. */
+export type KnotEnvelopeFields = {
+    type: string;
+    schemaVersion: number;
+    name: string;
+    description?: string;
+    ownerId: string;
+    placeId?: string;
+    conversationId?: number;
+    archivedAt?: number;
+    createdAt: number;
+    updatedAt: number;
+    revision: number;
+    summary: string;
+    storageRef: string;
+};
+
+/** A row of `@pocket:knot-subjects`: 1 grant. The only authority for grants after the switch. */
+export type KnotSubjectFields = {
+    knot: string;
+    kind: "person" | "group";
+    subject: string;
+    role: KnotGrantRole;
+};
+
+/** A row of `@pocket:knot-links`, keyed by its `kln_` id. */
+export type KnotLinkFields = {
+    from: string;
+    to: string;
+    rel: string;
+    createdBy: string;
+    createdAt: number;
+};
+
+const knotTable = <F extends KnotTableRow>(kind: string, schema: string) =>
+    defineDoc<KnotTableDoc<F>>({
+        kind,
+        version: 1,
+        scope: "session",
+        initial: () => ({ revision: "", version: 1, schema, rows: {} }),
+        // A table can hold 32 MiB: a base now and then, not at every commit.
+        checkpointWhen: (_value: unknown, _ops: unknown, info: CheckpointInfo) =>
+            info.deltasSinceBase >= 256,
+    });
+
+/** `@pocket:knots`: the knot envelopes, after the switch (`KnotStoreDoc`). */
+export const KnotEnvelopesDoc = knotTable<KnotEnvelopeFields>(
+    "pocket.record-app.@pocket.knots",
+    "@pocket:knots",
+);
+/** `@pocket:knot-subjects`: 1 row per grant, after the switch. */
+export const KnotSubjectsDoc = knotTable<KnotSubjectFields>(
+    "pocket.record-app.@pocket.knot-subjects",
+    "@pocket:knot-subjects",
+);
+/** `@pocket:knot-links`: the links between knots, after the switch. */
+export const KnotLinksDoc = knotTable<KnotLinkFields>(
+    "pocket.record-app.@pocket.knot-links",
+    "@pocket:knot-links",
+);
+
+/**
+ * The switch marker `pocket.knot-store` (`KnotStoreMarker`, `api/data.ts`). Empty until the switch; 1 Durable commit
+ * writes `version: 2` and the counts, and from that commit the 3 tables above are the only authority for envelopes,
+ * grants and links. `KnotCatalogDoc` is never written again.
+ */
+export const KnotStoreDoc = defineDoc<{
+    version?: 2;
+    knots?: number;
+    links?: number;
+    subjects?: number;
+    at?: string;
+}>({
+    kind: "pocket.knot-store",
+    version: 1,
+    scope: "session",
+    initial: () => ({}),
+    checkpointWhen: () => true,
+});
+
 // The documents of owned stores (Track 2, depth): one barrel line, so that Track 2 never edits this file.
 export * from "./owned-store-docs.ts";

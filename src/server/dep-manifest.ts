@@ -1,4 +1,8 @@
-/** `piPocket.build` of an extension's `package.json`, checked: entry points and declared native prebuilds only. */
+/**
+ * `piPocket.build` of an extension's `package.json`, checked: entry points, declared native prebuilds, and the sidecar
+ * libraries of each prebuild (`libraries`, design §4 bug 3). The beta 5 manifest says the same as
+ * `build.native.<addon>.platforms.<platform>.{package, binary, libraries}` (`buildOfPackage` in `module-manifest.ts`).
+ */
 import type { PocketBuildManifest, SupportedPlatformArch } from "./api/dep-builder.ts";
 import { HttpError } from "./errors.ts";
 import { PLATFORMS } from "./dep-lockfile.ts";
@@ -9,6 +13,37 @@ const ENTRY =
 const ADDON = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const BINARY = /^(?:\.\/)?[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.node$/;
+
+/** A sidecar library: a file name right beside the `.node` (`@loader_path`, `$ORIGIN`, the same folder on Windows). */
+export const LIBRARY = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\.(?:dylib|dll|so(?:\.\d+)*)$/;
+export const MAX_LIBRARIES = 8;
+
+/** A native prebuild, with the sidecar libraries kept next to its `.node`. */
+export interface NativePrebuild {
+    readonly package: string;
+    readonly binaryPath: string;
+    readonly libraries?: readonly string[];
+}
+
+/** The sidecar libraries of a prebuild: file names only, up to 8. Throws in words for the author. */
+export function nativeLibraries(value: unknown, field: string): string[] | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+
+    if (
+        !Array.isArray(value) ||
+        value.length > MAX_LIBRARIES ||
+        value.some((name) => typeof name !== "string" || !LIBRARY.test(name)) ||
+        new Set(value).size !== value.length
+    ) {
+        throw bad(
+            `${field}: give up to ${MAX_LIBRARIES} library file names right beside the .node (.dylib, .so or .dll), each once.`,
+        );
+    }
+
+    return value as string[];
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -66,9 +101,7 @@ export function buildManifest(value: unknown): PocketBuildManifest {
                 );
             }
 
-            const platforms: Partial<
-                Record<SupportedPlatformArch, { package: string; binaryPath: string }>
-            > = {};
+            const platforms: Partial<Record<SupportedPlatformArch, NativePrebuild>> = {};
 
             for (const [platform, prebuild] of Object.entries(spec.platforms)) {
                 if (
@@ -82,13 +115,19 @@ export function buildManifest(value: unknown): PocketBuildManifest {
                     prebuild.binaryPath.includes("..")
                 ) {
                     throw bad(
-                        `piPocket.build.nativeAddons.${addon}.platforms.${platform}: give a package and the relative binaryPath of its .node file. Platforms: ${PLATFORMS.join(", ")}.`,
+                        `piPocket.build.nativeAddons.${addon}.platforms.${platform}: give a package, the relative binaryPath of its .node file, and its libraries if any. Platforms: ${PLATFORMS.join(", ")}.`,
                     );
                 }
+
+                const libraries = nativeLibraries(
+                    prebuild.libraries,
+                    `piPocket.build.nativeAddons.${addon}.platforms.${platform}.libraries`,
+                );
 
                 platforms[platform as SupportedPlatformArch] = {
                     package: prebuild.package,
                     binaryPath: prebuild.binaryPath.replace(/^\.\//, ""),
+                    ...(libraries !== undefined && { libraries }),
                 };
             }
 

@@ -1,0 +1,44 @@
+{
+    "manifest": {
+        "name": "project-data",
+        "api": 2,
+        "server": "project-data.ts",
+        "browser": {
+            "entry": "project-data.js",
+            "access": "owner"
+        },
+        "data": {
+            "tables": {
+                "projects": {
+                    "version": 1,
+                    "fields": {
+                        "name": "str"
+                    },
+                    "share": "rows",
+                    "scope": "app",
+                    "live": "deltas"
+                },
+                "tasks": {
+                    "version": 1,
+                    "fields": {
+                        "project": {
+                            "ref": "projects"
+                        },
+                        "title": "str",
+                        "done": "bool",
+                        "hours": "num"
+                    },
+                    "indexes": {
+                        "workload": ["done", "project", "title"],
+                        "byTitle": ["title"]
+                    },
+                    "share": "rows",
+                    "scope": "app",
+                    "live": "deltas"
+                }
+            }
+        },
+        "provides": ["cap:project-workload"]
+    },
+    "origin": "derived"
+}

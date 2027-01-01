@@ -6,12 +6,18 @@
  * - `GET /api/knots` lists (query: type, interface, placeId, includeAncestors, includeArchived, q, orderBy, direction,
  *   limit, after); `POST /api/knots` makes one.
  * - `GET /api/knots/types` lists the knot types the server knows.
+ * - `GET /api/knots/store` (the owner only): where knots are kept now (`mode`: `read-only`, `held`, or `indexed`), the
+ *   knots that do not fit the new limits while `held`, and its line for Tools → Extensions → Knots.
+ *   `POST /api/knots/store/retry`: Try again.
  * - `GET|POST /api/knots/sharing` reads or changes the sharing of the native tree, where a grant can be `participate`.
  * - `POST /api/knots/places/:placeId/grants` (`{ user | group, access: participate | read | edit | manage | null }`).
  * - `GET /api/knots/:id` (query: throughPlaceId, or through), `DELETE /api/knots/:id`.
  * - `POST /api/knots/:id/actions/:action`, `PUT /api/knots/:id/place`, `PUT /api/knots/:id/archived`,
  *   `PUT /api/knots/:id/grants`.
  * - `GET|POST /api/knots/:id/links` (query: direction, rel), `DELETE /api/knots/:id/links/:linkId`.
+ * - `GET /api/knots/:id/inspector` (query: through): what the host's inspector shows (`knot-inspector.ts`).
+ *   `POST /api/knots/:id/inspector/actions/:action` (`{ input, confirm?, throughPlaceId? }`): an inspector action; one
+ *   with `danger` answers 409 `{ error, confirm }` until `confirm` is that text.
  * - `GET /api/knots/:id/stream`: server-sent events of a knot whose type has `liveHub`: `ready`, `presence`, `knot`,
  *   `event` (the type's own), `closed`, `deleted`. `GET|POST|DELETE /api/knots/:id/presence`.
  */
@@ -22,6 +28,8 @@ import { HttpError } from "../errors.ts";
 import { PRESENCE_MAX, ThingHub } from "../thing-hub.ts";
 import type { KnotQuery } from "../api/knots.ts";
 import type { Knots } from "../knot-mesh.ts";
+import { heldLine } from "../knot-migration.ts";
+import { inspectKnot, inspectorInvoke } from "../knot-inspector.ts";
 import { type ApiRequest, json, readJson } from "./io.ts";
 
 const flag = (value: string | null) =>
@@ -66,6 +74,21 @@ function queryOf(url: URL): KnotQuery {
 }
 
 const PING_MS = 15_000;
+
+/** What the owner sees of the move (design §2.2 step 2). */
+async function knotStoreState(knots: Knots) {
+    await knots.store.ready().catch(() => {});
+
+    const { mode, held } = knots.store;
+
+    return {
+        mode,
+        ...(held === undefined ? {} : { held, line: heldLine(held) }),
+        ...(mode === "read-only"
+            ? { line: "Knots are read-only until a verified backup: pi-pocket backup --verify." }
+            : {}),
+    };
+}
 
 /** One knot's event stream. The hub checks the person's role before each frame; a slow tab is cut off. */
 async function knotStream(
@@ -168,6 +191,20 @@ export async function knotRoutes(
         }
     }
 
+    if (first === "store" && (parts.length === 1 || (parts.length === 2 && second === "retry"))) {
+        if (user.role !== "owner") {
+            throw new HttpError(403, "Only the owner sees where knots are kept.");
+        }
+
+        if (parts.length === 2 && method === "POST") {
+            await knots.store.retry().catch(() => {});
+        } else if (parts.length === 2 || method !== "GET") {
+            throw new HttpError(405, "Use GET, or POST to retry.");
+        }
+
+        return json(response, 200, await knotStoreState(knots));
+    }
+
     if (parts.length === 1 && first === "types" && method === "GET") {
         return json(response, 200, { items: service.typeList() });
     }
@@ -262,6 +299,40 @@ export async function knotRoutes(
                 200,
                 await service.setGrant(person, first, target, body.role as never),
             );
+        }
+    }
+
+    if (second === "inspector") {
+        if (parts.length === 2 && method === "GET") {
+            return json(
+                response,
+                200,
+                await inspectKnot(
+                    service,
+                    person,
+                    first,
+                    { person: (id) => knots.personName(id) },
+                    url.searchParams.get("through") ?? undefined,
+                ),
+            );
+        }
+
+        if (parts.length === 4 && third === "actions" && method === "POST") {
+            const body = await readJson<Record<string, unknown>>(request);
+
+            try {
+                const output = await inspectorInvoke(service, person, first, parts[3]!, body);
+
+                return json(response, 200, { output: output ?? null });
+            } catch (error) {
+                const { code, danger } = error as { code?: unknown; danger?: unknown };
+
+                if (code === "confirm") {
+                    return json(response, 409, { error: danger, confirm: danger });
+                }
+
+                throw error;
+            }
         }
     }
 

@@ -85,6 +85,29 @@ export function nameAt(path: string): string {
     return rest;
 }
 
+/** Sidecar libraries of one native addon, at most (as `dep-manifest.ts` takes them). */
+export const MAX_LIBRARIES = 8;
+
+/** A sidecar library: a file name right beside the `.node` (the same rule as `LIBRARY` in `dep-manifest.ts`). */
+const LIBRARY = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,127}\.(?:dylib|dll|so(?:\.\d+)*)$/;
+
+/**
+ * Where a sidecar library is in its package: the file `name` right beside `binaryPath`. The build keeps it beside the
+ * addon under the same name, so a link by `@loader_path`, `$ORIGIN` or the same folder on Windows finds it. Throws when
+ * `name` is not a library file name.
+ */
+export function libraryPath(addon: string, binaryPath: string, name: unknown): string {
+    if (typeof name !== "string" || !LIBRARY.test(name)) {
+        throw bad(
+            `The native addon ${addon}: each library must be a file name right beside its .node (.dylib, .so or .dll), not ${JSON.stringify(name)}.`,
+        );
+    }
+
+    return binaryPath.includes("/")
+        ? `${binaryPath.slice(0, binaryPath.lastIndexOf("/") + 1)}${name}`
+        : name;
+}
+
 /** Check a lockfile read back from disk or memory, seal included. Throws in words for the owner. */
 export function checkLockfile(value: unknown, module?: string): PocketDepsLockfile {
     const lock = value as PocketDepsLockfile;
@@ -139,9 +162,21 @@ export function checkLockfile(value: unknown, module?: string): PocketDepsLockfi
             owner[1].integrity !== binary.tarballIntegrity ||
             binary.platform !== lock.platform ||
             typeof binary.addon !== "string" ||
-            typeof binary.binaryPath !== "string"
+            typeof binary.binaryPath !== "string" ||
+            (binary.libraries !== undefined &&
+                (!Array.isArray(binary.libraries) ||
+                    binary.libraries.length === 0 ||
+                    binary.libraries.length > MAX_LIBRARIES))
         ) {
             throw invalid(`native binary ${binary.addon}`);
+        }
+
+        for (const library of binary.libraries ?? []) {
+            try {
+                libraryPath(binary.addon, binary.binaryPath, library);
+            } catch {
+                throw invalid(`library ${String(library)} of native binary ${binary.addon}`);
+            }
         }
     }
 

@@ -1,0 +1,3242 @@
+{
+    "owner knots?includeArchived=true&limit=100": {
+        "status": 200,
+        "body": {
+            "items": [
+                {
+                    "id": "knt_01a2d215-4cc4-7b8e-9a1b-db7ec08622f0",
+                    "type": "wickshade-studio.scene",
+                    "schemaVersion": 1,
+                    "name": "Teal drop",
+                    "description": "A still of 96×72",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940996,
+                    "updatedAt": 1798820941254,
+                    "revision": 3,
+                    "summary": {
+                        "kind": "still",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": false,
+                        "version": 1
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["comment", "edit", "read", "render"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                    "type": "data-lab.notebook",
+                    "schemaVersion": 1,
+                    "name": "Data Lab",
+                    "description": "Taxi trips, git history and Pi's spend, wired through the Polars engine.",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "placeId": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                    "createdAt": 1798820940230,
+                    "updatedAt": 1798820941237,
+                    "revision": 3,
+                    "summary": {
+                        "cells": 50,
+                        "runs": 0,
+                        "lastRun": 0
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["approve", "comment", "edit", "read", "run"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4cb1-7d86-b6f7-7b5c8f404e4d",
+                    "type": "wickshade-studio.scene",
+                    "schemaVersion": 1,
+                    "name": "Lamp sweep",
+                    "description": "A strip of 96×72",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940977,
+                    "updatedAt": 1798820940980,
+                    "revision": 2,
+                    "summary": {
+                        "kind": "strip",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 8,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["comment", "edit", "read", "render"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4ca8-78ca-9f33-2372c050ad9f",
+                    "type": "wickshade-studio.sprite",
+                    "schemaVersion": 1,
+                    "name": "Clay pebble",
+                    "description": "A sprite of 64×64",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940968,
+                    "updatedAt": 1798820940972,
+                    "revision": 2,
+                    "summary": {
+                        "kind": "sprite",
+                        "w": 64,
+                        "h": 64,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["comment", "edit", "read", "render"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4ca4-770d-a8e7-c867382dd23c",
+                    "type": "wickshade-studio.scene",
+                    "schemaVersion": 1,
+                    "name": "Lit room",
+                    "description": "A still of 168×128",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940964,
+                    "updatedAt": 1798820940966,
+                    "revision": 2,
+                    "summary": {
+                        "kind": "still",
+                        "w": 168,
+                        "h": 128,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["comment", "edit", "read", "render"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4c99-7809-886f-414c6cf515a9",
+                    "type": "wickshade-studio.scene",
+                    "schemaVersion": 1,
+                    "name": "Teal drop",
+                    "description": "A still of 96×72",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940953,
+                    "updatedAt": 1798820940961,
+                    "revision": 2,
+                    "summary": {
+                        "kind": "still",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["comment", "edit", "read", "render"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4b4f-7034-a586-4b82be0f1f78",
+                    "type": "data-lab.dataset",
+                    "schemaVersion": 1,
+                    "name": "Pi's model calls",
+                    "description": "The table calls.",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940623,
+                    "updatedAt": 1798820940626,
+                    "revision": 2,
+                    "summary": {
+                        "rows": 3,
+                        "columns": 1,
+                        "table": "calls"
+                    },
+                    "access": {
+                        "role": "admin",
+                        "capabilities": ["edit", "query", "read", "reimport"],
+                        "via": "Server owner"
+                    },
+                    "available": true
+                }
+            ],
+            "revision": "83d1ddcd42c5d6159fc3a4092df97b904089805f55db7aa47479a8097872f5db"
+        }
+    },
+    "Sam knots?includeArchived=true&limit=100": {
+        "status": 200,
+        "body": {
+            "items": [
+                {
+                    "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                    "type": "data-lab.notebook",
+                    "schemaVersion": 1,
+                    "name": "Data Lab",
+                    "description": "Taxi trips, git history and Pi's spend, wired through the Polars engine.",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "placeId": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                    "createdAt": 1798820940230,
+                    "updatedAt": 1798820941237,
+                    "revision": 3,
+                    "summary": {
+                        "cells": 50,
+                        "runs": 0,
+                        "lastRun": 0
+                    },
+                    "access": {
+                        "role": "participant",
+                        "capabilities": ["comment", "read", "run"],
+                        "via": "Data Lab"
+                    },
+                    "available": true
+                }
+            ],
+            "revision": "520d1557c192e9cc2988c7888556420a072529b837702515390a1e33bd08b5f8"
+        }
+    },
+    "Ana knots?includeArchived=true&limit=100": {
+        "status": 200,
+        "body": {
+            "items": [
+                {
+                    "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                    "type": "data-lab.notebook",
+                    "schemaVersion": 1,
+                    "name": "Data Lab",
+                    "description": "Taxi trips, git history and Pi's spend, wired through the Polars engine.",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "placeId": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                    "createdAt": 1798820940230,
+                    "updatedAt": 1798820941237,
+                    "revision": 3,
+                    "summary": {
+                        "cells": 50,
+                        "runs": 0,
+                        "lastRun": 0
+                    },
+                    "access": {
+                        "role": "viewer",
+                        "capabilities": ["read"],
+                        "via": "Direct"
+                    },
+                    "available": true
+                }
+            ],
+            "revision": "c653bf9948255809cb4a5f06c15b5ed59311b0a9f7ee8285fbc18a9a37879191"
+        }
+    },
+    "Gus knots?includeArchived=true&limit=100": {
+        "status": 200,
+        "body": {
+            "items": [
+                {
+                    "id": "knt_01a2d215-4cc4-7b8e-9a1b-db7ec08622f0",
+                    "type": "wickshade-studio.scene",
+                    "schemaVersion": 1,
+                    "name": "Teal drop",
+                    "description": "A still of 96×72",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "createdAt": 1798820940996,
+                    "updatedAt": 1798820941254,
+                    "revision": 3,
+                    "summary": {
+                        "kind": "still",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": false,
+                        "version": 1
+                    },
+                    "access": {
+                        "role": "participant",
+                        "capabilities": ["comment", "read", "render"],
+                        "via": "Analysts"
+                    },
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                    "type": "data-lab.notebook",
+                    "schemaVersion": 1,
+                    "name": "Data Lab",
+                    "description": "Taxi trips, git history and Pi's spend, wired through the Polars engine.",
+                    "ownerId": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                    "placeId": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                    "createdAt": 1798820940230,
+                    "updatedAt": 1798820941237,
+                    "revision": 3,
+                    "summary": {
+                        "cells": 50,
+                        "runs": 0,
+                        "lastRun": 0
+                    },
+                    "access": {
+                        "role": "viewer",
+                        "capabilities": ["read"],
+                        "via": "Analysts · Data Lab"
+                    },
+                    "available": true
+                }
+            ],
+            "revision": "6f23c78316284c42f5b0e589b2a07537324194fbb07417fdf25ce21aaea2c8fc"
+        }
+    },
+    "owner knots/sharing": {
+        "status": 200,
+        "body": {
+            "revision": "948004a267bfdb5021134f057492841785795e0e411790afe21af6a570494d53",
+            "owner": true,
+            "places": [
+                {
+                    "id": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                    "name": "Data Lab",
+                    "kind": "workspace",
+                    "role": "manage",
+                    "controls": {
+                        "inherit": "all",
+                        "candidates": [],
+                        "users": {
+                            "0f50b816-df9f-46fc-85f5-c7b9e8e710bb": "read"
+                        },
+                        "groups": {
+                            "ff31b97c-6460-4e75-9d72-13facf108b0c": "read"
+                        },
+                        "limits": {},
+                        "effective": [
+                            {
+                                "user": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
+                                "role": "read",
+                                "via": "Data Lab"
+                            },
+                            {
+                                "user": "4cffeca8-426d-4ffc-af55-c9aee598448f",
+                                "role": "read",
+                                "via": "Analysts · Data Lab"
+                            }
+                        ]
+                    }
+                }
+            ],
+            "groups": [
+                {
+                    "id": "ff31b97c-6460-4e75-9d72-13facf108b0c",
+                    "name": "Analysts",
+                    "members": ["4cffeca8-426d-4ffc-af55-c9aee598448f"]
+                }
+            ],
+            "recipients": [
+                {
+                    "id": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
+                    "name": "Sam"
+                },
+                {
+                    "id": "7c23de68-d545-4bd1-9f32-03ab958063c9",
+                    "name": "Ana"
+                },
+                {
+                    "id": "4cffeca8-426d-4ffc-af55-c9aee598448f",
+                    "name": "Gus"
+                }
+            ],
+            "sessions": [],
+            "otherSessions": [],
+            "participants": [
+                {
+                    "placeId": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                    "user": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb"
+                }
+            ]
+        }
+    },
+    "owner x/book-club/manage": {
+        "status": 200,
+        "body": {
+            "revision": "5d4540fb8c34a8d1823a180f593f35d41a5c477e9724a0ae9353193847209d66",
+            "rows": [
+                {
+                    "id": "09f7c23d-baa4-41b9-bcc9-505bd73cad4d",
+                    "fields": {
+                        "title": "Dune"
+                    },
+                    "grants": {
+                        "0f50b816-df9f-46fc-85f5-c7b9e8e710bb": "read"
+                    }
+                },
+                {
+                    "id": "ab462018-f342-401e-a10d-7ef1581891eb",
+                    "fields": {
+                        "title": "Emma"
+                    },
+                    "grants": {}
+                }
+            ],
+            "recipients": [
+                {
+                    "id": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
+                    "name": "Sam"
+                },
+                {
+                    "id": "7c23de68-d545-4bd1-9f32-03ab958063c9",
+                    "name": "Ana"
+                },
+                {
+                    "id": "4cffeca8-426d-4ffc-af55-c9aee598448f",
+                    "name": "Gus"
+                }
+            ]
+        }
+    },
+    "Sam x/book-club/books": {
+        "status": 200,
+        "body": {
+            "revision": "f636983b2b57ace36ecdeec440f2c9802507dfb1f3bdcf510c793b1f338e521b",
+            "rows": [
+                {
+                    "id": "09f7c23d-baa4-41b9-bcc9-505bd73cad4d",
+                    "fields": {
+                        "title": "Dune"
+                    }
+                }
+            ]
+        }
+    },
+    "Gus x/book-club/books": {
+        "status": 200,
+        "body": {
+            "revision": "10b5ee676ebaea2e91538c2a85b1c569c389e1524cf99c42ba1d9c8a12f87ccb",
+            "rows": []
+        }
+    },
+    "owner x/data-lab/state": {
+        "status": 200,
+        "body": {
+            "engine": {
+                "ready": true,
+                "engine": "stand-in"
+            },
+            "rows": 3,
+            "place": {
+                "id": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                "name": "Data Lab"
+            },
+            "me": {
+                "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                "name": "Owner",
+                "owner": true,
+                "role": "owner"
+            },
+            "boards": [
+                {
+                    "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                    "name": "Data Lab",
+                    "role": "admin",
+                    "capabilities": ["approve", "comment", "edit", "read", "run"]
+                }
+            ],
+            "datasets": [
+                {
+                    "id": "ds_calls",
+                    "name": "Pi's model calls",
+                    "table": "calls",
+                    "kind": "usage",
+                    "rows": 3,
+                    "bytes": 418,
+                    "columns": [
+                        {
+                            "name": "at",
+                            "type": "Datetime"
+                        }
+                    ],
+                    "stored": 3,
+                    "state": "ready",
+                    "progress": 1,
+                    "knot": "knt_01a2d215-4b4f-7034-a586-4b82be0f1f78",
+                    "updatedAt": 1798820940632,
+                    "orders": [
+                        {
+                            "id": "at",
+                            "label": "Newest"
+                        }
+                    ]
+                }
+            ],
+            "threads": []
+        }
+    },
+    "Sam x/data-lab/state": {
+        "status": 200,
+        "body": {
+            "engine": {
+                "ready": true,
+                "engine": "stand-in"
+            },
+            "rows": 0,
+            "place": {
+                "id": "4a28d3cd-c614-4318-9ab6-a5031b6a89c9",
+                "name": "Data Lab"
+            },
+            "me": {
+                "id": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
+                "name": "Sam",
+                "owner": false,
+                "role": "guest"
+            },
+            "boards": [
+                {
+                    "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                    "name": "Data Lab",
+                    "role": "participant",
+                    "capabilities": ["comment", "read", "run"]
+                }
+            ],
+            "datasets": [],
+            "threads": []
+        }
+    },
+    "owner x/data-lab/records/usage": {
+        "status": 200,
+        "body": {
+            "groups": [
+                {
+                    "model": "model-b",
+                    "provider": "faux",
+                    "count": 1,
+                    "cost": 0.003,
+                    "calls": 1,
+                    "input": 300
+                },
+                {
+                    "model": "model-a",
+                    "provider": "faux",
+                    "count": 1,
+                    "cost": 0.003,
+                    "calls": 2,
+                    "input": 300
+                }
+            ],
+            "plan": {
+                "index": "$id",
+                "probes": 2,
+                "examined": 2,
+                "sorted": 2
+            }
+        }
+    },
+    "owner x/data-lab/store": {
+        "status": 200,
+        "body": {
+            "stats": {
+                "bytes": 208896,
+                "quotaBytes": 1073741824,
+                "lastSeq": 51,
+                "pendingIntents": 0,
+                "quarantinedIntents": 0,
+                "tables": {
+                    "trips": 1,
+                    "commits": 1,
+                    "calls": 2,
+                    "datasets": 1,
+                    "cells": 1,
+                    "runs": 1,
+                    "results": 1,
+                    "comments": 1,
+                    "pending": 1,
+                    "facts": 1
+                }
+            },
+            "imports": []
+        }
+    },
+    "owner x/data-lab/boards/knt_01a2d215-49c6-766b-8e74-35387ca5c757": {
+        "status": 200,
+        "body": {
+            "knot": {
+                "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                "name": "Data Lab",
+                "description": "Taxi trips, git history and Pi's spend, wired through the Polars engine."
+            },
+            "role": "admin",
+            "caps": {
+                "read": true,
+                "comment": true,
+                "run": true,
+                "edit": true,
+                "approve": true,
+                "share": true
+            },
+            "cards": [
+                {
+                    "id": "city-frame",
+                    "kind": "frame",
+                    "name": "City at scale",
+                    "source": "2.96M taxi trips, January 2024. Every tile is a query over the whole month.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940245,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1540,
+                    "y": 0,
+                    "w": 1540,
+                    "h": 1030,
+                    "inputs": []
+                },
+                {
+                    "id": "city-intro",
+                    "kind": "md",
+                    "name": "",
+                    "source": "## Where New York rides\n\nEach query scans the **whole month**: 2.96 million trips, 13 columns. The engine pushes filters and columns down into the Parquet scan, so a join and a group-by take a few hundred milliseconds.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 0,
+                    "w": 540,
+                    "h": 170,
+                    "inputs": []
+                },
+                {
+                    "id": "city-boroughs",
+                    "kind": "sql",
+                    "name": "Trips by borough",
+                    "source": "SELECT z.\"Borough\" AS borough,\n       COUNT(*) AS trips,\n       ROUND(AVG(t.total), 2) AS avg_total,\n       ROUND(SUM(t.tip) / SUM(t.fare), 3) AS tip_rate\nFROM trips t\nJOIN zones z ON t.pu_zone = z.\"LocationID\"\nGROUP BY 1\nORDER BY trips DESC",
+                    "chart": {
+                        "type": "bar",
+                        "x": "borough",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 200,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-daily",
+                    "kind": "sql",
+                    "name": "Trips per day",
+                    "source": "SELECT CAST(pickup_at AS DATE) AS day,\n       COUNT(*) AS trips,\n       ROUND(SUM(total), 0) AS revenue\nFROM trips\nGROUP BY 1\nORDER BY 1",
+                    "chart": {
+                        "type": "area",
+                        "x": "day",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 490,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-heat",
+                    "kind": "sql",
+                    "name": "Hour × weekday",
+                    "source": "SELECT EXTRACT(isodow FROM pickup_at) AS weekday,\n       EXTRACT(hour FROM pickup_at) AS hour,\n       COUNT(*) AS trips\nFROM trips\nGROUP BY 1, 2\nORDER BY 1, 2",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "trips",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 780,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-airports",
+                    "kind": "sql",
+                    "name": "Airport runs",
+                    "source": "SELECT z.\"Zone\" AS pickup,\n       COUNT(*) AS trips,\n       ROUND(MEDIAN(t.minutes), 1) AS median_min,\n       ROUND(MEDIAN(t.total), 2) AS median_total,\n       ROUND(AVG(t.tip), 2) AS avg_tip\nFROM trips t\nJOIN zones z ON t.pu_zone = z.\"LocationID\"\nWHERE z.\"Zone\" IN ('JFK Airport', 'LaGuardia Airport', 'Newark Airport')\nGROUP BY 1\nORDER BY trips DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 1070,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-payment",
+                    "kind": "sql",
+                    "name": "Tips by payment",
+                    "source": "SELECT CASE payment\n         WHEN 1 THEN 'Card' WHEN 2 THEN 'Cash' WHEN 3 THEN 'No charge'\n         WHEN 4 THEN 'Dispute' ELSE 'Other' END AS payment,\n       COUNT(*) AS trips,\n       ROUND(SUM(tip) / SUM(fare), 3) AS tip_rate\nFROM trips\nGROUP BY 1\nORDER BY trips DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 1360,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-trips",
+                    "kind": "kpi",
+                    "name": "Trips",
+                    "source": "SELECT CAST(pickup_at AS DATE) AS day, COUNT(*) AS value FROM trips GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "compact",
+                            "agg": "sum",
+                            "note": "line: trips per day"
+                        },
+                        "sub": "all of January 2024"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-revenue",
+                    "kind": "kpi",
+                    "name": "Fares and fees",
+                    "source": "SELECT CAST(pickup_at AS DATE) AS day, ROUND(SUM(total), 0) AS value FROM trips GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "money",
+                            "agg": "sum"
+                        },
+                        "sub": "total charged, January"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1942,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-median",
+                    "kind": "kpi",
+                    "name": "Median ride",
+                    "source": "SELECT ROUND(MEDIAN(minutes), 1) AS value FROM trips",
+                    "chart": {
+                        "kpi": {
+                            "format": "num",
+                            "note": "door to door"
+                        },
+                        "sub": "minutes"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2314,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-tips",
+                    "kind": "kpi",
+                    "name": "Card tip rate",
+                    "source": "SELECT ROUND(SUM(tip) / SUM(fare), 4) AS value FROM trips WHERE payment = 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "pct",
+                            "note": "cards only"
+                        },
+                        "sub": "tip ÷ fare"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2686,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-chart-boroughs",
+                    "kind": "chart",
+                    "name": "Trips by borough",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "borough",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 250,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["city-boroughs"]
+                },
+                {
+                    "id": "city-chart-daily",
+                    "kind": "chart",
+                    "name": "Trips per day",
+                    "source": "",
+                    "chart": {
+                        "type": "area",
+                        "x": "day",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 250,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["city-daily"]
+                },
+                {
+                    "id": "city-chart-heat",
+                    "kind": "chart",
+                    "name": "Hour × weekday",
+                    "source": "",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "trips",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 630,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["city-heat"]
+                },
+                {
+                    "id": "city-tile-zones",
+                    "kind": "sql",
+                    "name": "Top pickup zones",
+                    "source": "SELECT z.\"Zone\" AS zone,\n       z.\"Borough\" AS borough,\n       COUNT(*) AS trips,\n       ROUND(MEDIAN(t.total), 2) AS median_total\nFROM trips t\nJOIN zones z ON t.pu_zone = z.\"LocationID\"\nGROUP BY 1, 2\nORDER BY trips DESC\nLIMIT 12",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 630,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "ds-trips",
+                    "kind": "dataset",
+                    "name": "NYC taxi trips",
+                    "source": "trips",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 200,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null
+                },
+                {
+                    "id": "ds-zones",
+                    "kind": "dataset",
+                    "name": "Taxi zones",
+                    "source": "zones",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 490,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null
+                },
+                {
+                    "id": "repo-frame",
+                    "kind": "frame",
+                    "name": "Repo pulse",
+                    "source": "Commits and churn of the local repositories.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1540,
+                    "y": 1800,
+                    "w": 1540,
+                    "h": 1030,
+                    "inputs": []
+                },
+                {
+                    "id": "repo-intro",
+                    "kind": "md",
+                    "name": "",
+                    "source": "## How the code moves\n\nFrom `git log --numstat` of the repository folder. Merges are left out.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 1800,
+                    "w": 540,
+                    "h": 170,
+                    "inputs": []
+                },
+                {
+                    "id": "repo-weekly",
+                    "kind": "sql",
+                    "name": "Commits per week",
+                    "source": "SELECT STRFTIME(at, '%G-W%V') AS week,\n       COUNT(*) AS commits,\n       SUM(added) AS added,\n       SUM(removed) AS removed\nFROM commits\nGROUP BY 1\nORDER BY 1",
+                    "chart": {
+                        "type": "bar",
+                        "x": "week",
+                        "y": "commits"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2000,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-dirs",
+                    "kind": "sql",
+                    "name": "Hot folders",
+                    "source": "SELECT dir,\n       COUNT(DISTINCT sha) AS commits,\n       SUM(added + removed) AS churn,\n       COUNT(DISTINCT path) AS files\nFROM commit_files\nGROUP BY 1\nORDER BY churn DESC\nLIMIT 15",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2290,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-ext",
+                    "kind": "sql",
+                    "name": "Churn by file type",
+                    "source": "SELECT CASE WHEN ext = '' THEN '(none)' ELSE ext END AS ext,\n       SUM(added + removed) AS churn\nFROM commit_files\nGROUP BY 1\nORDER BY churn DESC\nLIMIT 10",
+                    "chart": {
+                        "type": "bar",
+                        "x": "ext",
+                        "y": "churn",
+                        "horizontal": true
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2580,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-heat",
+                    "kind": "sql",
+                    "name": "When commits land (UTC)",
+                    "source": "SELECT EXTRACT(isodow FROM at) AS weekday,\n       EXTRACT(hour FROM at) AS hour,\n       COUNT(*) AS commits\nFROM commits\nGROUP BY 1, 2\nORDER BY 1, 2",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "commits",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2870,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-big",
+                    "kind": "sql",
+                    "name": "Largest commits",
+                    "source": "SELECT STRFTIME(at, '%Y-%m-%d') AS day,\n       subject,\n       files,\n       added,\n       removed\nFROM commits\nORDER BY added + removed DESC\nLIMIT 10",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 3160,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-commits",
+                    "kind": "kpi",
+                    "name": "Commits",
+                    "source": "SELECT STRFTIME(at, '%G-W%V') AS week, COUNT(*) AS value FROM commits GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "agg": "sum",
+                            "deltaLabel": "last week vs the week before"
+                        },
+                        "sub": "all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-lines",
+                    "kind": "kpi",
+                    "name": "Lines changed",
+                    "source": "SELECT CAST(at AS DATE) AS day, SUM(added + removed) AS value FROM commits GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "compact",
+                            "agg": "sum"
+                        },
+                        "sub": "added + removed · all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1942,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-files",
+                    "kind": "kpi",
+                    "name": "Files touched",
+                    "source": "SELECT COUNT(DISTINCT path) AS value FROM commit_files",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "note": "distinct paths"
+                        }
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2314,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-authors",
+                    "kind": "kpi",
+                    "name": "Authors",
+                    "source": "SELECT COUNT(DISTINCT author) AS value FROM commits",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "note": "by name"
+                        }
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2686,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-chart-weekly",
+                    "kind": "chart",
+                    "name": "Commits per week",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "week",
+                        "y": "commits"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 2050,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["repo-weekly"]
+                },
+                {
+                    "id": "repo-chart-ext",
+                    "kind": "chart",
+                    "name": "Churn by file type",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "ext",
+                        "y": "churn",
+                        "horizontal": true
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 2050,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["repo-ext"]
+                },
+                {
+                    "id": "repo-chart-heat",
+                    "kind": "chart",
+                    "name": "When commits land (UTC)",
+                    "source": "",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "commits",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 2430,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["repo-heat"]
+                },
+                {
+                    "id": "repo-tile-dirs",
+                    "kind": "sql",
+                    "name": "Hot folders",
+                    "source": "SELECT dir, COUNT(DISTINCT sha) AS commits, SUM(added + removed) AS churn FROM commit_files GROUP BY 1 ORDER BY churn DESC LIMIT 10",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 2430,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "ds-commits",
+                    "kind": "dataset",
+                    "name": "Commits",
+                    "source": "commits",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 2000,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null
+                },
+                {
+                    "id": "ds-commit_files",
+                    "kind": "dataset",
+                    "name": "Changed files",
+                    "source": "commit_files",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 2290,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null
+                },
+                {
+                    "id": "spend-frame",
+                    "kind": "frame",
+                    "name": "Agent spend",
+                    "source": "Pi's model calls on this Pocket. Live: a new call shows while Pi works.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1540,
+                    "y": 3600,
+                    "w": 1540,
+                    "h": 1410,
+                    "inputs": []
+                },
+                {
+                    "id": "spend-intro",
+                    "kind": "md",
+                    "name": "",
+                    "source": "## What Pi costs\n\nEach row is 1 model call from Pocket's history API: its time, model, answer time and tool calls. Pocket gives the spend per session; each call carries an even share of it (`cost`). New calls come in while Pi works.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 3600,
+                    "w": 540,
+                    "h": 170,
+                    "inputs": []
+                },
+                {
+                    "id": "spend-daily",
+                    "kind": "sql",
+                    "name": "Calls per hour by model",
+                    "source": "SELECT STRFTIME(at, '%m-%d %H:00') AS hour,\n       model,\n       COUNT(*) AS calls\nFROM calls\nGROUP BY 1, 2\nORDER BY 1, 2",
+                    "chart": {
+                        "type": "bar",
+                        "x": "hour",
+                        "y": "calls",
+                        "series": "model"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkx76d6ef6b7",
+                    "x": 860,
+                    "y": 3800,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"],
+                    "result": {
+                        "columns": [],
+                        "rows": [],
+                        "ms": 0,
+                        "rowsTotal": 0,
+                        "at": 1798820940715,
+                        "by": {
+                            "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "name": "Owner",
+                            "role": "admin"
+                        },
+                        "run": "run_myd7jkx76d6ef6b7"
+                    }
+                },
+                {
+                    "id": "spend-models",
+                    "kind": "sql",
+                    "name": "By model",
+                    "source": "SELECT model,\n       COUNT(*) AS calls,\n       MEDIAN(ms) AS median_ms,\n       MEDIAN(ttft) AS median_ttft_ms,\n       SUM(tools) AS tool_calls,\n       ROUND(SUM(cost), 4) AS cost\nFROM calls\nGROUP BY 1\nORDER BY calls DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkxt4c0167a5",
+                    "x": 860,
+                    "y": 4090,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"],
+                    "result": {
+                        "columns": [],
+                        "rows": [],
+                        "ms": 0,
+                        "rowsTotal": 0,
+                        "at": 1798820940737,
+                        "by": {
+                            "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "name": "Owner",
+                            "role": "admin"
+                        },
+                        "run": "run_myd7jkxt4c0167a5"
+                    }
+                },
+                {
+                    "id": "spend-sessions",
+                    "kind": "sql",
+                    "name": "Costliest sessions",
+                    "source": "SELECT title,\n       COUNT(*) AS calls,\n       ROUND(SUM(cost), 4) AS cost,\n       MAX(at) AS last_call\nFROM calls\nGROUP BY 1\nORDER BY cost DESC\nLIMIT 10",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkz74bb57753",
+                    "x": 860,
+                    "y": 4380,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"],
+                    "result": {
+                        "columns": [],
+                        "rows": [],
+                        "ms": 0,
+                        "rowsTotal": 0,
+                        "at": 1798820940787,
+                        "by": {
+                            "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "name": "Owner",
+                            "role": "admin"
+                        },
+                        "run": "run_myd7jkz74bb57753"
+                    }
+                },
+                {
+                    "id": "spend-kpi-cost",
+                    "kind": "kpi",
+                    "name": "Spend",
+                    "source": "SELECT CAST(at AS DATE) AS day, ROUND(SUM(cost), 4) AS value FROM calls GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "money",
+                            "agg": "sum"
+                        },
+                        "sub": "all sessions, all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkzuaa03a31b",
+                    "x": 1570,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "kpi": {
+                        "value": 0,
+                        "format": "money",
+                        "sub": "all sessions, all time"
+                    },
+                    "ms": 0,
+                    "at": 1798820940810
+                },
+                {
+                    "id": "spend-kpi-calls",
+                    "kind": "kpi",
+                    "name": "Model calls",
+                    "source": "SELECT STRFTIME(at, '%m-%d %H') AS hour, COUNT(*) AS value FROM calls GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "agg": "sum",
+                            "note": "line: calls per hour"
+                        },
+                        "sub": "all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl06f786b077",
+                    "x": 1942,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "kpi": {
+                        "value": 0,
+                        "format": "int",
+                        "note": "line: calls per hour",
+                        "sub": "all time"
+                    },
+                    "ms": 0,
+                    "at": 1798820940822
+                },
+                {
+                    "id": "spend-kpi-tokens",
+                    "kind": "kpi",
+                    "name": "Median answer time",
+                    "source": "SELECT MEDIAN(ms) AS value FROM calls",
+                    "chart": {
+                        "kpi": {
+                            "format": "ms",
+                            "note": "start to last token"
+                        },
+                        "sub": "median of all calls"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl0o9086ee20",
+                    "x": 2314,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "kpi": {
+                        "value": 0,
+                        "format": "ms",
+                        "note": "start to last token",
+                        "sub": "median of all calls"
+                    },
+                    "ms": 0,
+                    "at": 1798820940840
+                },
+                {
+                    "id": "spend-kpi-cache",
+                    "kind": "kpi",
+                    "name": "First token",
+                    "source": "SELECT MEDIAN(ttft) AS value FROM calls",
+                    "chart": {
+                        "kpi": {
+                            "format": "ms",
+                            "note": "time to first token"
+                        },
+                        "sub": "median of all calls"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl0uf3e4a87a",
+                    "x": 2686,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "kpi": {
+                        "value": 0,
+                        "format": "ms",
+                        "note": "time to first token",
+                        "sub": "median of all calls"
+                    },
+                    "ms": 0,
+                    "at": 1798820940846
+                },
+                {
+                    "id": "spend-chart-daily",
+                    "kind": "chart",
+                    "name": "Calls per hour by model",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "hour",
+                        "y": "calls",
+                        "series": "model"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 3850,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["spend-daily"],
+                    "result": {
+                        "columns": [],
+                        "rows": [],
+                        "ms": 0,
+                        "rowsTotal": 0,
+                        "at": 1798820940715,
+                        "by": {
+                            "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "name": "Owner",
+                            "role": "admin"
+                        },
+                        "run": "run_myd7jkx76d6ef6b7"
+                    }
+                },
+                {
+                    "id": "spend-tile-feed",
+                    "kind": "feed",
+                    "name": "Lab activity",
+                    "source": "",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 3850,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": [],
+                    "rows": [
+                        {
+                            "id": "run_myd7jl1g6b7856b8",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Costliest sessions",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940868
+                        },
+                        {
+                            "id": "run_myd7jl133eda09e4",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "By model",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940855
+                        },
+                        {
+                            "id": "run_myd7jl0uf3e4a87a",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "First token",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940846
+                        },
+                        {
+                            "id": "run_myd7jl0o9086ee20",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Median answer time",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940840
+                        },
+                        {
+                            "id": "run_myd7jl06f786b077",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Model calls",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940822
+                        },
+                        {
+                            "id": "run_myd7jkzuaa03a31b",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Spend",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940810
+                        },
+                        {
+                            "id": "run_myd7jkz74bb57753",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Costliest sessions",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940787
+                        },
+                        {
+                            "id": "run_myd7jkxt4c0167a5",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "By model",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940737
+                        },
+                        {
+                            "id": "run_myd7jkx76d6ef6b7",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Calls per hour by model",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940715
+                        }
+                    ]
+                },
+                {
+                    "id": "spend-tile-models",
+                    "kind": "sql",
+                    "name": "By model",
+                    "source": "SELECT model, COUNT(*) AS calls, MEDIAN(ms) AS median_ms, ROUND(SUM(cost), 4) AS cost FROM calls GROUP BY 1 ORDER BY calls DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl133eda09e4",
+                    "x": 1570,
+                    "y": 4230,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"],
+                    "result": {
+                        "columns": [],
+                        "rows": [],
+                        "ms": 0,
+                        "rowsTotal": 0,
+                        "at": 1798820940855,
+                        "by": {
+                            "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "name": "Owner",
+                            "role": "admin"
+                        },
+                        "run": "run_myd7jl133eda09e4"
+                    }
+                },
+                {
+                    "id": "spend-tile-sessions",
+                    "kind": "sql",
+                    "name": "Costliest sessions",
+                    "source": "SELECT title, COUNT(*) AS calls, ROUND(SUM(cost), 4) AS cost FROM calls GROUP BY 1 ORDER BY cost DESC LIMIT 8",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl1g6b7856b8",
+                    "x": 2320,
+                    "y": 4230,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"],
+                    "result": {
+                        "columns": [],
+                        "rows": [],
+                        "ms": 0,
+                        "rowsTotal": 0,
+                        "at": 1798820940868,
+                        "by": {
+                            "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "name": "Owner",
+                            "role": "admin"
+                        },
+                        "run": "run_myd7jl1g6b7856b8"
+                    }
+                },
+                {
+                    "id": "spend-ledger",
+                    "kind": "ledger",
+                    "name": "Live ledger · records join",
+                    "source": "usage ⋈ models",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 4610,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": []
+                },
+                {
+                    "id": "ds-calls",
+                    "kind": "dataset",
+                    "name": "Pi's model calls",
+                    "source": "calls",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 3800,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": {
+                        "id": "ds_calls",
+                        "name": "Pi's model calls",
+                        "table": "calls",
+                        "kind": "usage",
+                        "rows": 3,
+                        "bytes": 418,
+                        "columns": [
+                            {
+                                "name": "at",
+                                "type": "Datetime"
+                            }
+                        ],
+                        "stored": 3,
+                        "state": "ready",
+                        "progress": 1,
+                        "knot": "knt_01a2d215-4b4f-7034-a586-4b82be0f1f78",
+                        "updatedAt": 1798820940632,
+                        "orders": [
+                            {
+                                "id": "at",
+                                "label": "Newest"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "engine",
+                    "kind": "engine",
+                    "name": "Polars engine",
+                    "source": "",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 420,
+                    "y": 1620,
+                    "w": 340,
+                    "h": 330,
+                    "inputs": ["ds-trips", "ds-zones", "ds-commits", "ds-commit_files", "ds-calls"],
+                    "engine": {
+                        "ready": true,
+                        "engine": "stand-in",
+                        "recent": 9,
+                        "p50": 0,
+                        "last": 1798820940868
+                    }
+                }
+            ],
+            "comments": {},
+            "pending": [],
+            "pi": []
+        }
+    },
+    "Ana x/data-lab/boards/knt_01a2d215-49c6-766b-8e74-35387ca5c757": {
+        "status": 200,
+        "body": {
+            "knot": {
+                "id": "knt_01a2d215-49c6-766b-8e74-35387ca5c757",
+                "name": "Data Lab",
+                "description": "Taxi trips, git history and Pi's spend, wired through the Polars engine."
+            },
+            "role": "viewer",
+            "caps": {
+                "read": true,
+                "comment": false,
+                "run": false,
+                "edit": false,
+                "approve": false,
+                "share": false
+            },
+            "cards": [
+                {
+                    "id": "city-frame",
+                    "kind": "frame",
+                    "name": "City at scale",
+                    "source": "2.96M taxi trips, January 2024. Every tile is a query over the whole month.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940245,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1540,
+                    "y": 0,
+                    "w": 1540,
+                    "h": 1030,
+                    "inputs": []
+                },
+                {
+                    "id": "city-intro",
+                    "kind": "md",
+                    "name": "",
+                    "source": "## Where New York rides\n\nEach query scans the **whole month**: 2.96 million trips, 13 columns. The engine pushes filters and columns down into the Parquet scan, so a join and a group-by take a few hundred milliseconds.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 0,
+                    "w": 540,
+                    "h": 170,
+                    "inputs": []
+                },
+                {
+                    "id": "city-boroughs",
+                    "kind": "sql",
+                    "name": "Trips by borough",
+                    "source": "SELECT z.\"Borough\" AS borough,\n       COUNT(*) AS trips,\n       ROUND(AVG(t.total), 2) AS avg_total,\n       ROUND(SUM(t.tip) / SUM(t.fare), 3) AS tip_rate\nFROM trips t\nJOIN zones z ON t.pu_zone = z.\"LocationID\"\nGROUP BY 1\nORDER BY trips DESC",
+                    "chart": {
+                        "type": "bar",
+                        "x": "borough",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 200,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-daily",
+                    "kind": "sql",
+                    "name": "Trips per day",
+                    "source": "SELECT CAST(pickup_at AS DATE) AS day,\n       COUNT(*) AS trips,\n       ROUND(SUM(total), 0) AS revenue\nFROM trips\nGROUP BY 1\nORDER BY 1",
+                    "chart": {
+                        "type": "area",
+                        "x": "day",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 490,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-heat",
+                    "kind": "sql",
+                    "name": "Hour × weekday",
+                    "source": "SELECT EXTRACT(isodow FROM pickup_at) AS weekday,\n       EXTRACT(hour FROM pickup_at) AS hour,\n       COUNT(*) AS trips\nFROM trips\nGROUP BY 1, 2\nORDER BY 1, 2",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "trips",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 780,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-airports",
+                    "kind": "sql",
+                    "name": "Airport runs",
+                    "source": "SELECT z.\"Zone\" AS pickup,\n       COUNT(*) AS trips,\n       ROUND(MEDIAN(t.minutes), 1) AS median_min,\n       ROUND(MEDIAN(t.total), 2) AS median_total,\n       ROUND(AVG(t.tip), 2) AS avg_tip\nFROM trips t\nJOIN zones z ON t.pu_zone = z.\"LocationID\"\nWHERE z.\"Zone\" IN ('JFK Airport', 'LaGuardia Airport', 'Newark Airport')\nGROUP BY 1\nORDER BY trips DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 1070,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-payment",
+                    "kind": "sql",
+                    "name": "Tips by payment",
+                    "source": "SELECT CASE payment\n         WHEN 1 THEN 'Card' WHEN 2 THEN 'Cash' WHEN 3 THEN 'No charge'\n         WHEN 4 THEN 'Dispute' ELSE 'Other' END AS payment,\n       COUNT(*) AS trips,\n       ROUND(SUM(tip) / SUM(fare), 3) AS tip_rate\nFROM trips\nGROUP BY 1\nORDER BY trips DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 1360,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-trips",
+                    "kind": "kpi",
+                    "name": "Trips",
+                    "source": "SELECT CAST(pickup_at AS DATE) AS day, COUNT(*) AS value FROM trips GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "compact",
+                            "agg": "sum",
+                            "note": "line: trips per day"
+                        },
+                        "sub": "all of January 2024"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-revenue",
+                    "kind": "kpi",
+                    "name": "Fares and fees",
+                    "source": "SELECT CAST(pickup_at AS DATE) AS day, ROUND(SUM(total), 0) AS value FROM trips GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "money",
+                            "agg": "sum"
+                        },
+                        "sub": "total charged, January"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1942,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-median",
+                    "kind": "kpi",
+                    "name": "Median ride",
+                    "source": "SELECT ROUND(MEDIAN(minutes), 1) AS value FROM trips",
+                    "chart": {
+                        "kpi": {
+                            "format": "num",
+                            "note": "door to door"
+                        },
+                        "sub": "minutes"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2314,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-kpi-tips",
+                    "kind": "kpi",
+                    "name": "Card tip rate",
+                    "source": "SELECT ROUND(SUM(tip) / SUM(fare), 4) AS value FROM trips WHERE payment = 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "pct",
+                            "note": "cards only"
+                        },
+                        "sub": "tip ÷ fare"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2686,
+                    "y": 70,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "city-chart-boroughs",
+                    "kind": "chart",
+                    "name": "Trips by borough",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "borough",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 250,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["city-boroughs"]
+                },
+                {
+                    "id": "city-chart-daily",
+                    "kind": "chart",
+                    "name": "Trips per day",
+                    "source": "",
+                    "chart": {
+                        "type": "area",
+                        "x": "day",
+                        "y": "trips"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 250,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["city-daily"]
+                },
+                {
+                    "id": "city-chart-heat",
+                    "kind": "chart",
+                    "name": "Hour × weekday",
+                    "source": "",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "trips",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 630,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["city-heat"]
+                },
+                {
+                    "id": "city-tile-zones",
+                    "kind": "sql",
+                    "name": "Top pickup zones",
+                    "source": "SELECT z.\"Zone\" AS zone,\n       z.\"Borough\" AS borough,\n       COUNT(*) AS trips,\n       ROUND(MEDIAN(t.total), 2) AS median_total\nFROM trips t\nJOIN zones z ON t.pu_zone = z.\"LocationID\"\nGROUP BY 1, 2\nORDER BY trips DESC\nLIMIT 12",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 630,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "ds-trips",
+                    "kind": "dataset",
+                    "name": "NYC taxi trips",
+                    "source": "trips",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 200,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null,
+                    "hidden": true
+                },
+                {
+                    "id": "ds-zones",
+                    "kind": "dataset",
+                    "name": "Taxi zones",
+                    "source": "zones",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 490,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null,
+                    "hidden": true
+                },
+                {
+                    "id": "repo-frame",
+                    "kind": "frame",
+                    "name": "Repo pulse",
+                    "source": "Commits and churn of the local repositories.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940246,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1540,
+                    "y": 1800,
+                    "w": 1540,
+                    "h": 1030,
+                    "inputs": []
+                },
+                {
+                    "id": "repo-intro",
+                    "kind": "md",
+                    "name": "",
+                    "source": "## How the code moves\n\nFrom `git log --numstat` of the repository folder. Merges are left out.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 1800,
+                    "w": 540,
+                    "h": 170,
+                    "inputs": []
+                },
+                {
+                    "id": "repo-weekly",
+                    "kind": "sql",
+                    "name": "Commits per week",
+                    "source": "SELECT STRFTIME(at, '%G-W%V') AS week,\n       COUNT(*) AS commits,\n       SUM(added) AS added,\n       SUM(removed) AS removed\nFROM commits\nGROUP BY 1\nORDER BY 1",
+                    "chart": {
+                        "type": "bar",
+                        "x": "week",
+                        "y": "commits"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2000,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-dirs",
+                    "kind": "sql",
+                    "name": "Hot folders",
+                    "source": "SELECT dir,\n       COUNT(DISTINCT sha) AS commits,\n       SUM(added + removed) AS churn,\n       COUNT(DISTINCT path) AS files\nFROM commit_files\nGROUP BY 1\nORDER BY churn DESC\nLIMIT 15",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2290,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-ext",
+                    "kind": "sql",
+                    "name": "Churn by file type",
+                    "source": "SELECT CASE WHEN ext = '' THEN '(none)' ELSE ext END AS ext,\n       SUM(added + removed) AS churn\nFROM commit_files\nGROUP BY 1\nORDER BY churn DESC\nLIMIT 10",
+                    "chart": {
+                        "type": "bar",
+                        "x": "ext",
+                        "y": "churn",
+                        "horizontal": true
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2580,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-heat",
+                    "kind": "sql",
+                    "name": "When commits land (UTC)",
+                    "source": "SELECT EXTRACT(isodow FROM at) AS weekday,\n       EXTRACT(hour FROM at) AS hour,\n       COUNT(*) AS commits\nFROM commits\nGROUP BY 1, 2\nORDER BY 1, 2",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "commits",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 2870,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-big",
+                    "kind": "sql",
+                    "name": "Largest commits",
+                    "source": "SELECT STRFTIME(at, '%Y-%m-%d') AS day,\n       subject,\n       files,\n       added,\n       removed\nFROM commits\nORDER BY added + removed DESC\nLIMIT 10",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 3160,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-commits",
+                    "kind": "kpi",
+                    "name": "Commits",
+                    "source": "SELECT STRFTIME(at, '%G-W%V') AS week, COUNT(*) AS value FROM commits GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "agg": "sum",
+                            "deltaLabel": "last week vs the week before"
+                        },
+                        "sub": "all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-lines",
+                    "kind": "kpi",
+                    "name": "Lines changed",
+                    "source": "SELECT CAST(at AS DATE) AS day, SUM(added + removed) AS value FROM commits GROUP BY 1 ORDER BY 1",
+                    "chart": {
+                        "kpi": {
+                            "format": "compact",
+                            "agg": "sum"
+                        },
+                        "sub": "added + removed · all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1942,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-files",
+                    "kind": "kpi",
+                    "name": "Files touched",
+                    "source": "SELECT COUNT(DISTINCT path) AS value FROM commit_files",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "note": "distinct paths"
+                        }
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2314,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-kpi-authors",
+                    "kind": "kpi",
+                    "name": "Authors",
+                    "source": "SELECT COUNT(DISTINCT author) AS value FROM commits",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "note": "by name"
+                        }
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2686,
+                    "y": 1870,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "repo-chart-weekly",
+                    "kind": "chart",
+                    "name": "Commits per week",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "week",
+                        "y": "commits"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 2050,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["repo-weekly"]
+                },
+                {
+                    "id": "repo-chart-ext",
+                    "kind": "chart",
+                    "name": "Churn by file type",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "ext",
+                        "y": "churn",
+                        "horizontal": true
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 2050,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["repo-ext"]
+                },
+                {
+                    "id": "repo-chart-heat",
+                    "kind": "chart",
+                    "name": "When commits land (UTC)",
+                    "source": "",
+                    "chart": {
+                        "type": "heat",
+                        "x": "hour",
+                        "y": "commits",
+                        "series": "weekday"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 2430,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["repo-heat"]
+                },
+                {
+                    "id": "repo-tile-dirs",
+                    "kind": "sql",
+                    "name": "Hot folders",
+                    "source": "SELECT dir, COUNT(DISTINCT sha) AS commits, SUM(added + removed) AS churn FROM commit_files GROUP BY 1 ORDER BY churn DESC LIMIT 10",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 2430,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"]
+                },
+                {
+                    "id": "ds-commits",
+                    "kind": "dataset",
+                    "name": "Commits",
+                    "source": "commits",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 2000,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null,
+                    "hidden": true
+                },
+                {
+                    "id": "ds-commit_files",
+                    "kind": "dataset",
+                    "name": "Changed files",
+                    "source": "commit_files",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 2290,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null,
+                    "hidden": true
+                },
+                {
+                    "id": "spend-frame",
+                    "kind": "frame",
+                    "name": "Agent spend",
+                    "source": "Pi's model calls on this Pocket. Live: a new call shows while Pi works.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1540,
+                    "y": 3600,
+                    "w": 1540,
+                    "h": 1410,
+                    "inputs": []
+                },
+                {
+                    "id": "spend-intro",
+                    "kind": "md",
+                    "name": "",
+                    "source": "## What Pi costs\n\nEach row is 1 model call from Pocket's history API: its time, model, answer time and tool calls. Pocket gives the spend per session; each call carries an even share of it (`cost`). New calls come in while Pi works.",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 860,
+                    "y": 3600,
+                    "w": 540,
+                    "h": 170,
+                    "inputs": []
+                },
+                {
+                    "id": "spend-daily",
+                    "kind": "sql",
+                    "name": "Calls per hour by model",
+                    "source": "SELECT STRFTIME(at, '%m-%d %H:00') AS hour,\n       model,\n       COUNT(*) AS calls\nFROM calls\nGROUP BY 1, 2\nORDER BY 1, 2",
+                    "chart": {
+                        "type": "bar",
+                        "x": "hour",
+                        "y": "calls",
+                        "series": "model"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkx76d6ef6b7",
+                    "x": 860,
+                    "y": 3800,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-models",
+                    "kind": "sql",
+                    "name": "By model",
+                    "source": "SELECT model,\n       COUNT(*) AS calls,\n       MEDIAN(ms) AS median_ms,\n       MEDIAN(ttft) AS median_ttft_ms,\n       SUM(tools) AS tool_calls,\n       ROUND(SUM(cost), 4) AS cost\nFROM calls\nGROUP BY 1\nORDER BY calls DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkxt4c0167a5",
+                    "x": 860,
+                    "y": 4090,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-sessions",
+                    "kind": "sql",
+                    "name": "Costliest sessions",
+                    "source": "SELECT title,\n       COUNT(*) AS calls,\n       ROUND(SUM(cost), 4) AS cost,\n       MAX(at) AS last_call\nFROM calls\nGROUP BY 1\nORDER BY cost DESC\nLIMIT 10",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkz74bb57753",
+                    "x": 860,
+                    "y": 4380,
+                    "w": 540,
+                    "h": 265,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-kpi-cost",
+                    "kind": "kpi",
+                    "name": "Spend",
+                    "source": "",
+                    "chart": {
+                        "kpi": {
+                            "format": "money",
+                            "agg": "sum"
+                        },
+                        "sub": "all sessions, all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jkzuaa03a31b",
+                    "x": 1570,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-kpi-calls",
+                    "kind": "kpi",
+                    "name": "Model calls",
+                    "source": "",
+                    "chart": {
+                        "kpi": {
+                            "format": "int",
+                            "agg": "sum",
+                            "note": "line: calls per hour"
+                        },
+                        "sub": "all time"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl06f786b077",
+                    "x": 1942,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-kpi-tokens",
+                    "kind": "kpi",
+                    "name": "Median answer time",
+                    "source": "",
+                    "chart": {
+                        "kpi": {
+                            "format": "ms",
+                            "note": "start to last token"
+                        },
+                        "sub": "median of all calls"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl0o9086ee20",
+                    "x": 2314,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-kpi-cache",
+                    "kind": "kpi",
+                    "name": "First token",
+                    "source": "",
+                    "chart": {
+                        "kpi": {
+                            "format": "ms",
+                            "note": "time to first token"
+                        },
+                        "sub": "median of all calls"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl0uf3e4a87a",
+                    "x": 2686,
+                    "y": 3670,
+                    "w": 352,
+                    "h": 150,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-chart-daily",
+                    "kind": "chart",
+                    "name": "Calls per hour by model",
+                    "source": "",
+                    "chart": {
+                        "type": "bar",
+                        "x": "hour",
+                        "y": "calls",
+                        "series": "model"
+                    },
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 3850,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["spend-daily"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-tile-feed",
+                    "kind": "feed",
+                    "name": "Lab activity",
+                    "source": "",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 2320,
+                    "y": 3850,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": [],
+                    "rows": [
+                        {
+                            "id": "run_myd7jl1g6b7856b8",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Costliest sessions",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940868
+                        },
+                        {
+                            "id": "run_myd7jl133eda09e4",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "By model",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940855
+                        },
+                        {
+                            "id": "run_myd7jl0uf3e4a87a",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "First token",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940846
+                        },
+                        {
+                            "id": "run_myd7jl0o9086ee20",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Median answer time",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940840
+                        },
+                        {
+                            "id": "run_myd7jl06f786b077",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Model calls",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940822
+                        },
+                        {
+                            "id": "run_myd7jkzuaa03a31b",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Spend",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940810
+                        },
+                        {
+                            "id": "run_myd7jkz74bb57753",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Costliest sessions",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940787
+                        },
+                        {
+                            "id": "run_myd7jkxt4c0167a5",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "By model",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940737
+                        },
+                        {
+                            "id": "run_myd7jkx76d6ef6b7",
+                            "who": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                            "whoName": "Owner",
+                            "agent": false,
+                            "role": "admin",
+                            "card": "Calls per hour by model",
+                            "ms": 0,
+                            "rows": 0,
+                            "at": 1798820940715
+                        }
+                    ]
+                },
+                {
+                    "id": "spend-tile-models",
+                    "kind": "sql",
+                    "name": "By model",
+                    "source": "SELECT model, COUNT(*) AS calls, MEDIAN(ms) AS median_ms, ROUND(SUM(cost), 4) AS cost FROM calls GROUP BY 1 ORDER BY calls DESC",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl133eda09e4",
+                    "x": 1570,
+                    "y": 4230,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-tile-sessions",
+                    "kind": "sql",
+                    "name": "Costliest sessions",
+                    "source": "SELECT title, COUNT(*) AS calls, ROUND(SUM(cost), 4) AS cost FROM calls GROUP BY 1 ORDER BY cost DESC LIMIT 8",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "run_myd7jl1g6b7856b8",
+                    "x": 2320,
+                    "y": 4230,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": ["engine"],
+                    "result": {
+                        "error": "Shared without calls: ask the owner for access to see this card.",
+                        "hidden": ["calls"]
+                    }
+                },
+                {
+                    "id": "spend-ledger",
+                    "kind": "ledger",
+                    "name": "Live ledger · records join",
+                    "source": "usage ⋈ models",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 1570,
+                    "y": 4610,
+                    "w": 730,
+                    "h": 360,
+                    "inputs": []
+                },
+                {
+                    "id": "ds-calls",
+                    "kind": "dataset",
+                    "name": "Pi's model calls",
+                    "source": "calls",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 0,
+                    "y": 3800,
+                    "w": 300,
+                    "h": 260,
+                    "inputs": [],
+                    "dataset": null,
+                    "hidden": true
+                },
+                {
+                    "id": "engine",
+                    "kind": "engine",
+                    "name": "Polars engine",
+                    "source": "",
+                    "by": {
+                        "id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
+                        "name": "Owner"
+                    },
+                    "updatedAt": 1798820940247,
+                    "version": 1,
+                    "lastRun": "",
+                    "x": 420,
+                    "y": 1620,
+                    "w": 340,
+                    "h": 330,
+                    "inputs": ["ds-trips", "ds-zones", "ds-commits", "ds-commit_files", "ds-calls"],
+                    "engine": {
+                        "ready": true,
+                        "engine": "stand-in",
+                        "recent": 9,
+                        "p50": 0,
+                        "last": 1798820940868
+                    }
+                }
+            ],
+            "comments": {},
+            "pending": [],
+            "pi": []
+        }
+    },
+    "owner x/wickshade-studio/scenes": {
+        "status": 200,
+        "body": {
+            "knots": true,
+            "scenes": [
+                {
+                    "id": "knt_01a2d215-4cc4-7b8e-9a1b-db7ec08622f0",
+                    "name": "Teal drop",
+                    "type": "wickshade-studio.scene",
+                    "summary": {
+                        "kind": "still",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": false,
+                        "version": 1
+                    },
+                    "updatedAt": 1798820941254,
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4cb1-7d86-b6f7-7b5c8f404e4d",
+                    "name": "Lamp sweep",
+                    "type": "wickshade-studio.scene",
+                    "summary": {
+                        "kind": "strip",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 8,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "updatedAt": 1798820940980,
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4ca8-78ca-9f33-2372c050ad9f",
+                    "name": "Clay pebble",
+                    "type": "wickshade-studio.sprite",
+                    "summary": {
+                        "kind": "sprite",
+                        "w": 64,
+                        "h": 64,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "updatedAt": 1798820940972,
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4ca4-770d-a8e7-c867382dd23c",
+                    "name": "Lit room",
+                    "type": "wickshade-studio.scene",
+                    "summary": {
+                        "kind": "still",
+                        "w": 168,
+                        "h": 128,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "updatedAt": 1798820940966,
+                    "available": true
+                },
+                {
+                    "id": "knt_01a2d215-4c99-7809-886f-414c6cf515a9",
+                    "name": "Teal drop",
+                    "type": "wickshade-studio.scene",
+                    "summary": {
+                        "kind": "still",
+                        "w": 96,
+                        "h": 72,
+                        "frames": 1,
+                        "renders": 0,
+                        "golden": true,
+                        "version": 1
+                    },
+                    "updatedAt": 1798820940961,
+                    "available": true
+                }
+            ]
+        }
+    },
+    "Gus x/wickshade-studio/scenes": {
+        "status": 404,
+        "body": {
+            "error": "Unknown extension route"
+        }
+    }
+}

@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "session-mention",
+        "api": 1,
+        "server": "session-mention.ts",
+        "browser": {
+            "entry": "session-mention.js",
+            "access": "steer"
+        }
+    },
+    "origin": "derived"
+}

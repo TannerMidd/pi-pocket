@@ -44,6 +44,44 @@ export function activation(
     return { transformation, entry: entry(app, file) };
 }
 
+/** The files that the cards of the app `key` turned on, sorted. */
+export function appMembers(app: PocketApp, key: string): string[] {
+    return Object.entries(app.config.extensionActivations)
+        .filter(([, saved]) => saved.transformation === key)
+        .map(([file]) => file)
+        .sort();
+}
+
+/**
+ * The card's line when `file` joins an app that has members: a module joins an app only on a card that names it (design
+ * §2.7). None for a new app. The tap holds only while the line is the same.
+ */
+export function joinLine(app: PocketApp, file: string, key: string): string | undefined {
+    const members = appMembers(app, key).filter((each) => each !== file);
+
+    if (members.length === 0) {
+        return undefined;
+    }
+
+    return `Joins the app ${key.split("#")[0]} (${key}), with ${members.join(", ")}.`;
+}
+
+/** The activation of a new member, only while its app is as the card named it. Throws in words for Pi. */
+export function memberActivation(
+    app: PocketApp,
+    file: string,
+    key: string,
+    named: string | undefined,
+): ExtensionActivation {
+    if (joinLine(app, file, key) !== named) {
+        throw new Error(
+            `The app ${key} changed since the card. ${file} did not join it. Another card can show the app as it is now.`,
+        );
+    }
+
+    return activation(app, file, key);
+}
+
 export function listDropIns(app: PocketApp): string {
     const modules = app.loader.list().filter((item) => item.source === "drop-in");
     const details = npmDetails(app, modules);

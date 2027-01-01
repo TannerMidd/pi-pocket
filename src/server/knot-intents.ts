@@ -1,19 +1,17 @@
 /**
  * The host executors of the knot ops of an owned store's intent journal (`withDurable`, `owned-store-intents.ts`):
- * `knot.upsertSummary` and `knot.retire`. They change the knot catalog inside the journal's Durable commit, with no
+ * `knot.upsertSummary` and `knot.retire`. They change the knots' authority (`knot-store.ts`) inside the journal's Durable commit, with no
  * module code, also while the module is off (recovery). A store changes only the knots of its own module's types that
  * keep their payload in it. `app.ts` registers them only while the `universalKnots` depth flag is on.
  */
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { DurableIntentOp } from "./api/owned-store.ts";
-import { KnotCatalogDoc, type KnotRow } from "./docs.ts";
+import type { KnotRow } from "./docs.ts";
 import { HttpError, RefusedForGood } from "./errors.ts";
 import { isKnotId } from "./knot-catalog.ts";
 import type { KnotIntentOp, Knots } from "./knot-mesh.ts";
 import { checkSummary } from "./knot-types.ts";
 import type { DurableIntentExecutor } from "./owned-store-intents.ts";
 
-const context = BACKGROUND_CONTEXT;
 const MAX_FIELDS = 64;
 
 const scalar = (value: unknown) =>
@@ -66,10 +64,13 @@ export function knotIntentExecutor(
         check(_module, op) {
             asKnotOp(kind, op);
         },
-        async precheck(harness, module, op) {
+        async precheck(_harness, module, op) {
             const intent = asKnotOp(kind, op);
-            const items = (await harness.snapshot(KnotCatalogDoc, context))?.items ?? {};
-            const row = Object.hasOwn(items, intent.knotId) ? items[intent.knotId] : undefined;
+
+            // Before step 1: with no verified backup, no knot write happens (`knot-store.ts`).
+            await knots.store.writable();
+
+            const row = (await knots.store.view()).row(intent.knotId);
 
             if (row === undefined) {
                 throw new HttpError(404, "No such knot.");
