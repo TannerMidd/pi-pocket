@@ -582,10 +582,12 @@ export async function checkNpmArchive(
     const declared = isModuleManifest(manifest.piPocket)
         ? parseManifest(manifest.piPocket, { where: "package.json#piPocket" })
         : undefined;
+    // The manifest's `api` is its own version (`MANIFEST_API`, checked by `parseManifest`), not the extension API's:
+    // the code of a beta 5 release is for this extension API, and its `pocketApi` export, if any, must say so.
     const pocket: Record<string, unknown> =
         declared === undefined
             ? object(manifest.piPocket)
-            : { module: declared.name, api: declared.api };
+            : { module: declared.name, api: POCKET_API };
     const module = moduleName(pocket.module);
     const api = pocket.api;
 

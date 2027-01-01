@@ -48,14 +48,14 @@ The manifest is the only place that says what the module is and needs. The owner
 }
 ```
 
-| Key       | What it says                                                                                        |
-| --------- | --------------------------------------------------------------------------------------------------- |
-| `name`    | The module's name: the file `notes.ts`, the routes under `/api/x/notes/`, the tools `notes__…`.     |
-| `app`     | The app that the first card proposes. It is not an identity: the host gives the key.                |
-| `api`     | `3` for this model. Modules with API 1 and 2 keep loading.                                          |
-| `browser` | The browser entry, and whose tabs load it: `owner`, `steer` or `view`.                              |
-| `agent`   | The agent entry, its tools, and what those tools may read.                                          |
-| `data`    | The tables. A field is `str`, `int`, `num`, `bool` or `json`, or `{ "type": …, "optional": true }`. |
+| Key       | What it says                                                                                              |
+| --------- | --------------------------------------------------------------------------------------------------------- |
+| `name`    | The module's name: the file `notes.ts`, the routes under `/api/x/notes/`, the tools `notes__…`.           |
+| `app`     | The app that the first card proposes. It is not an identity: the host gives the key.                      |
+| `api`     | `3`: the version of the manifest. The extension API stays 2 ([API versions](reference/api-versions.md)).  |
+| `browser` | The browser entry, and whose tabs load it: `owner` (the default, as for `web.client`), `steer` or `view`. |
+| `agent`   | The agent entry, its tools, and what those tools may read.                                                |
+| `data`    | The tables. A field is `str`, `int`, `num`, `bool` or `json`, or `{ "type": …, "optional": true }`.       |
 
 Other keys, when you need them: `knots` (inspector options of knot types), `requires` and `provides` (services), `companions` (other members of the app and their exact sources), `build` (native code) and `pip`.
 
