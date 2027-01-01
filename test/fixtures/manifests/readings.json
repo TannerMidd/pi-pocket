@@ -1,0 +1,22 @@
+{
+    "manifest": {
+        "name": "readings",
+        "api": 2,
+        "server": "readings.ts",
+        "data": {
+            "tables": {
+                "list": {
+                    "version": 2,
+                    "fields": {
+                        "name": "str",
+                        "value": "num",
+                        "note": "str"
+                    },
+                    "scope": "conversation",
+                    "live": "deltas"
+                }
+            }
+        }
+    },
+    "origin": "derived"
+}

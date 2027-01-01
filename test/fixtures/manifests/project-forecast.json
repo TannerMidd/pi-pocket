@@ -1,0 +1,26 @@
+{
+    "manifest": {
+        "name": "project-forecast",
+        "api": 2,
+        "server": "project-forecast.ts",
+        "data": {
+            "tables": {
+                "tasks": {
+                    "version": 1,
+                    "fields": {
+                        "job": "str",
+                        "minutes": "num"
+                    },
+                    "indexes": {
+                        "schedule": ["job"]
+                    },
+                    "share": "rows",
+                    "scope": "app",
+                    "live": "deltas"
+                }
+            }
+        },
+        "provides": ["cap:project-workload"]
+    },
+    "origin": "derived"
+}

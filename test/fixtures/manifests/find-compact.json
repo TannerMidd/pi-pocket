@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "find-compact",
+        "api": 2,
+        "server": "find-compact.ts",
+        "browser": {
+            "entry": "find-compact.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

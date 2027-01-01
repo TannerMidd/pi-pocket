@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "review",
+        "api": 1,
+        "server": "review.ts",
+        "browser": {
+            "entry": "review.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "time-gap",
+        "api": 1,
+        "server": "time-gap.ts"
+    },
+    "origin": "derived"
+}

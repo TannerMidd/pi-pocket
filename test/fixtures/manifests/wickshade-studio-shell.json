@@ -1,0 +1,14 @@
+{
+    "manifest": {
+        "name": "wickshade-studio-shell",
+        "api": 2,
+        "server": "wickshade-studio-shell.ts",
+        "browser": {
+            "entry": "wickshade-studio-shell/index.js",
+            "access": "owner",
+            "editor": true,
+            "screens": true
+        }
+    },
+    "origin": "derived"
+}

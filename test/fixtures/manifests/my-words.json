@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "my-words",
+        "api": 2,
+        "server": "my-words.ts"
+    },
+    "origin": "derived"
+}
