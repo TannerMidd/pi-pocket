@@ -270,15 +270,21 @@ test(
                     `(await import("/theme.js")).setPrefs({ density: "${density}", tiling: false })`,
                 );
 
-                // Exercise both native controls shorter and taller than the app bar.
+                // Exercise both native controls shorter and taller than the app bar. The app's own
+                // `window-controls.js` holds Chrome's overlay, hidden in a tab, and clears the room at its next
+                // check: show that overlay instead of a second module with an overlay of its own.
                 await open(short, "Fix the login loop");
                 await page.evaluate(`
-                    Object.defineProperty(navigator, "windowControlsOverlay", { configurable: true, value: {
-                        visible: true,
-                        getTitlebarAreaRect: () => new DOMRect(78, 0, innerWidth - 78, ${controls}),
-                        addEventListener() {},
-                    } });
-                    await import("/window-controls.js?controls=${density}${controls}");
+                    const overlay = navigator.windowControlsOverlay;
+
+                    Object.defineProperties(overlay, {
+                        visible: { configurable: true, value: true },
+                        getTitlebarAreaRect: {
+                            configurable: true,
+                            value: () => new DOMRect(78, 0, innerWidth - 78, ${controls}),
+                        },
+                    });
+                    overlay.dispatchEvent(new Event("geometrychange"));
                 `);
                 await see('document.querySelector(".topbar[data-under-controls=bar]")');
                 await see('getComputedStyle(document.querySelector(".pane")).transform === "none"');
