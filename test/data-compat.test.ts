@@ -5,14 +5,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanUp, root } from "./helpers.ts";
-import { dataWorld, readTestManifests } from "./fixtures/data-kit.ts";
+import { dataWorld } from "./fixtures/data-kit.ts";
 
-const restore = readTestManifests();
-
-after(() => {
-    restore();
-    cleanUp();
-});
+after(cleanUp);
 
 /** Beta 4: a records collection and a store, with no manifest tables; the manifest declares only the tabs' reads. */
 const BETA4 = `
@@ -48,13 +43,24 @@ export default (_host: any, web: any) => {
 };
 `;
 
-const manifest = (tables?: object) =>
+const EVENTS = { version: 1, fields: { id: "str", at: "int" } };
+
+/** Beta 4 declares both tables (its code declares them with web.records and web.store); the port retires log. */
+const manifest = (port = false) =>
     JSON.stringify({
         name: "legacy",
         api: 3,
-        // The port keeps the records collection's name and rows, with no declaration.
-        ...(tables !== undefined && { data: { tables, retired: ["log"] } }),
-        browser: { reads: { log: ["text"], events: ["id", "at"] } },
+        data: port
+            ? { tables: { events: EVENTS }, retired: ["log"] }
+            : {
+                  tables: {
+                      log: { version: 1, fields: { text: "str" }, live: "deltas" },
+                      events: EVENTS,
+                  },
+              },
+        browser: {
+            reads: port ? { events: ["id", "at"] } : { log: ["text"], events: ["id", "at"] },
+        },
     });
 
 test("beta 4 web.records and web.store rows are the rows of web.data and pocket.data", async () => {
@@ -109,12 +115,10 @@ test("beta 4 web.records and web.store rows are the rows of web.data and pocket.
             at: 2,
         });
 
-        // Ported to web.data, with the same table in the manifest: the same stored rows.
+        // Ported to web.data, with the same table: the same stored rows. The port retires log (beta 4 reads it no more).
         await world.dropIn({
             "legacy.ts": PORT,
-            "legacy/pocket.json": manifest({
-                events: { version: 1, fields: { id: "str", at: "int" } },
-            }),
+            "legacy/pocket.json": manifest(true),
         });
         await world.enable("legacy.ts", false);
         await world.enable("legacy.ts", true);

@@ -36,7 +36,6 @@ import {
     type DataTier,
     type DataWatchEvent,
     DATA_READ_CHECKS,
-    dataReadRule,
     dataTier,
     type WebData,
 } from "./api/data.ts";
@@ -49,7 +48,7 @@ import { describe, FeatureUnavailable, HttpError } from "./errors.ts";
 import { ExtensionRequest } from "./extension-request.ts";
 import type { DepthWebPart, ExtensionWebs, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb, WebRequest } from "./host.ts";
-import { readManifest, type ManifestSource } from "./module-manifest.ts";
+import { declaredReads, readManifest, type ManifestSource } from "./module-manifest.ts";
 import { STORE_PART_KEY } from "./npm-store-review.ts";
 import { checkStoreSpec, storeAccess, tableOf, type StoreAccess } from "./owned-store.ts";
 import { storedVersions } from "./owned-store-disclosure.ts";
@@ -825,11 +824,10 @@ class DataEngine implements DataService {
         rule: DataReadRule;
     } {
         const version = this.version(module);
-        const declared = version?.manifest()?.[side]?.reads;
-        const spec =
-            declared !== undefined && Object.hasOwn(declared, name) ? declared[name] : undefined;
+        // The reads that the manifest declares, as Track B1 admits them (`declaredReads`).
+        const read = declaredReads(version?.manifest(), side).get(name);
 
-        if (version === undefined || spec === undefined) {
+        if (version === undefined || read === undefined) {
             throw refused(`${module} does not declare reads of ${name} for the ${side}.`);
         }
 
@@ -839,8 +837,7 @@ class DataEngine implements DataService {
             throw new HttpError(404, `${module} has no table ${name} now.`);
         }
 
-        const normal = readSpec(spec);
-        const fields = new Set(normal.fields);
+        const fields = new Set(read.fields);
 
         if (op.kind === "query") {
             for (const field of [
@@ -853,14 +850,19 @@ class DataEngine implements DataService {
             }
         }
 
-        const rule = table.grants || normal.knot !== undefined ? "per-row" : "owner-alone";
+        // The table as it is stored decides, never the manifest alone: row grants only where the rows have them.
+        const rule: DataReadRule =
+            table.grants || read.knot !== undefined ? "per-row" : "owner-alone";
 
-        // The frozen rule (`dataReadRule`) where there is a schema; the same facts where a beta 4 table has none.
         return {
             version,
             table,
-            spec: normal,
-            rule: table.schema === undefined ? rule : dataReadRule(table.schema, spec),
+            spec: {
+                fields: read.fields,
+                ...(read.knot !== undefined && { knot: read.knot }),
+                ...(read.tools !== undefined && { tools: read.tools }),
+            },
+            rule,
         };
     }
 
@@ -1420,6 +1422,39 @@ function intentsOf(
     return intents;
 }
 
+let lastMs = 0;
+let sequence = 0;
+
+/**
+ * A host-made row id: a UUID of version 7, whose first 48 bits are the time in ms and the next 12 a counter in that
+ * ms. So the ids sort in the order the host made them, and a query in key order gives the rows in that order.
+ */
+export function newRowId(): string {
+    const now = Date.now();
+
+    sequence = now === lastMs ? sequence + 1 : 0;
+    lastMs = now;
+
+    const bytes = new Uint8Array(16);
+
+    crypto.getRandomValues(bytes);
+
+    let ms = now;
+
+    for (let at = 5; at >= 0; at--) {
+        bytes[at] = ms % 256;
+        ms = Math.floor(ms / 256);
+    }
+
+    bytes[6] = 0x70 | ((sequence >> 8) & 0x0f);
+    bytes[7] = sequence & 0xff;
+    bytes[8] = 0x80 | (bytes[8]! & 0x3f);
+
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** Writes the store rows of `writes` in the store transaction of step 1. */
 function storeRows(writes: readonly Write[]): (tx: OwnedStoreTx) => Promise<void> {
     return async (tx) => {
@@ -1438,7 +1473,7 @@ function storeRows(writes: readonly Write[]): (tx: OwnedStoreTx) => Promise<void
             const key = tableKey(schema);
             const row =
                 key.length === 1 && key[0] === "id" && write.row.id === undefined
-                    ? { ...write.row, id: randomUUID() }
+                    ? { ...write.row, id: newRowId() }
                     : write.row;
 
             tx.put(write.table.def!, row as never);

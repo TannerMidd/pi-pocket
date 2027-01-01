@@ -1,23 +1,7 @@
 // What the `web.data` recovery and speed tests share (Track A1): a drop-in `ledger` with store and plain records tables
-// and a knot type, the manifest reader the engine uses in tests, and a world with the flags those need.
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+// and a knot type, and a world with the flags those need.
 import { scriptedModel } from "../helpers.ts";
 import { type DepthWorld, openWorld } from "./depth-kit.ts";
-
-const { useManifestReader } = await import("../../src/server/data-web.ts");
-
-/** The manifest of a drop-in from `<folder>/<module>/pocket.json` (Track B1 reads it in the app). */
-export function readTestManifests(): () => void {
-    return useManifestReader(({ module, directory, staged }) => {
-        const path = `${module}/pocket.json`;
-        const bytes =
-            staged?.files.get(path) ??
-            (existsSync(join(directory, path)) ? readFileSync(join(directory, path)) : undefined);
-
-        return bytes === undefined ? undefined : JSON.parse(String(bytes));
-    });
-}
 
 export const LEDGER_FILE = "ledger.ts";
 export const LEDGER_MODULE = "ledger";

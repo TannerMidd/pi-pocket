@@ -2,7 +2,7 @@
 // during load rejects at once, declared reads give only what the manifest declares to whom it allows, and jobs write only
 // plain tables and their own knots' summaries, once for each key.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
@@ -14,22 +14,9 @@ import {
 import { cleanUp, lastText, loadTools, newSession, say, scriptedModel } from "./helpers.ts";
 import { type DepthWorld, openWorld } from "./fixtures/depth-kit.ts";
 
-const { TIER_PINS_FILE, useManifestReader } = await import("../src/server/data-web.ts");
+const { TIER_PINS_FILE } = await import("../src/server/data-web.ts");
 
-// The manifest of a drop-in, from `<folder>/<module>/pocket.json` (Track B1 reads it in the app).
-const restore = useManifestReader(({ module, directory, staged }) => {
-    const path = `${module}/pocket.json`;
-    const bytes =
-        staged?.files.get(path) ??
-        (existsSync(join(directory, path)) ? readFileSync(join(directory, path)) : undefined);
-
-    return bytes === undefined ? undefined : JSON.parse(String(bytes));
-});
-
-after(() => {
-    restore();
-    cleanUp();
-});
+after(cleanUp);
 
 type Probe = {
     early?: Promise<string>;
@@ -133,6 +120,8 @@ const MANIFEST = {
         },
     },
     agent: {
+        // The agent entry's tools (Track D runs it; the test reads as one of its tools would).
+        entry: "notes/agent.ts",
         tools: ["peek", "other"],
         reads: {
             notes: { fields: ["title", "at"], tools: ["peek"] },
@@ -147,6 +136,7 @@ const files = (manifest: object = MANIFEST, code = NOTES) => ({
     "notes.ts": code,
     "notes.js": "export default () => {};\n",
     "notes/pocket.json": JSON.stringify(manifest),
+    "notes/agent.ts": "export default () => ({ tools: [] });\n",
 });
 
 /** The scripted Pi: "PEEK <table>" calls the test tool once. */

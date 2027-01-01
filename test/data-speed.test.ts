@@ -7,21 +7,11 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanUp, root } from "./helpers.ts";
 import { OWNED_STORES_SEAM, type OwnedStoresSeam, seamOf } from "./fixtures/depth-kit.ts";
-import {
-    dataWorld,
-    LEDGER_FILE,
-    LEDGER_MODULE,
-    ledgerFiles,
-    readTestManifests,
-} from "./fixtures/data-kit.ts";
+import { dataWorld, LEDGER_FILE, LEDGER_MODULE, ledgerFiles } from "./fixtures/data-kit.ts";
 
-const restore = readTestManifests();
 const { storeTesting } = await import("../src/server/owned-store.ts");
 
-after(() => {
-    restore();
-    cleanUp();
-});
+after(cleanUp);
 
 test("150 journaled ops take less than 500 ms and never block the event loop for 50 ms", async (t) => {
     const world = await dataWorld(join(root, "data-speed"));

@@ -7,11 +7,9 @@ import {
     type StorePausePoint,
     seamOf,
 } from "./depth-kit.ts";
-import { dataWorld, LEDGER_MODULE, readTestManifests } from "./data-kit.ts";
+import { dataWorld, LEDGER_MODULE } from "./data-kit.ts";
 
 const [data, point, key, book] = process.argv.slice(2) as [string, StorePausePoint, string, string];
-
-readTestManifests();
 
 const world = await dataWorld(data);
 const seam = seamOf<OwnedStoresSeam>(world.app.depth.ownedStores, OWNED_STORES_SEAM)!;

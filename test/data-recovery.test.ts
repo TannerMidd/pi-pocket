@@ -9,20 +9,9 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanUp, root } from "./helpers.ts";
 import { OWNED_STORES_SEAM, type OwnedStoresSeam, seamOf } from "./fixtures/depth-kit.ts";
-import {
-    dataWorld,
-    LEDGER_FILE,
-    LEDGER_MODULE,
-    ledgerFiles,
-    readTestManifests,
-} from "./fixtures/data-kit.ts";
+import { dataWorld, LEDGER_FILE, LEDGER_MODULE, ledgerFiles } from "./fixtures/data-kit.ts";
 
-const restore = readTestManifests();
-
-after(() => {
-    restore();
-    cleanUp();
-});
+after(cleanUp);
 
 const lines = (path: string) =>
     existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean) : [];
