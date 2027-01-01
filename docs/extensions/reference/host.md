@@ -2420,6 +2420,8 @@ Asks the owner to build one extension on this machine: `spec` is `<name>[@<versi
 
 The build bundles the package's own dependencies. Server code keeps `pi-pocket/store`, `pi-pocket/api/*`, and a library that Pi Pocket supplies and the package does not have, as imports: they resolve from Pi Pocket when the module loads. Another `pi-pocket` path is refused. As for an npm release, the card of the built files shows the owned store that the server code declares, and the store must match it when the module loads. The receipt and the card hash every file that ships, the package's own files too. A build that does not go live is not approved: the same lockfile asks for both cards again.
 
+The build runs offline in an OS sandbox on macOS, and on Linux with user namespaces. On Windows, and on Linux without them, it has only a scrubbed environment, and the card says so. Windows also holds the build in no Job object: the OS does not limit its file access or its memory (only the Node worker has a heap limit), and at the time limit or Stop, the bundler process ends only when it loses its pipe to the worker.
+
 ### `knots`
 
 ```ts

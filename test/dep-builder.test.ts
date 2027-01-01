@@ -23,7 +23,7 @@ import { readArchive } from "../src/server/dep-archive.ts";
 import { fetchGitSource, gitSpec, publicAddress } from "../src/server/dep-git-source.ts";
 import { hostPlatform } from "../src/server/dep-lockfile.ts";
 import type { DepBuilder } from "../src/server/dep-npm-bridge.ts";
-import { runSandboxed, sandboxMode } from "../src/server/dep-sandbox.ts";
+import { runSandboxed, sandboxDisclosure, sandboxMode } from "../src/server/dep-sandbox.ts";
 import { pinnedBundler } from "../src/server/dep-builder.ts";
 import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -531,6 +531,15 @@ test("strict archives, private git hosts, and the offline sandbox", async (t) =>
     assert.equal(publicAddress("93.184.215.14"), true);
     assert.throws(() => gitSpec("git+https://user:token@example.com/x.git"), /no credentials/);
     assert.throws(() => gitSpec("git+http://example.com/x.git"), /no credentials/);
+
+    // Windows holds a build in no Job object: its card says what the OS does not limit there.
+    const windows = sandboxDisclosure("env-only-fallback", "win32");
+
+    assert.match(windows, /does not block its network/);
+    assert.match(windows, /does not limit what the build reads or writes, or its memory/);
+    assert.match(windows, /only the Node worker has a heap limit/);
+    assert.match(windows, /the bundler it started ends when it loses its pipe/);
+    assert.doesNotMatch(sandboxDisclosure("env-only-fallback", "linux"), /Windows/);
 
     if (sandboxMode() === "env-only-fallback") {
         return t.skip("this machine has no OS network sandbox");

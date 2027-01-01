@@ -4,20 +4,39 @@
  * with no network and a read-only view of the system, or `unshare --net --map-root-user` when only user namespaces
  * work. Elsewhere (Windows, or Linux without user namespaces): a scrubbed environment only, and the approval card says
  * so (`env-only-fallback`). In every mode the environment is scrubbed, Node's permission model denies the network and
- * writes outside the work folder where Node has it, and a time and memory limit apply.
+ * writes outside the work folder where Node has it, a time limit applies, and the Node worker has a heap limit. Windows
+ * has no Job object around the build either: the card says what that leaves out (`sandboxDisclosure`).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import type { SandboxMode } from "./api/dep-builder.ts";
 
-/** What the approval card says of each mode. */
+/** What the approval card says of `mode` on `platform`. */
+export function sandboxDisclosure(mode: SandboxMode, platform = process.platform): string {
+    switch (mode) {
+        case "macos-seatbelt":
+            return "Builds offline in a macOS sandbox: no network, writes only to its own work folder.";
+        case "linux-unshare":
+            return "Builds offline in a Linux namespace with no network.";
+        default:
+            return [
+                "This machine has no OS network sandbox for builds. The build runs with a scrubbed environment and no install scripts, but the OS does not block its network. Only Pi Pocket's pinned bundler runs.",
+                // No Job object (kill on close, memory limit) holds the build's processes on Windows.
+                ...(platform === "win32"
+                    ? [
+                          "On Windows, the OS also does not limit what the build reads or writes, or its memory: only the Node worker has a heap limit. At the time limit or Stop, Pi Pocket ends the Node worker; the bundler it started ends when it loses its pipe, which the OS does not guarantee.",
+                      ]
+                    : []),
+            ].join(" ");
+    }
+}
+
+/** What the approval card says of each mode, on this machine. */
 export const SANDBOX_DISCLOSURE: Readonly<Record<SandboxMode, string>> = {
-    "macos-seatbelt":
-        "Builds offline in a macOS sandbox: no network, writes only to its own work folder.",
-    "linux-unshare": "Builds offline in a Linux namespace with no network.",
-    "env-only-fallback":
-        "This machine has no OS network sandbox for builds. The build runs with a scrubbed environment and no install scripts, but the OS does not block its network. Only Pi Pocket's pinned bundler runs.",
+    "macos-seatbelt": sandboxDisclosure("macos-seatbelt"),
+    "linux-unshare": sandboxDisclosure("linux-unshare"),
+    "env-only-fallback": sandboxDisclosure("env-only-fallback"),
 };
 
 let probed: { mode: SandboxMode; linux?: "bwrap" | "unshare" } | undefined;
