@@ -156,11 +156,19 @@ export interface StoredTable {
     readonly columns: Readonly<
         Record<
             string,
-            { readonly type: DataScalar; readonly optional?: boolean; readonly version?: number }
+            {
+                readonly type: DataScalar;
+                readonly optional?: boolean;
+                readonly version?: number;
+                /** A default that `evolveTable` gave a new column (`int({ default: 0 })`): in the fingerprint. */
+                readonly default?: string | number | boolean;
+            }
         >
     >;
     readonly key: readonly string[];
     readonly indexes: Readonly<Record<string, readonly string[]>>;
+    /** Chord's fingerprint of the stored version: the base that the host builds must have the same. */
+    readonly fingerprint?: string;
 }
 
 /**
@@ -196,6 +204,9 @@ export function storedTables(dataDir: string, module: string): Map<string, Store
                     columns: parsed.columns ?? {},
                     key: parsed.key ?? [],
                     indexes: parsed.indexes ?? {},
+                    ...(typeof parsed.fingerprint === "string" && {
+                        fingerprint: parsed.fingerprint,
+                    }),
                 });
             }
         }
@@ -209,13 +220,15 @@ export function storedTables(dataDir: string, module: string): Map<string, Store
 }
 
 /**
- * The Chord table of a manifest table whose store already has it (design §2.1, additive steps only): the same shape
- * at its version, or the stored version as a base and 1 step to the manifest's version that adds optional fields and
- * indexes (Chord serves a base of the same shape at the stored version). A removal, a rename, a type change, a new
- * required field or a key change is refused with `feature_unavailable`.
+ * The Chord table of a manifest table whose store already has it (design §2.1, additive steps only): the stored
+ * version as the base, built from the stored definition (so a beta 4 table that `evolveTable` raised to version 2 or more,
+ * with its column defaults, has the stored fingerprint), and 1 step to the manifest's version that adds optional fields
+ * and indexes. The data is never moved or rewritten. A removal, a rename, a type change, a new required field or a key
+ * change is refused with `feature_unavailable`.
  */
 export function storeStep(name: string, schema: DataTableSchema, stored: StoredTable): OwnedTable {
-    const next = storeTable(name, schema);
+    // Checks the manifest's own table (its types, key and indexes), as a new table is checked.
+    storeTable(name, schema);
     const shape = (columns: Readonly<Record<string, { type: string; optional?: boolean }>>) =>
         Object.fromEntries(
             Object.entries(columns).map(([field, column]) => [
@@ -258,11 +271,7 @@ export function storeStep(name: string, schema: DataTableSchema, stored: StoredT
     );
     const indexes = addedIndexes(name, stored.indexes, schema.indexes ?? {});
 
-    if (added.length === 0 && indexes.length === 0 && schema.version === stored.version) {
-        return next as unknown as OwnedTable;
-    }
-
-    if (schema.version === stored.version) {
+    if ((added.length > 0 || indexes.length > 0) && schema.version === stored.version) {
         throw notAdditive(name, `a change with no new version (it stays ${stored.version})`);
     }
 
@@ -271,7 +280,11 @@ export function storeStep(name: string, schema: DataTableSchema, stored: StoredT
         columns: Object.fromEntries(
             Object.entries(stored.columns).map(([field, each]) => [
                 field,
-                each.optional === true ? opt(column(each.type)) : column(each.type),
+                each.optional === true
+                    ? opt(column(each.type))
+                    : each.default !== undefined && each.type !== "json"
+                      ? storedDefault(each.type, each.default)
+                      : column(each.type),
             ]),
         ) as never,
         key: [...stored.key] as never,
@@ -281,6 +294,22 @@ export function storeStep(name: string, schema: DataTableSchema, stored: StoredT
             ) as never,
         }),
     });
+
+    // The stored version, as the store recorded it: else Chord refuses the store ("recorded with another definition").
+    if (
+        stored.fingerprint !== undefined &&
+        (base as unknown as { fingerprint: string }).fingerprint !== stored.fingerprint
+    ) {
+        throw notAdditive(
+            name,
+            `its stored version ${stored.version}, which has a definition that the manifest cannot give (a json field with its own schema),`,
+        );
+    }
+
+    if (added.length === 0 && indexes.length === 0 && schema.version === stored.version) {
+        return base as unknown as OwnedTable;
+    }
+
     let table = evolveTable(
         base as never,
         ((edit: TableEditor) => {
@@ -309,6 +338,20 @@ export function storeStep(name: string, schema: DataTableSchema, stored: StoredT
     }
 
     return table;
+}
+
+/** A stored column with its default, as `evolveTable` added it (`int({ default: 0 })`). */
+function storedDefault(type: DataScalar, value: string | number | boolean) {
+    switch (type) {
+        case "str":
+            return str({ default: value as string });
+        case "int":
+            return int({ default: value as number });
+        case "num":
+            return num({ default: value as number });
+        default:
+            return bool({ default: value as boolean });
+    }
 }
 
 /** The key of `row` (or of a key given alone) as Chord takes it: an object of the key fields. */

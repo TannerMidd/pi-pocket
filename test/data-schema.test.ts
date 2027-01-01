@@ -128,6 +128,107 @@ test("additive steps load on both tiers with their old rows; a rename is refused
     }
 });
 
+/** Beta 4: a store table that `evolveTable` raised to version 2 with defaults, as Data Lab's `calls`. */
+const CALLS_BETA4 = (version: 1 | 2) => `
+import { evolveTable, int, str, table } from "pi-pocket/store";
+
+const V1 = table("calls", { version: 1, columns: { id: str(), at: int() }, key: ["id"], indexes: { by_at: ["at"] } });
+const Calls = ${version === 1 ? "V1" : 'evolveTable(V1, (t: any) => t.add("ms", int({ default: 0 })).add("tools", int({ default: 0 })))'};
+
+export default (_host: any, web: any) => {
+    const store = web.store({ optIn: true, purpose: "Calls.", tables: [Calls], durableIntents: true });
+
+    web.route("POST", "add", (request: any) => store.tx(async (tx: any) => tx.put(Calls, request.body)));
+    web.route("GET", "get/:id", async (request: any) => ({ row: (await store.get(Calls, { id: request.params.id })) ?? null }));
+};
+`;
+
+/** The port of `CALLS_BETA4`: the same table from the manifest, through `web.data`. */
+const CALLS_PORT = `
+export default (_host: any, web: any) => {
+    const calls = web.data.table("calls");
+
+    web.route("POST", "add", (request: any) => calls.put(request, request.body));
+    web.route("GET", "get/:id", async (request: any) => ({ row: (await calls.get(request, request.params.id)) ?? null }));
+    web.route("GET", "list", async (request: any) => (await calls.query(request, { orderBy: ["at"] })).rows);
+};
+`;
+
+const CALLS_2 = {
+    version: 2,
+    fields: { id: "str", at: "int", ms: "int", tools: "int" },
+    indexes: { by_at: ["at"] },
+};
+
+test("a beta 4 store table that evolveTable raised to version 2 opens with its manifest, unchanged", async () => {
+    const world = await dataWorld(join(root, "data-evolved"));
+    const port = (calls: object) => ({
+        "meter.ts": CALLS_PORT,
+        "meter/pocket.json": JSON.stringify({ name: "meter", api: 3, data: { tables: { calls } } }),
+    });
+
+    const reload = async (files: Record<string, string>) => {
+        await world.dropIn(files);
+        await world.enable("meter.ts", false);
+        await world.enable("meter.ts", true).catch(() => {});
+
+        return world.error("meter.ts");
+    };
+
+    const row = async (id: string) =>
+        (await world.call<{ row: unknown }>(`x/meter/get/${id}`)).body.row;
+
+    try {
+        // Beta 4: version 1, then version 2 adds 2 columns with defaults; a row on each.
+        await world.dropIn({ "meter.ts": CALLS_BETA4(1) }, "meter.ts");
+        assert.equal(world.error("meter.ts"), undefined);
+        assert.equal((await world.call("x/meter/add", { body: { id: "c1", at: 1 } })).status, 200);
+        assert.equal(await reload({ "meter.ts": CALLS_BETA4(2) }), undefined);
+        assert.equal(
+            (await world.call("x/meter/add", { body: { id: "c2", at: 2, ms: 40, tools: 3 } }))
+                .status,
+            200,
+        );
+
+        // The port declares the stored schema at the stored version: it opens, and reads the same rows.
+        assert.equal(await reload(port(CALLS_2)), undefined);
+        assert.deepEqual(await row("c1"), { id: "c1", at: 1, ms: 0, tools: 0 });
+        assert.deepEqual(await row("c2"), { id: "c2", at: 2, ms: 40, tools: 3 });
+        assert.deepEqual(
+            (await world.call<{ id: string }[]>("x/meter/list")).body.map((each) => each.id),
+            ["c1", "c2"],
+        );
+
+        // Nothing moved: the beta 4 code opens the same store again.
+        assert.equal(await reload({ "meter.ts": CALLS_BETA4(2) }), undefined);
+        assert.deepEqual(await row("c1"), { id: "c1", at: 1, ms: 0, tools: 0 });
+
+        // An additive step on top of the evolved version: version 3 adds an optional field.
+        assert.equal(
+            await reload(
+                port({
+                    ...CALLS_2,
+                    version: 3,
+                    fields: { ...CALLS_2.fields, model: { type: "str", optional: true } },
+                }),
+            ),
+            undefined,
+        );
+        assert.equal(
+            (
+                await world.call("x/meter/add", {
+                    body: { id: "c3", at: 3, ms: 1, tools: 0, model: "m" },
+                })
+            ).status,
+            200,
+        );
+        assert.deepEqual(await row("c2"), { id: "c2", at: 2, ms: 40, tools: 3 });
+        assert.deepEqual(await row("c3"), { id: "c3", at: 3, ms: 1, tools: 0, model: "m" });
+    } finally {
+        await world.close();
+    }
+});
+
 /** Beta 4: a records collection, with no records-only option. */
 const LOG_BETA4 = `
 export default (_host: any, web: any) => {
