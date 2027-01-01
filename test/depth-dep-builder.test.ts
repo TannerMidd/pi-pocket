@@ -612,6 +612,36 @@ test("the card of the built files discloses the owned store, and activation hold
             ).phase,
             "lockfile",
         );
+
+        // A build refused after the review read its store leaves nothing behind for the next build of that module.
+        const stale = storeServer("1024").replace('"secretrows"', '"oldrows"');
+
+        publishPlain(npm, "restore", `import "pi-pocket/src/server/errors.ts";\n${stale}`);
+
+        const bad = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: "@depth/restore",
+        });
+
+        assert.equal(
+            (
+                await world.call("extensions/build/run", {
+                    body: { module: "restore", digest: bad.digest },
+                })
+            ).status,
+            400,
+        );
+        publishPlain(npm, "restore", storeServer("1024"));
+
+        const good = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: "@depth/restore",
+        });
+        const fresh = await build<BuildArtifactPreview>(world, "run", {
+            module: "restore",
+            digest: good.digest,
+        });
+
+        assert.match(fresh.summary, /Tables: secretrows v1 \(new\) · Quota: 1024 MiB/);
+        assert.equal(fresh.storeDisclosure?.dynamicDeclaration, false);
     } finally {
         await world.close();
         // Kept artifacts are read-only: remove them before cleanUp.
