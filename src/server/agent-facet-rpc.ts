@@ -10,8 +10,8 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ToolCallRef } from "../../types/pocket.d.ts";
 import type { AgentProcess, FacetSay } from "./agent-process.ts";
 import type { AgentRpcHandler } from "./api/agent-facet.ts";
+import type { KnotsApi } from "./api/knots.ts";
 import type { Role } from "./config.ts";
-import { notImplemented } from "./depth-flags.ts";
 import { describe, HttpError } from "./errors.ts";
 
 export const RPC_LIMITS = {
@@ -75,6 +75,8 @@ export interface FacetRpcDeps {
     services(module: string): readonly string[];
     /** What a module or `cap:` name offers now (`web.provide`). */
     service(name: string): unknown;
+    /** `host.knots`, or undefined while knots are off. */
+    knots(): KnotsApi | undefined;
     /** `text` without the session's hidden values (`host.redactHidden`), as JSON. */
     redact(text: string, id: ConversationId): string;
 }
@@ -237,8 +239,47 @@ export class FacetRpc {
                 break;
             }
 
+            case "knots": {
+                const knots = this.#deps.knots();
+                const request = step.request;
+                const args = Array.isArray(payload) ? (payload as unknown[]) : undefined;
+
+                if (knots === undefined) {
+                    throw refuse(404, "Knots are off on this server.");
+                }
+
+                // The knots check the agent of a running tool call: the lowest role of its requester and viewers.
+                if (request.callId === "") {
+                    throw refuse(
+                        403,
+                        "A facet uses knots only in one of its own tool calls, not in a section or a hook.",
+                    );
+                }
+
+                if (args === undefined || args.length > 4) {
+                    throw refuse(
+                        400,
+                        "Give ctx.knots the arguments of KnotsApi, without the caller.",
+                    );
+                }
+
+                const [a, b, c, d] = args as [never, never, never, never];
+
+                if (target.op === "query") {
+                    work = () => knots.query(request, a);
+                } else if (target.op === "get") {
+                    work = () => knots.get(request, a, b);
+                } else if (target.op === "invoke") {
+                    work = () => knots.invoke(request, a, b, c, d);
+                } else {
+                    throw refuse(400, "A facet may query, get, or invoke knots.");
+                }
+
+                break;
+            }
+
             default:
-                throw notImplemented(`ctx.${target.kind} in an agent facet`);
+                throw refuse(400, "A facet calls the server, a service, or knots.");
         }
 
         const value = await new Promise<unknown>((resolve, reject) => {

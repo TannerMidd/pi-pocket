@@ -88,6 +88,7 @@ export function createAgentFacets(app: PocketApp, registry?: Registry): AgentFac
             isSubagent: app.parentOf(id) !== undefined,
             isolated: app.isIsolatedConversation(id) || app.linkedSessions.role(id) === "isolated",
         }),
+        knots: () => app.depth.knots?.api,
         redact: (text, id) => app.hidden.replaceJson(text, id),
         log: (line) => app.log(line),
         notice: (message) => app.notice("warning", message),

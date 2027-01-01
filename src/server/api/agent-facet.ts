@@ -6,15 +6,8 @@
  */
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import type {
-    ConversationRecords,
-    RecordSnapshot,
-    Role,
-    SettingValue,
-    ToolCallRef,
-} from "pi-pocket";
-import type { KnotsApi } from "./knots.ts";
-import type { RecordQueryResultV2, RecordQueryV2 } from "./records-v2.ts";
+import type { Role, SettingValue, ToolCallRef } from "pi-pocket";
+import type { KnotCaller, KnotsApi } from "./knots.ts";
 
 /** `web.agentFacet(entry, options)`. */
 export interface AgentFacetOptions {
@@ -22,8 +15,6 @@ export interface AgentFacetOptions {
     readonly subagents?: boolean;
     /** Mesh services (module name or `cap:<name>`) the facet may call. */
     readonly services?: readonly string[];
-    /** This module's record collections, or `"store"`, the facet may reach over RPC. */
-    readonly dataAccess?: readonly string[];
     /** Per-call timeout in ms of a tool and of a server call (default 30,000, at most 300,000). */
     readonly timeoutMs?: number;
 }
@@ -57,6 +48,16 @@ export interface AgentFacetSessionInfo {
     readonly model: { readonly provider: string; readonly id: string };
 }
 
+/** `KnotsApi.query`, `get`, and `invoke`, without the caller: the facet's running tool call is the caller. */
+export type FacetKnots = {
+    readonly [K in "query" | "get" | "invoke"]: KnotsApi[K] extends (
+        request: KnotCaller,
+        ...rest: infer A
+    ) => infer R
+        ? (...rest: A) => R
+        : never;
+};
+
 /** What a facet's default export gets, in the worker. */
 export interface AgentFacetContext {
     readonly module: string;
@@ -76,17 +77,12 @@ export interface AgentFacetContext {
         payload?: unknown,
         signal?: AbortSignal,
     ): Promise<T>;
-    /** This module's records, checked by the host against the live requester and audience. Not there yet: fails (501). */
-    records(collection: string): {
-        query(query?: RecordQueryV2, signal?: AbortSignal): Promise<RecordQueryResultV2>;
-        save(
-            revision: string,
-            changes: Parameters<ConversationRecords["save"]>[2],
-            signal?: AbortSignal,
-        ): Promise<RecordSnapshot>;
-    };
-    /** Knots. Not there yet: each call fails (501). */
-    readonly knots: Pick<KnotsApi, "query" | "get" | "invoke">;
+    /**
+     * Knots (feature `universalKnots`), as the agent of the facet's running tool call: with the lowest role of the person
+     * who asked for the turn and everyone who can see the session. Only in one of the facet's own tool calls, not in a
+     * section or a hook. A facet reaches this module's records through `serverCall`.
+     */
+    readonly knots: FacetKnots;
     /** The session's own execution environment, in its folder. */
     readonly env: ExecutionEnv;
     /** A line in the server log, never shown to guests. */

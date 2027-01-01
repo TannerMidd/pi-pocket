@@ -573,26 +573,6 @@ export class FacetRuntime {
                     payload,
                     signal,
                 ) as Promise<T>,
-            records: (collection: string) =>
-                Object.freeze({
-                    query: (query?: unknown, signal?: AbortSignal) =>
-                        call(
-                            { kind: "records", collection: String(collection), op: "query" },
-                            query,
-                            signal,
-                        ),
-                    save: (revision: string, changes: unknown, signal?: AbortSignal) =>
-                        call(
-                            {
-                                kind: "records",
-                                collection: String(collection),
-                                op: "save",
-                                revision: String(revision),
-                            },
-                            changes,
-                            signal,
-                        ),
-                }) as never,
             knots: Object.freeze({
                 query: (...args: unknown[]) => call({ kind: "knots", op: "query" }, args),
                 get: (...args: unknown[]) => call({ kind: "knots", op: "get" }, args),

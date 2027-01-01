@@ -48,7 +48,6 @@ export type FacetAsk =
 export type FacetTarget =
     | { kind: "server"; method: string }
     | { kind: "service"; service: string; method: string }
-    | { kind: "records"; collection: string; op: "query" | "save"; revision?: string }
     | { kind: "knots"; op: "query" | "get" | "invoke" };
 
 export type Ask =

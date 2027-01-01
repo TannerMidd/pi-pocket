@@ -36,6 +36,7 @@ import {
 import { agentRole } from "../src/server/agent-facet-rpc.ts";
 import { AGENT_LIMITS, AgentProcesses } from "../src/server/agent-process.ts";
 import type { AgentRpcHandler } from "../src/server/api/agent-facet.ts";
+import type { KnotsApi } from "../src/server/api/knots.ts";
 import type { Role } from "../src/server/config.ts";
 import { WebPart } from "../src/server/extension-web.ts";
 
@@ -50,6 +51,18 @@ const sessions = new Map<number, FacetSessionFacts>();
 const people: Record<string, Role> = { ann: "owner", bob: "guest", vic: "viewer" };
 let audience = ["ann"];
 let live: WebPart | undefined;
+/** What the facets asked of `host.knots`: the method, the caller, and the arguments. */
+const knotCalls: unknown[][] = [];
+const knotsApi = Object.fromEntries(
+    ["query", "get", "invoke"].map((method) => [
+        method,
+        async (...args: unknown[]) => {
+            knotCalls.push([method, ...args]);
+
+            return { method, secret: "s3cret" };
+        },
+    ]),
+) as unknown as KnotsApi;
 
 mkdirSync(join(dropIn, "notes"), { recursive: true });
 mkdirSync(work, { recursive: true });
@@ -69,6 +82,7 @@ const host = new AgentFacetHost({
         audience: () => audience.map((id) => ({ id, role: people[id]! })),
     },
     session: (id) => sessions.get(Number(id)) ?? { cwd: work, isSubagent: false, isolated: false },
+    knots: () => knotsApi,
     redact: (text) => text.replaceAll("s3cret", "[hidden]"),
     log: (line) => lines.push(line),
     notice: (message) => notices.push(message),
@@ -445,4 +459,55 @@ export default (ctx) => {
     assert.equal((first as { isError?: boolean }).isError, true);
     assert.match(text(first), /did not load in this session: .*not ready yet/);
     assert.equal(text(await run("search", 5)), "loaded", "the next call tries again");
+});
+
+test("a facet's knots act as the agent of its running tool call, never in a section", async () => {
+    await goLive(`
+export default (ctx) => ({
+    tools: [
+        {
+            name: "knots",
+            description: "Reads knots.",
+            parameters: { type: "object", properties: {} },
+            async execute() {
+                const found = await ctx.knots.query({ type: "notes.note" });
+                const one = await ctx.knots.get("k1", { throughPlaceId: "p1" });
+                const done = await ctx.knots.invoke("k1", "pin", { on: true });
+                return { output: JSON.stringify([found, one, done]) };
+            },
+        },
+    ],
+    harness: {
+        sections: [
+            {
+                key: "knots",
+                render: () => ctx.knots.query().then(() => "read", (error) => "refused: " + error.message),
+            },
+        ],
+    },
+});
+`);
+    knotCalls.length = 0;
+
+    const output = text(await run("knots", 6));
+    const caller = { conversationId: 6, taskId: 7, callId: `call-${calls}` };
+
+    assert.deepEqual(knotCalls, [
+        ["query", caller, { type: "notes.note" }],
+        ["get", caller, "k1", { throughPlaceId: "p1" }],
+        ["invoke", caller, "k1", "pin", { on: true }, undefined],
+    ]);
+    assert.equal(
+        output,
+        JSON.stringify(
+            ["query", "get", "invoke"].map((method) => ({ method, secret: "[hidden]" })),
+        ),
+        "the answers come back with hidden values replaced",
+    );
+    knotCalls.length = 0;
+    assert.match(
+        (await render(6)) ?? "",
+        /^refused: A facet uses knots only in one of its own tool calls/,
+    );
+    assert.deepEqual(knotCalls, [], "no knots call without a tool call");
 });

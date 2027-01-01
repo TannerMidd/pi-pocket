@@ -38,6 +38,7 @@ import {
     type FacetSay,
 } from "./agent-process.ts";
 import type { AgentFacetOptions, AgentRpcHandler } from "./api/agent-facet.ts";
+import type { KnotsApi } from "./api/knots.ts";
 import { clip, defang } from "./api/fence.ts";
 import { describe } from "./errors.ts";
 import type { WebPart } from "./extension-web.ts";
@@ -64,7 +65,6 @@ export const FACET_KEY = "agentFacets";
 export type FacetOptions = {
     readonly subagents: boolean;
     readonly services: readonly string[];
-    readonly dataAccess: readonly string[];
     readonly timeoutMs: number;
 };
 
@@ -120,7 +120,6 @@ export function facetOptions(options: AgentFacetOptions | undefined): FacetOptio
     return Object.freeze({
         subagents: given.subagents === true,
         services: names(given.services, "services"),
-        dataAccess: names(given.dataAccess, "dataAccess"),
         timeoutMs,
     });
 }
@@ -157,6 +156,8 @@ export interface FacetHostDeps {
         serviceOf(name: string): unknown;
     };
     readonly people: FacetPeople;
+    /** `host.knots`, while knots are on: a facet's `ctx.knots` calls it as the agent of its tool call. */
+    knots?(): KnotsApi | undefined;
     session(id: ConversationId): FacetSessionFacts;
     redact(text: string, id: ConversationId): string;
     log(line: string): void;
@@ -300,6 +301,7 @@ export class AgentFacetHost {
             handlers: (module) => this.#live.get(module)?.reg.rpc,
             services: (module) => this.#live.get(module)?.options.services ?? [],
             service: (name) => deps.webs.serviceOf(name),
+            knots: () => deps.knots?.(),
             redact: (text, id) => deps.redact(text, id),
         });
     }
