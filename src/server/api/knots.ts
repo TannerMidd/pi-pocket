@@ -74,6 +74,13 @@ export interface KnotActionSpec<I = unknown, O = unknown> {
     readonly inputSchema?: Record<string, unknown>;
     /** "safe": the action can run again with no other effect. Only such an action runs from a GET route. */
     readonly replay?: "safe" | "unsafe";
+    /**
+     * Beta 5: shown in the host's knot inspector, with a form of scalar fields from `inputSchema`. Default false. An
+     * action with `replay: "unsafe"` is not there unless this is true.
+     */
+    readonly inspector?: boolean;
+    /** Beta 5: the host asks with this text before the action runs, in the inspector too. */
+    readonly danger?: string;
     handler(ctx: KnotActionContext, input: I): O | Promise<O>;
 }
 

@@ -1370,6 +1370,10 @@ export interface ExtensionWeb {
     defineKnotType?: import("../../types/pocket.d.ts").Web["defineKnotType"];
     defineKnotInterface?: import("../../types/pocket.d.ts").Web["defineKnotInterface"];
     knots?: import("../../types/pocket.d.ts").Web["knots"];
+    /** Beta 5: 1 data API (`data-web.ts`). A stub that refuses with `feature_unavailable` until Track A1 lands it. */
+    readonly data: import("../../types/pocket.d.ts").Web["data"];
+    /** Beta 5: `host.loadNativeAddon(web, name)` for this module; `feature_unavailable` with no machine builds. */
+    native: import("../../types/pocket.d.ts").Web["native"];
 }
 
 /** The shape of every module in `src/server/extensions/`: a default export building one or more extensions. */

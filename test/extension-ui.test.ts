@@ -150,6 +150,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     reservedKey: true,
     style: true,
     onDispose: true,
+    data: true,
 };
 /** `Pocket`'s optional depth members, by the flag that adds each to `pocket` (`depth-flags.ts`). */
 const DEPTH_MEMBERS: Partial<Record<keyof Pocket, "recordsV2">> = { watchQuery: "recordsV2" };

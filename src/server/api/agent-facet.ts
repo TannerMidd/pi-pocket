@@ -8,6 +8,12 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { Role, SettingValue, ToolCallRef } from "pi-pocket";
 import type { KnotCaller, KnotsApi } from "./knots.ts";
+import type { AgentData } from "./data.ts";
+
+/** What `ctx.use` gives by default: each method of the service, as an async call. */
+export type AgentServiceProxy = Readonly<
+    Record<string, (payload?: unknown, signal?: AbortSignal) => Promise<unknown>>
+>;
 
 /** `web.agentFacet(entry, options)`. */
 export interface AgentFacetOptions {
@@ -70,7 +76,10 @@ export interface AgentFacetContext {
      * steps runs: a tool call, a section, or a hook.
      */
     serverCall<T = unknown>(method: string, payload?: unknown, signal?: AbortSignal): Promise<T>;
-    /** Calls an allowed Mesh service (`options.services`). */
+    /**
+     * Calls an allowed Mesh service (`options.services`).
+     * @deprecated Use `ctx.use(service)` (beta 5): this stays a working alias.
+     */
     serviceCall<T = unknown>(
         service: string,
         method: string,
@@ -83,6 +92,16 @@ export interface AgentFacetContext {
      * section or a hook. A facet reaches this module's records through `serverCall`.
      */
     readonly knots: FacetKnots;
+    /**
+     * Beta 5: an allowed service (the manifest's `agent.uses`), as in the server and the browser: each method is an
+     * async call `(payload?, signal?)`. Absent until Track D lands it.
+     */
+    use?<T extends object = AgentServiceProxy>(service: string): T;
+    /**
+     * Beta 5: reads of the tables that the manifest's `agent.reads` declares, only in the module's own tool calls that
+     * the table's `tools` allow, never in a section or a hook (`api/data.ts`). Absent with no `agent.reads`.
+     */
+    readonly data?: AgentData;
     /** The session's own execution environment, in its folder. */
     readonly env: ExecutionEnv;
     /** A line in the server log, never shown to guests. */

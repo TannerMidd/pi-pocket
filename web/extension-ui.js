@@ -2299,6 +2299,32 @@ const portable = (tag, base) => (props) =>
         tag === "hr" ? null : props.children,
     );
 
+/** What a beta 5 member that is not there yet throws (`FeatureUnavailable` in `src/server/errors.ts`). */
+function featureUnavailable(feature) {
+    return Object.assign(
+        new Error(`feature_unavailable: ${feature}: it is not available in this Pi Pocket yet.`),
+        { code: "feature_unavailable", feature },
+    );
+}
+
+/** `pocket.data` until Track A1 lands it: each read rejects, and a watch throws, with `feature_unavailable`. */
+const dataStub = Object.freeze({
+    get: () => Promise.reject(featureUnavailable("pocket.data.get")),
+    query: () => Promise.reject(featureUnavailable("pocket.data.query")),
+    watch: () => {
+        throw featureUnavailable("pocket.data.watch");
+    },
+});
+
+/**
+ * Where a whole-window view asks the host to draw its `Decisions` surface (`parts.DecisionsAnchor`, beta 5 design §2.8).
+ * A stub until Track E lands `web/decisions.js`: it marks the place and draws nothing, so the decisions stay where
+ * they are in beta 4.
+ */
+export function DecisionsAnchor() {
+    return h("i", { "data-part": "decisions-anchor", hidden: true });
+}
+
 const ui = Object.freeze({
     Row: portable("div", "portable-row"),
     Column: portable("div", "portable-column"),
@@ -2957,6 +2983,8 @@ function pocketFor(record) {
 
             return stop;
         },
+        // Beta 5 (`beta5-contracts.md`): reads of declared tables. A stub until Track A1 lands `web/data-watch.js`.
+        data: dataStub,
         // A live record query, only while the depth flag `recordsV2` is on (`record-watch.js`).
         ...(DEPTH.recordsV2 && {
             watchQuery(target, onChange) {

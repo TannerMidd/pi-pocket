@@ -19,6 +19,25 @@ export class RefusedForGood extends HttpError {
     readonly permanent = true;
 }
 
+/** The code of a `FeatureUnavailable` error, in its message and in the JSON body of an API answer. */
+export const FEATURE_UNAVAILABLE = "feature_unavailable";
+
+/**
+ * A feature that this Pi Pocket cannot give here (beta 5 design §2.6): not landed yet, or not on this platform (a native
+ * addon with no prebuild, say). A module that needs it does not load, with this error; there is no silent fallback to
+ * another tier or path. 501 for a route.
+ */
+export class FeatureUnavailable extends HttpError {
+    readonly code = FEATURE_UNAVAILABLE;
+    /** What is missing, such as `web.data` or `pocket.data.watch`. */
+    readonly feature: string;
+
+    constructor(feature: string, reason = "it is not available in this Pi Pocket yet") {
+        super(501, `${FEATURE_UNAVAILABLE}: ${feature}: ${reason}.`);
+        this.feature = feature;
+    }
+}
+
 /** A refusal whose fix is the agent's: choose a model from the owner's list that suits the work. */
 export class ChooseModelError extends HttpError {
     readonly choose = true;

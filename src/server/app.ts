@@ -282,6 +282,7 @@ import { createOwnedStores, type OwnedStores } from "./owned-store-web.ts";
 import { createAgentFacets, type AgentFacets } from "./agent-facet-web.ts";
 import { createDepBuilder, type DepBuilder } from "./dep-npm-bridge.ts";
 import { createKnots, type Knots } from "./knot-mesh.ts";
+import { createDataService, type DataService } from "./data-web.ts";
 import { knotIntentExecutor } from "./knot-intents.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -711,6 +712,8 @@ export class PocketApp {
     readonly webs: ExtensionWebs;
     /** The depth services, set as the app opens (`depth-flags.ts`); all off by default. */
     depth: DepthServices = { flags: DEPTH_OFF };
+    /** The beta 5 data engine (`data-web.ts`, `beta5-contracts.md`), set as the app opens. None until Track A1. */
+    data: DataService | undefined;
     /** The depth tracks' hooks of the module loader (`loader-hooks.ts`). Empty while every depth flag is off. */
     readonly loaderHooks = new LoaderHooks((line) => this.#log(line));
     /** Core's own secrets: hidden in every session, and kept from Pi by Lancet Guard (`secrets.ts`). */
@@ -1304,10 +1307,16 @@ export class PocketApp {
             }
         }
 
+        // Beta 5 seams (`beta5-contracts.md`): the data engine, and `web.native` over `host.loadNativeAddon`.
+        this.data = createDataService(this);
+        this.webs.data = this.data;
+
         const host = createPocketHost(this, registry, {
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,
         });
+
+        this.webs.native = host.loadNativeAddon as ExtensionWebs["native"];
 
         this.#registry = registry;
         const dropIn = join(this.dataDir, "extensions");
@@ -5937,6 +5946,7 @@ export class PocketApp {
                     this.depth.agentFacets,
                     this.depth.depBuilder,
                     this.depth.knots,
+                    this.data,
                 ].map((service) => service?.close()),
             );
             let storageClosed = false;

@@ -41,6 +41,7 @@ import { createEventStreams, keptPart } from "./events.ts";
 import { extensionRoute } from "./extension-routes.ts";
 import { extensionRecordRoutes } from "./record-routes.ts";
 import { depRoutes } from "./dep-routes.ts";
+import { dataRoutes } from "./data-routes.ts";
 import { knotRoutes } from "./knot-routes.ts";
 import { ownedStoreRoutes } from "./owned-store-routes.ts";
 import { isIconColors, storeIconColors } from "../icon-store.ts";
@@ -1486,6 +1487,11 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         if (first === "knots" && app.depth.knots !== undefined) {
             return knotRoutes(route, parts.slice(1), app.depth.knots);
+        }
+
+        // Beta 5 routes (`beta5-contracts.md`): the owner's Data tab of each app. 501 until Track A1 lands it.
+        if (first === "data" && second !== undefined) {
+            return dataRoutes(route, parts.slice(1), app.data);
         }
 
         // Fetch the LANCET model Lancet Guard needs. Answers at once; the download goes on and shows in the guard's status.

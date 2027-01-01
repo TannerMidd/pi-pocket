@@ -26,6 +26,7 @@ import type {
     KnotTypeSpec,
 } from "pi-pocket/api/knots";
 import type { OwnedQueryDef, OwnedStore, OwnedStoreSpec } from "pi-pocket/api/owned-store";
+import type { PocketData, WebData } from "pi-pocket/api/data";
 import type {
     PocketQueryWatchHandle,
     RecordQueryResultV2,
@@ -796,6 +797,7 @@ export interface Host {
      * Present only while the depth feature `depBuilder` is on.
      * @since 1.0.0
      * @experimental
+     * @deprecated Use `web.native(addonName)` (beta 5): this stays a working alias.
      */
     loadNativeAddon?<T = unknown>(web: Web, addonName: string): T;
     /**
@@ -3913,6 +3915,7 @@ export interface Web {
      * Declare this drop-in's record set while loading. Supply all versions in order, starting with 1.
      * @since 1.0.0
      * @experimental
+     * @deprecated Use `web.data` (beta 5): this stays a working alias over the same engine.
      */
     records<const T extends readonly RecordVersion[] | RecordOptions>(
         name: string,
@@ -3935,6 +3938,7 @@ export interface Web {
      * Save a batch in one transaction. Key both changes and returned snapshots by collection name.
      * @since 1.0.0
      * @experimental
+     * @deprecated Use `web.data.transaction` (beta 5): this stays a working alias.
      */
     saveRecords(
         request: WebRequest | ToolCallRef,
@@ -3944,6 +3948,7 @@ export interface Web {
      * Opt into checked evolution of this drop-in's existing v1 list. Keep its original token and retire raw writers.
      * @since 1.0.0
      * @experimental
+     * @deprecated Use `web.data` (beta 5): this stays for compatibility.
      */
     adoptRecords<T extends { rows: { id: string }[] }>(
         name: string,
@@ -4058,6 +4063,7 @@ export interface Web {
      * `ownedStores` is on: check that it is there. Declare it once while the module loads.
      * @since 1.0.0
      * @experimental
+     * @deprecated Use `web.data` with the schema in the manifest (beta 5): this stays a working alias.
      */
     store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
     /**
@@ -4065,6 +4071,7 @@ export interface Web {
      * Present only while the depth feature `agentFacets` is on. Declare it once while the module loads.
      * @since 1.0.0
      * @experimental
+     * @deprecated Use the manifest's `agent.entry` (beta 5): this is read as it.
      */
     agentFacet?(entry: string, options?: AgentFacetOptions): void;
     /**
@@ -4092,6 +4099,21 @@ export interface Web {
      * @experimental
      */
     readonly knots?: KnotsApi;
+    /**
+     * The module's tables, declared in its manifest (`pocket.json`): rows, queries, watches, transactions and jobs over
+     * both storage tiers. A member that this Pi Pocket cannot give throws `feature_unavailable`, so the module does not
+     * load.
+     * @since unreleased
+     * @experimental
+     */
+    readonly data: WebData;
+    /**
+     * Loads a prebuilt native addon of this module (the manifest's `build.native`), checked against its build receipt.
+     * Throws `feature_unavailable` where machine builds are off.
+     * @since unreleased
+     * @experimental
+     */
+    native<T = unknown>(addonName: string): T;
 }
 
 // ─── Commands ────────────────────────────────────────────────────────────────
@@ -5930,6 +5952,14 @@ export type ViewMap = {
             paneRoutes?: Readonly<Partial<Record<number, number | null>>>;
             /** Interactive workspace: the chosen geometry, not the contents of the tab groups. */
             split?: PaneLayout | null;
+            /**
+             * The open sessions with a decision waiting (an approval, a question, a `ui` wait, a subagent or linked-session
+             * approval), by id: how many. Absent until the host's Decisions surface lands (beta 5).
+             * @since unreleased @experimental
+             */
+            waiting?: Readonly<Record<number, number>>;
+            /** The open sessions whose waiting decisions this person can answer. @since unreleased @experimental */
+            needsYou?: readonly number[];
         },
         {
             open(id: number): void;
@@ -5973,7 +6003,16 @@ export type ViewMap = {
         | "Dock"
         | `pane:${number}`
         | `session:${number}`
-    >;
+    > & {
+        readonly parts: {
+            /**
+             * Where the host draws its Decisions surface in this view (beta 5). The view never draws or holds the
+             * decisions itself. Absent until the surface lands.
+             * @since unreleased @experimental
+             */
+            readonly DecisionsAnchor?: FunctionComponent;
+        };
+    };
     sessions: ViewData<
         {
             sessions: readonly ViewSession[];
@@ -10703,6 +10742,14 @@ export interface Pocket {
         },
         onChange: (current: RecordQueryResultV2<F> | undefined, error?: Error) => void,
     ): PocketQueryWatchHandle<F>;
+    /**
+     * Reads of this module's tables that its manifest's `browser.reads` declares, as this tab's person: a table with no
+     * row grants only in the owner's own tabs. A member that this Pi Pocket cannot give rejects (or throws) with
+     * `feature_unavailable`. A setup that awaits a read is refused.
+     * @since unreleased
+     * @experimental
+     */
+    readonly data: PocketData;
     /**
      * Called initially, on a sharing invalidation for this account and on a connection change. No
      * roster data. Clear stale facts; if online, read through your route. Returns how to stop.

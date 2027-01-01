@@ -678,6 +678,16 @@ Since 1.0.0 · Experimental
 
 Keeps a record query live. `onChange` gets the first result, then each change: the host sends only the rows that entered, changed, or left the query's window. A gap or a reset reads the query again in full. When access ends, `onChange` gets `undefined` and an error with status 403. The handle gives `watchId`, the `current` result, and `stop()`. The host also stops the query when this version of the module goes away. A tab watches up to 32 queries. `target` is as for [`onRecords`](#onrecords). The host runs the query, not your route: when it reads a collection without `grants: true`, also as a join target, only the owner can watch it. Feature `recordsV2`: check that it is there.
 
+### `data`
+
+```ts
+readonly data: PocketData;
+```
+
+Unreleased · Experimental
+
+Reads of this module's tables that its manifest's `browser.reads` declares, as this tab's person: `get`, `query` and `watch`. A table with no row grants is read only in the owner's own tabs. Until the release that lands it, each read rejects, and `watch` throws, with `feature_unavailable`.
+
 ### `settings`
 
 ```ts

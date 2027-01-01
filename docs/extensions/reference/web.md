@@ -69,7 +69,7 @@ Register a route with an authorized conversation binding. `conversation` names a
 records<const T extends readonly RecordVersion[] | RecordOptions>(name: string, versions: T): ConversationRecords<RecordFields<T>>;
 ```
 
-Since 1.0.0 · Experimental
+Since 1.0.0 · Deprecated: use [`data`](#data). It stays a working alias over the same engine.
 
 Declare a [versioned collection](../records.md) while a drop-in loads. Keep the module name, set name, scope, grants mode and each version. Supply every schema from 1, oldest first. The array form uses conversation scope and the module's own routes. Multiple collections and the options form need Pi Pocket 1.0.0-beta.3 or later.
 
@@ -79,7 +79,7 @@ Declare a [versioned collection](../records.md) while a drop-in loads. Keep the 
 saveRecords(request: WebRequest | ToolCallRef, batch: RecordBatch): Promise<Record<string, RecordSnapshot>>;
 ```
 
-Since 1.0.0 · Experimental
+Since 1.0.0 · Deprecated: use `data.transaction`. It stays a working alias.
 
 Save [linked collections together](../records.md#link-collections-and-save-together). Key the input and the returned snapshots by collection name. One original live request or tool call, one scope, one transaction. The same access, grant and revision checks apply as for `save`. Every reference must resolve in the final state. A failure commits nothing and sends no change events.
 
@@ -149,7 +149,7 @@ adoptRecords<T extends { rows: { id: string }[] }>(
 ): AdoptedRecords<T>;
 ```
 
-Since 1.0.0 · Experimental
+Since 1.0.0 · Deprecated: use [`data`](#data). It stays for compatibility.
 
 Instead of `records`, declare [a bridge to an existing list](../records.md#keep-an-existing-list). Check `typeof web.adoptRecords === "function"` first. `primary` is your original Pi Durable singleton token for `x.<module>.<name>`: version 1, conversation, latest, current, no migration. `versions` starts with exactly the existing scalar fields other than `id`. The first successful save binds this mode for the module. Unmodified pre-bridge code cannot load after that.
 
@@ -464,7 +464,7 @@ These members are there only while their depth feature is on. The features `reco
 store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
 ```
 
-Since 1.0.0 · Experimental
+Since 1.0.0 · Deprecated: use [`data`](#data), with the schema in the manifest. It stays a working alias.
 
 Opens the module's own SQLite store, with tables and queries from `pi-pocket/store`. Feature `ownedStores`.
 
@@ -484,7 +484,7 @@ A declaration with any other form, or two declarations that differ, count as mad
 agentFacet?(entry: string, options?: AgentFacetOptions): void;
 ```
 
-Since 1.0.0 · Experimental
+Since 1.0.0 · Deprecated: use the manifest's `agent.entry`, which Pi Pocket reads as this.
 
 Declares the module's agent facet, a file in the module's own folder that runs in each session's agent process. Feature `agentFacets`.
 
@@ -527,6 +527,30 @@ readonly knots?: KnotsApi;
 Since 1.0.0 · Experimental
 
 Knots, checked against the live role of the request or tool call. Feature `universalKnots`.
+
+## Beta 5
+
+These members are in every `web`. Until the release that lands them, each one throws, or rejects, with `feature_unavailable` (a 501 with `code: "feature_unavailable"` and the name of the feature). A module that calls one while it loads then does not load, with that error. Their types are in `pi-pocket/api/data` and `pi-pocket/api/manifest`.
+
+### `data`
+
+```ts
+readonly data: WebData;
+```
+
+Unreleased · Experimental
+
+The module's tables, declared in its manifest (`pocket.json`, or `package.json#piPocket`): `table(name)` for rows, queries and watches, `transaction(caller, writes)` for several tables in 1 step, `job(key, writes)` for work with no request, and `onReady(ready)`. The host picks each table's storage tier once, and never moves it.
+
+### `native`
+
+```ts
+native<T = unknown>(addonName: string): T;
+```
+
+Unreleased · Experimental
+
+Loads a prebuilt native addon of this module, as `host.loadNativeAddon(web, addonName)` does. Throws `feature_unavailable` where machine builds are off.
 
 ## Requests
 

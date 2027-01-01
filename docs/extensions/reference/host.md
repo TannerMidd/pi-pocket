@@ -2402,7 +2402,7 @@ These members are there only while their depth feature is on. The features `reco
 loadNativeAddon?<T = unknown>(web: Web, addonName: string): T;
 ```
 
-Since 1.0.0 · Experimental
+Since 1.0.0 · Deprecated: use [`web.native`](web.md#native). It stays a working alias.
 
 Loads a prebuilt native addon of the module that `web` belongs to, after it checks the addon against the module's build receipt. Feature `depBuilder`.
 

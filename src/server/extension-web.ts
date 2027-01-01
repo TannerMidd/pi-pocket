@@ -39,7 +39,7 @@ import {
     type RecordBinding,
     type RecordChange,
 } from "./record-stores.ts";
-import { describe, HttpError } from "./errors.ts";
+import { describe, FeatureUnavailable, HttpError } from "./errors.ts";
 import { readChecked } from "./http/io.ts";
 import { serverBundle } from "./npm-server-bundle.ts";
 import type {
@@ -77,6 +77,7 @@ import { registerOwnedStoreOnWeb, type OwnedStores } from "./owned-store-web.ts"
 import { registerAgentFacetOnWeb, type AgentFacets } from "./agent-facet-web.ts";
 import { registerKnotsOnWeb } from "./knot-web.ts";
 import type { Knots } from "./knot-mesh.ts";
+import { type DataService, webData } from "./data-web.ts";
 
 /** The depth services that add to `web` (`depth-contracts.md`). One is there only while its flag is on. */
 export interface DepthWebServices {
@@ -579,6 +580,10 @@ export class ExtensionWebs {
     depth: DepthWebServices = { flags: DEPTH_OFF };
     /** Set by the loader: the depth tracks' hooks (`loader-hooks.ts`). None while every flag is off. */
     loaderHooks: LoaderHooks | undefined;
+    /** Set by the app: the beta 5 data engine (`data-web.ts`). None until Track A1 lands it. */
+    data: DataService | undefined;
+    /** Set by the app: `host.loadNativeAddon`, for `web.native`. None while machine builds are off. */
+    native: ((web: ExtensionWeb, addonName: string) => unknown) | undefined;
 
     constructor(options: Options = {}) {
         this.#options = options;
@@ -642,9 +647,19 @@ export class ExtensionWebs {
                 },
                 [],
             );
+        const seam: DepthWebPart = { module: part.module, file, directory, part, open, webs: this };
         const web: ExtensionWeb = {
             api: POCKET_API,
             module: part.module,
+            // Beta 5 seams (`beta5-contracts.md`): stubs until their tracks land them.
+            data: webData(seam, this.data),
+            native: (addonName) => {
+                if (this.native === undefined) {
+                    throw new FeatureUnavailable("web.native", "machine builds are off");
+                }
+
+                return this.native(web, addonName) as never;
+            },
             route: (method, path, handle, options) => {
                 open("route");
                 part.routes.push(checkRoute(part, method, path, handle, options?.access));
@@ -954,7 +969,7 @@ export class ExtensionWebs {
             },
         };
 
-        this.#depthOnWeb(web, { module: part.module, file, directory, part, open, webs: this });
+        this.#depthOnWeb(web, seam);
         this.#identities.set(web, part);
 
         return { part, web: Object.freeze(web) };
@@ -1565,6 +1580,36 @@ export class ExtensionWebs {
 
         part.warned.add(key);
         this.#options.log?.(`${part.file}: ${message}`);
+    }
+
+    /**
+     * Beta 5 seam (design §2.5): tools that the module's agent entry gives, added to the live version's own tools.
+     * The agent entry loads after the loader commits the module's tools, so its host calls this each time a version of
+     * it loads. The tabs hear the new list. Nothing for a version that is not the live one.
+     */
+    addTools(part: WebPart, names: readonly string[]): void {
+        this.#setTools(part, [...new Set([...part.tools, ...names])]);
+    }
+
+    /** Beta 5 seam (design §2.5): takes the agent entry's tools out again, when it fails or goes. */
+    dropTools(part: WebPart, names: readonly string[]): void {
+        this.#setTools(
+            part,
+            part.tools.filter((name) => !names.includes(name)),
+        );
+    }
+
+    #setTools(part: WebPart, tools: readonly string[]): void {
+        if (
+            this.#parts.get(part.module) !== part ||
+            part.disposed ||
+            tools.join(",") === part.tools.join(",")
+        ) {
+            return;
+        }
+
+        part.tools = tools;
+        this.#changed(part);
     }
 
     /** The module installed, with these tools: what it registered replaces what its previous version had. */

@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, normalize, sep } from "node:path";
 import { Auth } from "./auth.ts";
-import { describe, HttpError } from "./errors.ts";
+import { describe, FeatureUnavailable, HttpError } from "./errors.ts";
 import { createApi } from "./http/api.ts";
 import { artifact, artifactErrorPage } from "./http/artifacts.ts";
 import { publicArtifactBundle } from "./http/artifacts.ts";
@@ -257,6 +257,11 @@ export function createHandler(options: HttpOptions) {
 
             json(response, status, {
                 error: describe(error),
+                // Beta 5 §2.6: a client tells a missing feature from a failure.
+                ...(error instanceof FeatureUnavailable && {
+                    code: error.code,
+                    feature: error.feature,
+                }),
             });
         }
     };

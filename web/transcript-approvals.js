@@ -552,6 +552,20 @@ function cardBody(fields, custom) {
     ${fields.Cancel && html`<div class="approval-actions">${fields.Cancel}${fields.Confirm}</div>`}`;
 }
 
+/**
+ * Beta 5 seam, frozen (`beta5-contracts.md`): the props of the card that the host's `Decisions` surface mounts
+ * (`web/decisions.js`, Track E) for each waiting approval, question, `ui` wait, and subagent or linked-session approval.
+ * Track B2 owns what the card says and does; a change to these props goes through the lead as a seam change.
+ *
+ * @typedef {object} ApprovalCardProps
+ * @property {object} approval 1 entry of a session's `approvals` as the server sends it (it carries its
+ *     `conversationId`; `form` is set for a question or a `ui` wait). The card reads the person and the server from the
+ *     store, and answers through `actions.approve`.
+ * @property {string} section The card's place in the review order of its surface: `decision-<index>`, the same index as
+ *     in `approvalIndex`.
+ */
+
+/** @param {ApprovalCardProps} props */
 export function ApprovalCard({ approval, section }) {
     const [fresh] = useState(() => settledFor === approval.conversationId);
 
