@@ -7,6 +7,9 @@
  * when its lock file differs), notes the update in `.pocket-update/pending.json` (`update-state.ts`), puts the packages
  * in place, moves the checkout forward to the release's commit (never over a change of its own), and restarts. When
  * the new version starts, `recover` notes that it did; when it does not, the launcher goes back to the version before.
+ * Before a new version starts, with the server stopped, the launcher makes the verified backup that beta 5 needs before
+ * it moves knots (`pi-pocket backup --verify`); with no verified backup, the new version does not start. An update needs
+ * such a launcher.
  * Global npm installs use the registry's latest version with GitHub's notes. They stage a complete package beside the
  * live one, then swap the package folders. Local installs and npx caches require their own npm command instead.
  * The `updates` extension module shows it to the owner, and checks and installs on a timer.
@@ -104,6 +107,13 @@ export interface UpdatesOptions {
     rollback: boolean;
     /** An older launcher can undo git updates but does not know the sibling npm update state. */
     npmRollback?: boolean;
+    /**
+     * The launcher makes the verified backup (`pi-pocket backup --verify`, with the server stopped) before a new
+     * version starts (`src/launcher/backup-step.ts`). An older launcher does not: an update waits for a new start.
+     * When not given: false only under a launcher (`PI_POCKET_LAUNCHER`) that does not say so
+     * (`PI_POCKET_LAUNCHER_BACKUP`).
+     */
+    backup?: boolean;
     restart: () => void;
     /**
      * Stop reloading what changes on disk (web files, extension modules) just before git moves the checkout, so the
@@ -800,6 +810,15 @@ export class Updates {
             if (!this.#options.supervised) {
                 blockers.push(
                     "Pi Pocket runs without its launcher, so it cannot restart itself. Start it with `npm start` (or `bin/pi-pocket.js`) to update from the app.",
+                );
+            } else if (!(
+                this.#options.backup ??
+                (process.env.PI_POCKET_LAUNCHER !== "1" ||
+                    process.env.PI_POCKET_LAUNCHER_BACKUP === "1")
+            )) {
+                // Its launcher is older than this server: it would start the new version with no verified backup.
+                blockers.push(
+                    "This launcher cannot make the verified backup that a new version needs before it starts. Quit Pi Pocket and start it again before updating from the app.",
                 );
             }
 

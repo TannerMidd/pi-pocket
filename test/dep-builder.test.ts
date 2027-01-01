@@ -1231,6 +1231,83 @@ test("an addon that links a sidecar library keeps it beside the addon, hashed on
     assert.equal(builder.native.load<{ answer: number }>("duckprobe", "side").answer, 7);
 });
 
+// The staged change must take `<module>/pocket.json`: until `reload.ts` (Track B2) lets it through, this test is a todo.
+test(
+    "the beta 5 form builds: the manifest's build.native, a library beside a nested addon, and the built manifest",
+    {
+        todo: "reload.ts must stage <module>/pocket.json (Track B2)",
+    },
+    async (t) => {
+        const side = !skip && !native ? sidecar() : undefined;
+
+        if (side === undefined) {
+            return t.skip(skip || native || "needs macOS or Linux and a C compiler");
+        }
+
+        const prebuild = `@test/side-${platform}`;
+
+        // `piPocket` is the module's manifest, with `build.native`. The addon is in a folder of its package, and its
+        // library right beside it. The build keeps the manifest, with the built paths.
+        publish(`${prebuild}-nested`, "1.0.0", {
+            "package.json": JSON.stringify({ name: `${prebuild}-nested`, version: "1.0.0" }),
+            "prebuilds/side.node": side.addon,
+            [`prebuilds/${side.name}`]: side.library,
+        });
+        publish("@test/duckprobe5", "1.0.0", {
+            "package.json": JSON.stringify({
+                name: "@test/duckprobe5",
+                version: "1.0.0",
+                piPocket: {
+                    name: "duckprobe5",
+                    api: 2,
+                    server: "src/server.ts",
+                    build: {
+                        native: {
+                            side: {
+                                minNapiVersion: 8,
+                                platforms: {
+                                    [platform!]: {
+                                        package: `${prebuild}-nested`,
+                                        binary: "prebuilds/side.node",
+                                        libraries: [side.name],
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                dependencies: { [`${prebuild}-nested`]: "1.0.0" },
+            }),
+            "src/server.ts": `export default function setup(host: any, web: any) {
+    (globalThis as any).__side5 = host.loadNativeAddon(web, "side").answer;
+    web.onDispose(() => {});
+}
+`,
+        });
+
+        const five = await throughCards("@test/duckprobe5@1.0.0");
+        const built =
+            five.card.phase === "combined"
+                ? five.card.artifacts
+                : (five.card as BuildArtifactPreview);
+
+        assert.match(five.result, /is on/);
+        assert.equal((globalThis as { __side5?: number }).__side5, 7);
+        assert.equal(
+            built.receipt.nativeAddons.side!.libraries?.[side.name]?.sha256,
+            sha256(side.library),
+        );
+        assert.deepEqual(
+            JSON.parse(readFileSync(join(dropIns, "duckprobe5", "pocket.json"), "utf8")).server,
+            "duckprobe5.ts",
+        );
+        assert.ok(
+            built.receipt.artifacts["duckprobe5/pocket.json"],
+            "the card hashes the built manifest",
+        );
+    },
+);
+
 test("a build says Restart required only when the server's native addon changes its bytes", async (t) => {
     if (skip || native) {
         return t.skip(skip || native || undefined);

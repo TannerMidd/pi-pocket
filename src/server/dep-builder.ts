@@ -62,15 +62,20 @@ import {
 } from "./dep-fetcher.ts";
 import { fetchGitSource, gitSpec, type GitTransport } from "./dep-git-source.ts";
 import {
-    besideAddon,
     digestOf,
     hostPlatform,
-    MAX_LIBRARIES,
+    libraryPath,
     nodeAbi,
     sealLockfile,
     tarballUrl,
 } from "./dep-lockfile.ts";
-import { buildManifest } from "./dep-manifest.ts";
+import { MANIFEST_API, MANIFEST_FILE, type ModuleManifest } from "./api/manifest.ts";
+import {
+    buildOfPackage,
+    builtManifest,
+    isModuleManifest,
+    parseManifest,
+} from "./module-manifest.ts";
 import { checkNativeBinary, NATIVE_LIMIT, NativeAddons } from "./dep-native.ts";
 import {
     approveBuild,
@@ -180,6 +185,8 @@ interface Plan {
     readonly revision: string | undefined;
     readonly old: Receipt | undefined;
     readonly fetched: BuildFetch;
+    /** The module's beta 5 manifest (`piPocket` in the beta 5 form): built as `<module>/pocket.json`. */
+    readonly described?: ModuleManifest;
 }
 
 /** What Stage B made. */
@@ -212,70 +219,6 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
 
 const short = (digest: string) => digest.slice(0, 16);
-
-/**
- * `build` with the sidecar libraries of each native prebuild (`nativeAddons.<addon>.platforms.<platform>.libraries`),
- * read from the raw `piPocket.build`, checked: at most `MAX_LIBRARIES` per addon, each a file in the folder of its
- * `binaryPath` or below it, with no 2 at one place.
- */
-function withLibraries(build: PocketBuildManifest, raw: unknown): PocketBuildManifest {
-    if (build.nativeAddons === undefined || !isObject(raw) || !isObject(raw.nativeAddons)) {
-        return build;
-    }
-
-    const addons = raw.nativeAddons;
-
-    return {
-        ...build,
-        nativeAddons: Object.fromEntries(
-            Object.entries(build.nativeAddons).map(([addon, spec]) => {
-                const given = isObject(addons[addon]) ? addons[addon].platforms : undefined;
-
-                return [
-                    addon,
-                    {
-                        ...spec,
-                        platforms: Object.fromEntries(
-                            Object.entries(spec.platforms).map(([platform, prebuild]) => {
-                                const entry = isObject(given) ? given[platform] : undefined;
-                                const libraries = isObject(entry) ? entry.libraries : undefined;
-
-                                if (libraries === undefined) {
-                                    return [platform, prebuild];
-                                }
-
-                                if (
-                                    !Array.isArray(libraries) ||
-                                    libraries.length === 0 ||
-                                    libraries.length > MAX_LIBRARIES
-                                ) {
-                                    throw bad(
-                                        `piPocket.build.nativeAddons.${addon}.platforms.${platform}.libraries: list 1 to ${MAX_LIBRARIES} library files.`,
-                                    );
-                                }
-
-                                const places = libraries.map((each) =>
-                                    besideAddon(addon, prebuild!.binaryPath, each),
-                                );
-
-                                if (new Set(places).size !== places.length) {
-                                    throw bad(
-                                        `piPocket.build.nativeAddons.${addon}.platforms.${platform}.libraries names a file twice.`,
-                                    );
-                                }
-
-                                return [
-                                    platform,
-                                    { ...prebuild!, libraries: libraries as string[] },
-                                ];
-                            }),
-                        ),
-                    },
-                ];
-            }),
-        ),
-    };
-}
 
 /** The module name of `piPocket.module`, as npm installs check it. */
 function moduleOf(value: unknown): string {
@@ -772,31 +715,40 @@ export class MachineBuilder {
             throw bad("Use a Pi Pocket extension with a piPocket object in package.json.");
         }
 
-        const extra = Object.keys(pocket).filter(
-            (key) => !["module", "api", "build"].includes(key),
-        );
+        // The beta 5 form: `piPocket` is the module's manifest (`name`, `server`, `build.native`, …).
+        const described: ModuleManifest | undefined = isModuleManifest(pocket)
+            ? parseManifest(pocket, { where: "package.json#piPocket" })
+            : undefined;
 
-        if (extra.length > 0) {
-            throw bad(
-                `A machine-built extension takes piPocket.module, api, and build only, not ${extra.join(", ")}.`,
+        if (described === undefined) {
+            const extra = Object.keys(pocket).filter(
+                (key) => !["module", "api", "build"].includes(key),
             );
+
+            if (extra.length > 0) {
+                throw bad(
+                    `A machine-built extension takes piPocket.module, api, and build only, not ${extra.join(", ")}.`,
+                );
+            }
         }
 
-        const module = moduleOf(pocket.module);
-        const api = pocket.api;
+        const module = moduleOf(described?.name ?? pocket.module);
+        const api = described?.api ?? pocket.api;
+        const newest = described === undefined ? POCKET_API : MANIFEST_API;
 
         if (
             typeof api !== "number" ||
             !Number.isInteger(api) ||
             api < OLDEST_POCKET_API ||
-            api > POCKET_API
+            api > newest
         ) {
             throw bad(
-                `This Pi Pocket supports extension API ${OLDEST_POCKET_API} to ${POCKET_API}. Check piPocket.api.`,
+                `This Pi Pocket supports extension API ${OLDEST_POCKET_API} to ${newest}. Check piPocket.api.`,
             );
         }
 
-        const build = withLibraries(buildManifest(pocket.build), pocket.build);
+        // Entries, native prebuilds and their sidecar libraries, from either form.
+        const build = buildOfPackage(pocket);
         const file = `${module}.ts`;
 
         if (source.files.has(file) && build.serverEntry !== file) {
@@ -897,6 +849,7 @@ export class MachineBuilder {
             build,
             lockfile,
             direct,
+            ...(described !== undefined && { described }),
             on: this.#app.loader.enabled(file),
             revision: this.#app.loader.runningVersion(file),
             old,
@@ -1092,23 +1045,21 @@ export class MachineBuilder {
 
                         // The sidecar libraries it links, kept beside it, in the same native limit.
                         for (const library of binary.libraries ?? []) {
-                            const bytes = files.get(library);
+                            const path = libraryPath(binary.addon, binary.binaryPath, library);
+                            const bytes = files.get(path);
 
                             if (bytes === undefined) {
-                                throw bad(`${name}@${item.version} has no ${library}.`);
+                                throw bad(`${name}@${item.version} has no ${path}.`);
                             }
 
                             checkNativeBinary(
                                 bytes,
                                 lockfile.platform,
-                                `${binary.package}/${library}`,
+                                `${binary.package}/${path}`,
                                 false,
                             );
                             nativeBytes += bytes.length;
-                            libraries.set(
-                                besideAddon(binary.addon, binary.binaryPath, library),
-                                bytes,
-                            );
+                            libraries.set(library, bytes);
                         }
 
                         native.set(binary.addon, {
@@ -1243,6 +1194,8 @@ export class MachineBuilder {
         // Every file that ships: the author's own drop-in files (web assets), as they are, and the built ones. The
         // receipt, the kept artifacts, and the card's hashes cover them all. The entry is built.
         const shipped = new Map<string, Buffer>();
+        // A beta 5 manifest goes in with the built paths, so the load check reads what the build made.
+        const described = plan.described && `${module}/${MANIFEST_FILE}`;
 
         for (const [path, bytes] of source.files) {
             if (
@@ -1250,7 +1203,7 @@ export class MachineBuilder {
                 counts(path) &&
                 path !== `${module}.ts`
             ) {
-                if (outputs.has(path) || path === receiptPath(module)) {
+                if (outputs.has(path) || path === receiptPath(module) || path === described) {
                     throw bad(`The package ships ${path}, which the build makes.`);
                 }
 
@@ -1260,6 +1213,13 @@ export class MachineBuilder {
 
         for (const [path, bytes] of outputs) {
             shipped.set(path, bytes);
+        }
+
+        if (described !== undefined) {
+            shipped.set(
+                described,
+                Buffer.from(JSON.stringify(builtManifest(plan.described!), null, 4) + "\n"),
+            );
         }
 
         const receipt = makeReceipt({
