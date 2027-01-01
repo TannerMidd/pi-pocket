@@ -8,6 +8,7 @@
 import {
     chmodSync,
     closeSync,
+    type Dirent,
     existsSync,
     fstatSync,
     lstatSync,
@@ -353,8 +354,24 @@ export function removeFolder(folder: string): void {
 }
 
 /**
+ * Remove a kept build when nothing holds its files. On Windows, a native addon that the server loaded keeps its file
+ * open until the process ends: the folder then stays, and the next collection of the module removes it. Returns
+ * whether it is gone; never throws.
+ */
+export function removeUnused(folder: string): boolean {
+    try {
+        removeFolder(folder);
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Keep the builds that `keep` names (the live one, the one Undo needs) and the newest `KEEP_BUILDS` approved ones;
- * remove the others, and any unfinished folder.
+ * remove the others, and any unfinished folder. It runs after a change went live, so it never throws: a folder whose
+ * files are in use stays for the next collection.
  */
 export function collectBuilds(directory: string, module: string, keep: ReadonlySet<string>): void {
     const folder = join(directory, ARTIFACTS, module);
@@ -368,8 +385,15 @@ export function collectBuilds(directory: string, module: string, keep: ReadonlyS
             .slice(-KEEP_BUILDS)
             .map((each) => each.buildDigest),
     );
+    let entries: Dirent[];
 
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    try {
+        entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+        return;
+    }
+
+    for (const entry of entries) {
         if (!entry.isDirectory()) {
             continue;
         }
@@ -378,7 +402,7 @@ export function collectBuilds(directory: string, module: string, keep: ReadonlyS
             continue;
         }
 
-        removeFolder(join(folder, entry.name));
+        removeUnused(join(folder, entry.name));
     }
 }
 

@@ -17,6 +17,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { after, before, test } from "node:test";
 import type { BuildArtifactPreview, BuildPreview } from "../src/server/api/dep-builder.ts";
 import { readArchive } from "../src/server/dep-archive.ts";
@@ -25,7 +27,7 @@ import { hostPlatform } from "../src/server/dep-lockfile.ts";
 import type { DepBuilder } from "../src/server/dep-npm-bridge.ts";
 import { runSandboxed, sandboxDisclosure, sandboxMode } from "../src/server/dep-sandbox.ts";
 import { pinnedBundler } from "../src/server/dep-builder.ts";
-import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
+import { collectBuilds, liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
     type App,
@@ -519,6 +521,45 @@ test("git that exits before it reads its input is no broken pipe: its own exit c
         }),
         (error: Error) => /git failed/.test(error.message) && !/EPIPE/.test(error.message),
     );
+});
+
+// Windows keeps a loaded native addon's file open: removing its folder fails with EPERM, after the build went live.
+test("a kept build whose files are in use stays for the next collection, and the collection never throws", () => {
+    const directory = join(root, "collect");
+    const builds = join(directory, ".artifacts", "mod");
+    const busy = join(builds, "a".repeat(64));
+    const old = join(builds, "b".repeat(64));
+
+    for (const folder of [busy, old]) {
+        mkdirSync(join(folder, "native"), { recursive: true });
+        writeFileSync(join(folder, "native", "addon.node"), "x");
+    }
+
+    const rmSync = fs.rmSync;
+
+    fs.rmSync = ((path: string, options?: fs.RmOptions) => {
+        if (path === busy) {
+            throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${path}'`), {
+                code: "EPERM",
+            });
+        }
+
+        rmSync(path, options);
+    }) as typeof fs.rmSync;
+    syncBuiltinESMExports();
+
+    try {
+        collectBuilds(directory, "mod", new Set());
+        assert.equal(existsSync(old), false, "the build not in use is gone");
+        assert.equal(existsSync(busy), true, "the build in use stays");
+    } finally {
+        fs.rmSync = rmSync;
+        syncBuiltinESMExports();
+    }
+
+    // Once the file is free (after a restart), the next collection of the module removes it.
+    collectBuilds(directory, "mod", new Set());
+    assert.equal(existsSync(busy), false);
 });
 
 test("strict archives, private git hosts, and the offline sandbox", async (t) => {

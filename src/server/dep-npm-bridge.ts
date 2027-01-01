@@ -21,7 +21,7 @@ import {
     collectBuilds,
     liveReceipt,
     receiptIn,
-    removeFolder,
+    removeUnused,
     verifyArtifacts,
 } from "./dep-receipt.ts";
 import type { StageEvent } from "./loader-hooks.ts";
@@ -143,9 +143,10 @@ export function createDepBuilder(app: PocketApp): DepBuilder {
                 verifyArtifacts(builder.directory, receipt);
             }
         },
-        // The module is removed: its kept builds go with it.
+        // The module is removed: its kept builds go with it. A native addon still loaded holds its folder on Windows:
+        // that one stays.
         onStageWithdraw: (stage) => {
-            removeFolder(join(builder.directory, ARTIFACTS, stage.module));
+            removeUnused(join(builder.directory, ARTIFACTS, stage.module));
         },
         onAfterStagePublish: (stage) => {
             const receipt = stagedReceipt(builder.directory, stage);
