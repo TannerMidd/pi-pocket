@@ -111,7 +111,7 @@ Use this path for **one** drop-in, whether new, off or already on. Begin **befor
     - **Not applied:** the previous version stays unless changed separately. Keep newer work. Check the reason, mend the draft and apply again. Do not bypass a refusal with a live save.
     - **Live:** check separately whether the browser part started there. Silence is not failure. Only the requested mount check speaks about drawing. Existing choices stay on an enabled update. To select new views the owner asked for, use [the ordinary choice](#3-show-it-in-the-app) after success, not to poll.
     - **Applied, and taken back:** the prepared instance was lost and the browser part failed during public startup. Check what was restored. The refused files can be in `extensions/.staged/desk/applied/files/`.
-6. **Undo this staged change** with the same kind and file, `"action": "undo"`, once. It restores sources, not data or direct effects. Stop on drift. To go back further keep separate [copies](#4-undo-it).
+6. **Undo this staged change** with the same kind and file, `"action": "undo"`, once. It restores sources, not data or direct effects, with one exception: when the change migrated the drop-in's owned store (`web.store`), Undo also puts that store back to its snapshot from before the change, and the store writes saved since then are lost. The answer to the apply and to the Undo says so, and a group's Undo card says so before the tap. Stop on drift. To go back further keep separate [copies](#4-undo-it).
 
 #### Change a shared helper with all that use it
 

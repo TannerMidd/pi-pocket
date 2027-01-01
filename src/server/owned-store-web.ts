@@ -4,11 +4,14 @@
  * on, and `app.ts` calls `createOwnedStores` once at start under the same flag.
  *
  * Each module version that calls `web.store(spec)` gets a binding. A version loaded at once (a start, a saved drop-in)
- * starts its binding right after its setup: its tables are served, and a version that raises a table version first
- * gets a fenced snapshot and the eager probe. A staged version (`part.staged`) waits for the loader's
- * `onBeforeStageActivate` hook, which binds it before its files go live and refuses the change when that fails; the
- * snapshot id goes into the applied change (`extraDigests`), and its Undo puts the snapshot back before the old version
- * binds. A binding that nobody started (a group change) starts on the handle's first use.
+ * starts its binding once it is live (the loader's `onLoadPublish`), never while it loads: a version that fails a later
+ * check leaves the store to the version before. Its tables are then served, and a version that raises a table version
+ * first gets a fenced snapshot and the eager probe. A staged version (`part.staged`) waits for the loader's
+ * `onBeforeStageActivate` hook, which runs after the tab's trial: it binds the version before its files go live and
+ * refuses the change when that fails; the snapshot id goes into the applied change (`extraDigests`), and its Undo puts
+ * the snapshot back before the old version binds. From that hook until the change goes live or is taken back, the
+ * migration fence (`StoreEntry.fence`) holds every call of the version before, so that the rollback loses no write.
+ * Until the hook, a staged version's own calls are refused: nothing of it may touch the store before its trial passed.
  */
 import { createHash } from "node:crypto";
 import {
@@ -31,7 +34,7 @@ import {
     type StoreOpLedgerDoc,
 } from "./api/owned-store.ts";
 import type { PocketApp } from "./app.ts";
-import { dropInStoreLines } from "./dropin-store-review.ts";
+import { checkDropInStore, dropInStoreLines } from "./dropin-store-review.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { DepthWebPart, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb } from "./host.ts";
@@ -39,7 +42,12 @@ import type { LoaderHook, StageEvent } from "./loader-hooks.ts";
 import { npmHooks } from "./npm-hooks.ts";
 import { STORE_PART_KEY, storeReviewHook } from "./npm-store-review.ts";
 import { checkStoreSpec, ownedStoreHandle, type StoreBindingLike } from "./owned-store.ts";
-import { storedVersions } from "./owned-store-disclosure.ts";
+import {
+    STORE_HOOK,
+    storedVersions,
+    undoRestoresStore,
+    undoStoreLines,
+} from "./owned-store-disclosure.ts";
 import { storeMirrorDoc, storeOpLedgerDoc } from "./owned-store-docs.ts";
 import {
     DurableBarrier,
@@ -59,7 +67,7 @@ import {
 import { OwnedStoreSnapshots, sealKey } from "./owned-store-snapshot.ts";
 
 /** The name of this track's loader and npm hooks. */
-const HOOK = "owned-stores";
+const HOOK = STORE_HOOK;
 
 /** One module version's store. */
 export class StoreBinding implements StoreBindingLike {
@@ -71,7 +79,10 @@ export class StoreBinding implements StoreBindingLike {
     disposed = false;
     /** The pre-migration snapshot this version's bind took, if it migrated. */
     snapshotId: string | undefined;
+    /** A staged version whose change has not bound it yet: only that change starts its store. */
+    waiting = false;
     readonly #service: OwnedStoresService;
+    readonly #begun = Promise.withResolvers<void>();
     #ready: Promise<StoreEntry> | undefined;
 
     constructor(service: OwnedStoresService, seam: DepthWebPart, spec: CheckedStoreSpec) {
@@ -89,16 +100,23 @@ export class StoreBinding implements StoreBindingLike {
     /** Starts the bind (once): `run`, or the service's own. */
     start(run?: () => Promise<StoreEntry>): Promise<StoreEntry> {
         if (this.#ready === undefined) {
+            this.waiting = false;
             this.#ready = run === undefined ? this.#service.bind(this) : run();
             this.#ready.catch((error: unknown) =>
                 this.#service.log(`The store of ${this.module} was not opened: ${describe(error)}`),
             );
+            this.#begun.resolve();
         }
 
         return this.#ready;
     }
 
+    /** The store once this version is bound. A staged version waits for its change (a watch it set up meanwhile). */
     ready(): Promise<StoreEntry> {
+        if (this.waiting) {
+            return this.#begun.promise.then(() => this.#ready!);
+        }
+
         return this.start();
     }
 
@@ -174,6 +192,8 @@ class OwnedStoresService implements OwnedStores {
     /** The staged version whose change goes live now, by module: `extraDigests` keeps its snapshot. */
     readonly #activating = new Map<string, StoreBinding>();
     readonly #pauses = new Map<string, Set<(at: StorePause) => Promise<void> | void>>();
+    /** The migration fence of the change that goes live now, by module (`StoreEntry.fence`). */
+    readonly #fences = new Map<string, { owner: object; release: () => void }>();
     readonly #durable: DurableSide;
     readonly swept: Promise<void>;
     #closed = false;
@@ -369,6 +389,11 @@ class OwnedStoresService implements OwnedStores {
         this.#app.log(line);
     }
 
+    /** A drop-in opens only the store that its files declare literally (what its card showed). */
+    checkDropIn(seam: DepthWebPart, spec: CheckedStoreSpec): void {
+        checkDropInStore(this.#app.dataDir, seam, spec);
+    }
+
     declare(seam: DepthWebPart, spec: CheckedStoreSpec): StoreBinding {
         const binding = new StoreBinding(this, seam, spec);
         const all = this.#bindings.get(binding.module) ?? new Set();
@@ -377,9 +402,10 @@ class OwnedStoresService implements OwnedStores {
         this.#bindings.set(binding.module, all);
         seam.part.depth.set(STORE_PART_KEY, binding);
 
-        if (seam.part.staged === undefined) {
-            void binding.start().catch(() => {});
-        } else {
+        // Nothing binds while the version loads: a version that fails a later check leaves the store as it was.
+        binding.waiting = true;
+
+        if (seam.part.staged !== undefined) {
             this.#staged.set(binding.module, binding);
         }
 
@@ -393,6 +419,47 @@ class OwnedStoresService implements OwnedStores {
         if (this.#staged.get(binding.module) === binding) {
             this.#staged.delete(binding.module);
         }
+
+        // A change whose version went away without a rollback or a publication: nothing holds the store any more.
+        if (this.#fences.get(binding.module)?.owner === binding) {
+            this.#release(binding.module);
+        }
+    }
+
+    /** Holds the calls of every version of `module` but `owner` until the change goes live or is taken back. */
+    #fence(module: string, owner: object): () => void {
+        const release = this.registry.entry(module).fence(owner);
+        const fence = { owner, release };
+
+        this.#fences.get(module)?.release();
+        this.#fences.set(module, fence);
+
+        return () => {
+            if (this.#fences.get(module) === fence) {
+                this.#fences.delete(module);
+            }
+
+            release();
+        };
+    }
+
+    /**
+     * A staged change went live: its fence goes. An Undo that put a snapshot back no longer needs it kept, but only
+     * now: an Undo that is taken back leaves the change it would undo, and that one's Undo needs the snapshot.
+     */
+    #published(stage: StageEvent): void {
+        this.#release(stage.module);
+
+        if (stage.change.undo && undoRestoresStore(stage.change)) {
+            this.snapshots.protect(stage.module, undefined);
+        }
+    }
+
+    #release(module: string): void {
+        const fence = this.#fences.get(module);
+
+        this.#fences.delete(module);
+        fence?.release();
     }
 
     liveBinding(module: string): StoreBinding | undefined {
@@ -471,8 +538,53 @@ class OwnedStoresService implements OwnedStores {
 
     #hooks(): LoaderHook {
         return {
-            onBeforeStageActivate: (stage) => this.#beforeActivate(stage),
-            reviewLines: (stage) => dropInStoreLines(this.#app.dataDir, stage),
+            onBeforeStageActivate: async (stage) => {
+                // From the snapshot until the change goes live or is taken back, the version before waits.
+                const binding = this.#staged.get(stage.module);
+
+                const recorded = stage.change.recorded?.[HOOK]?.snapshotId;
+
+                // No store on either side: nothing to hold.
+                if (
+                    (binding === undefined || binding.disposed) &&
+                    !(stage.change.undo && typeof recorded === "string")
+                ) {
+                    return this.#beforeActivate(stage);
+                }
+
+                const release = this.#fence(stage.module, binding ?? {});
+
+                try {
+                    const rollback = await this.#beforeActivate(stage);
+
+                    return async () => {
+                        try {
+                            await rollback?.();
+                        } finally {
+                            release();
+                        }
+                    };
+                } catch (error) {
+                    release();
+
+                    throw error;
+                }
+            },
+            onLoadPublish: ({ part }) => {
+                // A version loaded at once (a start, a save) binds once it is live, not before.
+                const binding = part.depth.get(STORE_PART_KEY);
+
+                if (binding instanceof StoreBinding && !binding.started && !binding.disposed) {
+                    void binding.start().catch(() => {});
+                }
+            },
+            onAfterStagePublish: (stage) => this.#published(stage),
+            onStageWithdraw: (stage) => this.#published(stage),
+            // An Undo card says what the Undo does to the store; a new version's, what it declares.
+            reviewLines: (stage) =>
+                stage.change.undo
+                    ? undoStoreLines(stage.module, stage.change)
+                    : dropInStoreLines(this.#app.dataDir, stage),
             extraDigests: (stage) => {
                 const binding = this.#activating.get(stage.module);
 
@@ -548,7 +660,6 @@ class OwnedStoresService implements OwnedStores {
                     return entry;
                 }),
             );
-            this.snapshots.protect(stage.module, undefined);
 
             return async () => {
                 if (previous !== undefined) {
@@ -559,12 +670,20 @@ class OwnedStoresService implements OwnedStores {
             };
         }
 
-        await binding.ready();
+        await binding.start();
 
         const snapshotId = binding.snapshotId;
 
+        // No migration: the tables of the version before come back as they were (one that v2 left out, too).
         if (snapshotId === undefined) {
-            return undefined;
+            return () =>
+                entry.gate.exclusive(async () => {
+                    if (before === undefined) {
+                        await entry.close();
+                    } else {
+                        await entry.serve(before);
+                    }
+                });
         }
 
         return async () => {
@@ -590,7 +709,6 @@ class OwnedStoresService implements OwnedStores {
             await entry.swapIn(file, undefined);
             await entry.close();
         });
-        this.snapshots.protect(module, undefined);
 
         return () =>
             entry.gate.exclusive(async () => {
@@ -639,7 +757,11 @@ export function registerOwnedStoreOnWeb(
             throw new HttpError(400, "web.store: a module declares one store.");
         }
 
-        const binding = service.declare(seam, checkStoreSpec(seam.module, spec));
+        const checked = checkStoreSpec(seam.module, spec);
+
+        service.checkDropIn(seam, checked);
+
+        const binding = service.declare(seam, checked);
 
         web.onDispose(() => service.disposed(binding));
 

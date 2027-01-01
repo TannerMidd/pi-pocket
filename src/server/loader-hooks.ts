@@ -20,6 +20,14 @@ export interface StageEvent {
     readonly change: Staged;
 }
 
+/** A version that loaded at once (a start, a save, a turn on) and went live: no staged change took it there. */
+export interface LoadEvent {
+    readonly module: string;
+    readonly file: string;
+    /** The version's `WebPart` (what the depth tracks registered is in `part.depth`). */
+    readonly part: { readonly depth: ReadonlyMap<string, unknown> };
+}
+
 /** How a hook takes back what `onBeforeStageActivate` did, when the change fails after it. */
 export type StageRollback = () => void | Promise<void>;
 
@@ -43,6 +51,11 @@ export interface LoaderHook {
     onBeforeStageActivate?(stage: StageEvent): void | StageRollback | Promise<void | StageRollback>;
     /** The staged version runs and its files are in place. Errors go to the log. */
     onAfterStagePublish?(stage: StageEvent): void | Promise<void>;
+    /**
+     * A version that loaded at once passed every check and is live now, in the same step: it may bind what it declared.
+     * It must not wait. Errors go to the log.
+     */
+    onLoadPublish?(load: LoadEvent): void;
     /** A staged Undo went live (after `onAfterStagePublish`). Errors go to the log. */
     onStageUndo?(stage: StageEvent): void | Promise<void>;
     /** A staged removal or the withdrawal of a first activation went live: the module's files are gone. */
@@ -143,6 +156,16 @@ export class LoaderHooks {
 
         if (stage.change.undo) {
             await this.#each("onStageUndo", (hook) => hook.onStageUndo?.(stage));
+        }
+    }
+
+    loadPublished(load: LoadEvent): void {
+        for (const [name, hook] of this.#hooks) {
+            try {
+                hook.onLoadPublish?.(load);
+            } catch (error) {
+                this.#log(`The ${name} hook onLoadPublish failed: ${describe(error)}`);
+            }
         }
     }
 

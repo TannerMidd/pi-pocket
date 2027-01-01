@@ -1132,10 +1132,6 @@ export class ExtensionLoader {
                     ready: async (part, tools) => {
                         options.checkService?.(part);
 
-                        if (this.#hooks !== undefined) {
-                            rollback = await this.#hooks.beforeStageActivate(stage);
-                        }
-
                         const client = this.#client(
                             module,
                             part,
@@ -1146,6 +1142,12 @@ export class ExtensionLoader {
 
                         if (client !== undefined && options.attempt !== undefined) {
                             await options.attempt(client);
+                        }
+
+                        // Stored data after the trial, as a group does: an owned store migrates (or an Undo puts its
+                        // snapshot back) only for a version that passed it, and the version before waits from then on.
+                        if (this.#hooks !== undefined) {
+                            rollback = await this.#hooks.beforeStageActivate(stage);
                         }
                     },
                 },
@@ -2735,6 +2737,11 @@ export class ExtensionLoader {
                 installed.flatMap((extension) => declared(extension).tools),
             );
             committed = true;
+
+            // Only now, when it is live: a version that fails a check before never touches what the one before uses.
+            if (swap?.staged === undefined) {
+                this.#hooks?.loadPublished({ module: part.module, file, part });
+            }
 
             this.#sendsToPip(new Map([[file, pip === true]]));
 

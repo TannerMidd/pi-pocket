@@ -146,6 +146,8 @@ export interface StoreBindingLike {
     /** Cleanups of this version (watches). */
     readonly disposers: Set<() => void>;
     readonly disposed: boolean;
+    /** A staged version before its change goes live: only the change may start its store. */
+    readonly waiting?: boolean;
     /** The quota this version's store has, in bytes, before it opens. */
     quotaBytes(): number;
 }
@@ -238,16 +240,46 @@ export function ownedStoreHandle<Q extends Record<string, OwnedQueryDef>>(
             throw new HttpError(409, "This version of the module was replaced or turned off.");
         }
 
+        if (binding.waiting === true) {
+            throw new HttpError(
+                409,
+                `The store of ${binding.module} opens when this version goes live: use it from routes and tools, not while it loads.`,
+            );
+        }
+
         const entry = await binding.ready();
 
         try {
-            return await entry.gate.shared(async () => {
-                if (entry.blocked !== undefined) {
-                    throw new HttpError(503, `The store waits for the owner: ${entry.blocked}.`);
+            // The migration fence of a change that binds another version: wait until it goes live or is taken back.
+            for (;;) {
+                await entry.pass(binding);
+
+                if (binding.disposed) {
+                    throw new HttpError(
+                        409,
+                        "This version of the module was replaced or turned off.",
+                    );
                 }
 
-                return work(entry, entry.live());
-            });
+                const done = await entry.gate.shared(async () => {
+                    if (entry.fenced(binding)) {
+                        return undefined;
+                    }
+
+                    if (entry.blocked !== undefined) {
+                        throw new HttpError(
+                            503,
+                            `The store waits for the owner: ${entry.blocked}.`,
+                        );
+                    }
+
+                    return { value: await work(entry, entry.live()) };
+                });
+
+                if (done !== undefined) {
+                    return done.value;
+                }
+            }
         } catch (error) {
             await entry.reopenIfStopped().catch((reopen: unknown) => {
                 log(`The store of ${binding.module} did not open again: ${String(reopen)}`);

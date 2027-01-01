@@ -10,6 +10,27 @@ import { HttpError } from "./errors.ts";
 import { storeFile } from "./owned-store-paths.ts";
 import { DEFAULT_QUOTA_MIB } from "./owned-store-quota.ts";
 import type { CheckedStoreSpec } from "./owned-store-registry.ts";
+import type { Staged } from "./staged-dropins.ts";
+
+/** The owned stores' name among the loader hooks: what they keep with an applied change is under it. */
+export const STORE_HOOK = "owned-stores";
+
+/** Whether the Undo of `applied` puts an owned store back to its snapshot from before it (the change migrated it). */
+export function undoRestoresStore(applied: Pick<Staged, "recorded">): boolean {
+    return typeof applied.recorded?.[STORE_HOOK]?.snapshotId === "string";
+}
+
+/**
+ * The line for an Undo card or answer when the Undo puts an owned store back to its snapshot: store writes saved since
+ * the change go. None when it does not.
+ */
+export function undoStoreLines(module: string, applied: Pick<Staged, "recorded">): string[] {
+    return undoRestoresStore(applied)
+        ? [
+              `Undo puts the owned store of ${module} back to its snapshot from before this change: store writes saved since then are lost.`,
+          ]
+        : [];
+}
 
 /** What a review could read of a `web.store(...)` call without running it. */
 export interface StaticStoreDeclaration {
@@ -108,7 +129,7 @@ export function disclosureLines(disclosure: OwnedStoreDisclosure): string[] {
               ]
             : []),
         "Access rules: This extension owns this SQLite database and enforces its own read/write permissions. Pi Pocket does not filter individual rows inside it.",
-        `What Pi Pocket still guarantees: Isolated single-writer database file, ${quotaMiB} MiB storage cap, mandatory off-thread snapshot before migrations, owner-only export and deletion, and no access to your accounts, secrets, or approval decisions.`,
+        `What Pi Pocket still guarantees: Isolated single-writer database file, ${quotaMiB} MiB storage cap, mandatory off-thread snapshot before migrations, and owner-only export and deletion. The extension's server code still runs with your rights.`,
         "Recovery & Undo: Table migrations are forward-only. Pi Pocket saves a whole-store snapshot before migrating; restoring it undoes the migration and discards store edits saved afterward (conversation history stays unchanged).",
     ];
 }

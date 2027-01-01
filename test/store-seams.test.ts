@@ -1,7 +1,7 @@
 // The seams of owned stores (depth seam batch 2): knot ops of a store's intent journal, the store disclosure on the
 // approval cards of drop-ins, and owned stores through staged group changes and the withdrawal of a first activation.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -9,7 +9,9 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
     cleanUp,
+    fakeTab,
     lastText,
+    modelTexts,
     newSession,
     openApp,
     owner,
@@ -387,4 +389,166 @@ test("withdrawing a first activation that migrated puts the store back", async (
     assert.equal(app.loader.enabled(file), false);
     assert.deepEqual((await app.depth.ownedStores!.state("gamma")).tableVersions, { events: 1 });
     assert.deepEqual(rows(app, "gamma"), ids);
+});
+
+test("the answers of a change that migrated a store say that its Undo loses the store writes since", async (t) => {
+    const app = await openApp(model, join(root, "store-undo-text"));
+    const dropIns = join(app.dataDir, "extensions");
+    const file = "zeta.ts";
+
+    t.after(() => app.close());
+    write(dropIns, { [file]: storeModule("zeta", 1) });
+    await until(() => app.loader.list().some((each) => each.file === file), file);
+    await app.setExtensionEnabled(owner(app), file, true);
+    await fill(app, "zeta", 1, ["a"]);
+
+    const id = await newSession(app);
+
+    // The tool's answer, as the model reads it: the entry that names the change.
+    const answer = async (action: "apply" | "undo", marker: string) => {
+        await say(
+            app,
+            id,
+            `apply ${JSON.stringify({ kind: "extension_staged", file, action, summary: "zeta" })}`,
+        );
+
+        return (await modelTexts(app, id)).filter((text) => text.includes(marker)).at(-1) ?? "";
+    };
+
+    write(beginStage(dropIns, file).folder, { [file]: storeModule("zeta", 2) });
+    assert.match(
+        await answer("apply", "The staged version of zeta.ts is live"),
+        /Staged undo restores files, and puts the owned store back to its snapshot from before this change: store writes saved since then are lost\./,
+    );
+    assert.match(
+        await answer("undo", "The version from before the last staged change of zeta.ts is live"),
+        /Undo puts the owned store of zeta back to its snapshot from before this change: store writes saved since then are lost\./,
+    );
+    assert.equal(served(app, "zeta"), 1);
+});
+
+test("a drop-in opens only the store that its files declare, and its card promises no more", async (t) => {
+    const app = await openApp(model, join(root, "store-dynamic"));
+    const dropIns = join(app.dataDir, "extensions");
+    const { disclosureLines, storeDisclosure } =
+        await import("../src/server/owned-store-disclosure.ts");
+
+    t.after(() => app.close());
+
+    // The card says what Pi Pocket does, and that the server code runs with the owner's rights.
+    const lines = disclosureLines(
+        storeDisclosure(
+            "eta",
+            { purpose: "x", quotaMiB: undefined, durableIntents: false, tables: undefined },
+            {},
+        ),
+    ).join("\n");
+
+    assert.doesNotMatch(lines, /accounts|secrets|approval decisions/);
+    assert.match(lines, /server code still runs with your rights/);
+    assert.match(lines, /declared at run time\): Pi Pocket refuses it at activation/);
+
+    // A table made at run time: the card could not show it, so the drop-in does not load, and nothing opens.
+    write(dropIns, {
+        "eta.ts": `import { str, table } from "pi-pocket/store";
+
+const name = ["ev", "ents"].join("");
+
+export default (_host, web) => {
+    web.store({
+        optIn: true,
+        purpose: "Made at run time.",
+        tables: [table(name, { version: 1, columns: { id: str() }, key: ["id"] })],
+    });
+
+    return [];
+};
+`,
+    });
+    await until(() => app.loader.list().some((each) => each.file === "eta.ts"), "eta");
+    await app.setExtensionEnabled(owner(app), "eta.ts", true).catch(() => {});
+    assert.match(
+        app.loader.list().find((each) => each.file === "eta.ts")?.error ?? "",
+        /approval did not cover: its tables could not be read before it ran/,
+    );
+    assert.equal(app.depth.ownedStores!.liveBinding("eta"), undefined);
+    assert.equal(existsSync(storeFile(app.dataDir, "eta")), false);
+});
+
+test("a group's card shows the store of each member, and its Undo card what the Undo does to it", async (t) => {
+    const app = await openApp(model, join(root, "store-group-card"));
+    const dropIns = join(app.dataDir, "extensions");
+    const spec = { helper: "_words.ts", members: ["alpha.ts", "beta.ts"] };
+
+    t.after(() => app.close());
+    write(dropIns, {
+        "_words.ts": "export const w = 1;\n",
+        "alpha.ts": storeModule("alpha", 1, "", true),
+        "beta.ts": storeModule("beta", 1, "", true),
+    });
+
+    for (const file of spec.members) {
+        await until(() => app.loader.list().some((each) => each.file === file), file);
+        await app.setExtensionEnabled(owner(app), file, true);
+    }
+
+    await fill(app, "alpha", 1, ["a"]);
+    await fill(app, "beta", 1, ["a"]);
+
+    const id = await newSession(app);
+    const tab = fakeTab(id, owner(app));
+
+    await app.attach(tab.client);
+
+    // The owner asks from the tab; the card is declined, and the call's answer ends it.
+    const card = async (action: "apply" | "undo") => {
+        const requestId = crypto.randomUUID();
+
+        app.customizations.submitting(
+            id,
+            owner(app),
+            requestId,
+            tab.client.id,
+            tab.client.connection,
+        );
+
+        const { submissionId } = await app.commands.submit(id, owner(app), {
+            text: `apply ${JSON.stringify({ kind: "extension_group", file: spec.helper, action, summary: "words" })}`,
+            requestId,
+        });
+
+        await until(() => app.approvals.forConversation(id)[0] !== undefined, "the card");
+
+        const request = app.approvals.forConversation(id)[0]!;
+
+        app.approvals.answer(request.id, { allow: false, by: "test", userId: owner(app).id });
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+
+        return request.customization!.summary;
+    };
+
+    write(groupStore.beginGroup(dropIns, spec).folder, {
+        "_words.ts": "export const w = 2;\n",
+        "alpha.ts": storeModule("alpha", 2, "", true),
+    });
+
+    const apply = await card("apply");
+
+    assert.match(apply, /^words\nOwned SQLite store — alpha\n/);
+    assert.match(apply, /Tables: events v1 → v2 \(migrated\)/);
+    assert.match(apply, /Owned SQLite store — beta\n[^]*Tables: events v1 \(unchanged\)/);
+
+    // The same change, applied: the card of its Undo says that alpha's store goes back to its snapshot.
+    const group = app.loader.readGroup(spec.helper);
+
+    await app.loader.applyGroup(spec.helper, {
+        consent: app.loader.groupConsent(group, "test"),
+        binding: "test",
+        still: () => {},
+    });
+    assert.equal(served(app, "alpha"), 2);
+    assert.equal(
+        await card("undo"),
+        "words\nUndo puts the owned store of alpha back to its snapshot from before this change: store writes saved since then are lost.",
+    );
 });

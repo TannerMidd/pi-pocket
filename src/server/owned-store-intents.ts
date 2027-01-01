@@ -13,6 +13,10 @@
  * 3. One Chord transaction: the intent row goes, and `_pocket_applied_ops` records the op (it travels in snapshots).
  * 4. At open and after a restore, before anything else reaches the store: each intent left is decided by the 4-case
  *    rule (`reconcile`) and never applied twice.
+ *
+ * An op whose step 2 the executor refuses for good (an `HttpError` 4xx, as a row that is gone) is quarantined, at once
+ * or at the next open, and the store stays open. One whose step 2 fails for now keeps its intent, and holds the ops
+ * after it: the next op applies it first, so that Durable takes the ops in their order.
  */
 import {
     defineTable,
@@ -104,6 +108,10 @@ export interface JournalAccess {
     reservedTx<T>(work: (tx: Tx, tables: ReservedTables) => Promise<T>): Promise<T>;
     /** The reserved tables of the current object, for reads. */
     reserved(): ReservedTables;
+    /** A shared turn of the store's gate (`StoreGate`): no migration, restore or reopen runs beside `work`. */
+    shared<T>(work: () => Promise<T>): Promise<T>;
+    /** Whether an exclusive turn of the gate runs now (a migration's snapshot): step 3 waits for its end. */
+    exclusive(): boolean;
 }
 
 /** What the journal needs of Pi Durable. */
@@ -403,8 +411,26 @@ export interface ReconcileReport {
     readonly rolledForwardOps: string[];
     readonly alreadyAppliedOps: string[];
     readonly skippedAgedOutOps: string[];
+    /** Intents whose Durable change the executor refused for good: quarantined, never applied. None: left out. */
+    refusedOps?: string[];
     /** An intent whose op kind has no executor here: it and the ones after it wait. */
     blocked?: string;
+    /** An intent whose Durable change failed for now: it and the ones after it wait for the next op or open. */
+    waiting?: string;
+}
+
+/**
+ * Whether the executor refused an op for good (an `HttpError` 4xx: a row that is gone, a collection that changed), so
+ * that a retry cannot apply it. Anything else (storage, a stop) may pass on a retry.
+ */
+export function refusedForGood(error: unknown): boolean {
+    return (
+        error instanceof HttpError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.status !== 429
+    );
 }
 
 /** Points where a test can hold the protocol (`OwnedStores.pauseAt`). */
@@ -475,6 +501,13 @@ export class IntentJournal {
     readonly #awaitingStep3 = new Map<string, number>();
     readonly #step3Done = new Set<() => void>();
     #nextOpSeq: number | undefined;
+    /**
+     * An intent's step 2 failed for now and the intent stays: the next op first applies it (and those after it), so
+     * that Durable takes the ops in their order and an old value never lands over a newer one.
+     */
+    #stalled = false;
+    /** Goes up at each open: a step 3 from before it leaves its intent to that open's reconcile. */
+    #opened = 0;
     /** Snapshots between their `VACUUM INTO` and their pins' registration: the ledger keeps its whole window. */
     inFlightSnapshots = 0;
 
@@ -508,6 +541,8 @@ export class IntentJournal {
     /** The store was opened again (a restore, a reopen): the next op reads its numbers afresh. */
     reset(): void {
         this.#nextOpSeq = undefined;
+        this.#stalled = false;
+        this.#opened++;
         this.#awaitingStep3.clear();
         this.#settleStep3();
     }
@@ -525,6 +560,10 @@ export class IntentJournal {
 
         return this.#queue.turn(async () => {
             const harness = await this.#durable.harness();
+
+            if (this.#stalled) {
+                await this.#catchUp(harness);
+            }
 
             await executor.precheck?.(harness, this.module, durableOp);
 
@@ -547,13 +586,27 @@ export class IntentJournal {
             try {
                 ({ durableSeq } = await this.#step2(harness, intent));
             } catch (error) {
-                // The rows are saved and the intent stays: the next open finishes the Durable part.
                 this.#awaitingStep3.delete(op);
-                this.#log(`${this.module}: op ${op} waits for the next start: ${describe(error)}`);
+
+                // Refused for good: the rows stay, the intent goes to quarantine for the owner, and later ops go on.
+                if (refusedForGood(error)) {
+                    await this.#quarantine(intent, error);
+
+                    throw new HttpError(
+                        (error as HttpError).status,
+                        `The rows of ${op} are saved, but its Durable change was refused: ${describe(error)}`,
+                    );
+                }
+
+                // The rows are saved and the intent stays: the next op or open finishes the Durable part first.
+                this.#stalled = true;
+                this.#log(
+                    `${this.module}: op ${op} waits for the next op or start: ${describe(error)}`,
+                );
 
                 throw new HttpError(
                     503,
-                    `The rows of ${op} are saved; Pi Pocket applies its Durable change at the next start.`,
+                    `The rows of ${op} are saved; Pi Pocket applies its Durable change before the next op, or at the next start.`,
                 );
             }
 
@@ -573,7 +626,8 @@ export class IntentJournal {
 
     /** Resolves once no op of this process waits for step 3, or after `ms`. */
     async drain(ms: number): Promise<void> {
-        if (this.#awaitingStep3.size === 0) {
+        // Step 3 takes a shared turn: in an exclusive one (a migration's snapshot), it cannot run before the end.
+        if (this.#awaitingStep3.size === 0 || this.#access.exclusive()) {
             return;
         }
 
@@ -650,75 +704,9 @@ export class IntentJournal {
      */
     reconcile(): Promise<ReconcileReport> {
         return this.#queue.turn(async () => {
-            const report: ReconcileReport = {
-                rolledForwardOps: [],
-                alreadyAppliedOps: [],
-                skippedAgedOutOps: [],
-            };
-            const intents = await this.#intents();
+            this.#stalled = false;
 
-            if (intents.length === 0) {
-                return report;
-            }
-
-            const harness = await this.#durable.harness();
-            const { applied } = this.#access.reserved();
-
-            for (const intent of intents) {
-                const ledger =
-                    (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
-                const entry = ledger && ledgerEntry(ledger, intent.op);
-                const decided = restoreCase({
-                    inLedger: entry !== undefined,
-                    applied:
-                        entry === undefined &&
-                        (await applied.get({ op: intent.op }, context)) !== undefined,
-                    opSeq: intent.opSeq,
-                    evictedThroughOpSeq: ledger?.evictedThroughOpSeq ?? 0,
-                });
-
-                if (decided === 1) {
-                    await this.#finish(intent, entry!.durableSeq);
-                    report.alreadyAppliedOps.push(intent.op);
-                    continue;
-                }
-
-                if (decided === 2) {
-                    await this.#access.reservedTx(async (tx, tables) => {
-                        tx.delete(tables.intents, { op: intent.op });
-                    });
-                    report.alreadyAppliedOps.push(intent.op);
-                    continue;
-                }
-
-                if (decided === 3) {
-                    if (this.#ops.get(intent.opKind) === undefined) {
-                        report.blocked = `${intent.op} needs ${intent.opKind}, which Pi Pocket cannot apply here yet`;
-                        break;
-                    }
-
-                    this.#awaitingStep3.set(intent.op, intent.opSeq);
-
-                    const { applied: now, durableSeq } = await this.#step2(harness, intent);
-
-                    await this.#barrier.wait(this.#barrier.ticket(), true);
-                    await this.#finish(intent, durableSeq);
-                    (now ? report.rolledForwardOps : report.alreadyAppliedOps).push(intent.op);
-                    continue;
-                }
-
-                await this.#access.reservedTx(async (tx, tables) => {
-                    tx.put(tables.quarantined, {
-                        op: intent.op,
-                        opSeq: intent.opSeq,
-                        reason: "aged_out",
-                        quarantinedAt: Date.now(),
-                        payload: intent.payload as JsonValue,
-                    });
-                    tx.delete(tables.intents, { op: intent.op });
-                });
-                report.skippedAgedOutOps.push(intent.op);
-            }
+            const report = await this.#decideAll();
 
             if (report.skippedAgedOutOps.length > 0) {
                 this.#log(
@@ -727,6 +715,138 @@ export class IntentJournal {
             }
 
             return report;
+        });
+    }
+
+    /** Before a new op, in its turn: the intents an earlier failure left, in order. Throws 503 while one still waits. */
+    async #catchUp(harness: Harness): Promise<void> {
+        this.#stalled = false;
+
+        const report = await this.#decideAll(harness);
+        const waits = report.waiting ?? report.blocked;
+
+        if (waits !== undefined) {
+            throw new HttpError(
+                503,
+                `An earlier op of ${this.module} waits for its Durable change (${waits}): nothing was saved. Try again later.`,
+            );
+        }
+    }
+
+    /** Decides every intent left in the store, oldest first (`reconcile`). One that must wait stops the ones after it. */
+    async #decideAll(known?: Harness): Promise<ReconcileReport> {
+        const report: ReconcileReport = {
+            rolledForwardOps: [],
+            alreadyAppliedOps: [],
+            skippedAgedOutOps: [],
+        };
+        const intents = await this.#intents();
+
+        if (intents.length === 0) {
+            return report;
+        }
+
+        const harness = known ?? (await this.#durable.harness());
+        const { applied } = this.#access.reserved();
+
+        for (const intent of intents) {
+            const ledger =
+                (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
+            const entry = ledger && ledgerEntry(ledger, intent.op);
+            const decided = restoreCase({
+                inLedger: entry !== undefined,
+                applied:
+                    entry === undefined &&
+                    (await applied.get({ op: intent.op }, context)) !== undefined,
+                opSeq: intent.opSeq,
+                evictedThroughOpSeq: ledger?.evictedThroughOpSeq ?? 0,
+            });
+
+            if (decided === 1) {
+                await this.#finish(intent, entry!.durableSeq);
+                report.alreadyAppliedOps.push(intent.op);
+                continue;
+            }
+
+            if (decided === 2) {
+                await this.#access.reservedTx(async (tx, tables) => {
+                    tx.delete(tables.intents, { op: intent.op });
+                });
+                report.alreadyAppliedOps.push(intent.op);
+                continue;
+            }
+
+            if (decided === 3) {
+                if (this.#ops.get(intent.opKind) === undefined) {
+                    report.blocked = `${intent.op} needs ${intent.opKind}, which Pi Pocket cannot apply here yet`;
+                    break;
+                }
+
+                this.#awaitingStep3.set(intent.op, intent.opSeq);
+
+                let step2: { applied: boolean; durableSeq: number };
+
+                try {
+                    step2 = await this.#step2(harness, intent);
+                } catch (error) {
+                    this.#awaitingStep3.delete(intent.op);
+
+                    // Refused for good: quarantined, and the store opens. For now: it and the ones after it wait.
+                    if (refusedForGood(error)) {
+                        await this.#quarantine(intent, error);
+                        (report.refusedOps ??= []).push(intent.op);
+                        continue;
+                    }
+
+                    this.#stalled = true;
+                    report.waiting = `${intent.op}: ${describe(error)}`;
+                    this.#log(`${this.module}: op ${intent.op} waits: ${describe(error)}`);
+                    break;
+                }
+
+                await this.#barrier.wait(this.#barrier.ticket(), true);
+                await this.#finish(intent, step2.durableSeq);
+                (step2.applied ? report.rolledForwardOps : report.alreadyAppliedOps).push(
+                    intent.op,
+                );
+                continue;
+            }
+
+            await this.#access.reservedTx(async (tx, tables) => {
+                tx.put(tables.quarantined, {
+                    op: intent.op,
+                    opSeq: intent.opSeq,
+                    reason: "aged_out",
+                    quarantinedAt: Date.now(),
+                    payload: intent.payload as JsonValue,
+                });
+                tx.delete(tables.intents, { op: intent.op });
+            });
+            report.skippedAgedOutOps.push(intent.op);
+        }
+
+        return report;
+    }
+
+    /** An intent whose Durable change was refused for good: kept for the owner with the reason, never applied. */
+    async #quarantine(intent: IntentRow, error: unknown): Promise<void> {
+        const reason = `refused: ${describe(error)}`.slice(0, 500);
+
+        this.#log(`${this.module}: quarantined op ${intent.op}, ${reason}`);
+        await this.#access.reservedTx(async (tx, tables) => {
+            const row = await tx.get(tables.intents, { op: intent.op });
+
+            if (row !== undefined && row.opSeq === intent.opSeq) {
+                tx.delete(tables.intents, { op: intent.op });
+            }
+
+            tx.put(tables.quarantined, {
+                op: intent.op,
+                opSeq: intent.opSeq,
+                reason,
+                quarantinedAt: Date.now(),
+                payload: intent.payload as JsonValue,
+            });
         });
     }
 
@@ -812,6 +932,8 @@ export class IntentJournal {
 
     /** Steps 2.5 and 3, after the caller has its answer. A failure leaves the intent for the next open. */
     async #step3Later(intent: IntentRow, durableSeq: number, ticket: number): Promise<void> {
+        const opened = this.#opened;
+
         try {
             if (!(await this.#barrier.wait(ticket))) {
                 return;
@@ -824,7 +946,13 @@ export class IntentJournal {
                 durableSeq: ticket,
                 checkpointedSeq: this.#barrier.checkpointed,
             });
-            await this.#finish(intent, durableSeq);
+            // In a shared turn of the gate: never beside a migration, a restore or a reopen. After a reopen, that
+            // open's reconcile has decided the intent.
+            await this.#access.shared(async () => {
+                if (this.#opened === opened) {
+                    await this.#finish(intent, durableSeq);
+                }
+            });
         } catch (error) {
             this.#log(`${this.module}: op ${intent.op} keeps its intent: ${describe(error)}`);
         } finally {
