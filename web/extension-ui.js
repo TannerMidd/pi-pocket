@@ -123,6 +123,7 @@ import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import { withRailPress } from "./assistant-hold.js";
+import { createPocketData } from "./data-watch.js";
 import { setChoiceLookup, setViewChoice, viewChoice, viewChoices } from "./view-choices.js";
 import {
     LAYOUT_VIEWS,
@@ -2304,21 +2305,12 @@ const portable = (tag, base) => (props) =>
     );
 
 /** What a beta 5 member that is not there yet throws (`FeatureUnavailable` in `src/server/errors.ts`). */
-function featureUnavailable(feature) {
+export function featureUnavailable(feature) {
     return Object.assign(
         new Error(`feature_unavailable: ${feature}: it is not available in this Pi Pocket yet.`),
         { code: "feature_unavailable", feature },
     );
 }
-
-/** `pocket.data` until Track A1 lands it: each read rejects, and a watch throws, with `feature_unavailable`. */
-const dataStub = Object.freeze({
-    get: () => Promise.reject(featureUnavailable("pocket.data.get")),
-    query: () => Promise.reject(featureUnavailable("pocket.data.query")),
-    watch: () => {
-        throw featureUnavailable("pocket.data.watch");
-    },
-});
 
 /** The host's anchor (`decisions.js`), which `app.js` gives here: no import, so no cycle through the app's modules. */
 let hostAnchor = null;
@@ -2993,8 +2985,16 @@ function pocketFor(record) {
 
             return stop;
         },
-        // Beta 5 (`beta5-contracts.md`): reads of declared tables. A stub until Track A1 lands `web/data-watch.js`.
-        data: dataStub,
+        // Beta 5 (`beta5-contracts.md`): reads of the tables that the manifest's `browser.reads` declares.
+        data: createPocketData(record.module, {
+            later: (member, run) => {
+                tick(record);
+
+                return later(record, member, run);
+            },
+            whenLive: (run) => whenLive(record, run),
+            signal: record.lifetime.signal,
+        }),
         // A live record query, only while the depth flag `recordsV2` is on (`record-watch.js`).
         ...(DEPTH.recordsV2 && {
             watchQuery(target, onChange) {
