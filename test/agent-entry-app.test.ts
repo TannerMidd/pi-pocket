@@ -27,8 +27,11 @@ const lines = () =>
               .filter((line) => line !== "")
         : [];
 
-/** The server entry: 3 tables, a knot type, a route that writes, and (with `facet`) the agent entry. */
-const server = (facet: boolean) => `
+/**
+ * The server entry: 3 tables, a knot type, a route that writes, and (with `facet`) the agent entry. With `entries` false,
+ * it starts no entry: the host starts the manifest's.
+ */
+const server = (facet: boolean, entries = true) => `
 export default (_host: any, web: any) => {
     web.defineKnotType({
         name: "board",
@@ -49,8 +52,8 @@ export default (_host: any, web: any) => {
     }
 
     web.route("POST", "put/:table", (request: any) => tables[request.params.table].put(request, request.body));
-    ${facet ? 'web.agentFacet("./notes/agent.ts");' : ""}
-    web.client("notes");
+    ${facet && entries ? 'web.agentFacet("./notes/agent.ts");' : ""}
+    ${entries ? 'web.client("notes");' : ""}
 };
 `;
 
@@ -107,8 +110,8 @@ const browser = (describe: boolean) =>
         ? `export default (pocket) => { pocket.toolCall({ tool: "notes__read", label: () => "Read notes" }); };\n`
         : "export default () => {};\n";
 
-const files = (agent: boolean) => ({
-    "notes.ts": server(agent),
+const files = (agent: boolean, entries = true) => ({
+    "notes.ts": server(agent, entries),
     "notes/pocket.json": manifest(agent),
     "notes/index.js": browser(agent),
     ...(agent && { "notes/agent.ts": FACET }),
@@ -317,6 +320,46 @@ test("a staged trial describes a listed agent tool with pocket.toolCall before t
         await browsers?.closeAll({ final: true });
         http?.closeAllConnections();
         http?.close();
+        await world.close();
+    }
+});
+
+test("the host starts the manifest's browser and agent entries, with no web.client or web.agentFacet", async () => {
+    const world = await openWorld(FLAGS, model);
+
+    try {
+        await world.dropIn(files(true, false), "notes.ts");
+        assert.equal(world.error("notes.ts"), undefined);
+
+        const part = world.app.webs.live("notes.ts")!;
+
+        assert.equal(part.client?.name, "notes");
+        assert.equal(part.client?.access, "owner");
+        assert.equal(
+            (
+                await world.call(`x/notes/put/notes`, {
+                    body: { id: "n1", title: "One", secret: "s" },
+                })
+            ).status,
+            200,
+        );
+
+        // The agent entry runs, from the manifest alone.
+        const id = await newSession(world.app);
+
+        await until(
+            async () =>
+                (await read(world, id, "read", "notes")).includes('{\\"title\\":\\"One\\"}'),
+            "the agent entry's tool",
+        );
+
+        // The code starts them too: the same entries, once, and the module loads.
+        await world.dropIn(files(true, true));
+        await world.enable("notes.ts", false);
+        await world.enable("notes.ts", true);
+        assert.equal(world.error("notes.ts"), undefined);
+        assert.equal(world.app.webs.live("notes.ts")!.client?.name, "notes");
+    } finally {
         await world.close();
     }
 });

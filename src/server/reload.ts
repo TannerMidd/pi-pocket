@@ -98,6 +98,7 @@ import {
 } from "./staged-dropins.ts";
 import { checkManifestPart, readManifest } from "./module-manifest.ts";
 import { bindWebData } from "./data-web.ts";
+import { startManifestEntries } from "./manifest-entries.ts";
 
 /**
  * How long a module may take to load (its import, and an async default export) before its load fails. At the server's
@@ -2601,6 +2602,20 @@ export class ExtensionLoader {
 
             this.#stillLatest(file, generation);
 
+            // Beta 5 (design §2.3): a declared manifest binds the code. Code that asks for more does not load, and
+            // the error names the manifest line to change. Read once, for the entries, this check and the agent tools.
+            const manifest = readManifest({
+                module: part.module,
+                directory: module.directory,
+                file,
+                staged: change,
+            });
+
+            // The manifest's browser and agent entries: the host starts the ones that the code did not start itself.
+            if (manifest !== undefined) {
+                startManifestEntries(manifest, web, part);
+            }
+
             // Beta 5: `web.data` declares its tables now that the module's code has said which names its own
             // `web.records` and `web.store` take (a mix is allowed in the deprecation period: 1 API for each name).
             bindWebData(part);
@@ -2636,14 +2651,6 @@ export class ExtensionLoader {
                 extensions: extensions.map((extension) => extension.name),
                 tools: extensions.flatMap((extension) => declared(extension).tools),
             };
-            // Beta 5 (design §2.3): a declared manifest binds the code. Code that asks for more does not load, and
-            // the error names the manifest line to change. Read once, for this check and for the agent tools.
-            const manifest = readManifest({
-                module: part.module,
-                directory: module.directory,
-                file,
-                staged: change,
-            });
 
             if (manifest !== undefined) {
                 checkManifestPart(manifest, part, { exports: { pip } });

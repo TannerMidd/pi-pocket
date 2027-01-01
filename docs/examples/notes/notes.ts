@@ -6,10 +6,6 @@ type Note = { id: string; title: string; done: boolean; at: number };
 export default function setup(_host: Host, web: Web) {
     const notes = web.data.table<Note>("notes");
 
-    // In this beta, the server entry still starts its browser and agent entries; the manifest says the same.
-    web.client("notes", { access: "view" });
-    web.agentFacet!("./notes/agent.ts");
-
     web.route("GET", "notes", (request) => notes.query(request, { orderBy: ["-at"], limit: 50 }), {
         access: "view",
     });

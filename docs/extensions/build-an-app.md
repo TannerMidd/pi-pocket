@@ -57,6 +57,8 @@ The manifest is the only place that says what the module is and needs. The owner
 | `agent`   | The agent entry, its tools, and what those tools may read.                                                |
 | `data`    | The tables. A field is `str`, `int`, `num`, `bool` or `json`, or `{ "type": …, "optional": true }`.       |
 
+The host starts the browser and agent entries that the manifest names, with its options: the server entry does not start them.
+
 Other keys, when you need them: `knots` (inspector options of knot types), `requires` and `provides` (services), `companions` (other members of the app and their exact sources), `build` (native code) and `pip`.
 
 ## 3. The server entry
@@ -66,10 +68,6 @@ The server entry runs once, in the server, with the owner's rights. Notes has 2 
 ```ts
 export default function setup(_host: Host, web: Web) {
     const notes = web.data.table<Note>("notes");
-
-    // In this beta, the server entry still starts its browser and agent entries; the manifest says the same.
-    web.client("notes", { access: "view" });
-    web.agentFacet!("./notes/agent.ts");
 
     web.route("GET", "notes", (request) => notes.query(request, { orderBy: ["-at"], limit: 50 }), {
         access: "view",
@@ -258,8 +256,8 @@ Beta 4 modules keep working. To move one to this model:
 | ----------------------------------------------- | ---------------------------------------------------------------- |
 | `web.records(name, …)`, `web.store({ tables })` | `web.data.table(name)`, with the schema in the manifest          |
 | `withDurable(op, …)`, `updateWithStore`         | `web.data.transaction` or `web.data.job`: the host makes the ids |
-| `web.client(file, { access, editor, screens })` | the same call, and the manifest's `browser` block says the same  |
-| `web.agentFacet(entry)`, `ctx.serviceCall`      | the same call with the manifest's `agent` block, and `ctx.use`   |
+| `web.client(file, { access, editor, screens })` | the manifest's `browser` block: the host starts its entry        |
+| `web.agentFacet(entry)`, `ctx.serviceCall`      | the manifest's `agent` block, and `ctx.use`                      |
 | A facet's read through `ctx.serverCall`         | `ctx.data`, with `agent.reads`                                   |
 | `typeof web.store === "function"`               | nothing: every member is there                                   |
 | 2 turn-on cards and Layout choices              | 1 card, with the look                                            |
