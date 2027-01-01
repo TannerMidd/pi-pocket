@@ -38,9 +38,10 @@ import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
 import {
-    activation,
     DROP_IN_FILE as FILE,
+    joinLine,
     listDropIns,
+    memberActivation,
     reviewSwitch,
     switchCode,
     type SwitchTarget,
@@ -276,6 +277,8 @@ type Asked = {
     /** The card of a staged Undo that puts an owned store back to its snapshot. `digest` is `undoDigest` of it. */
     storeUndo?: true;
     transformation?: string;
+    /** The card's line that names the app that it joins (`joinLine`): the tap holds only while it is the same. */
+    join?: string;
     disable?: {
         from: Turn;
         target: SwitchTarget;
@@ -1624,6 +1627,7 @@ export class Customizations {
             live: Promise.withResolvers(),
         };
         const key = transformationKey(this.#app, file, transformation);
+        const join = joinLine(this.#app, file, key);
         const lines = this.#reviewLines(change);
         const refusal = await this.#askToChange(
             {
@@ -1632,11 +1636,12 @@ export class Customizations {
                 first,
                 check,
                 transformation: key,
+                join,
                 ...(lines.length > 0 && { review: lines.join("\n") }),
             },
             {
                 title: name,
-                line,
+                line: [line, join].filter(Boolean).join("\n"),
                 lines,
                 reason: `It runs in Pi Pocket with your rights. Later direct saves go live. The tab that asked tries it first: it stays off when that fails.${Object.keys(change.base).length > 0 && change.changes.length > 0 ? " Its new files take the place of the old ones." : ""}`,
             },
@@ -1754,7 +1759,11 @@ export class Customizations {
                 first: {
                     change,
                     turnOn: () =>
-                        turnOn(app, { file }, activation(app, file, asked.transformation!)),
+                        turnOn(
+                            app,
+                            { file },
+                            memberActivation(app, file, asked.transformation!, asked.join),
+                        ),
                 },
             });
         } catch (error) {
@@ -2560,6 +2569,7 @@ export class Customizations {
         }
 
         const key = transformationKey(this.#app, file, transformation);
+        const join = joinLine(this.#app, file, key);
         const lines = turnOnReview(this.#app, file);
         const refusal = await this.#askToChange(
             {
@@ -2567,11 +2577,12 @@ export class Customizations {
                 digest: dropInDigest(this.#folder, file),
                 check,
                 transformation: key,
+                join,
                 ...(lines.length > 0 && { review: lines.join("\n") }),
             },
             {
                 title: module.title,
-                line: [npmSource(this.#folder, file), summaryLine(summary)]
+                line: [npmSource(this.#folder, file), summaryLine(summary), join]
                     .filter(Boolean)
                     .join("\n"),
                 lines,
@@ -2806,9 +2817,10 @@ export class Customizations {
             change.first && action !== "remove"
                 ? transformationKey(app, file, transformation)
                 : undefined;
+        const join = key && joinLine(app, file, key);
         const refused = await this.#askToChange(
             { file, digest: randomUUID() + ":" + digest, npm: action, transformation: key },
-            { title, line: summary, reason },
+            { title, line: [summary, join].filter(Boolean).join("\n"), reason },
             api,
             by,
             context,
@@ -2834,7 +2846,7 @@ export class Customizations {
             this.#needsTab(plan.change, from, signal);
             result = await applyNpm(app, user, plan, digest, {
                 ...trial,
-                activation: key ? () => activation(app, file, key) : undefined,
+                activation: key ? () => memberActivation(app, file, key, join) : undefined,
                 published: () => {
                     revision = app.loader.runningVersion(file);
                 },
@@ -3294,15 +3306,16 @@ export class Customizations {
         }
 
         let error: string | undefined;
+        let receipt;
 
         try {
-            await app.setExtensionEnabled(
-                user,
-                file,
-                true,
-                "customization",
-                activation(app, file, asked.transformation!),
-            );
+            receipt = memberActivation(app, file, asked.transformation!, asked.join);
+        } catch (failure) {
+            throw end(describe(failure));
+        }
+
+        try {
+            await app.setExtensionEnabled(user, file, true, "customization", receipt);
         } catch (failure) {
             error = describe(failure);
         }
