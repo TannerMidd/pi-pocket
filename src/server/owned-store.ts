@@ -251,6 +251,20 @@ export interface StoreAccess {
     ): Promise<JournalOutcome<T>>;
 }
 
+/**
+ * For tests: how long each store commit holds the thread after it, as a synchronous `fsync` of a `synchronous = FULL`
+ * commit does on Windows (about 20 ms, F bug 5). 0 here.
+ */
+export const storeTesting = { syncMs: 0 };
+
+function holdSync(): void {
+    const until = performance.now() + storeTesting.syncMs;
+
+    while (performance.now() < until) {
+        // Held, as a blocking sync is.
+    }
+}
+
 /** The most operations of 1 group commit. */
 const MAX_GROUP = 256;
 
@@ -347,22 +361,28 @@ function newStoreAccess(binding: StoreBindingLike, log: (line: string) => void):
     ): Promise<T> => {
         let bytes = 0;
 
-        return entry.transaction(
-            async (tx, live) => {
-                const checks: (() => void | Promise<void>)[] = [];
-                const result = await fn(wrapTx(tx, live, (more) => (bytes += more), checks));
+        return entry
+            .transaction(
+                async (tx, live) => {
+                    const checks: (() => void | Promise<void>)[] = [];
+                    const result = await fn(wrapTx(tx, live, (more) => (bytes += more), checks));
 
-                for (const check of checks) {
-                    await check();
-                }
+                    for (const check of checks) {
+                        await check();
+                    }
 
-                bytes += extra?.(tx, live) ?? 0;
+                    bytes += extra?.(tx, live) ?? 0;
+
+                    return result;
+                },
+                () => bytes,
+                ctx,
+            )
+            .then((result) => {
+                holdSync();
 
                 return result;
-            },
-            () => bytes,
-            ctx,
-        );
+            });
     };
 
     type Pending = {
