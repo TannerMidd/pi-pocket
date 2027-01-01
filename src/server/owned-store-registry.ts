@@ -174,6 +174,8 @@ export class StoreEntry {
     blocked: string | undefined;
     /** What the last open's reconcile did. */
     lastReconcile: ReconcileReport | undefined;
+    /** The migration fence: calls of every version but `owner` wait until `release` runs. */
+    #fence: { owner: object; released: Promise<void>; release: () => void } | undefined;
 
     constructor(module: string, options: RegistryOptions, path: string) {
         this.module = module;
@@ -239,6 +241,43 @@ export class StoreEntry {
         }
 
         return this.#live;
+    }
+
+    /**
+     * Holds every call of a version other than `owner` (`pass`) from now until the returned function runs: a change that
+     * binds a new version holds the old one from its snapshot until the change goes live or is taken back, so that no
+     * write lands in between and is lost to the rollback. A later fence takes the place of an earlier one.
+     */
+    fence(owner: object): () => void {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const fence = {
+            owner,
+            released: promise,
+            release: () => {
+                if (this.#fence === fence) {
+                    this.#fence = undefined;
+                }
+
+                resolve();
+            },
+        };
+
+        this.#fence?.release();
+        this.#fence = fence;
+
+        return fence.release;
+    }
+
+    /** Whether a fence holds the calls of `caller` now. */
+    fenced(caller: object): boolean {
+        return this.#fence !== undefined && this.#fence.owner !== caller;
+    }
+
+    /** Resolves once no fence holds the calls of `caller`. */
+    async pass(caller: object): Promise<void> {
+        while (this.#fence !== undefined && this.#fence.owner !== caller) {
+            await this.#fence.released;
+        }
     }
 
     /** The Chord store, for commit listeners. */

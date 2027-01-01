@@ -6,9 +6,11 @@
  * Each module version that calls `web.store(spec)` gets a binding. A version loaded at once (a start, a saved drop-in)
  * starts its binding right after its setup: its tables are served, and a version that raises a table version first
  * gets a fenced snapshot and the eager probe. A staged version (`part.staged`) waits for the loader's
- * `onBeforeStageActivate` hook, which binds it before its files go live and refuses the change when that fails; the
- * snapshot id goes into the applied change (`extraDigests`), and its Undo puts the snapshot back before the old version
- * binds. A binding that nobody started (a group change) starts on the handle's first use.
+ * `onBeforeStageActivate` hook, which runs after the tab's trial: it binds the version before its files go live and
+ * refuses the change when that fails; the snapshot id goes into the applied change (`extraDigests`), and its Undo puts
+ * the snapshot back before the old version binds. From that hook until the change goes live or is taken back, the
+ * migration fence (`StoreEntry.fence`) holds every call of the version before, so that the rollback loses no write.
+ * Until the hook, a staged version's own calls are refused: nothing of it may touch the store before its trial passed.
  */
 import { createHash } from "node:crypto";
 import {
@@ -71,7 +73,10 @@ export class StoreBinding implements StoreBindingLike {
     disposed = false;
     /** The pre-migration snapshot this version's bind took, if it migrated. */
     snapshotId: string | undefined;
+    /** A staged version whose change has not bound it yet: only that change starts its store. */
+    waiting = false;
     readonly #service: OwnedStoresService;
+    readonly #begun = Promise.withResolvers<void>();
     #ready: Promise<StoreEntry> | undefined;
 
     constructor(service: OwnedStoresService, seam: DepthWebPart, spec: CheckedStoreSpec) {
@@ -89,16 +94,23 @@ export class StoreBinding implements StoreBindingLike {
     /** Starts the bind (once): `run`, or the service's own. */
     start(run?: () => Promise<StoreEntry>): Promise<StoreEntry> {
         if (this.#ready === undefined) {
+            this.waiting = false;
             this.#ready = run === undefined ? this.#service.bind(this) : run();
             this.#ready.catch((error: unknown) =>
                 this.#service.log(`The store of ${this.module} was not opened: ${describe(error)}`),
             );
+            this.#begun.resolve();
         }
 
         return this.#ready;
     }
 
+    /** The store once this version is bound. A staged version waits for its change (a watch it set up meanwhile). */
     ready(): Promise<StoreEntry> {
+        if (this.waiting) {
+            return this.#begun.promise.then(() => this.#ready!);
+        }
+
         return this.start();
     }
 
@@ -174,6 +186,8 @@ class OwnedStoresService implements OwnedStores {
     /** The staged version whose change goes live now, by module: `extraDigests` keeps its snapshot. */
     readonly #activating = new Map<string, StoreBinding>();
     readonly #pauses = new Map<string, Set<(at: StorePause) => Promise<void> | void>>();
+    /** The migration fence of the change that goes live now, by module (`StoreEntry.fence`). */
+    readonly #fences = new Map<string, { owner: object; release: () => void }>();
     readonly #durable: DurableSide;
     readonly swept: Promise<void>;
     #closed = false;
@@ -380,6 +394,7 @@ class OwnedStoresService implements OwnedStores {
         if (seam.part.staged === undefined) {
             void binding.start().catch(() => {});
         } else {
+            binding.waiting = true;
             this.#staged.set(binding.module, binding);
         }
 
@@ -393,6 +408,35 @@ class OwnedStoresService implements OwnedStores {
         if (this.#staged.get(binding.module) === binding) {
             this.#staged.delete(binding.module);
         }
+
+        // A change whose version went away without a rollback or a publication: nothing holds the store any more.
+        if (this.#fences.get(binding.module)?.owner === binding) {
+            this.#release(binding.module);
+        }
+    }
+
+    /** Holds the calls of every version of `module` but `owner` until the change goes live or is taken back. */
+    #fence(module: string, owner: object): () => void {
+        const release = this.registry.entry(module).fence(owner);
+        const fence = { owner, release };
+
+        this.#fences.get(module)?.release();
+        this.#fences.set(module, fence);
+
+        return () => {
+            if (this.#fences.get(module) === fence) {
+                this.#fences.delete(module);
+            }
+
+            release();
+        };
+    }
+
+    #release(module: string): void {
+        const fence = this.#fences.get(module);
+
+        this.#fences.delete(module);
+        fence?.release();
     }
 
     liveBinding(module: string): StoreBinding | undefined {
@@ -471,7 +515,40 @@ class OwnedStoresService implements OwnedStores {
 
     #hooks(): LoaderHook {
         return {
-            onBeforeStageActivate: (stage) => this.#beforeActivate(stage),
+            onBeforeStageActivate: async (stage) => {
+                // From the snapshot until the change goes live or is taken back, the version before waits.
+                const binding = this.#staged.get(stage.module);
+
+                const recorded = stage.change.recorded?.[HOOK]?.snapshotId;
+
+                // No store on either side: nothing to hold.
+                if (
+                    (binding === undefined || binding.disposed) &&
+                    !(stage.change.undo && typeof recorded === "string")
+                ) {
+                    return this.#beforeActivate(stage);
+                }
+
+                const release = this.#fence(stage.module, binding ?? {});
+
+                try {
+                    const rollback = await this.#beforeActivate(stage);
+
+                    return async () => {
+                        try {
+                            await rollback?.();
+                        } finally {
+                            release();
+                        }
+                    };
+                } catch (error) {
+                    release();
+
+                    throw error;
+                }
+            },
+            onAfterStagePublish: (stage) => this.#release(stage.module),
+            onStageWithdraw: (stage) => this.#release(stage.module),
             reviewLines: (stage) => dropInStoreLines(this.#app.dataDir, stage),
             extraDigests: (stage) => {
                 const binding = this.#activating.get(stage.module);
@@ -559,7 +636,7 @@ class OwnedStoresService implements OwnedStores {
             };
         }
 
-        await binding.ready();
+        await binding.start();
 
         const snapshotId = binding.snapshotId;
 
