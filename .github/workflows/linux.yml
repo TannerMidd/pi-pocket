@@ -70,7 +70,18 @@ jobs:
               timeout-minutes: 50
               run: |
                   set -o pipefail
-                  node --test --test-concurrency=4 --test-timeout=600000 --test-reporter=spec test/*.test.ts 2>&1 | tee "$RUNNER_TEMP/tests.log"
+                  node --test --test-concurrency=4 --test-timeout=600000 --test-reporter=spec \
+                      --test-skip-pattern="150 journaled ops" \
+                      --test-skip-pattern="at the cap, a query reads an index" \
+                      test/*.test.ts 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+            # The timing gates run alone, 1 file at a time, as on Windows: 4 test files at once on the runner's few
+            # cores slow them past their limits (150 ops under 500 ms with no block of 50 ms; a p95 under 20 ms).
+            - name: Timing gates
+              run: >
+                  node --test --test-concurrency=1 --test-timeout=300000
+                  --test-name-pattern="150 journaled ops|at the cap, a query reads an index"
+                  test/data-speed.test.ts test/knot-store.test.ts
 
             # A skip that names a browser means a test did not run for lack of one.
             - name: No browser test skipped

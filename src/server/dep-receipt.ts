@@ -382,6 +382,17 @@ export function sealFolder(folder: string): void {
     chmodSync(folder, 0o555);
 }
 
+/**
+ * Seal `part` and move it to `folder`, then seal `folder` itself. Its own mode changes last: macOS on Intel refuses to
+ * rename a folder that is read-only (EACCES), even in the same parent.
+ */
+export function sealInto(part: string, folder: string): void {
+    sealFolder(part);
+    chmodSync(part, 0o700);
+    renameSync(part, folder);
+    chmodSync(folder, 0o555);
+}
+
 /** Remove a kept build (its folders are read-only). */
 export function removeFolder(folder: string): void {
     if (!existsSync(folder)) {

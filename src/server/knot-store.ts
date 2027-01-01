@@ -783,6 +783,7 @@ export class KnotStore {
     #mode: KnotStoreMode = "opening";
     #held: KnotMoveHeld | undefined;
     #opening: Promise<void> | undefined;
+    #notice: string | undefined;
     /**
      * A backup marker covered the catalog in this process. The catalog then changes only by beta 5's own writes while
      * it is held, so Try again needs no other backup. The next start checks the marker again.
@@ -804,10 +805,19 @@ export class KnotStore {
         return this.#held;
     }
 
-    /** `knot-migration.ts` sets where the authority is. */
-    settle(mode: Exclude<KnotStoreMode, "opening">, held?: KnotMoveHeld): void {
+    /**
+     * Why the knots did not move, for the owner. The move runs as the server starts, before any tab is open: each owner
+     * tab that opens later gets it too (`app.ts`).
+     */
+    get notice(): string | undefined {
+        return this.#mode === "indexed" ? undefined : this.#notice;
+    }
+
+    /** `knot-migration.ts` sets where the authority is, and why the owner must act (`notice`). */
+    settle(mode: Exclude<KnotStoreMode, "opening">, held?: KnotMoveHeld, notice?: string): void {
         this.#mode = mode;
         this.#held = mode === "held" ? held : undefined;
+        this.#notice = notice;
     }
 
     /** The move runs once, at the first call after the harness opens; every call waits for it. */

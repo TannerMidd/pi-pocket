@@ -32,8 +32,11 @@ const mine = `export default function setup(pocket) {
     });
     pocket.contribute('workspace', { id: 'desk', title: 'My desk', component: ({ model, parts, BuiltIn }) => {
         if (!model.wide || model.route !== 'session') return h(BuiltIn);
+        // Plain values, or frozen records and lists of them (model.waiting and model.needsYou, design §2.8).
+        const plain = (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
         if (!Object.isFrozen(model) || !Object.isFrozen(parts) ||
-            Object.values(model).some(v => v !== null && !['string', 'number', 'boolean'].includes(typeof v))) {
+            Object.values(model).some(v => !plain(v) &&
+                !(typeof v === 'object' && Object.isFrozen(v) && Object.values(v).every(plain)))) {
             throw new Error('not a frozen display model');
         }
         return [

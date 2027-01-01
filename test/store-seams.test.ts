@@ -1,7 +1,7 @@
 // The seams of owned stores (depth seam batch 2): knot ops of a store's intent journal, the store disclosure on the
 // approval cards of drop-ins, and owned stores through staged group changes and the withdrawal of a first activation.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -30,6 +30,13 @@ const groupStore = await import("../src/server/staged-groups.ts");
 const { storeOpLedgerDoc } = await import("../src/server/docs.ts");
 const { newKnotId } = await import("../src/server/knot-catalog.ts");
 const { storeFile } = await import("../src/server/owned-store-paths.ts");
+
+/**
+ * The app's drop-in folder, in its native path, as `customizations.ts` stages it: on Windows the test root can be a
+ * short path (C:\Users\RUNNER~1), and the staged folder's link check compares native paths.
+ */
+const dropInsOf = (app: { dataDir: string }) =>
+    realpathSync.native(join(app.dataDir, "extensions"));
 
 test.after(cleanUp);
 
@@ -232,7 +239,7 @@ test("a knot op of a store's journal applies once with its module off, and a ref
 
 test("a drop-in with a store shows the store disclosure on its approval cards", async (t) => {
     const app = await openApp(model, join(root, "store-cards"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
 
     t.after(() => app.close());
 
@@ -290,7 +297,7 @@ test("a drop-in with a store shows the store disclosure on its approval cards", 
 
 test("a group whose migration fails is refused and every store goes back; its Undo restores the stores", async (t) => {
     const app = await openApp(model, join(root, "store-group"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const spec = { helper: "_words.ts", members: ["alpha.ts", "beta.ts"] };
 
     t.after(() => app.close());
@@ -357,7 +364,7 @@ test("a group whose migration fails is refused and every store goes back; its Un
 
 test("withdrawing a first activation that migrated puts the store back", async (t) => {
     const app = await openApp(model, join(root, "store-withdraw"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const file = "gamma.ts";
 
     t.after(() => app.close());
@@ -399,7 +406,7 @@ test("withdrawing a first activation that migrated puts the store back", async (
 
 test("a staged Undo that puts a store back waits for the owner's tap on a card that says so", async (t) => {
     const app = await openApp(model, join(root, "store-undo-text"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const file = "zeta.ts";
 
     t.after(() => app.close());
@@ -479,7 +486,7 @@ test("a staged Undo that puts a store back waits for the owner's tap on a card t
 
 test("a files-only Undo queued behind a migration is refused, and puts no snapshot back", async (t) => {
     const app = await openApp(model, join(root, "store-undo-queued"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const file = "kappa.ts";
     const { readUndo } = await import("../src/server/staged-dropins.ts");
     const { undoRestoresStore } = await import("../src/server/owned-store-disclosure.ts");
@@ -547,7 +554,7 @@ test("a files-only Undo queued behind a migration is refused, and puts no snapsh
 
 test("the Undo of a staged change that turned a drop-in on and migrated its store waits for the owner's tap", async (t) => {
     const app = await openApp(model, join(root, "store-undo-first"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const file = "theta.ts";
 
     t.after(() => app.close());
@@ -592,7 +599,7 @@ test("the Undo of a staged change that turned a drop-in on and migrated its stor
 
 test("a drop-in opens only the store that its files declare, and its card promises no more", async (t) => {
     const app = await openApp(model, join(root, "store-dynamic"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const { disclosureLines, storeDisclosure } =
         await import("../src/server/owned-store-disclosure.ts");
 
@@ -640,7 +647,7 @@ export default (_host, web) => {
 
 test("a drop-in with its tables in another file, and another object's store call, loads its store", async (t) => {
     const app = await openApp(model, join(root, "store-two-files"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
 
     t.after(() => app.close());
 
@@ -679,7 +686,7 @@ export default (_host, w) => {
 
 test("a group's card shows the store of each member, and its Undo card what the Undo does to it", async (t) => {
     const app = await openApp(model, join(root, "store-group-card"));
-    const dropIns = join(app.dataDir, "extensions");
+    const dropIns = dropInsOf(app);
     const spec = { helper: "_words.ts", members: ["alpha.ts", "beta.ts"] };
 
     t.after(() => app.close());

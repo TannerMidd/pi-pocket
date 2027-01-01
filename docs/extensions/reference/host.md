@@ -1561,6 +1561,25 @@ Since 1.0.0 · Experimental
 
 [Changes enabled drop-ins together](../customize.md#change-a-shared-helper-with-all-that-use-it). Give `schema: "group-2"` with exact sorted entry names and root ES helpers (including `helpers: []` when there are none). Include every enabled consumer of each helper. A single entry needs a helper. A string instead names one existing helper with at least 2 enabled consumers. `begin` copies all existing files of the target to a folder where nothing runs. Add a new helper only there. `apply` always waits for the owner's tap in the asking tab, on a card that names the drop-ins and helper operations, with `summary` on it. `undo` puts all of the files from before the last `apply` back, with a card and a tap of its own. Removing a newly created helper needs the same running versions and unchanged files. After the tap, it loads all of them, has the owner's tab that asked try each browser part, and puts them live in one step, or changes nothing and throws. No code of the change runs before the tap. What it does by itself after it is not taken back. Core makes the same checks of who asks as `applyCustomization`. A Pi Pocket that cannot keep such a change whole does not have this member: look for it first, and never call `stageExtension` in its place.
 
+### `changeApp`
+
+```ts
+changeApp?(
+    input: {
+        action: "begin" | "apply" | "undo" | "off";
+        app?: string;
+        file?: string;
+        summary?: string;
+    },
+    call: ToolCallRef,
+    context: Context,
+): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+Changes a whole app with 1 card (`kind: "change"`). `app` names the app. `file` stands for its app, which the host finds: a module in no app is an app of 1. A Pi Pocket that cannot keep a change whole does not have this member: look for it first.
+
 ### `sessionCleanup`
 
 ```ts

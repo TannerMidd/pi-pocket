@@ -153,11 +153,11 @@ export async function openKnotStore(app: PocketApp, store: KnotStore): Promise<v
 
     // An empty catalog has nothing to lose: it moves with no backup.
     if (!empty && !store.backupChecked && !backupCovers(app, catalog)) {
-        store.settle("read-only");
-        app.ownerNotice(
-            "warning",
-            "Knots are read-only: stop the server, run pi-pocket backup --verify, and start it again. Beta 5 then moves knots to its new tables. Do not start beta 4 on the moved data: restore the backup to go back.",
-        );
+        const notice =
+            "Knots are read-only: stop the server, run pi-pocket backup --verify, and start it again. Beta 5 then moves knots to its new tables. Do not start beta 4 on the moved data: restore the backup to go back.";
+
+        store.settle("read-only", undefined, notice);
+        app.ownerNotice("warning", notice);
 
         return;
     }
@@ -167,11 +167,10 @@ export async function openKnotStore(app: PocketApp, store: KnotStore): Promise<v
     const held = catalog === undefined ? { knots: [] } : heldKnots(catalog);
 
     if (held.knots.length > 0) {
-        store.settle("held", held);
-        app.ownerNotice(
-            "warning",
-            `${heldLine(held)} See Tools → Extensions → Knots, fix them, and try again.`,
-        );
+        const notice = `${heldLine(held)} See Tools → Extensions → Knots, fix them, and try again.`;
+
+        store.settle("held", held, notice);
+        app.ownerNotice("warning", notice);
 
         return;
     }

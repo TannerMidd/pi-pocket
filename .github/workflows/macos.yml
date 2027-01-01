@@ -517,6 +517,8 @@ jobs:
                   PI_POCKET_BROWSER: /nonexistent/no-browser-on-macos-ci
               run: >
                   node --test --test-concurrency=4 --test-timeout=300000
+                  --test-skip-pattern="150 journaled ops"
+                  --test-skip-pattern="at the cap, a query reads an index"
                   --test-skip-pattern="a taken app key opens neither a sheet nor the launcher"
                   --test-skip-pattern="open resets query and focus"
                   --test-skip-pattern="New session opens the folder sheet and its final focus"
@@ -549,3 +551,11 @@ jobs:
                   --test-skip-pattern="the scan reports code that can load or run unnamed programs"
                   --test-skip-pattern="the live line explains why Pi waits and has Retry now"
                   test/*.test.ts
+
+            # The timing gates run alone, 1 file at a time, as on Windows: 4 test files at once on the runner's few
+            # cores slow them past their limits (150 ops under 500 ms with no block of 50 ms; a p95 under 20 ms).
+            - name: Timing gates
+              run: >
+                  node --test --test-concurrency=1 --test-timeout=300000
+                  --test-name-pattern="150 journaled ops|at the cap, a query reads an index"
+                  test/data-speed.test.ts test/knot-store.test.ts

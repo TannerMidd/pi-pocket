@@ -37,7 +37,13 @@ import { fetchGitSource, git, gitSpec, publicAddress } from "../src/server/dep-g
 import { FETCH_LIMITS } from "../src/server/dep-fetcher.ts";
 import { hostPlatform, sha256 } from "../src/server/dep-lockfile.ts";
 import type { DepBuilder } from "../src/server/dep-npm-bridge.ts";
-import { runSandboxed, sandboxDisclosure, sandboxMode } from "../src/server/dep-sandbox.ts";
+import {
+    nodePermissionFlags,
+    runSandboxed,
+    sandboxDisclosure,
+    sandboxedCommand,
+    sandboxMode,
+} from "../src/server/dep-sandbox.ts";
 import { pinnedBundler } from "../src/server/dep-builder.ts";
 import { collectBuilds, liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -227,6 +233,15 @@ before(async () => {
     app = await openApp(model, data);
     builder = app.depth.depBuilder!;
     builder.fetch = fetchStandIn;
+    // Every module of the tests needs `pad-dep`, also where the test addon cannot be made (no C compiler on Windows).
+    publish("pad-dep", "1.0.0", {
+        "package.json": JSON.stringify({ name: "pad-dep", version: "1.0.0", main: "index.js" }),
+        "index.js": 'module.exports = function (text) { return "v1:" + text; };\n',
+    });
+    publish("pad-dep", "2.0.0", {
+        "package.json": JSON.stringify({ name: "pad-dep", version: "2.0.0", main: "index.js" }),
+        "index.js": 'module.exports = function (text) { return "v2:" + text; };\n',
+    });
 
     const one = platform && addon(42);
     const two = platform && addon(43);
@@ -267,14 +282,6 @@ before(async () => {
         );
     }
 
-    publish("pad-dep", "1.0.0", {
-        "package.json": JSON.stringify({ name: "pad-dep", version: "1.0.0", main: "index.js" }),
-        "index.js": 'module.exports = function (text) { return "v1:" + text; };\n',
-    });
-    publish("pad-dep", "2.0.0", {
-        "package.json": JSON.stringify({ name: "pad-dep", version: "2.0.0", main: "index.js" }),
-        "index.js": 'module.exports = function (text) { return "v2:" + text; };\n',
-    });
     publish("@test/glyph", "1.0.0", glyph("1.0.0", "^1.0.0"), { hasInstallScript: true });
     publish("@test/glyph", "2.0.0", glyph("2.0.0", "^2.0.0"), { hasInstallScript: true });
 });
@@ -659,20 +666,45 @@ test("strict archives, private git hosts, and the offline sandbox", async (t) =>
 
     mkdirSync(join(work, "tmp"), { recursive: true });
 
-    const result = await runSandboxed({
+    const sandboxed = (flags: readonly string[]) =>
+        runSandboxed({
+            command: process.execPath,
+            args: [
+                ...flags,
+                "-e",
+                `require("net").connect(443, "93.184.215.14").on("error", (e) => { console.log("net", e.code); try { require("fs").readFileSync(${JSON.stringify(join(root, "data", "config.json"))}); console.log("read") } catch (e) { console.log("fs", e.code) } }).on("connect", () => console.log("connected"))`,
+            ],
+            workdir: work,
+            readable: [],
+            executable: [],
+            timeoutMs: 20_000,
+        });
+    // `unshare --net` takes only the network away (its card says no more); `sandbox-exec` and `bwrap` also hide the
+    // files outside the folders of the run.
+    const hidesFiles = !sandboxedCommand({
         command: process.execPath,
-        args: [
-            "-e",
-            `require("net").connect(443, "93.184.215.14").on("error", (e) => { console.log("net", e.code); try { require("fs").readFileSync(${JSON.stringify(join(root, "data", "config.json"))}); console.log("read") } catch (e) { console.log("fs", e.code) } }).on("connect", () => console.log("connected"))`,
-        ],
+        args: [],
         workdir: work,
         readable: [],
         executable: [],
-        timeoutMs: 20_000,
-    });
+        timeoutMs: 0,
+    }).command.endsWith("/unshare");
+    const result = await sandboxed([]);
 
-    assert.doesNotMatch(result.stdout, /connected|read/);
+    assert.doesNotMatch(result.stdout, hidesFiles ? /connected|read/ : /connected/);
     assert.match(result.stdout, /net E/);
+
+    // As the build's Node worker runs, with Node's permission model where this Node has it: in every OS sandbox, no
+    // connection and no read outside the folders of the run.
+    const flags = nodePermissionFlags({ readable: [], workdir: work });
+
+    if (flags.length > 0) {
+        const worker = await sandboxed(flags);
+
+        assert.doesNotMatch(worker.stdout, /connected|read/);
+        assert.match(worker.stdout, /net E/);
+        assert.match(worker.stdout, /fs E/);
+    }
 });
 
 test("only the owner's local launcher can preview, run, or activate a build", async () => {

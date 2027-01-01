@@ -1,6 +1,6 @@
 {
 	"version": 1,
-	"ownerToken": "hAZYoYfuah9rkPTj0986TQF0LTiDz-ps",
+	"ownerToken": "fixture-owner-token-not-a-secret",
 	"enabledExtensions": [
 		"agent-teams.ts",
 		"book-club.ts",
@@ -17,14 +17,14 @@
 			"id": "f72a86fc-ba64-45da-9a9e-a8f4ffbe0356",
 			"name": "Owner",
 			"role": "owner",
-			"tokenHash": "4c336aae1c2d45ebd1f402dc2c51d0d8facfebaacf0a3fb4cc0bcbf127e976b3",
+			"tokenHash": "bcbe8408eb6009d8c6632e6bc879ba8f4d6bd908cb2c5b86ceceead39d8fdf59",
 			"createdAt": 1798820932984
 		},
 		{
 			"id": "0f50b816-df9f-46fc-85f5-c7b9e8e710bb",
 			"name": "Sam",
 			"role": "guest",
-			"tokenHash": "737aa614a80cbf3ae026ddc9d0b007fabbdec9322002c43a001ea31fdbbe3209",
+			"tokenHash": "bf93c06f307e9f5e8681d00dd095b17386b77dede59962cf07e59f440955d530",
 			"createdAt": 1798820934688,
 			"tilingOff": true
 		},
@@ -32,7 +32,7 @@
 			"id": "7c23de68-d545-4bd1-9f32-03ab958063c9",
 			"name": "Ana",
 			"role": "viewer",
-			"tokenHash": "4f0006990fa72cceb33578f8086315be0c5f554087d5da19e4ad218a075e40d1",
+			"tokenHash": "5c3021587cef746f0376636b502265306238d0ee59329f3e739e1fae2d6d0e31",
 			"createdAt": 1798820934689,
 			"tilingOff": true
 		},
@@ -40,7 +40,7 @@
 			"id": "4cffeca8-426d-4ffc-af55-c9aee598448f",
 			"name": "Gus",
 			"role": "guest",
-			"tokenHash": "0d173530efa8079758d60fc2860f873b535d544deef45c28edcc45334ee45603",
+			"tokenHash": "7da89ee81035b3f1adb5a911ae147849d3743f5c4c0a340e19d6ae9743dc74fc",
 			"createdAt": 1798820934692,
 			"tilingOff": true
 		}

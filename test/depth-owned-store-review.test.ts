@@ -16,7 +16,7 @@ import {
 } from "./fixtures/depth-store.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -48,7 +48,7 @@ test("a refused staged change keeps every write that the version before saved, i
 
         const seam = storeSeam(t, world);
         // v2 migrates `events`, has a browser part to try, and an agent facet that the hook after the store's refuses.
-        const draft = beginStage(world.folder, STORE_FILE).folder;
+        const draft = beginStage(realpathSync.native(world.folder), STORE_FILE).folder;
 
         mkdirSync(join(draft, "events"), { recursive: true });
         writeFileSync(
@@ -336,7 +336,7 @@ test("the Undo of a later change with no store keeps what was saved after a refu
         const unpause = seam.pauseAt(STORE_MODULE, "snapshot-captured", () => {
             ended = true;
         });
-        const draft = beginStage(world.folder, STORE_FILE).folder;
+        const draft = beginStage(realpathSync.native(world.folder), STORE_FILE).folder;
 
         writeFileSync(join(draft, STORE_FILE), eventsModule({ version: 2 }));
         await assert.rejects(
