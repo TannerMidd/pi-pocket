@@ -2,11 +2,14 @@
  * The store tier of `web.data` (`data-web.ts`, beta 5 design §2.1): the tables of a manifest's `data.tables` as Chord
  * tables of the module's own store, and a `DataQuery` as a Chord query. The host reads the schema as JSON, with no code.
  */
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import {
     and,
     bool,
     defineTable,
     eq,
+    evolveTable,
     int,
     json,
     num,
@@ -17,7 +20,14 @@ import {
     type Query,
 } from "@earendil-works/chord";
 import type { DataField, DataQuery, DataScalar, DataTableSchema } from "./api/data.ts";
-import type { OwnedTable } from "./api/owned-store.ts";
+import { type OwnedTable, ownedStoreObject } from "./api/owned-store.ts";
+import { storeFile } from "./owned-store-paths.ts";
+import { addedFields, addedIndexes, notAdditive } from "./record-data.ts";
+
+type TableEditor = {
+    add(name: string, column: unknown): TableEditor;
+    index(name: string, columns: readonly string[]): TableEditor;
+};
 import { HttpError } from "./errors.ts";
 
 const bad = (message: string) => new HttpError(400, message);
@@ -138,6 +148,167 @@ export function storeTable(name: string, schema: DataTableSchema): OwnedTable {
     } catch (error) {
         throw bad(`web.data: table ${name}: ${(error as Error).message}`);
     }
+}
+
+/** A store table as the store keeps it (`chord_tables.definition`): what an additive step starts from. */
+export interface StoredTable {
+    readonly version: number;
+    readonly columns: Readonly<
+        Record<
+            string,
+            { readonly type: DataScalar; readonly optional?: boolean; readonly version?: number }
+        >
+    >;
+    readonly key: readonly string[];
+    readonly indexes: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * The module's store tables as its store keeps them, by name, read with a read-only connection and no module code. An
+ * empty map with no store (or no table yet).
+ */
+export function storedTables(dataDir: string, module: string): Map<string, StoredTable> {
+    const found = new Map<string, StoredTable>();
+    let path: string;
+
+    try {
+        path = storeFile(dataDir, module);
+    } catch {
+        return found;
+    }
+
+    if (!existsSync(path)) {
+        return found;
+    }
+
+    const prefix = `${ownedStoreObject(module)}:`;
+    const db = new DatabaseSync(path, { readOnly: true, timeout: 2000 });
+
+    try {
+        for (const { name, definition } of db
+            .prepare("SELECT name, definition FROM chord_tables")
+            .all() as { name: string; definition: string }[]) {
+            if (name.startsWith(prefix) && !name.startsWith(`${prefix}_pocket_`)) {
+                const parsed = JSON.parse(definition) as StoredTable;
+
+                found.set(name.slice(prefix.length), {
+                    version: parsed.version,
+                    columns: parsed.columns ?? {},
+                    key: parsed.key ?? [],
+                    indexes: parsed.indexes ?? {},
+                });
+            }
+        }
+    } catch {
+        // No Chord tables yet.
+    } finally {
+        db.close();
+    }
+
+    return found;
+}
+
+/**
+ * The Chord table of a manifest table whose store already has it (design §2.1, additive steps only): the same shape
+ * at its version, or the stored version as a base and 1 step to the manifest's version that adds optional fields and
+ * indexes (Chord serves a base of the same shape at the stored version). A removal, a rename, a type change, a new
+ * required field or a key change is refused with `feature_unavailable`.
+ */
+export function storeStep(name: string, schema: DataTableSchema, stored: StoredTable): OwnedTable {
+    const next = storeTable(name, schema);
+    const shape = (columns: Readonly<Record<string, { type: string; optional?: boolean }>>) =>
+        Object.fromEntries(
+            Object.entries(columns).map(([field, column]) => [
+                field,
+                { type: column.type, optional: column.optional === true },
+            ]),
+        );
+    // The manifest's columns as the store keeps them (with the host's `id` when the manifest has none).
+    const declared: Record<string, { type: string; optional: boolean }> = {};
+    const key = tableKey(schema);
+
+    if (key.length === 1 && key[0] === "id" && !Object.hasOwn(schema.fields, "id")) {
+        declared.id = { type: "str", optional: false };
+    }
+
+    for (const [field, value] of Object.entries(schema.fields)) {
+        const scalar = fieldScalar(value)!;
+
+        declared[field] = { type: scalar.type, optional: scalar.optional };
+    }
+
+    const nextColumns = shape(declared);
+
+    if (schema.version < stored.version) {
+        throw notAdditive(
+            name,
+            `version ${schema.version}, below the stored version ${stored.version},`,
+        );
+    }
+
+    if (JSON.stringify(tableKey(schema)) !== JSON.stringify(stored.key)) {
+        throw notAdditive(name, "a change of its key");
+    }
+
+    const added = addedFields(
+        name,
+        shape(stored.columns),
+        nextColumns,
+        (column) => (column as { optional: boolean }).optional,
+    );
+    const indexes = addedIndexes(name, stored.indexes, schema.indexes ?? {});
+
+    if (added.length === 0 && indexes.length === 0 && schema.version === stored.version) {
+        return next as unknown as OwnedTable;
+    }
+
+    if (schema.version === stored.version) {
+        throw notAdditive(name, `a change with no new version (it stays ${stored.version})`);
+    }
+
+    const base = defineTable(name, {
+        version: stored.version,
+        columns: Object.fromEntries(
+            Object.entries(stored.columns).map(([field, each]) => [
+                field,
+                each.optional === true ? opt(column(each.type)) : column(each.type),
+            ]),
+        ) as never,
+        key: [...stored.key] as never,
+        ...(Object.keys(stored.indexes).length > 0 && {
+            indexes: Object.fromEntries(
+                Object.entries(stored.indexes).map(([index, on]) => [index, [...on]]),
+            ) as never,
+        }),
+    });
+    let table = evolveTable(
+        base as never,
+        ((edit: TableEditor) => {
+            let step = edit;
+
+            for (const field of added) {
+                const scalar = fieldScalar(schema.fields[field]!)!;
+
+                step = step.add(field, opt(column(scalar.type)) as never) as never;
+            }
+
+            for (const index of indexes) {
+                step = step.index(index, [...schema.indexes![index]!] as never) as never;
+            }
+
+            return step;
+        }) as never,
+    ) as unknown as OwnedTable;
+
+    // Versions with no change up to the manifest's.
+    while (table.version < schema.version) {
+        table = evolveTable(
+            table as never,
+            ((edit: TableEditor) => edit) as never,
+        ) as unknown as OwnedTable;
+    }
+
+    return table;
 }
 
 /** The key of `row` (or of a key given alone) as Chord takes it: an object of the key fields. */
