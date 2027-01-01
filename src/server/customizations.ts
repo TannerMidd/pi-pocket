@@ -25,7 +25,7 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { SlotName } from "../../types/pocket.d.ts";
 import type { BuildPreview, BuildReceipt } from "./api/dep-builder.ts";
@@ -33,7 +33,7 @@ import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import type { ModuleReach } from "./config.ts";
 import { liveReceipt } from "./dep-receipt.ts";
-import { dropInDigest, fromGallery } from "./dropin-digest.ts";
+import { dropInDigest, fromGallery, heldDigest } from "./dropin-digest.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
@@ -55,8 +55,8 @@ import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
-import type { ModuleEdit } from "./module-edits.ts";
-import { readManifest } from "./module-manifest.ts";
+import { type ModuleEdit, wider } from "./module-edits.ts";
+import { findManifest, manifestPowers, readManifest, widerPowers } from "./module-manifest.ts";
 import {
     applyNpm,
     type NpmAction,
@@ -66,7 +66,7 @@ import {
     turnOn,
 } from "./npm-extensions.ts";
 import { STORE_HOOK, undoRestoresStore, undoStoreLines } from "./owned-store-disclosure.ts";
-import type { StagedClient } from "./reload.ts";
+import { HeldSave, type StagedClient, WiderReach } from "./reload.ts";
 import {
     beginStage,
     checkStage,
@@ -215,6 +215,15 @@ export type CustomizationHint = {
           turnedOn: boolean;
           members: { file: string; module: string; url: string | null }[];
           undo: string;
+          /** Its Undo puts an owned store back to its snapshot: the notice says so, and the Undo asks with a card. */
+          restoresStore: boolean;
+      }
+    | {
+          /** The Undo `undo` of an app change ended after the notice's answer: done, or not, and why (`error`). */
+          kind: "app_undone";
+          file: string;
+          undo: string;
+          error?: string;
       }
     | { kind: "theme"; id: string; rev: string | null }
     | LayoutChange
@@ -350,6 +359,8 @@ type AppMember = {
     readonly joins: boolean;
     /** A direct save that waits for this card (`holdSave`): the files on disk go live after the tap, with no Undo. */
     readonly saved?: true;
+    /** The digest of the saved files that the card shows: only those load after the tap. */
+    readonly savedDigest?: string;
     /** The card's lines of its new version: its manifest, and what the depth hooks say of its data. */
     readonly lines: readonly string[];
     /** The manifest lines of the version that runs, when it changes: a different line needs a card. */
@@ -380,6 +391,15 @@ type AppCompanion = {
 
 /** What the card of an app change gets (`ApprovalRequest.customization.app`). */
 type AppCard = NonNullable<NonNullable<ApprovalRequest["customization"]>["app"]>;
+
+/** How 1 step of an app change is taken back. */
+type AppStep = {
+    readonly file: string;
+    /** It takes back a staged change, with what that change left (`readUndo`): its files, and a store's snapshot. */
+    readonly staged?: true;
+    /** `approved`: the staged change that the Undo checked, and that a card showed: only that one is taken back. */
+    readonly run: (approved?: Staged) => Promise<void>;
+};
 
 /** What went live: the members in order, and the token of the notice's Undo. */
 type AppDone = { files: string[]; undo: string; said: string };
@@ -550,6 +570,8 @@ export class Customizations {
     /** By approval id. */
     readonly #asked = new Map<string, Asked>();
     readonly #turnedOn = new Map<string, TurnedOn>();
+    /** Saves that loaded and reached further than the approved version (`checkReach`): their digest, and what more. */
+    readonly #widerSaves = new Map<string, { digest: string; more: readonly string[] }>();
     readonly #disabled = new Map<
         string,
         { from: Turn; undo: string; changes: ReturnType<typeof reviewSwitch>["changes"] }
@@ -572,9 +594,11 @@ export class Customizations {
         {
             name: string;
             by: string;
+            /** The session of the change: an Undo that loses store writes asks there. */
+            conversation: ConversationId;
             files: string[];
             revisions: (string | undefined)[];
-            steps: (() => Promise<void>)[];
+            steps: AppStep[];
         }
     >();
     readonly #turns = new Map<string, Turn>();
@@ -1371,11 +1395,38 @@ export class Customizations {
             return this.#undoFirst(file, id, by, approved, signal);
         }
 
+        // A staged edit of a drop-in that is on goes through the app's card unless the owner lets Pi update the app and
+        // its powers stay the same (design §2.4 rule 7). One that reaches further when it loads asks too.
+        if (action === "apply" && module?.enabled === true && this.#stageNeedsCard(file)) {
+            return this.#appChange(`@${file}`, "apply", api, context, summary);
+        }
+
         const check: ViewCheck | undefined = localId ? { ...asked, localId, signal } : undefined;
+
+        const enabled = async () => {
+            try {
+                return await this.#stageEnabled(
+                    file,
+                    action,
+                    id,
+                    by,
+                    from,
+                    signal,
+                    check,
+                    approved,
+                );
+            } catch (error) {
+                if (action !== "apply" || widerOf(error) === undefined) {
+                    throw error;
+                }
+
+                return this.#appChange(`@${file}`, "apply", api, context, summary);
+            }
+        };
 
         return this.#withView(check, () =>
             module?.enabled === true
-                ? this.#stageEnabled(file, action, id, by, from, signal, check, approved)
+                ? enabled()
                 : this.#stageFirst(
                       file,
                       action,
@@ -1438,6 +1489,7 @@ export class Customizations {
 
             throw new Error(
                 `Not applied: ${describe(error)}\nThe version before still runs unless changed separately. Keep newer work.${action === "apply" ? " Check the draft before trying again. Do not write live files to bypass a refusal." : ""}`,
+                { cause: error },
             );
         }
 
@@ -1534,15 +1586,11 @@ export class Customizations {
         }
 
         const digest = undoDigest(release);
-        const lines = undoStoreLines(module, release);
-        const refused = await this.#askToChange(
-            { file, digest, storeUndo: true, review: lines.join("\n") },
-            {
-                title: `Undo the last change of ${module}`,
-                line: summaryLine(summary ?? "put the version before back"),
-                lines,
-                reason: `It puts the files from before the last staged change of ${file} back, and its owned store back to its snapshot.`,
-            },
+        const refused = await this.#askStoreUndo(
+            module,
+            [release],
+            summary,
+            `It puts the files from before the last staged change of ${file} back, and its owned store back to its snapshot.`,
             api,
             by,
             context,
@@ -1562,6 +1610,42 @@ export class Customizations {
         }
 
         return now;
+    }
+
+    /**
+     * The card of an Undo that loses store writes, for a staged change or a whole app change (`name`): each of `releases`
+     * puts an owned store back to its snapshot. What Pi hears when the owner declined, else none.
+     */
+    #askStoreUndo(
+        name: string,
+        releases: readonly Staged[],
+        summary: string | undefined,
+        reason: string,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        by: string,
+        context: Context,
+    ): Promise<string | undefined> {
+        const lines = releases.flatMap((each) =>
+            undoStoreLines(each.file.replace(/\.ts$/, ""), each),
+        );
+
+        return this.#askToChange(
+            {
+                file: releases[0]!.file,
+                digest: releases.map(undoDigest).join(" "),
+                storeUndo: true,
+                review: lines.join("\n"),
+            },
+            {
+                title: `Undo the last change of ${name}`,
+                line: summaryLine(summary ?? "put the version before back"),
+                lines,
+                reason,
+            },
+            api,
+            by,
+            context,
+        );
     }
 
     /** What a staged Undo of the last change of `file` does: its files, and an owned store that the change migrated. */
@@ -1774,6 +1858,49 @@ export class Customizations {
                 (line) => `${change.file} · ${line}`,
             ),
         ]);
+    }
+
+    /**
+     * Whether a staged edit of a drop-in that is on needs the app's card (design §2.4 rule 7): "Let Pi update this app"
+     * is off (or it came from npm, the gallery or a build, with no app), or its manifest asks for more than the live one.
+     */
+    #stageNeedsCard(file: string): boolean {
+        const key = this.#app.config.extensionActivations[file]?.transformation;
+
+        if (key === undefined ? !this.#localCode(file) : !this.letsPiUpdate(key)) {
+            return true;
+        }
+
+        const directory = realpathSync.native(this.#folder);
+        let change: Staged;
+
+        try {
+            change = readStage(directory, file);
+        } catch {
+            // No draft, or the same as the live files: the staged apply says why.
+            return false;
+        }
+
+        // A data change that the depth hooks name (a store migration), or a manifest that asks for more: a card.
+        const module = file.slice(0, -3);
+
+        try {
+            // The depth hooks' lines of the live files, as a first version has them: the same lines, no data change.
+            const live = turnOnReview(this.#app, file).slice(
+                cardManifestLines(this.#app, module, directory).length,
+            );
+
+            return (
+                !isDeepStrictEqual(this.#reviewLines(change), live) ||
+                widerPowers(
+                    manifestPowers(findManifest(module, directory)),
+                    manifestPowers(findManifest(module, change.files)),
+                ).length > 0
+            );
+        } catch {
+            // A manifest that is refused: the card says why.
+            return true;
+        }
     }
 
     /** The card's lines of a version: what the depth hooks say, then its manifest (design §2.3). The tap checks them. */
@@ -2052,7 +2179,8 @@ export class Customizations {
         }
 
         if (action === "undo") {
-            const kept = [...this.#appUndos.entries()].find(([, each]) => each.name === name);
+            // The newest: an older change can only go back after it.
+            const kept = [...this.#appUndos.entries()].findLast(([, each]) => each.name === name);
 
             if (kept === undefined) {
                 throw new Error(
@@ -2060,9 +2188,9 @@ export class Customizations {
                 );
             }
 
-            await this.#undoApp(this.#app.steeringUser(id, by)!, kept[0]);
+            const user = this.#app.steeringUser(id, by)!;
 
-            return `The last change of the app ${name} is taken back: ${kept[1].files.join(", ")}.`;
+            return this.#undoApp(user, kept[0], { api, context, ...(summary && { summary }) });
         }
 
         const line = summaryLine(summary ?? "");
@@ -2093,17 +2221,37 @@ export class Customizations {
         };
 
         // With the owner's "Let Pi update this app", an edit of its own files within the approved powers has no card.
+        // A version that reaches further is not published (`checkReach`): the card asks for it.
+        let further: string[] = [];
+
         if (!this.#appNeedsCard(plan)) {
             const user = this.#app.steeringUser(id, by)!;
             const still = () => this.#still(id, by, signal);
-            const done = await this.#runApp(plan, user, id, by, from, still, signal);
-            const tab = from && this.#asker(from, signal);
+            let done: AppDone | undefined;
 
-            if (tab !== undefined) {
-                this.#send(tab, this.#appHint(plan, done, id, by, false));
+            try {
+                done = await this.#runApp(plan, user, id, by, from, still, signal, false);
+            } catch (error) {
+                const wide = widerOf(error);
+
+                if (wide === undefined) {
+                    throw error;
+                }
+
+                further = [
+                    `${wide.file} reaches further than the approved version: ${wide.more.join("; ")}.`,
+                ];
             }
 
-            return `${done.said}\nNo card: the owner lets Pi update this app. The tab that asked shows it, with an Undo.`;
+            if (done !== undefined) {
+                const tab = from && this.#asker(from, signal);
+
+                if (tab !== undefined) {
+                    this.#send(tab, this.#appHint(plan, done, id, by, false));
+                }
+
+                return `${done.said}\nNo card: the owner lets Pi update this app. The tab that asked shows it, with an Undo.`;
+            }
         }
 
         const refusal = await this.#askToChange(
@@ -2111,7 +2259,7 @@ export class Customizations {
             {
                 title: `${plan.members.some((member) => !member.on) ? "Turn on" : "Change"} ${name}`,
                 line,
-                lines: this.#appLines(plan),
+                lines: [...this.#appLines(plan), ...further],
                 reason: "Its server parts run in Pi Pocket with your rights. The tab that asked tries each browser part first. When 1 member fails, the whole app goes back.",
             },
             api,
@@ -2276,7 +2424,7 @@ export class Customizations {
                 change === undefined && keyed.has(file) && !saved
                     ? []
                     : change === undefined
-                      ? cardManifestLines(app, module, directory)
+                      ? [...cardManifestLines(app, module, directory), ...this.#widerLines(file)]
                       : this.#cardLines(change);
 
             members.push({
@@ -2284,7 +2432,9 @@ export class Customizations {
                 on,
                 joins: !keyed.has(file),
                 lines,
-                ...(saved ? { saved: true as const } : {}),
+                ...(saved
+                    ? { saved: true as const, savedDigest: dropInDigest(this.#folder, file) }
+                    : {}),
                 ...(change === undefined ? {} : { change }),
                 ...(on && change !== undefined
                     ? { before: cardManifestLines(app, module, directory) }
@@ -2312,9 +2462,7 @@ export class Customizations {
                         each.on,
                         each.joins,
                         each.change === undefined
-                            ? each.saved
-                                ? dropInDigest(this.#folder, each.file)
-                                : null
+                            ? (each.savedDigest ?? null)
                             : versionOf(each.change),
                         each.lines,
                     ]),
@@ -2519,7 +2667,7 @@ export class Customizations {
         for (const member of plan.members) {
             const { file, change } = member;
             const what = member.saved
-                ? "saved on disk, and waits for this card: it runs after the tap. A direct save has no Undo"
+                ? "saved on disk, and waits for this card: after the tap, the tab tries it, and Undo puts back the version that runs now"
                 : member.joins
                   ? "new member"
                   : !member.on
@@ -2600,7 +2748,16 @@ export class Customizations {
         let done: AppDone;
 
         try {
-            done = await this.#runApp(plan, user, conversationId, user.id, from, still, signal);
+            done = await this.#runApp(
+                plan,
+                user,
+                conversationId,
+                user.id,
+                from,
+                still,
+                signal,
+                true,
+            );
         } catch (error) {
             throw end(describe(error));
         }
@@ -2632,10 +2789,12 @@ export class Customizations {
         by: string,
         from: Turn | undefined,
         still: () => void,
-        signal?: AbortSignal,
+        signal: AbortSignal | undefined,
+        /** The owner tapped the card: its versions may reach further than the approved ones. */
+        approved: boolean,
     ): Promise<AppDone> {
         const app = this.#app;
-        // A direct save last: it has no Undo, so the steps that can go back come first.
+        // A direct save last: with no version that runs, it has no Undo, so the steps that can go back come first.
         const steps = plan.members
             .filter((member) => member.change !== undefined || member.joins || member.saved)
             .sort(
@@ -2646,14 +2805,17 @@ export class Customizations {
         const key =
             plan.key ??
             transformationKey(app, steps[0]?.file ?? `${plan.companions[0]!.name}.ts`, plan.name);
-        const back: (() => Promise<void>)[] = [];
+        const back: AppStep[] = [];
         const files: string[] = [];
 
         const join = (file: string) => {
             const previous = app.config.extensionActivations[file];
 
             app.config.setExtensionEnabled(file, true, activation(app, file, key));
-            back.push(async () => app.config.setExtensionEnabled(file, true, previous));
+            back.push({
+                file,
+                run: async () => app.config.setExtensionEnabled(file, true, previous),
+            });
         };
 
         try {
@@ -2677,26 +2839,45 @@ export class Customizations {
                     throw new Error(`${file} did not go live: ${describe(error)}`);
                 }
 
-                back.push(() => this.#withdraw(file, user, versionOf(prepared.change), () => {}));
+                back.push({
+                    file,
+                    staged: true,
+                    run: () => this.#withdraw(file, user, versionOf(prepared.change), () => {}),
+                });
                 this.switched(file);
                 files.push(file);
             }
 
-            for (const { file, change, joins, saved } of steps) {
+            for (const step of steps) {
+                const { file, joins, saved, savedDigest } = step;
+                let { change } = step;
+
                 still();
 
-                // The held save: the files on disk load now. When they fail, the version before keeps running.
+                // The held save, only when its files are the ones the card showed (Astra 5): they become a staged change
+                // over the version that runs, with its trial, its place in the app's rollback and an Undo. When no
+                // version of it runs, nothing can go back: the files on disk load as they are.
                 if (saved) {
-                    await app.reloadExtension(file).catch((error: unknown) => {
-                        throw new Error(`${file} did not go live: ${describe(error)}`);
-                    });
-
-                    if (joins) {
-                        join(file);
+                    if (dropInDigest(this.#folder, file) !== savedDigest) {
+                        throw new Error(`${file} changed since the card`);
                     }
 
-                    files.push(file);
-                    continue;
+                    change = app.loader.stageSaved(file);
+
+                    if (change === undefined) {
+                        await app.reloadExtension(file, savedDigest).catch((error: unknown) => {
+                            throw new Error(`${file} did not go live: ${describe(error)}`, {
+                                cause: error,
+                            });
+                        });
+
+                        if (joins) {
+                            join(file);
+                        }
+
+                        files.push(file);
+                        continue;
+                    }
                 }
 
                 if (change === undefined) {
@@ -2718,7 +2899,11 @@ export class Customizations {
                                 turnOn: () => turnOn(app, { file }, activation(app, file, key)),
                             },
                         });
-                        back.push(() => this.#withdraw(file, user, versionOf(change), () => {}));
+                        back.push({
+                            file,
+                            staged: true,
+                            run: () => this.#withdraw(file, user, versionOf(change), () => {}),
+                        });
                         this.switched(file);
                         await app.extensionTurnedOn(user, file);
                     } else {
@@ -2727,10 +2912,19 @@ export class Customizations {
                             still: trial.still,
                             attempt: trial.attempt,
                             quiet: true,
+                            approved,
                         });
-                        back.push(async () => {
-                            await app.loader.applyStaged(file, { undo: true, still: () => {} });
-                            await app.moduleChanged();
+                        back.push({
+                            file,
+                            staged: true,
+                            run: async (approved) => {
+                                await app.loader.applyStaged(file, {
+                                    undo: true,
+                                    ...(approved && { release: approved }),
+                                    still: () => {},
+                                });
+                                await app.moduleChanged();
+                            },
                         });
                         this.switched(file);
 
@@ -2743,7 +2937,9 @@ export class Customizations {
                 } catch (error) {
                     trial.putAway();
 
-                    throw new Error(`${file} did not go live: ${describe(error)}`);
+                    throw new Error(`${file} did not go live: ${describe(error)}`, {
+                        cause: error,
+                    });
                 }
 
                 files.push(file);
@@ -2764,7 +2960,7 @@ export class Customizations {
 
             for (const step of back.reverse()) {
                 try {
-                    await step();
+                    await step.run();
                 } catch (undo) {
                     failed.push(describe(undo));
                 }
@@ -2772,6 +2968,7 @@ export class Customizations {
 
             throw new Error(
                 `${describe(error)}. The whole app ${plan.name} went back: no member stays on or changed alone.${failed.length > 0 ? ` Not all of it came back: ${failed.join("; ")}. Check Installed.` : ""} Keep the drafts, mend them, and apply again: that needs a new card.`,
+                { cause: error },
             );
         }
 
@@ -2780,6 +2977,7 @@ export class Customizations {
         this.#appUndos.set(undo, {
             name: plan.name,
             by,
+            conversation: id,
             files,
             revisions: files.map((file) => app.loader.runningVersion(file)),
             steps: [...back].reverse(),
@@ -2803,7 +3001,9 @@ export class Customizations {
                 ...(unchanged.length > 0
                     ? [`Not reloaded, as their files did not change: ${unchanged.join(", ")}.`]
                     : []),
-                "The notice's Undo takes the whole change back.",
+                this.#restoredByUndo(undo).length > 0
+                    ? `The notice's Undo takes the whole change back, and puts the owned store of ${this.#restoredByUndo(undo).join(", ")} back to its snapshot from before this change: store writes saved since then are lost. It asks with a card first.`
+                    : "The notice's Undo takes the whole change back.",
             ].join("\n"),
         };
     }
@@ -2830,87 +3030,351 @@ export class Customizations {
                 url: this.#url(file),
             })),
             undo: done.undo,
+            restoresStore: this.#restoredByUndo(done.undo).length > 0,
         };
     }
 
-    /** The notice's Undo of an app change: each step back, in reverse, while every member runs what it left. */
-    async #undoApp(user: User, token: string): Promise<void> {
-        const kept = this.#appUndos.get(token);
+    /** The modules whose owned store the Undo `token` of an app change puts back to its snapshot. */
+    #restoredByUndo(token: string): string[] {
+        const steps = this.#appUndos.get(token)?.steps ?? [];
+
+        return this.#restoredStores(steps.filter((step) => step.staged).map((step) => step.file));
+    }
+
+    /**
+     * The Undo `token` of an app change, checked with nothing changed: every member still runs what the change left, and
+     * each staged change can be taken back, with the snapshot of each store that it puts back. Gives the staged changes
+     * by file, and those that put a store back.
+     */
+    async #checkAppUndo(user: User, token: string) {
         const app = this.#app;
+        const kept = this.#appUndos.get(token);
 
         if (
             kept === undefined ||
             kept.by !== user.id ||
             user.role !== "owner" ||
             user.sessions !== undefined ||
-            kept.files.some(
-                (file, index) =>
-                    app.loader.runningVersion(file) !== kept.revisions[index] ||
+            kept.steps.some(
+                ({ file }) =>
+                    app.loader.runningVersion(file) !== kept.revisions[kept.files.indexOf(file)] ||
                     !app.loader.enabled(file),
             )
         ) {
             throw new HttpError(409, "The app changed since. Keep newer work.");
         }
 
-        this.#appUndos.delete(token);
+        const releases = new Map<string, Staged>();
 
-        const failed: string[] = [];
+        try {
+            const directory = realpathSync.native(this.#folder);
 
-        await app.gallery.exclusive(async () => {
+            for (const { file, staged } of kept.steps) {
+                if (staged) {
+                    releases.set(file, readUndo(directory, file, true));
+                }
+            }
+
+            const restoring = [...releases.values()].filter(undoRestoresStore);
+
+            for (const { file, recorded } of restoring) {
+                const stores = app.depth.ownedStores;
+
+                if (stores === undefined) {
+                    throw new Error("owned stores are off here");
+                }
+
+                await stores.snapshots.verified(
+                    file.replace(/\.ts$/, ""),
+                    String(recorded![STORE_HOOK]!.snapshotId),
+                );
+            }
+
+            return { kept, releases, restoring };
+        } catch (error) {
+            throw new HttpError(409, `Not undone: ${describe(error)} Nothing changed.`);
+        }
+    }
+
+    /**
+     * Takes an app change back: each step, in reverse. One that puts an owned store back to its snapshot loses the store
+     * writes since, so it waits for the owner's tap first (`asking`: Pi's call, or the notice's card). The token is used
+     * only once every step is back: a refused or declined Undo can be asked again, and one that stopped half way tries
+     * the steps that are left. Gives what Pi hears.
+     */
+    async #undoApp(
+        user: User,
+        token: string,
+        asking?: {
+            api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">;
+            context: Context;
+            summary?: string;
+        },
+    ): Promise<string> {
+        const app = this.#app;
+        const first = await this.#checkAppUndo(user, token);
+        const digest = first.restoring.map(undoDigest).join(" ");
+
+        if (first.restoring.length > 0) {
+            if (asking === undefined) {
+                throw new HttpError(409, "This Undo loses store writes: it needs its card.");
+            }
+
+            const { name } = first.kept;
+            const refused = await this.#askStoreUndo(
+                name,
+                first.restoring,
+                asking.summary,
+                `It takes the whole last change of the app ${name} back, and puts ${first.restoring.length === 1 ? "an owned store" : "owned stores"} back to the snapshot from before it.`,
+                asking.api,
+                user.id,
+                asking.context,
+            );
+
+            if (refused !== undefined) {
+                return refused;
+            }
+        }
+
+        return app.gallery.exclusive(async () => {
+            // Again, in its turn: the tap is for the very Undo that the card showed.
+            const { kept, releases, restoring } = await this.#checkAppUndo(user, token);
+
+            if (restoring.map(undoDigest).join(" ") !== digest) {
+                throw new HttpError(409, "The app changed since. Keep newer work.");
+            }
+
+            const { name } = kept;
+            const files = kept.files.join(", ");
+            const data = this.#undoData(kept.files, "the new version", [...releases.values()]);
+            const left: AppStep[] = [];
+            const failed: string[] = [];
+
             for (const step of kept.steps) {
                 try {
-                    await step();
+                    await step.run(releases.get(step.file));
                 } catch (error) {
+                    left.push(step);
                     failed.push(describe(error));
                 }
             }
-        });
 
-        if (failed.length > 0) {
-            throw new HttpError(409, `Undo incomplete: ${failed.join("; ")}. Check Installed.`);
+            if (failed.length > 0) {
+                kept.steps = left;
+                kept.revisions = kept.files.map((file) => app.loader.runningVersion(file));
+
+                throw new HttpError(409, `Undo incomplete: ${failed.join("; ")}. Check Installed.`);
+            }
+
+            this.#appUndos.delete(token);
+
+            if (asking !== undefined) {
+                this.#sayUndone(kept, token);
+            }
+
+            return `The last change of the app ${name} is taken back: ${files}. ${data}`;
+        });
+    }
+
+    /**
+     * The notice's Undo of an app change. One that loses store writes asks with its card in the session of the change:
+     * then the answer is `asks`, at once (a phone does not hold a request for minutes), and the owner's tabs hear how it
+     * ended (`app_undone`).
+     */
+    async #undoFromNotice(user: User, token: string): Promise<{ asks: true } | undefined> {
+        const { kept, restoring } = await this.#checkAppUndo(user, token);
+
+        if (restoring.length === 0) {
+            await this.#undoApp(user, token);
+
+            return undefined;
+        }
+
+        const { conversation, name } = kept;
+
+        if (!this.#asks(conversation, user.id)) {
+            throw new HttpError(
+                409,
+                `This Undo loses store writes, so it asks in the session of the change, but someone else wrote there since or it is gone. Ask Pi to undo the change of the app ${name}.`,
+            );
+        }
+
+        // No call of Pi's waits for this card: the token names it, so a second press takes the place of the first card.
+        const api = {
+            conversationId: conversation,
+            taskId: 0 as unknown as ToolExecutionApi["taskId"],
+            callId: `app-undo:${token}`,
+        };
+
+        void this.#undoApp(user, token, { api, context: BACKGROUND_CONTEXT }).catch(
+            (error: unknown) => this.#sayUndone(kept, token, describe(error)),
+        );
+
+        return { asks: true };
+    }
+
+    /** The owner's tabs hear that an app's Undo ended: the one that shows its notice puts the earlier look back. */
+    #sayUndone(
+        kept: { name: string; by: string; conversation: ConversationId; files: string[] },
+        undo: string,
+        error?: string,
+    ): void {
+        for (const client of this.#app.clients) {
+            if (client.user.id === kept.by && client.user.sessions === undefined) {
+                this.#send(client, {
+                    personId: kept.by,
+                    conversationId: Number(kept.conversation),
+                    title: kept.name,
+                    kind: "app_undone",
+                    file: kept.files[0]!,
+                    undo,
+                    ...(error === undefined ? {} : { error }),
+                });
+            }
         }
     }
 
     // ─── Enabled drop-ins, with or without shared helpers ───────────────────
 
     /**
-     * The loader asks (`reload.ts` `holdSave`): whether the files of a drop-in that is on must wait for the owner's card.
-     * Only a member of an app, with "Let Pi update this app" off, whose files differ from those the owner approved last.
-     * `loaded`: a version went live, so its files are the approved ones now. A drop-in in no app: as in beta 4.
+     * The loader asks (`reload.ts` `holdSave`), before it imports a drop-in's files from its folder: whether they must
+     * wait for the owner's card. It answers the app's name when they must (design §2.4 rule 7, §3):
+     * - their powers (the manifest's card lines) differ from those the owner approved last: always, also with "Let Pi
+     *   update this app" on, and also for a drop-in in no app (an app of 1). A wider power always asks.
+     * - a member of an app with "Let Pi update this app" off, whose files differ from those the owner approved last.
+     *
+     * `loaded`: a version went live (or the owner turned it on), so its files and powers are the approved ones now.
+     * `card`: the digest of the files that the owner's card showed: only those files load.
      */
-    holdSave(file: string, event: "save" | "start" | "loaded"): string | undefined {
+    holdSave(file: string, event: "save" | "start" | "loaded", card?: string): string | undefined {
         const { config } = this.#app;
         const key = config.extensionActivations[file]?.transformation;
-
-        if (key === undefined) {
-            return undefined;
-        }
-
+        const app = key?.split("#")[0] ?? file.replace(/\.ts$/, "");
         let digest: string;
 
         try {
-            digest = dropInDigest(this.#folder, file);
+            // Its own files and the helpers that it uses: a helper of another drop-in does not hold it (Opus 4).
+            digest = heldDigest(this.#folder, file);
         } catch {
-            // Gone, or it names code outside its own files: the loader says why it does not load.
+            // Gone: the loader removes it. Else its files cannot be told (it names code outside them): held.
+            return existsSync(join(this.#folder, file)) ? app : undefined;
+        }
+
+        if (event === "loaded") {
+            config.setApprovedDigest(file, digest, this.#powers(file));
+            this.#widerSaves.delete(file);
+
             return undefined;
         }
 
-        if (event === "loaded" || this.letsPiUpdate(key)) {
-            config.setApprovedDigest(file, digest);
+        // The card's digest covers all the shared helpers (`dropInDigest`), as the card's plan does.
+        if (card !== undefined) {
+            try {
+                return card === dropInDigest(this.#folder, file) ? undefined : app;
+            } catch {
+                return app;
+            }
+        }
 
-            return undefined;
+        // These very files loaded, and reached further than the approved version (`checkReach`): they wait for a card.
+        if (this.#widerSaves.get(file)?.digest === digest) {
+            return app;
         }
 
         const approved = config.approvedDigest(file);
 
-        // A start of a member that no version of this server loaded yet: what is there is what ran before.
+        if (approved === digest) {
+            return undefined;
+        }
+
+        const powers = this.#powers(file);
+
+        // A start of a drop-in that no version of this server loaded yet: what is there is what ran before.
         if (approved === undefined && event === "start") {
-            config.setApprovedDigest(file, digest);
+            config.setApprovedDigest(file, digest, powers);
 
             return undefined;
         }
 
-        return approved === digest ? undefined : key.split("#")[0];
+        // Powers that cannot be read, or more than the approved ones: only a card shows them. Fewer: no card.
+        const before = config.approvedPowers(file);
+
+        if (
+            powers === undefined ||
+            before === undefined ||
+            widerPowers(before, powers).length > 0
+        ) {
+            return app;
+        }
+
+        // With no key: a drop-in written here goes live as in beta 4; one from npm, the gallery or a build waits.
+        return (key === undefined ? this.#localCode(file) : this.letsPiUpdate(key))
+            ? undefined
+            : app;
+    }
+
+    /** Whether a drop-in was written in this Pocket: not from npm, the gallery or a machine build. */
+    #localCode(file: string): boolean {
+        return (
+            !fromGallery(this.#folder, file) &&
+            !existsSync(join(this.#folder, `${file.slice(0, -3)}.npm.json`))
+        );
+    }
+
+    /**
+     * The 1 rule for a drop-in's powers (`reload.ts`, design §2.4 rule 7, §3), before publication: what a version that
+     * the owner did not approve reaches further than the version they approved last, in words. None when no version was
+     * approved yet (a start after an update: what ran before is the approved one). `disk`: the files in the folder,
+     * which then wait for a card, also after a restart.
+     */
+    checkReach(file: string, reach: ModuleReach, disk: boolean): string[] {
+        const allowed = this.#app.config.approvedReach(file);
+
+        if (allowed === undefined) {
+            return [];
+        }
+
+        const more = wider(allowed, reach);
+
+        if (more.length > 0 && disk) {
+            try {
+                this.#widerSaves.set(file, { digest: heldDigest(this.#folder, file), more });
+            } catch {
+                // Its files cannot be told: `holdSave` holds them anyway.
+            }
+        }
+
+        return more;
+    }
+
+    /** A version went live: what it reaches is the approved reach when the owner approved it, or when none was known. */
+    approveReach(file: string, reach: ModuleReach, approved: boolean): void {
+        if (approved || this.#app.config.approvedReach(file) === undefined) {
+            this.#app.config.setApprovedReach(file, reach);
+        }
+    }
+
+    /** The card's lines of what a held save reaches further than the approved version. */
+    #widerLines(file: string): string[] {
+        const held = this.#widerSaves.get(file);
+
+        return held === undefined
+            ? []
+            : [`Reaches further than the approved version: ${held.more.join("; ")}.`];
+    }
+
+    /**
+     * The powers that a drop-in's manifest in its folder asks for (`manifestPowers`: declared, else derived from its beta
+     * 4 code). Undefined when its manifest is refused. Runs no module code.
+     */
+    #powers(file: string): string[] | undefined {
+        try {
+            const module = file.replace(/\.ts$/, "");
+
+            return manifestPowers(findManifest(module, realpathSync.native(this.#folder)));
+        } catch {
+            return undefined;
+        }
     }
 
     /**
@@ -3604,12 +4068,21 @@ export class Customizations {
         }
 
         if (module.enabled) {
-            // A direct save that waits for a card (`holdSave`) goes live only with the app's card.
+            // A direct save that waits for a card (`holdSave`, or one that reached further) goes live only with the
+            // app's card.
             if (this.#app.loader.held(file)) {
                 return this.#appChange(`@${file}`, "apply", api, context, summary);
             }
 
-            return this.#again(file, id, by, context, check);
+            try {
+                return await this.#again(file, id, by, context, check);
+            } catch (error) {
+                if (widerOf(error) === undefined && causeOf(error, HeldSave) === undefined) {
+                    throw error;
+                }
+
+                return this.#appChange(`@${file}`, "apply", api, context, summary);
+            }
         }
 
         if (fromGallery(this.#folder, file)) {
@@ -4096,7 +4569,9 @@ export class Customizations {
             await this.#app.moduleChanged();
         } else if (found === undefined) {
             await this.#app.reloadExtension(file).catch((error: unknown) => {
-                throw new Error(`${describe(error)}. A version that ran before still runs.`);
+                throw new Error(`${describe(error)}. A version that ran before still runs.`, {
+                    cause: error,
+                });
             });
         }
 
@@ -5047,13 +5522,16 @@ export class Customizations {
         }
     }
 
-    /** Undo the exact npm update the owner saw, not whatever the last staged change happens to be now. */
-    async undoNpm(user: User, file: string, token: unknown): Promise<void> {
+    /**
+     * Undo the exact npm update the owner saw, not whatever the last staged change happens to be now; or an app change,
+     * which can wait for a card (`asks`).
+     */
+    async undoNpm(user: User, file: string, token: unknown): Promise<{ asks: true } | undefined> {
         const app = this.#app;
 
         // The notice of an app change takes back the whole change.
         if (typeof token === "string" && this.#appUndos.has(token)) {
-            return this.#undoApp(user, token);
+            return this.#undoFromNotice(user, token);
         }
 
         const kept = this.#updates.get(file);
@@ -5168,3 +5646,22 @@ export class Customizations {
         await this.#app.setExtensionEnabled(user, file, false);
     }
 }
+
+/** The first error of `kind` in an error's causes. */
+function causeOf<T extends Error>(
+    error: unknown,
+    kind: new (...args: never[]) => T,
+): T | undefined {
+    for (let each = error, depth = 0; each instanceof Error && depth < 8; depth++) {
+        if (each instanceof kind) {
+            return each;
+        }
+
+        each = each.cause;
+    }
+
+    return undefined;
+}
+
+/** The version that reached further than the owner approved (`WiderReach`), anywhere in an error's causes. */
+const widerOf = (error: unknown) => causeOf(error, WiderReach);

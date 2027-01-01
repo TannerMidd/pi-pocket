@@ -32,7 +32,7 @@ A change is the only way that new code goes live:
 1. Pi writes a draft.
 2. The owner taps 1 card. The card says what runs, where, with which powers and which data.
 3. The tab that tapped runs a trial of those exact files.
-4. The change goes live. **Undo** in the notice takes it back.
+4. The change goes live. **Undo** in the notice takes it back. When the change migrated a table, Undo also puts the store back to its snapshot, and rows saved since then are lost: it asks with a card first.
 
 **Turn on** also applies the app's look in that tab; **Turn on without this look** keeps the person's own choices. If 1 member fails its trial, the whole app goes back. A machine build with no OS network sandbox (Windows, and Linux without user namespaces) needs a second card for the built files.
 
@@ -50,7 +50,7 @@ Tools, prompt sections and hooks are as in Pi Durable ([Tools](tools.md), [Promp
     "indexes": { "recent": ["at"] } } } }
 ```
 
-The host picks the storage for each table once, at the first sight of its name, and pins it for the table's life (`data-tiers.json` in the data folder). A schema changes only in additive steps: a higher `version` with new optional fields or indexes. Other changes are refused: there are no migrations yet. It keeps snapshots, quotas and recovery. You need not know which storage it is, but the choice has 2 effects: a table with `share: "rows"`, a `ref` field or `live: "deltas"` gets row grants, joins and row deltas; every other table is large and fast, and a watch hears only that it changed.
+The host picks the storage for each table once, at the first sight of its name, and pins it for the table's life (`data-tiers.json` in the data folder). A schema changes only in additive steps: a higher `version` with new optional fields or indexes. Other changes are refused: there are no migrations yet. It keeps snapshots, quotas and recovery. You need not know which storage it is, but the choice has 2 effects: a table with `share: "rows"`, a `ref` field or `live: "deltas"` gets row grants, references and row deltas; every other table is large and fast, and a watch hears only that it changed.
 
 Agents and browsers read only what the manifest declares (`agent.reads`, `browser.reads`): the tables, the fields, and for an agent the tools that may read. A table with no row grants and no knot rule has no audience check, so the host lets an agent read it only when the owner alone sees the session, and a browser only in the owner's tabs. For reads that other people share, declare `share: "rows"` or a knot rule, or serve the rows from your own route.
 

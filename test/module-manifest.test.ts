@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ExtensionWebs } from "../src/server/extension-web.ts";
+import { wider } from "../src/server/module-edits.ts";
 import { checkNpmArchive } from "../src/server/npm-package.ts";
 import {
     buildOfPackage,
@@ -18,9 +19,11 @@ import {
     ManifestError,
     manifestAgentTools,
     manifestLines,
+    manifestPowers,
     parseManifest,
     parseManifestText,
     readManifest,
+    widerPowers,
 } from "../src/server/module-manifest.ts";
 import type { Staged } from "../src/server/staged-dropins.ts";
 import { tar } from "./npm-tar.ts";
@@ -370,7 +373,8 @@ test("the card is drawn from the manifest alone, and runs no code", () => {
     );
     // Editor access and screen access: 2 lines.
     assert.ok(lines.includes("Editor access: yes."));
-    assert.ok(lines.includes("Screen access: core:sheet:model."));
+    // A list of screens names them, and the access is to every screen (Neon N4).
+    assert.ok(lines.includes("Screen access: every screen (it replaces core:sheet:model)."));
     assert.ok(
         lines.includes(
             "Agent reads cells (kind, source): only when the owner alone sees the session; tools add_cell.",
@@ -470,4 +474,135 @@ test("a native addon keeps its sidecar libraries in both manifest forms", () => 
             }),
         /libraries: give up to 8 library file names right beside the \.node/,
     );
+});
+
+test("the options of web.agentFacet ask for no more than the manifest declares (Astra 8)", () => {
+    const manifest = parseManifest({
+        name: "notes",
+        api: 3,
+        agent: { entry: "notes/agent.ts", uses: ["vault"] },
+    });
+    const part = (options: { services?: string[]; subagents?: boolean }) =>
+        ({
+            module: "notes",
+            client: undefined,
+            service: undefined,
+            capability: undefined,
+            records: [],
+            depth: new Map([
+                [
+                    "agentFacets",
+                    { facet: { entry: "notes/agent.ts", options: { services: [], ...options } } },
+                ],
+            ]),
+        }) as never;
+
+    checkManifestPart(manifest, part({ services: ["vault"] }));
+    assert.throws(
+        () => checkManifestPart(manifest, part({ services: ["vault", "secret-vault"] })),
+        /\(agent\.uses\): .*secret-vault/,
+    );
+    assert.throws(
+        () => checkManifestPart(manifest, part({ subagents: true })),
+        /\(agent\.subagents\)/,
+    );
+
+    // A store quota above the default, with none in the manifest, asks for more too (Neon N4).
+    const store = (quotaMiB: number) =>
+        ({
+            module: "notes",
+            client: undefined,
+            service: undefined,
+            capability: undefined,
+            records: [],
+            depth: new Map([["owned-stores", { spec: { tables: [], quotaMiB } }]]),
+        }) as never;
+
+    checkManifestPart(manifest, store(256));
+    assert.throws(() => checkManifestPart(manifest, store(300)), /\(data\.quotaMiB\)/);
+});
+
+test("wider() names a new service, subagents, a bigger quota and screen access (the 1 reach rule)", () => {
+    const base = {
+        routes: { "GET data": "owner" as const },
+        page: false,
+        pip: false,
+        commands: [],
+        extensions: [],
+        tools: [],
+        server: true,
+        facet: { services: ["vault"] },
+        quotaMiB: 10,
+    };
+
+    assert.deepEqual(wider(base, base), []);
+    assert.deepEqual(
+        wider(base, {
+            ...base,
+            routes: { "GET data": "view" },
+            page: true,
+            facet: { services: ["vault", "mail"], subagents: true },
+            quotaMiB: 20,
+            screens: true,
+        }),
+        [
+            "full-account guests and viewers can call GET data",
+            "chosen screen replacements can read search results, filenames, settings and form text, and navigate reviews",
+            "it has pages for anyone with a link",
+            "its agent entry uses the service mail",
+            "its agent entry runs in subagents too",
+            "its store may hold 20 MiB",
+        ],
+    );
+    assert.deepEqual(wider(base, { ...base, quotaMiB: 5 }), []);
+});
+
+test("a manifest that asks for more powers is wider; the same or fewer is not (the check before an import)", () => {
+    const powers = (manifest: object) =>
+        manifestPowers({ manifest: parseManifest(manifest), origin: "pocket.json" });
+    const base = {
+        name: "notes",
+        api: 3,
+        browser: { entry: "notes/index.js", access: "steer" },
+        data: { tables: { notes: { version: 1, fields: { title: "str" } } }, quotaMiB: 10 },
+        knots: { board: { actions: { wipe: { danger: "Deletes it." } } } },
+    };
+    const approved = powers(base);
+
+    assert.deepEqual(widerPowers(approved, approved), []);
+    // Narrower: an owner-only browser part, a smaller quota.
+    assert.deepEqual(
+        widerPowers(
+            approved,
+            powers({
+                ...base,
+                browser: { entry: "notes/index.js" },
+                data: { ...base.data, quotaMiB: 5 },
+            }),
+        ),
+        [],
+    );
+    assert.deepEqual(
+        widerPowers(
+            approved,
+            powers({
+                ...base,
+                browser: { entry: "notes/index.js", access: "view", editor: true },
+                data: { ...base.data, quotaMiB: 20 },
+                knots: { board: { actions: { wipe: {} } } },
+                provides: ["notes"],
+                pip: true,
+            }),
+        ),
+        [
+            "browser:view",
+            "editor",
+            "knot-action:board.wipe:unasked",
+            "pip",
+            "provides:notes",
+            "quota:20",
+        ],
+    );
+    // A manifest where there was none asks too.
+    assert.notDeepEqual(widerPowers(["no manifest"], approved), []);
 });

@@ -17,7 +17,7 @@
  * - **Writes** (contract 2): `transaction` and `job`, journaled through the store's intents (`owned-store-intents.ts`)
  *   in the frozen order, or in 1 Durable commit.
  */
-import { randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -52,7 +52,13 @@ import { declaredReads, readManifest, type ManifestSource } from "./module-manif
 import { STORE_PART_KEY } from "./npm-store-review.ts";
 import { checkStoreSpec, storeAccess, tableOf, type StoreAccess } from "./owned-store.ts";
 import type { CheckedStoreSpec } from "./owned-store-registry.ts";
-import { ledgerEntry, recordLedgerOp, storeOpLedgerDoc } from "./owned-store-docs.ts";
+import {
+    jobKeyDoc,
+    ledgerEntry,
+    recordLedgerOp,
+    storeOpLedgerDoc,
+    useJobKey,
+} from "./owned-store-docs.ts";
 import { type DurableIntentExecutor, type JournalOutcome, opOf } from "./owned-store-intents.ts";
 import { knotIntentExecutor } from "./knot-intents.ts";
 import { recordApplyChangesExecutor, recordHistory } from "./record-stores.ts";
@@ -240,6 +246,8 @@ export class VersionData {
     plan: DeclarePlan | undefined;
     /** Set once the plan is declared, at the end of the load (`DataEngine.bind`). */
     declared = false;
+    /** The tiers to pin once this version is published, not before (`DataEngine.bind`). */
+    pins: Readonly<Record<string, DataTier>> | undefined;
     #manifest: { value: ModuleManifest | undefined } | undefined;
 
     constructor(seam: DepthWebPart) {
@@ -397,6 +405,8 @@ class DataEngine implements DataService {
     readonly #versions = new Map<string, Set<VersionData>>();
     readonly #listeners = new Set<(module: string, table: string) => void>();
     readonly #unhook: () => void;
+    /** Seals the page cursors of declared reads (`#seal`): for this process only. */
+    readonly #cursorKey = randomBytes(32);
     #closed = false;
 
     constructor(app: PocketApp) {
@@ -461,7 +471,16 @@ class DataEngine implements DataService {
 
     /** A version went live: its `onReady` functions run, after the other hooks of this step. */
     #published(found: unknown): void {
-        if (!(found instanceof VersionData) || found.readied) {
+        if (!(found instanceof VersionData)) {
+            return;
+        }
+
+        if (found.pins !== undefined) {
+            pinTiers(this.#app.dataDir, found.module, found.pins);
+            found.pins = undefined;
+        }
+
+        if (found.readied) {
             return;
         }
 
@@ -545,7 +564,8 @@ class DataEngine implements DataService {
         this.#pinStored();
 
         const pins = readPins(this.#app.dataDir).modules[module] ?? {};
-        const stored = storedTables(this.#app.dataDir, module);
+        // An Undo's version checks its earlier schema against the snapshot that it puts back (`part.staged`).
+        const stored = storedTables(this.#app.dataDir, module, version.part.staged);
         // The records histories as they are stored now (read-only, no module code); undefined: they cannot be read.
         const histories = readRecordHistories(this.#app.dataDir, module);
         const before = this.version(module);
@@ -637,7 +657,6 @@ class DataEngine implements DataService {
         }
 
         const manifest = version.manifest()!;
-        const module = version.module;
         const taken = takenNames(version);
 
         for (const name of version.asked) {
@@ -673,7 +692,8 @@ class DataEngine implements DataService {
             );
         }
 
-        pinTiers(this.#app.dataDir, module, tiers);
+        // Pinned once the version is published (`#published`): one that fails its manifest check pins nothing.
+        version.pins = tiers;
 
         for (const [name, schema, def] of defs) {
             version.tables.set(name, {
@@ -977,35 +997,123 @@ class DataEngine implements DataService {
         }
     }
 
-    /** The rows of `result` that `allows` gives (all with no rule), with every field still there. */
+    /**
+     * The rows of `result` that `allows` gives (all with no rule), with every field still there. `page`: the op was a
+     * query, so `result` is a page; else it is 1 row, whatever its fields are named.
+     */
     async #filter(
         result: DataRow | DataPage | undefined,
         allows: ((row: DataRow) => Promise<boolean>) | undefined,
+        page: boolean,
     ): Promise<DataRow | DataPage | undefined> {
         if (result === undefined || allows === undefined) {
             return result;
         }
 
-        if (!isPage(result)) {
-            return (await allows(result)) ? result : undefined;
+        if (!page) {
+            return (await allows(result as DataRow)) ? result : undefined;
         }
 
         const rows: DataRow[] = [];
+        const { rows: all, after } = result as DataPage;
 
-        for (const row of result.rows) {
+        for (const row of all) {
             if (await allows(row)) {
                 rows.push(row);
             }
         }
 
-        return { rows, ...(result.after !== undefined && { after: result.after }) };
+        return { rows, ...(after !== undefined && { after }) };
     }
 
-    /** Only the declared fields of each row (and a records row's id, which is not a field). */
+    /**
+     * The rows of `result` that `access` still sees, read again 1 by 1 by id: a grant revoked since the read takes its row
+     * out. Only a records table with row grants has them; another table's rows stand as they are.
+     */
+    async #stillSeen(
+        version: VersionData,
+        table: TableState,
+        result: DataRow | DataPage | undefined,
+        access: ManagedAccess,
+        page: boolean,
+    ): Promise<DataRow | DataPage | undefined> {
+        if (table.tier !== "records" || !table.grants) {
+            return result;
+        }
+
+        return this.#filter(
+            result,
+            async (row) =>
+                typeof row.id === "string" &&
+                (await this.recordsRead(version, table, { kind: "get", key: row.id }, access)) !==
+                    undefined,
+            page,
+        );
+    }
+
+    /**
+     * A page cursor for a declared read: the store's own cursor holds the order values of the last row that it read,
+     * which can be a hidden row, and keys that the reader may not read. The reader gets it sealed (AES-256-GCM, a key of
+     * this process), bound to `scope`: it tells nothing, and only the same reader of the same table can use it.
+     */
+    #seal(cursor: string, scope: string): string {
+        const iv = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", this.#cursorKey, iv);
+
+        cipher.setAAD(Buffer.from(scope));
+
+        const sealed = Buffer.concat([cipher.update(cursor, "utf8"), cipher.final()]);
+
+        return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString("base64url");
+    }
+
+    /** The store's cursor in a sealed one (`#seal`). A cursor of another reader, table or run is refused. */
+    #unseal(sealed: string, scope: string): string {
+        try {
+            const bytes = Buffer.from(sealed, "base64url");
+            const decipher = createDecipheriv(
+                "aes-256-gcm",
+                this.#cursorKey,
+                bytes.subarray(0, 12),
+            );
+
+            decipher.setAAD(Buffer.from(scope));
+            decipher.setAuthTag(bytes.subarray(12, 28));
+
+            return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString(
+                "utf8",
+            );
+        } catch {
+            throw new HttpError(409, "The cursor is not one of this read: start a new page.");
+        }
+    }
+
+    /** The op with the store's cursor in the place of the sealed one that the reader gave. */
+    #opened(op: AgentDataRead["op"], scope: string): AgentDataRead["op"] {
+        if (op.kind !== "query" || op.query?.after === undefined) {
+            return op;
+        }
+
+        if (typeof op.query.after !== "string") {
+            throw bad("after is the cursor of the page before.");
+        }
+
+        return {
+            kind: "query",
+            query: { ...op.query, after: this.#unseal(op.query.after, scope) },
+        };
+    }
+
+    /**
+     * Only the declared fields of each row (and a records row's id, which is not a field), and a sealed cursor. `page`:
+     * the op was a query. Nothing else of `result` goes back.
+     */
     #project(
         result: DataRow | DataPage | undefined,
         spec: ReturnType<typeof readSpec>,
         records: boolean,
+        page: boolean,
+        scope: string,
     ): DataRow | DataPage | undefined {
         const project = (row: DataRow): DataRow => {
             const out: Record<string, unknown> = records ? { id: row.id } : {};
@@ -1023,12 +1131,16 @@ class DataEngine implements DataService {
             return undefined;
         }
 
-        return isPage(result)
-            ? {
-                  rows: result.rows.map(project),
-                  ...(result.after !== undefined && { after: result.after }),
-              }
-            : project(result);
+        if (!page) {
+            return project(result as DataRow);
+        }
+
+        const { rows, after } = result as DataPage;
+
+        return {
+            rows: rows.map(project),
+            ...(typeof after === "string" && { after: this.#seal(after, scope) }),
+        };
     }
 
     /** A declared read's table, its rule, and its checks on the query (only declared fields filter or order). */
@@ -1113,7 +1225,8 @@ class DataEngine implements DataService {
         const call = await callAudience(this.#app, read.request);
 
         try {
-            const ownerAlone = () => call.requester.role === "owner" && call.others.length === 0;
+            const ownerAlone = (audience: CallAudience = call) =>
+                audience.requester.role === "owner" && audience.others.length === 0;
 
             if (rule === "owner-alone" && !ownerAlone()) {
                 throw refused(
@@ -1130,33 +1243,50 @@ class DataEngine implements DataService {
 
             await this.prove(version, table);
 
+            // The cursor binds the reader: the requester, with whom the session is shown to.
+            const scope = JSON.stringify([
+                "agent",
+                read.module,
+                read.table,
+                call.requester.id,
+                call.others.map((user) => user.id),
+            ]);
+            const op = this.#opened(read.op, scope);
+            const page = op.kind === "query";
             const result =
                 table.tier === "store"
-                    ? await this.storeRead(version, table, read.op)
-                    : await this.recordsRead(version, table, read.op, call.access);
-            const allowed = await this.#filter(result, allows);
+                    ? await this.storeRead(version, table, op)
+                    : await this.recordsRead(version, table, op, call.access);
+            const allowed = await this.#filter(result, allows, page);
 
             // Before the answer: the same checks again, and each row's rule again.
             await live(beforeAnswer);
 
             const again = await callAudience(this.#app, read.request);
 
-            again.close();
+            try {
+                if (
+                    again.requester.id !== call.requester.id ||
+                    again.others.map((user) => user.id).join() !==
+                        call.others.map((user) => user.id).join() ||
+                    (rule === "owner-alone" && !ownerAlone(again))
+                ) {
+                    throw refused("Who sees this session changed: read again.");
+                }
 
-            if (
-                again.requester.id !== call.requester.id ||
-                again.others.map((user) => user.id).join() !==
-                    call.others.map((user) => user.id).join() ||
-                (rule === "owner-alone" && !ownerAlone())
-            ) {
-                throw refused("Who sees this session changed: read again.");
+                // Each row's grant again, for the audience now, then the knot rule again.
+                const seen = await this.#stillSeen(version, table, allowed, again.access, page);
+
+                return this.#project(
+                    await this.#filter(seen, allows, page),
+                    spec,
+                    table.tier === "records",
+                    page,
+                    scope,
+                );
+            } finally {
+                again.close();
             }
-
-            return this.#project(
-                await this.#filter(allowed, allows),
-                spec,
-                table.tier === "records",
-            );
         } finally {
             call.close();
         }
@@ -1209,19 +1339,42 @@ class DataEngine implements DataService {
 
             await this.prove(version, table);
 
+            const bound = JSON.stringify(["browser", read.module, read.table, user.id]);
+            const op = this.#opened(read.op, bound);
+            const page = op.kind === "query";
             const result =
                 table.tier === "store"
-                    ? await this.storeRead(version, table, read.op)
-                    : await this.recordsRead(version, table, read.op, access);
-            const allowed = await this.#filter(result, allows);
+                    ? await this.storeRead(version, table, op)
+                    : await this.recordsRead(version, table, op, access);
+            const allowed = await this.#filter(result, allows, page);
 
-            fresh();
+            // Before the answer: the person's role, each row's grant with their access now, and the knot rule again.
+            const now = fresh();
+            const later = new ExtensionRequest(this.#app, now.id, "view");
 
-            return this.#project(
-                await this.#filter(allowed, allows),
-                spec,
-                table.tier === "records",
-            );
+            try {
+                const seen = await this.#stillSeen(
+                    version,
+                    table,
+                    allowed,
+                    this.webs.sharingAccess(now, false, {
+                        snapshot: later.snapshot,
+                        context: later.context,
+                        commit: later.commit,
+                    }),
+                    page,
+                );
+
+                return this.#project(
+                    await this.#filter(seen, allows, page),
+                    spec,
+                    table.tier === "records",
+                    page,
+                    bound,
+                );
+            } finally {
+                later.close();
+            }
         } finally {
             scope.close();
         }
@@ -1295,13 +1448,6 @@ function schemaOfDef(def: OwnedTable): DataTableSchema {
         key: shape.key ?? ["id"],
         fields: Object.fromEntries(Object.keys(shape.columns ?? {}).map((name) => [name, "json"])),
     };
-}
-
-function isPage(value: DataRow | DataPage): value is DataPage {
-    return (
-        Array.isArray((value as DataPage).rows) &&
-        Object.keys(value).every((key) => key === "rows" || key === "after")
-    );
 }
 
 const isToolCall = (caller: unknown): caller is ToolCallRef =>
@@ -1817,7 +1963,8 @@ function hostAccess(engine: DataEngine): { access: ManagedAccess; close: () => v
 
 /**
  * 1 Durable commit of host intents, for a module with no store: records changes of plain tables and knot summaries,
- * with the op recorded in the module's ledger (`pocket.store-op-ledger.<module>`), so its key is used for good.
+ * with the op recorded in the module's ledger (`pocket.store-op-ledger.<module>`) and a job's key in a document of its
+ * own (`pocket.data-job-key.<module>`), so its key is used for good.
  */
 async function durableOnly(
     engine: DataEngine,
@@ -1836,7 +1983,7 @@ async function durableOnly(
     const applied = await harness.commit(async (tx) => {
         const ledger = await tx.doc(storeOpLedgerDoc(module));
 
-        if (ledgerEntry(ledger, op) !== undefined) {
+        if (ledgerEntry(ledger, op) !== undefined || !(await useJobKey(tx, module, op))) {
             return false;
         }
 
@@ -2075,7 +2222,7 @@ async function journaled(
     const outcome = await engine.storeAccess(version).journal({ op, intents }, storeRows(list));
 
     if (outcome.outcome === "refused" && isUsed(outcome.error)) {
-        return usedOutcome(engine, version, op, key);
+        return (await usedOutcome(engine, version, op, key)) ?? { outcome: "applied", key };
     }
 
     if (outcome.outcome !== "refused") {
@@ -2090,20 +2237,24 @@ const isUsed = (error: unknown) =>
     error.status === 409 &&
     /is the id of an earlier op/.test(error.message);
 
-/** The first outcome of a used key. */
+/**
+ * The first outcome of a used key; undefined for a new one. The store knows the keys that wait or are set aside. The
+ * ledger keeps only its newest ops, so the key's own document answers for every key that Durable applied.
+ */
 async function usedOutcome(
     engine: DataEngine,
     version: VersionData,
     op: string,
     key: string,
-): Promise<DataResult> {
+): Promise<DataResult | undefined> {
     const binding = version.store();
+    const { harness } = engine.app;
     let outcome: "applied" | "waiting" | "set-aside" | undefined;
 
     if (binding !== undefined && !binding.waiting) {
         outcome = await engine.storeAccess(version).use((entry) => entry.journal.outcome(op));
     } else {
-        const ledger = await engine.app.harness.snapshot(storeOpLedgerDoc(version.module), context);
+        const ledger = await harness.snapshot(storeOpLedgerDoc(version.module), context);
 
         outcome =
             ledger !== undefined && ledgerEntry(ledger, op) !== undefined ? "applied" : undefined;
@@ -2113,7 +2264,14 @@ async function usedOutcome(
         throw new DataSetAside(key, new HttpError(409, "its Durable change was refused"));
     }
 
-    return { outcome: outcome ?? "applied", key };
+    if (
+        outcome === undefined &&
+        (await harness.snapshot(jobKeyDoc(version.module), op, context)) !== undefined
+    ) {
+        outcome = "applied";
+    }
+
+    return outcome && { outcome, key };
 }
 
 /** `web.data.job`: work with no request. Writes only plain tables and knot summaries; a used key answers again. */
@@ -2135,29 +2293,10 @@ async function dataJob(
 
     // A used key never applies again: it answers with its first outcome, and its writes do not run.
     if (given !== undefined) {
-        const binding = version.store();
-        let known: "applied" | "waiting" | "set-aside" | undefined;
-
-        if (binding !== undefined && !binding.waiting) {
-            known = await engine.storeAccess(version).use((entry) => entry.journal.outcome(op));
-        } else {
-            const ledger = await engine.app.harness.snapshot(
-                storeOpLedgerDoc(version.module),
-                context,
-            );
-
-            known =
-                ledger !== undefined && ledgerEntry(ledger, op) !== undefined
-                    ? "applied"
-                    : undefined;
-        }
-
-        if (known === "set-aside") {
-            throw new DataSetAside(key, new HttpError(409, "its Durable change was refused"));
-        }
+        const known = await usedOutcome(engine, version, op, key);
 
         if (known !== undefined) {
-            return { outcome: known, key };
+            return known;
         }
     }
 

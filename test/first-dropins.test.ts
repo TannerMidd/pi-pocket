@@ -835,7 +835,7 @@ test("after a bridge save, Undo and Apply name the required declaration without 
     const legacy = readFileSync("test/record-fields/readings-v1.ts", "utf8");
     const bridge = readFileSync("docs/examples/readings.ts", "utf8");
     const refusal =
-        /Not applied: web\.adoptRecords: restore the declaration with its original name and primary document kind\\n/;
+        /(?:Not applied|did not go live): web\.adoptRecords: restore the declaration with its original name and primary document kind(?:\\n|\. The whole app)/;
     const renamed = bridge
         .replace("x.readings.list", "x.readings.other")
         .replace('"list"', '"other"');
@@ -844,7 +844,35 @@ test("after a bridge save, Undo and Apply name the required declaration without 
     await app.setExtensionEnabled(owner(app), "readings.ts", true);
     await said(name, "begin");
     write(stagedIn(name), { "readings.ts": bridge });
-    assert.match(await said(name, "apply"), /is live/);
+
+    // A version that declares a table that the live one does not asks for more: the app's card comes, and the tap lets
+    // the apply go on. One that asks for no more has no card.
+    const applied = async () => {
+        const heard = (await modelTexts(app, id)).length;
+
+        await call(name, "apply");
+        await until(() => waiting() !== undefined || !app.isBusy(id), "a card or the end");
+
+        const request = waiting();
+
+        if (request !== undefined) {
+            const { digest } = (
+                request as unknown as { customization: { app: { digest: string } } }
+            ).customization.app;
+
+            await post(`approvals/${encodeURIComponent(request.id)}`, {
+                source: "app",
+                allow: true,
+                customization: true,
+                connection: tab.client.connection,
+                group: { schema: "app", digest, look: false },
+            });
+        }
+
+        return ends(heard);
+    };
+
+    assert.match(await applied(), /is live/);
     const response = await fetch(`${origin}/api/${path}`, {
         headers: { authorization: `Bearer ${app.config.ownerToken}`, "x-pocket": "1" },
     });
@@ -861,13 +889,13 @@ test("after a bridge save, Undo and Apply name the required declaration without 
 
     for (const source of [legacy, renamed, switched]) {
         write(stagedIn(name), { "readings.ts": source });
-        assert.match(await said(name, "apply"), refusal);
+        assert.match(await applied(), refusal);
     }
 
     write(stagedIn(name), { "readings.ts": bridge.replace("x.readings.list", "x.other.list") });
     assert.match(
-        await said(name, "apply"),
-        /Not applied: web\.adoptRecords: use this module's exact primary kind and omit the v1 row id from fields\\n/,
+        await applied(),
+        /(?:Not applied|did not go live): web\.adoptRecords: use this module's exact primary kind and omit the v1 row id from fields(?:\\n|\. The whole app)/,
     );
     assert.deepEqual(disk(name), { "readings.ts": bridge });
 });

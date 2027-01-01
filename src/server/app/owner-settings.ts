@@ -22,7 +22,7 @@ import { LOCAL_CLASSIFIER_SPEC, type LocalClassifierStatus } from "../local-clas
 import { isThinkingLevel, THINKING_LEVELS } from "../models.ts";
 import { npmDetails } from "../npm-extensions.ts";
 import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
-import type { ExtensionInfo } from "../reload.ts";
+import { type ExtensionInfo, HeldSave, WiderReach } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
 import { THEME_ID } from "../themes/format.ts";
 
@@ -209,6 +209,7 @@ export async function reloadExtension(
     app: PocketApp,
     internal: OwnerSettingsAccess,
     file: string,
+    card?: string,
 ): Promise<void> {
     const module = app.loader.list().find((each) => each.file === file);
 
@@ -221,8 +222,13 @@ export async function reloadExtension(
     }
 
     try {
-        await app.loader.reload(file);
+        await app.loader.reload(file, card);
     } catch (error) {
+        // Files that wait for the owner's card stay as they are: the version before runs.
+        if (error instanceof HeldSave || error instanceof WiderReach) {
+            throw error;
+        }
+
         throw new HttpError(500, `${module.title} failed to load: ${describe(error)}`);
     } finally {
         await internal.refreshClients();

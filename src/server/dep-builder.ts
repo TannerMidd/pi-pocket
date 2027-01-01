@@ -458,7 +458,9 @@ export class MachineBuilder {
 
         try {
             await this.#app.gallery.exclusive(async () => {
+                // After the build's cards: new third-party bytes always have them.
                 await this.#app.loader.applyStaged(file, {
+                    approved: true,
                     still,
                     release: change,
                     checkService,

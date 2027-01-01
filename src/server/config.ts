@@ -56,6 +56,10 @@ export interface ModuleReach {
     tools: string[];
     /** Edits of what the server runs, not only of the browser's part. */
     server: boolean;
+    /** Its agent entry (`web.agentFacet`): the services it uses, and whether it runs in subagents too. */
+    facet?: { services: string[]; subagents?: true };
+    /** Its store's quota in MiB (`web.store`, the manifest's `data.quotaMiB`). */
+    quotaMiB?: number;
 }
 
 /** The owner's edit of one of the app's own modules (`module-edits.ts`): having one is their yes to it. */
@@ -209,6 +213,17 @@ interface PocketConfig {
      * a start that finds other files holds the member for a card (design §2.4 rule 7). An older Pi Pocket ignores it.
      */
     approvedDigests?: Record<string, string>;
+    /**
+     * The powers that the manifest of the files in `approvedDigests` asks for (`manifestPowers`), by file: a direct save
+     * or a start that asks for more waits for a card, also with "Let Pi update this app" on. An older Pi Pocket ignores
+     * it.
+     */
+    approvedPowers?: Record<string, string[]>;
+    /**
+     * What the version that the owner approved last reaches (`ModuleReach`), by drop-in file: a version that loads with
+     * no card and reaches further is not published (design §2.4 rule 7). An older Pi Pocket ignores it.
+     */
+    approvedReach?: Record<string, ModuleReach>;
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -741,14 +756,42 @@ export class ConfigStore {
         return this.#config.approvedDigests?.[file];
     }
 
-    setApprovedDigest(file: string, digest: string): void {
-        if (this.#config.approvedDigests?.[file] === digest) {
+    /** What the version of a drop-in that the owner approved last reaches, if known. */
+    approvedReach(file: string): ModuleReach | undefined {
+        return this.#config.approvedReach?.[file];
+    }
+
+    setApprovedReach(file: string, reach: ModuleReach): void {
+        if (JSON.stringify(this.#config.approvedReach?.[file]) === JSON.stringify(reach)) {
             return;
         }
 
         const before = { ...this.#config };
 
+        this.#config.approvedReach = { ...this.#config.approvedReach, [file]: reach };
+        this.#saveOrRestore(before);
+    }
+
+    /** The powers of those files' manifest, if known: none when they could not be read. */
+    approvedPowers(file: string): readonly string[] | undefined {
+        const powers = this.#config.approvedPowers?.[file];
+
+        return Array.isArray(powers) ? powers : undefined;
+    }
+
+    setApprovedDigest(file: string, digest: string, powers: string[] | undefined): void {
+        if (
+            this.#config.approvedDigests?.[file] === digest &&
+            JSON.stringify(this.#config.approvedPowers?.[file]) === JSON.stringify(powers)
+        ) {
+            return;
+        }
+
+        const before = { ...this.#config };
+        const { [file]: _, ...others } = this.#config.approvedPowers ?? {};
+
         this.#config.approvedDigests = { ...this.#config.approvedDigests, [file]: digest };
+        this.#config.approvedPowers = powers === undefined ? others : { ...others, [file]: powers };
         this.#saveOrRestore(before);
     }
 

@@ -16,7 +16,7 @@ import {
 import { tar } from "./npm-tar.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -534,4 +534,144 @@ test("only the owner can set Let Pi update this app, through its route", async (
         (await post(`apps/${encodeURIComponent("nothing#1")}/pi-updates`, { on: true })).status,
         404,
     );
+});
+
+test("a wider power always asks: a direct save, a reload, a restart, a staged edit and a wider reach, also with the switch on", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    const first = await session();
+    const route = 'web.route("GET", "data", () => ({ secret: 1 }));';
+
+    await first.send({ action: "begin", file: "widen.ts" });
+    await first.done();
+    draft("widen", moduleFiles("widen", "broad", route));
+    assert.equal(
+        (await first.tap((await first.ask({ action: "apply", app: "broad", summary: "On" }))!))
+            .status,
+        200,
+    );
+    await first.done();
+    assert.equal(app.customizations.letsPiUpdate(key("widen")!), true, "a local app: on");
+
+    // A direct save that adds a power: held before its import, with the switch on.
+    writeFileSync(
+        join(dropIns, "widen", "pocket.json"),
+        JSON.stringify({ name: "widen", app: "broad", api: 3, provides: ["widen"], pip: true }),
+    );
+    writeFileSync(
+        join(dropIns, "widen.ts"),
+        moduleFiles("widen", "broad", `${route} web.provide({ count: () => 1 });`, "2")[
+            "widen.ts"
+        ]!,
+    );
+    await until(() => app.loader.held("widen.ts"), "the wider save to be held");
+    assert.ok(!said("widen").includes("import 2"), "no import before the card");
+
+    // The owner's Reload does not load it either.
+    assert.equal((await post("extensions/widen.ts/reload", {})).status, 409);
+    assert.ok(!said("widen").includes("import 2"), "not on a reload");
+
+    // Nor does a restart.
+    await stop();
+    await start();
+    app.loader.watch();
+    assert.ok(!said("widen").includes("import 2"), "not after a restart");
+    assert.ok(app.loader.held("widen.ts"));
+
+    // Pi's apply asks with the app's card, which names the power.
+    const second = await session();
+    const card = await second.ask({ kind: "extension", file: "widen.ts", summary: "Provides" });
+
+    assert.ok(card, "a card");
+    assert.match(card.customization.summary, /widen\.ts: saved on disk, and waits for this card/);
+    assert.match(card.customization.summary, /Provides: widen/);
+    assert.ok(!said("widen").includes("import 2"));
+    assert.equal((await second.tap(card)).status, 200);
+    await second.done();
+    assert.ok(said("widen").includes("setup 2"));
+
+    // A staged edit with the same manifest lines that reaches further when it loads (a route for viewers, a public
+    // page): not published with no card; the card names what is wider.
+    await second.send({ action: "begin", file: "widen.ts" });
+    await second.done();
+    draft("widen", {
+        "widen.ts": moduleFiles(
+            "widen",
+            "broad",
+            'web.route("GET", "data", () => ({ secret: 1 }), { access: "view" }); web.publicPage(() => ({ html: "x" })); web.provide({ count: () => 1 });',
+            "3",
+        )["widen.ts"]!,
+    });
+
+    const reach = await second.ask({ action: "apply", file: "widen.ts", summary: "Wider" });
+
+    assert.ok(reach, "a wider reach asks");
+    assert.match(reach.customization.summary, /full-account guests and viewers can call GET data/);
+    assert.match(reach.customization.summary, /pages for anyone with a link/);
+    assert.equal(app.config.approvedReach("widen.ts")?.routes["GET data"], "owner");
+    await post(`approvals/${encodeURIComponent(reach.id)}`, { source: "app", allow: false });
+    await second.done();
+    assert.equal(app.config.approvedReach("widen.ts")?.routes["GET data"], "owner");
+
+    // With the switch off, a held save of a version that runs goes live as a staged change: the tab tries it, and
+    // its Undo puts back the version before. The declined draft goes first.
+    rmSync(join(dropIns, ".staged", "widen", "files"), { recursive: true });
+    rmSync(join(dropIns, ".staged", "widen", "base.json"));
+    app.config.setPiUpdates(key("widen")!, false);
+    writeFileSync(
+        join(dropIns, "widen.ts"),
+        moduleFiles("widen", "broad", `${route} web.provide({ count: () => 1 });`, "2b")[
+            "widen.ts"
+        ]!,
+    );
+    await until(() => app.loader.held("widen.ts"), "the save to be held");
+
+    const held = await second.ask({ kind: "extension", file: "widen.ts", summary: "Saved" });
+
+    assert.ok(held, "a held save asks");
+    const taken = await second.tap(held);
+
+    assert.equal(taken.status, 200, JSON.stringify(taken.body));
+    await second.done();
+    assert.ok(said("widen").includes("setup 2b"));
+    assert.match(
+        readFileSync(join(dropIns, ".staged", "widen", "applied", "files", "widen.ts"), "utf8"),
+        /setup 2\\n/,
+        "its Undo has the version before",
+    );
+
+    // extension_staged takes the app's card too, with the switch off.
+    await second.send({ kind: "extension_staged", action: "begin", file: "widen.ts" });
+    await second.done();
+    draft("widen", moduleFiles("widen", "broad", `${route} web.provide({ count: () => 1 });`, "4"));
+
+    const staged = await second.ask({
+        kind: "extension_staged",
+        action: "apply",
+        file: "widen.ts",
+        summary: "Staged",
+    });
+
+    assert.ok(staged, "extension_staged asks with the switch off");
+    await post(`approvals/${encodeURIComponent(staged.id)}`, { source: "app", allow: false });
+    await second.done();
+    assert.ok(!said("widen").includes("setup 4"));
+
+    // A save whose files cannot be told (it imports code outside its folder) is held, with the switch off.
+    writeFileSync(join(root, "outside.ts"), "export const x = 1;\n");
+    writeFileSync(
+        join(dropIns, "widen.ts"),
+        'import "../../outside.ts";\n' +
+            moduleFiles("widen", "broad", `${route} web.provide({ count: () => 1 });`, "5")[
+                "widen.ts"
+            ]!,
+    );
+    await until(() => app.loader.held("widen.ts"), "the save to be held");
+    assert.ok(!said("widen").includes("import 5"));
 });

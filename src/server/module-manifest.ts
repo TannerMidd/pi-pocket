@@ -20,6 +20,7 @@ import { buildManifest, LIBRARY, MAX_LIBRARIES, type NativePrebuild } from "./de
 import { parseCode } from "./dropin-code.ts";
 import { PLATFORMS } from "./dep-lockfile.ts";
 import { HttpError } from "./errors.ts";
+import { DEFAULT_QUOTA_MIB } from "./owned-store-quota.ts";
 import { CAPABILITY, OLDEST_POCKET_API, type WebPart } from "./extension-web.ts";
 import { openNoFollowSync } from "./no-follow.ts";
 import type { Staged } from "./staged-dropins.ts";
@@ -2016,12 +2017,21 @@ export function checkManifestPart(
 
     const quota = store?.spec?.quotaMiB;
 
-    if (quota !== undefined && quota > (manifest.data?.quotaMiB ?? quota)) {
+    // With no quota in the manifest, the card says the default one: a larger one asks for more.
+    if (quota !== undefined && quota > (manifest.data?.quotaMiB ?? DEFAULT_QUOTA_MIB)) {
         refuse(["data", "quotaMiB"], `a store quota of ${quota} MiB`);
     }
 
-    const facet = (part.depth.get("agentFacets") as { facet?: { entry: string } } | undefined)
-        ?.facet;
+    const facet = (
+        part.depth.get("agentFacets") as
+            | {
+                  facet?: {
+                      entry: string;
+                      options?: { services?: readonly string[]; subagents?: boolean };
+                  };
+              }
+            | undefined
+    )?.facet;
 
     if (facet !== undefined) {
         const entry = facet.entry.replace(/^\.\//, "");
@@ -2032,6 +2042,19 @@ export function checkManifestPart(
 
         if (manifest.agent.entry !== entry) {
             refuse(["agent", "entry"], `the agent entry ${entry}`);
+        }
+
+        // The options of web.agentFacet ask for no more than the manifest declares (Astra 8).
+        const uses = (manifest.agent.uses ?? []).map((each) => each.replace(/@\d+$/, ""));
+
+        for (const service of facet.options?.services ?? []) {
+            if (!uses.includes(service.replace(/@\d+$/, ""))) {
+                refuse(["agent", "uses"], `its agent entry uses ${service}; list it in agent.uses`);
+            }
+        }
+
+        if (facet.options?.subagents === true && manifest.agent.subagents !== true) {
+            refuse(["agent", "subagents"], "its agent entry in subagents; set agent.subagents");
         }
     }
 
@@ -2092,6 +2115,133 @@ export function declaredReads(
     }
 
     return found;
+}
+
+// ─── Powers, for the check before an import ───────────────────────────────────
+
+/**
+ * The powers that a module's manifest asks for, 1 string each (design §2.4 rule 7, §3): a version whose list has a string
+ * that the approved list does not have asks for more, and waits for a card before its import. Fewer or the same: no
+ * card. A browser part for the owner's tabs only is no power, as in `wider()`. An access allows the narrower ones too, so
+ * that a narrower access is a subset. A knot action that no longer asks first is a new power. `quota:<MiB>` compares by
+ * size (`widerPowers`). With no manifest: 1 string, so a manifest that appears asks.
+ */
+export function manifestPowers(found: ManifestFound): string[] {
+    if (found.manifest === undefined) {
+        return ["no manifest"];
+    }
+
+    const manifest = found.manifest;
+    const powers = new Set<string>();
+    const add = (...each: string[]) => each.forEach((power) => powers.add(power));
+    const browser = manifest.browser;
+
+    if (browser !== undefined) {
+        const access = browser.access ?? "owner";
+
+        if (access !== "owner") {
+            add("browser:steer", ...(access === "view" ? ["browser:view"] : []));
+        }
+
+        if (browser.editor === true) {
+            add("editor");
+        }
+
+        if (browser.transcript === true) {
+            add("transcript");
+        }
+
+        // A list of screens grants every screen (`manifest-entries.ts`): the card says so.
+        if (
+            browser.screens === true ||
+            (Array.isArray(browser.screens) && browser.screens.length > 0)
+        ) {
+            add("screen:*");
+        }
+    }
+
+    const agent = manifest.agent;
+
+    if (agent?.entry !== undefined) {
+        add(`agent:${agent.entry}`, ...(agent.subagents === true ? ["agent:subagents"] : []));
+    }
+
+    add(...(agent?.tools ?? []).map((tool) => `agent-tool:${tool}`));
+    add(...(agent?.uses ?? []).map((service) => `agent-uses:${service}`));
+
+    for (const side of ["agent", "browser"] as const) {
+        for (const read of declaredReads(manifest, side).values()) {
+            const rule =
+                read.rule === "per-row"
+                    ? read.knot === undefined
+                        ? "rows"
+                        : `knot:${read.knot.field}:${read.knot.capability}`
+                    : "owner";
+            const tools = read.tools ?? ["*"];
+
+            for (const field of read.fields) {
+                for (const tool of side === "agent" ? tools : ["*"]) {
+                    add(`read:${side}:${read.table}.${field}:${rule}:${tool}`);
+                }
+            }
+        }
+    }
+
+    for (const [name, schema] of Object.entries(manifest.data?.tables ?? {})) {
+        add(`table:${name}`, ...(schema.share === "rows" ? [`table:${name}:rows`] : []));
+    }
+
+    if (manifest.data?.quotaMiB !== undefined) {
+        add(`quota:${manifest.data.quotaMiB}`);
+    }
+
+    for (const [type, knot] of Object.entries(manifest.knots ?? {})) {
+        add(`knot:${type}`, ...(knot.liveHub === true ? [`knot:${type}:hub`] : []));
+
+        for (const [action, spec] of Object.entries(knot.actions ?? {})) {
+            add(`knot-action:${type}.${action}`);
+
+            if (spec.danger === undefined) {
+                add(`knot-action:${type}.${action}:unasked`);
+            }
+        }
+    }
+
+    add(...(manifest.requires ?? []).map((service) => `requires:${service}`));
+    add(...(manifest.provides ?? []).map((service) => `provides:${service}`));
+
+    for (const [member, source] of Object.entries(manifest.companions ?? {})) {
+        add(`member:${member}:${source}`);
+    }
+
+    for (const [addon, native] of Object.entries(manifest.build?.native ?? {}) as [
+        string,
+        ManifestNativeAddon,
+    ][]) {
+        for (const [platform, prebuild] of Object.entries(native.platforms)) {
+            add(`native:${addon}:${platform}:${JSON.stringify(prebuild)}`);
+        }
+    }
+
+    if (manifest.pip === true) {
+        add("pip");
+    }
+
+    return [...powers].sort();
+}
+
+/** What `next` asks for that `approved` does not (both from `manifestPowers`). */
+export function widerPowers(approved: readonly string[], next: readonly string[]): string[] {
+    const quota = (list: readonly string[]) =>
+        Math.max(
+            0,
+            ...list
+                .filter((each) => each.startsWith("quota:"))
+                .map((each) => Number(each.slice(6))),
+        );
+    const more = next.filter((power) => !power.startsWith("quota:") && !approved.includes(power));
+
+    return quota(next) > quota(approved) ? [...more, `quota:${quota(next)}`] : more;
 }
 
 // ─── The card ─────────────────────────────────────────────────────────────────
@@ -2161,12 +2311,13 @@ export function manifestLines(
             `Browser: ${browser.entry ?? manifest.name} loads in ${WHO[browser.access ?? "owner"]}, with the rights of each person.`,
         );
         lines.push(`Editor access: ${browser.editor === true ? "yes" : "no"}.`);
+        // A list names the screens that it replaces, and the access is to every screen (`manifest-entries.ts`).
         lines.push(
             `Screen access: ${
                 browser.screens === true
                     ? "every screen"
                     : Array.isArray(browser.screens) && browser.screens.length > 0
-                      ? browser.screens.join(", ")
+                      ? `every screen (it replaces ${browser.screens.join(", ")})`
                       : "no"
             }.`,
         );

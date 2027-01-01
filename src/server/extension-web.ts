@@ -75,6 +75,7 @@ import { DEPTH_OFF, type DepthFlags } from "./depth-flags.ts";
 import type { LoaderHooks } from "./loader-hooks.ts";
 import { registerOwnedStoreOnWeb, type OwnedStores } from "./owned-store-web.ts";
 import { registerAgentFacetOnWeb, type AgentFacets } from "./agent-facet-web.ts";
+import { FACET_KEY, type FacetRegistration } from "./agent-facet-host.ts";
 import { registerKnotsOnWeb } from "./knot-web.ts";
 import type { Knots } from "./knot-mesh.ts";
 import { type DataService, webData } from "./data-web.ts";
@@ -1874,6 +1875,7 @@ export class ExtensionWebs {
     /** Whom a version reaches, with the names it has. */
     reach(part: WebPart, names: { extensions: string[]; tools: string[] }, pip: boolean) {
         const routes: Record<string, WebAccess> = {};
+        const facet = (part.depth.get(FACET_KEY) as FacetRegistration | undefined)?.facet;
 
         for (const route of part.routes) {
             // The names of its parameters do not tell two routes apart.
@@ -1892,6 +1894,12 @@ export class ExtensionWebs {
                 .filter((command) => command.scope === "conversation")
                 .map((command) => `/${command.name}`),
             ...names,
+            ...(facet !== undefined && {
+                facet: {
+                    services: [...facet.options.services],
+                    ...(facet.options.subagents && { subagents: true as const }),
+                },
+            }),
         };
     }
 

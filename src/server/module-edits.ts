@@ -159,6 +159,24 @@ export function wider(allowed: ModuleReach, next: ModuleReach): string[] {
         }
     }
 
+    if (next.facet !== undefined && allowed.facet === undefined) {
+        more.push("its agent entry runs in each session's agent process");
+    }
+
+    for (const service of next.facet?.services ?? []) {
+        if (!allowed.facet?.services.includes(service)) {
+            more.push(`its agent entry uses the service ${service}`);
+        }
+    }
+
+    if (next.facet?.subagents && !allowed.facet?.subagents) {
+        more.push("its agent entry runs in subagents too");
+    }
+
+    if (next.quotaMiB !== undefined && next.quotaMiB > (allowed.quotaMiB ?? 0)) {
+        more.push(`its store may hold ${next.quotaMiB} MiB`);
+    }
+
     return more;
 }
 

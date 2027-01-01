@@ -231,7 +231,7 @@ Copy the folder's files into the drop-in folder (`~/.pi-pocket/extensions/`). Th
 { "kind": "change", "action": "apply", "app": "notes" }
 ```
 
-The owner taps 1 card. It lists what runs where, the routes, the tools, what Pi may read, the tables and the look. A card that adds a module to an app names the app and its members. If the app changes before the tap, the tap is void. The tab that tapped runs the trial and then shows the app. **Undo** in the notice takes the whole app back. After a build update, the notice shows **Undo** too. It works offline.
+The owner taps 1 card. It lists what runs where, who loads the browser part, the tools, what Pi may read, the tables and the look, from the manifest. It does not list each route. A later change that gives a route a wider access names it on its card. A card that adds a module to an app names the app and its members. If the app changes before the tap, the tap is void. The tab that tapped runs the trial and then shows the app. **Undo** in the notice takes the whole app back. When the change migrated a store table (a new `version`), Undo also puts the store back to its snapshot from before the change, and the rows saved since then are lost. So it asks with a card in the session first, also when Pi does the Undo. After a build update, the notice shows **Undo** too. It works offline.
 
 On another device, or for another person: Appearance → **Use the Notes look**.
 
@@ -239,9 +239,16 @@ On another device, or for another person: Appearance → **Use the Notes look**.
 
 Ask Pi for the change. Pi writes a draft, and it goes live after its trial. An edit that asks for more (a wider access, a new read, a new table, a new member) always needs a card, and so do new npm, gallery or built bytes.
 
+The host checks this in 2 places, on every path: a direct save, a staged edit, Pi's change, a reload and a start.
+
+- Before it imports the files, it compares their manifest with the one that the owner approved last.
+- Before it publishes the loaded version, it compares what the version reaches with what the approved one reached: each route and its access, public pages, who loads the browser part, transcript, editor and screen access, the tools, the commands, PiP, the agent entry's services and subagents, and the store quota.
+
+A version that reaches further is not published, and the version before keeps running. Its card names what is wider. An Undo goes back to files that the owner approved.
+
 **Let Pi update this app** is on by default for an app of your own (drop-ins written in this Pocket): Pi's edits within the approved powers go live after their trial with no card, as do your own saves, and **Undo** always shows. It is off by default for an app from npm, the gallery or a build. The owner changes it for each app in Extensions; turning it on for an app from outside asks first. The app's server code runs with the owner's rights.
 
-With the switch off, each edit asks with a card. A direct save of the app's files waits too: the version before keeps running, a notice names the file and the app, and a restart does not load the saved files. Only the card puts them live.
+With the switch off, each edit asks with a card. A direct save of the app's files waits too: the version before keeps running, a notice names the file and the app, and a restart does not load the saved files. Only the card puts them live. After the tap, the tab tries the saved version first, and **Undo** puts back the version that ran.
 
 An update reloads only the members whose files changed; the others keep running. The changed members go live 1 at a time, each after its trial. When 1 of them fails, each one before it goes back, so no member stays changed alone.
 

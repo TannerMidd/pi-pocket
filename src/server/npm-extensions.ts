@@ -578,7 +578,9 @@ export async function applyNpm(
             return;
         }
 
+        // After the npm card: new third-party bytes always have one.
         await app.loader.applyStaged(file, {
+            approved: true,
             still,
             attempt: trial?.attempt,
             release: change,

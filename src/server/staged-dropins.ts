@@ -8,6 +8,7 @@
  * - `.staged/<name>/applying/` is there only while the files are put in place. A start that finds it puts the files
  *   from before back, so a crash leaves no half of a version.
  * - `.staged/<name>/applied/` is the same folder once that is done: the files from before the last change, for its Undo.
+ * - `.staged/<name>/entry.json` is the identity of `<name>.ts` as the host put it in place last, for `hostPut`.
  *
  * One that is new or off goes the same way once the owner turned that very version on (`Staged.first`). A start that finds
  * its `applying/` also turns it off again, before any of its code can run.
@@ -44,6 +45,7 @@ import { sharedHelper } from "./extension-document-imports.ts";
 import { MAX_FILE_BYTES, MAX_FILES } from "./extension-web.ts";
 import { MAX_TOTAL_BYTES, moduleTree } from "./module-edits.ts";
 import { openNoFollowSync } from "./no-follow.ts";
+import { keepRestore } from "./owned-store-disclosure.ts";
 import { checkGroupOverlap, folder as safeFolder, found, load } from "./staged-group-paths.ts";
 
 const FOLDER = ".staged";
@@ -134,6 +136,52 @@ function npmOrigin(directory: string, change: Staged) {
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const refuse = (message: string) => new HttpError(409, message);
 const nameOf = (file: string) => file.slice(0, -".ts".length);
+
+/** Which file is at `path`: another one in its place, even with the same bytes, has another identity. */
+export function fileIdentity(path: string): string {
+    const stat = lstatSync(path, { bigint: true });
+
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+const HOST_ENTRY = "entry.json";
+
+/** Keep which file the host just put in place as the entry. Without it, the entry counts as replaced by a hand. */
+function recordEntry(directory: string, file: string, folder: string): void {
+    const path = join(folder, HOST_ENTRY);
+
+    try {
+        rmSync(path, { force: true });
+
+        const live = join(directory, file);
+
+        if (existsSync(live)) {
+            const digest = sha(readFileSync(live));
+
+            put(path, JSON.stringify({ schema: 1, entry: fileIdentity(live), digest }));
+        }
+    } catch {
+        // The change itself is good.
+    }
+}
+
+/**
+ * True when the live entry `file` is the very file that the host put in place last, unchanged: an apply (a card, "Let Pi
+ * update this app"), its Undo, or a change that went back. A file that a hand put in its place is not, even with the
+ * same bytes.
+ */
+export function hostPut(directory: string, file: string): boolean {
+    try {
+        const saved = parse<{ entry: string; digest: string }>(
+            join(directory, FOLDER, nameOf(file), HOST_ENTRY),
+        );
+        const live = join(directory, file);
+
+        return saved.entry === fileIdentity(live) && saved.digest === sha(readFileSync(live));
+    } catch {
+        return false;
+    }
+}
 
 export const digestsOf = (files: ReadonlyMap<string, Uint8Array>): Digests =>
     Object.fromEntries([...files].map(([path, bytes]) => [path, sha(bytes)]));
@@ -483,6 +531,62 @@ export function packageStage(
     return { ...change, fromPackage: true };
 }
 
+/**
+ * A direct save that the owner's card approved becomes a staged change (Astra 5): its files go to the staged folder, and
+ * the files of the version that runs (`running`, as they were when it loaded) go back in place. Then the normal staged
+ * apply tries it, puts it live in 1 step, and keeps what ran for its Undo. The saved files are in the draft first, so a
+ * crash between the steps loses nothing. Returns the staged change.
+ */
+export function stageSaved(
+    directory: string,
+    file: string,
+    running: ReadonlyMap<string, Buffer>,
+): Staged {
+    checkGroupOverlap(directory, [file]);
+
+    const saved = read(directory, file);
+    const folder = folderOf(directory, file, true);
+    const files = join(folder, "files");
+
+    if (existsSync(files)) {
+        throw refuse(`${files} has a draft already: apply it, or move it away first.`);
+    }
+
+    const { sharedDigests } = stageHelpers(directory, running);
+
+    rmSync(join(folder, "base.json"), { force: true });
+    mkdirSync(files, { mode: 0o700 });
+
+    for (const [path, bytes] of saved) {
+        put(at(files, path), bytes);
+    }
+
+    put(
+        join(folder, "base.json"),
+        JSON.stringify({ schema: 1, files: digestsOf(running), sharedDigests }, null, 2),
+    );
+
+    // The version that runs goes back in place: a new file of the save goes, each other file is written again.
+    for (const path of saved.keys()) {
+        if (!running.has(path)) {
+            rmSync(at(directory, path), { force: true });
+        }
+    }
+
+    for (const [path, bytes] of running) {
+        const live = at(directory, path);
+        const temp = `${live}.${randomUUID()}.tmp`;
+
+        mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
+        writeFileSync(temp, bytes, { mode: 0o600 });
+        renameSync(temp, live);
+    }
+
+    recordEntry(directory, file, folder);
+
+    return readStage(directory, file);
+}
+
 /** What waits in the staged folder, whole. Throws, in words for Pi, when it cannot go live. */
 export function readStage(directory: string, file: string, first = false): Staged {
     checkGroupOverlap(directory, [file]);
@@ -553,7 +657,7 @@ export function readUndo(directory: string, file: string, withdrawing = false): 
         sharedDigests,
     );
 
-    return extra === undefined ? change : { ...change, recorded: extra };
+    return extra === undefined ? change : keepRestore({ ...change, recorded: extra });
 }
 
 function staged(
@@ -751,6 +855,10 @@ export function putLive(
             }
         }
 
+        if (changes.includes(file)) {
+            recordEntry(directory, file, folder);
+        }
+
         checkHelpers(change.sharedDigests, stageHelpers(directory, files).sharedDigests);
 
         if (differences(digests, digestsOf(read(directory, file))).length > 0) {
@@ -851,6 +959,10 @@ function putBack(directory: string, applying: string): string[] {
             put(temp, readFileSync(from), modeOf(from));
             mkdirSync(dirname(live), { recursive: true });
             renameSync(temp, live);
+
+            if (path === `${basename(dirname(applying))}.ts`) {
+                recordEntry(directory, path, dirname(applying));
+            }
         }
     }
 

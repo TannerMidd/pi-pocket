@@ -279,7 +279,9 @@ test("a staged trial describes a listed agent tool with pocket.toolCall before t
         let tried:
             { tools: string[]; lines: string[]; outcome?: string; without?: string } | undefined;
 
+        // The new agent entry and its tools reach further: this is the version that the owner's card approved.
         await world.app.loader.applyStaged("notes.ts", {
+            approved: true,
             still: () => {},
             attempt: async (client) => {
                 tried = { tools: [...client.tools], lines: lines() };

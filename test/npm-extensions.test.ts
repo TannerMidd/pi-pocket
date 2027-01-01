@@ -796,7 +796,17 @@ test("a local contract needs explicit consent, exact live identity and a compati
         `import { count } from "./_garden.ts"; export default (_, web) => { web.provide({ count }); };`,
     );
     declare("not-garden", "2.1.0");
-    await app.reloadExtension(source);
+    // It now provides a service, which the version that the owner turned on did not: a reload does not load that
+    // wider power. The owner turns it on again with these files.
+    assert.equal(
+        await app.reloadExtension(source).then(
+            () => "loaded",
+            (error: { status?: number }) => error.status,
+        ),
+        409,
+    );
+    await app.setExtensionEnabled(owner(app), source, false);
+    await app.setExtensionEnabled(owner(app), source, true);
     assert.equal((await preview()).status, 409);
     declare(service, "1.9.0");
     await app.reloadExtension(source);

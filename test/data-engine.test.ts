@@ -521,3 +521,230 @@ test("jobs: plain tables and their own knots' summaries only, once for each key;
         await it.close();
     }
 });
+
+test("a page cursor tells nothing of a hidden row or an undeclared key, and only its own reader can use it", async () => {
+    const it = await world();
+    const app = () => it.app;
+    const answers: unknown[] = [];
+    let after: string | undefined;
+
+    (globalThis as { dataPeek?: unknown }).dataPeek = async (api: unknown, table: string) => {
+        try {
+            const answer = await app().data!.agentRead({
+                module: "notes",
+                request: api as never,
+                tool: "peek",
+                table,
+                op: { kind: "query", query: { limit: 1, ...(after && { after }) } },
+            });
+
+            answers.push(answer);
+
+            return answer;
+        } catch (error) {
+            answers.push((error as Error).message);
+
+            return (error as Error).message;
+        }
+    };
+
+    /** What a cursor holds when it is read as the store's own cursor (base64url JSON). */
+    const decoded = (cursor: string) => Buffer.from(cursor, "base64url").toString("latin1");
+
+    try {
+        await it.dropIn(files(), "notes.ts");
+
+        const board = async (name: string) =>
+            (await it.call<{ id: string }>("knots", { body: { type: "notes.board", name } })).body
+                .id;
+        const shared = await board("Shared");
+        const secret = await board("Secret");
+
+        // In key order, the hidden row comes first.
+        for (const [id, on, text] of [
+            ["a-hidden-key", secret, "in secret"],
+            ["b-shown-key", shared, "in shared"],
+        ]) {
+            const put = await it.call("x/notes/put/cards", { body: { id, board: on, text } });
+
+            assert.equal(put.status, 200, put.text);
+        }
+
+        const vic = it.person("Vic", "viewer");
+
+        await it.call(`knots/${shared}/grants`, {
+            method: "PUT",
+            body: { userId: vic, role: "viewer" },
+        });
+
+        const id = await newSession(app());
+
+        await loadTools(app(), id, "notes_peek");
+
+        // Page 1 holds only the hidden row: no row goes back, and its cursor tells nothing of it.
+        await say(app(), id, "PEEK cards");
+
+        const first = answers.at(-1) as { rows: object[]; after?: string };
+
+        assert.deepEqual(first.rows, []);
+        assert.equal(typeof first.after, "string");
+        assert.doesNotMatch(decoded(first.after!), /hidden|a-hidden-key/);
+        assert.doesNotMatch(JSON.stringify(first), /hidden|secret/);
+
+        // The cursor goes on to the row that the reader sees.
+        after = first.after;
+        await say(app(), id, "PEEK cards");
+        assert.deepEqual((answers.at(-1) as { rows: object[] }).rows, [{ text: "in shared" }]);
+
+        // A tab reads `notes` with only `title` declared: its cursor holds no key of the table.
+        after = undefined;
+
+        for (const [key, title] of [
+            ["n-undeclared-1", "One"],
+            ["n-undeclared-2", "Two"],
+        ]) {
+            await it.call("x/notes/put/notes", {
+                body: { id: key, title, secret: "hidden", at: 1 },
+            });
+        }
+
+        const tab = (query: object) =>
+            it.call<{ rows: object[]; after?: string }>("data/notes/read", {
+                body: { table: "notes", op: { kind: "query", query } },
+            });
+        const page = (await tab({ limit: 1 })).body;
+
+        assert.deepEqual(page.rows, [{ title: "One" }]);
+        assert.doesNotMatch(decoded(page.after!), /n-undeclared/);
+        assert.deepEqual((await tab({ limit: 1, after: page.after })).body.rows, [
+            { title: "Two" },
+        ]);
+
+        // Another reader's cursor, or a store cursor made by hand, is refused.
+        after = page.after;
+        await say(app(), id, "PEEK cards");
+        assert.match(String(answers.at(-1)), /not one of this read/);
+
+        const forged = Buffer.from(
+            JSON.stringify({ t: "notes", o: ["id"], d: "asc", v: ["n-undeclared-1"] }),
+        ).toString("base64url");
+
+        assert.equal((await tab({ limit: 1, after: forged })).status, 409);
+    } finally {
+        delete (globalThis as { dataPeek?: unknown }).dataPeek;
+        await it.close();
+    }
+});
+
+test("a row grant revoked between the read and the answer takes the row out of Pi's answer", async () => {
+    const it = await world();
+    const manifest = structuredClone(MANIFEST);
+
+    (manifest.data.tables.feed as Record<string, unknown>).share = "rows";
+    (manifest.data.tables.tags as Record<string, unknown>).share = "rows";
+
+    const source = NOTES.replace(
+        'web.client("notes.js");',
+        `web.client("notes.js");
+    web.route("POST", "share", async (request: any) => {
+        const feed = (globalThis as any).dataTest.feed;
+        const { rows, revision } = await feed.query(request, { limit: 1 });
+
+        return web.saveRecords(request, {
+            feed: { revision, changes: [{ grant: rows[0].id, user: request.body.id, access: request.body.access }] },
+        });
+    });`,
+    );
+    const answers: unknown[] = [];
+    let revoke: (() => Promise<void>) | undefined;
+
+    (globalThis as { dataPeek?: unknown }).dataPeek = async (api: unknown, table: string) => {
+        const answer = await it.app.data!.agentRead({
+            module: "notes",
+            request: api as never,
+            tool: "peek",
+            table,
+            op: { kind: "query" },
+            live: async (check) => {
+                if (check === "before-answer" && revoke !== undefined) {
+                    const once = revoke;
+
+                    revoke = undefined;
+                    await once();
+                }
+            },
+        });
+
+        answers.push(answer);
+
+        return answer;
+    };
+
+    try {
+        await it.dropIn(files(manifest, source), "notes.ts");
+        (probe() as { feed?: unknown }).feed = (
+            it.app.data as unknown as {
+                version(module: string): {
+                    tables: Map<string, { records: { handle: unknown } }>;
+                };
+            }
+        )
+            .version("notes")
+            .tables.get("feed")!.records.handle;
+
+        const put = await it.call("x/notes/put/feed", {
+            body: { title: "shared row", secret: "no" },
+        });
+
+        assert.equal(put.status, 200, put.text);
+
+        const vic = it.person("Vic", "viewer");
+
+        const grant = async (access: string | null) => {
+            const shared = await it.call("x/notes/share", { body: { id: vic, access } });
+
+            assert.equal(shared.status, 200, shared.text);
+        };
+
+        await grant("read");
+
+        // Pi, with Vic in the session: the grant goes between the read and the answer.
+        const id = await newSession(it.app);
+
+        await loadTools(it.app, id, "notes_peek");
+        revoke = () => grant(null);
+        await say(it.app, id, "PEEK feed");
+        assert.deepEqual(answers.at(-1), { rows: [] });
+        assert.doesNotMatch(JSON.stringify(answers), /shared row/);
+    } finally {
+        delete (globalThis as { dataPeek?: unknown }).dataPeek;
+        await it.close();
+    }
+});
+
+test("a version that fails its manifest check pins no tier (Neon N5)", async () => {
+    const it = await world();
+
+    try {
+        // The code provides a service that the manifest does not list: the check refuses it after setup.
+        const code = NOTES.replace(
+            'web.client("notes.js");',
+            'web.client("notes.js"); web.provide({ ping: () => 1 });',
+        );
+
+        await it.dropIn(files(MANIFEST, code), "notes.ts").catch(() => {});
+        assert.match(it.error("notes.ts") ?? "", /provides/);
+
+        let pins: unknown;
+
+        try {
+            pins = JSON.parse(readFileSync(join(it.data, TIER_PINS_FILE), "utf8")).modules?.notes;
+        } catch {
+            pins = undefined;
+        }
+
+        assert.equal(pins, undefined, "no pin for a version that never went live");
+    } finally {
+        await it.close();
+    }
+});

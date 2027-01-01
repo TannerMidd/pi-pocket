@@ -77,6 +77,7 @@ import {
 } from "./extension-web.ts";
 import type { ExtensionModule, PocketHost, WebAccess } from "./host.ts";
 import { editRefusal } from "./api/module-edits.ts";
+import type { ModuleManifest } from "./api/manifest.ts";
 import type { ModuleReach } from "./config.ts";
 import { type ModuleEdit, type ModuleEditInfo, type ModuleEdits, wider } from "./module-edits.ts";
 import { resolveMessageRecovery } from "./app/message-recovery.ts";
@@ -94,6 +95,7 @@ import {
     readUndo,
     recoverStages,
     type Staged,
+    stageSaved,
     versionOf,
 } from "./staged-dropins.ts";
 import { checkManifestPart, readManifest } from "./module-manifest.ts";
@@ -216,6 +218,8 @@ interface Swap {
     };
     /** One of several that go live as one (`members`): it loaded whole, and `applyGroup` installs it with the others. */
     group?: { members: ReadonlySet<string>; explicit: boolean; hold(version: Held): void };
+    /** The owner's card (or an Undo to bytes they approved) covers this version's powers: it may reach further. */
+    approved?: boolean;
 }
 
 /** A version that loaded and is not installed. Whoever holds it installs it, or discards its part. */
@@ -447,8 +451,12 @@ export class ExtensionLoader {
     /** The import rules of each edited version's folder, kept while the server runs: old code may still import. */
     readonly #editImports = new Map<string, () => void>();
     readonly #editFailed: (file: string, revision: string, why: string) => void;
-    readonly #holdSave:
-        ((file: string, event: "save" | "start" | "loaded") => string | undefined) | undefined;
+    readonly #holdSave: HoldSave | undefined;
+    readonly #powers: Powers | undefined;
+    /** What each drop-in version that loads reaches, and whether the owner approved it, until it is published. */
+    readonly #reaches = new WeakMap<WebPart, { reach: ModuleReach; approved: boolean }>();
+    /** The own files of each drop-in version that runs, as they were when it went live: a held save goes back to them. */
+    readonly #ranFiles = new Map<string, Map<string, Buffer>>();
     /** Drop-ins whose direct save waits for the owner's card: what runs is not what is on disk. */
     readonly #held = new Set<string>();
     /** The depth tracks' hooks of staged changes (`loader-hooks.ts`). None while every depth flag is off. */
@@ -483,10 +491,15 @@ export class ExtensionLoader {
             /** The depth tracks' hooks (`loader-hooks.ts`). Without it, none run. */
             hooks?: LoaderHooks;
             /**
-             * A direct save of a drop-in that is on waits for a card when this names its app (design §2.4 rule 7,
-             * "Let Pi update this app" off): the version that runs stays. Undefined: it loads, as in beta 4.
+             * A direct save of a drop-in that is on waits for a card when this names its app (design §2.4 rule 7: a
+             * wider power, or "Let Pi update this app" off): the version that runs stays. Undefined: it loads.
              */
-            holdSave?: (file: string, event: "save" | "start" | "loaded") => string | undefined;
+            holdSave?: HoldSave;
+            /**
+             * The 1 rule for a drop-in's powers (design §2.4 rule 7, §3): a version that the owner did not approve and that
+             * reaches further than the approved one is not published. Undefined: no check, as in beta 4.
+             */
+            powers?: Powers;
         } = {},
     ) {
         this.#registry = registry;
@@ -506,6 +519,7 @@ export class ExtensionLoader {
         this.#groups = options.groups;
         this.#hooks = options.hooks;
         this.#holdSave = options.holdSave;
+        this.#powers = options.powers;
 
         if (options.holdSave !== undefined) {
             // A browser module's save waits for the same card (`extension-web.ts`).
@@ -910,7 +924,15 @@ export class ExtensionLoader {
         }
 
         if (this.enabled(file)) {
-            await this.reload(file);
+            const module = this.#module(file);
+
+            // The owner turned it on with these files: they are the approved ones.
+            if (module?.directory === this.#dropIn && module?.source === "drop-in") {
+                this.#holdSave?.(file, "loaded");
+            }
+
+            await this.#reload(file, true);
+            this.#held.delete(file);
 
             return;
         }
@@ -921,6 +943,7 @@ export class ExtensionLoader {
     #uninstall(file: string): void {
         // A load still running for it installs nothing.
         this.#generation(file);
+        this.#ranFiles.delete(file);
         this.#sources.delete(file);
         this.#helpers.delete(file);
         this.#syncWatches();
@@ -954,18 +977,41 @@ export class ExtensionLoader {
 
     /**
      * Import a module again and install what it builds. When a newer load (or turning the module off) overtakes this
-     * one, it installs nothing and answers what is installed: the newer one reports for itself.
+     * one, it installs nothing and answers what is installed: the newer one reports for itself. A drop-in whose files
+     * wait for the owner's card (`holdSave`) does not load: it throws `HeldSave`. `card`: the digest of the files that
+     * the owner's card showed, which load.
      */
-    async reload(file: string): Promise<Extension[]> {
-        return (await this.#reload(file)) ?? this.#installed.get(file) ?? [];
+    async reload(file: string, card?: string): Promise<Extension[]> {
+        const module = this.#module(file);
+
+        if (module?.source === "drop-in" && module.directory === this.#dropIn) {
+            const app = this.#holdSave?.(file, "save", card);
+
+            if (app !== undefined) {
+                this.#hold(
+                    file,
+                    app,
+                    this.#running.has(file)
+                        ? "the version before still runs"
+                        : "no version of it runs",
+                );
+
+                throw new HeldSave(file, app);
+            }
+        }
+
+        return (await this.#reload(file, card !== undefined)) ?? this.#installed.get(file) ?? [];
     }
 
-    /** `reload`, answering nothing when a newer load overtook this one. */
-    async #reload(file: string): Promise<Extension[] | undefined> {
+    /**
+     * `reload`, answering nothing when a newer load overtook this one. `approved`: the owner approved these files (a
+     * card, or turning it on), so they may reach further than the version before.
+     */
+    async #reload(file: string, approved = false): Promise<Extension[] | undefined> {
         const module = this.#module(file);
 
         try {
-            return await this.#load(file, true);
+            return await this.#load(file, true, undefined, undefined, approved);
         } catch (failure) {
             let error = failure;
 
@@ -1099,6 +1145,11 @@ export class ExtensionLoader {
             };
             /** 1 member of an app change: the app's notice says it, not 1 for each member. */
             quiet?: boolean;
+            /**
+             * The owner's card covers this version, so it may reach further than the approved one. Default: true for an
+             * Undo (it goes back to bytes the owner approved) and for a first version (its card turned it on).
+             */
+            approved?: boolean;
         },
     ): Promise<readonly string[]> {
         const { first } = options;
@@ -1149,6 +1200,7 @@ export class ExtensionLoader {
             const swap: Swap = {
                 module,
                 allowed: undefined,
+                approved: options.approved ?? (options.undo === true || first !== undefined),
                 choose: () => {
                     options.still();
                     settled(generation);
@@ -1302,7 +1354,7 @@ export class ExtensionLoader {
         return running;
     }
 
-    /** A member's files on disk wait for the owner's card: said once, with the app and the file. */
+    /** A drop-in's files on disk wait for the owner's card: said once, with the app and the file. */
     #hold(file: string, app: string, runs: string): void {
         if (this.#held.has(file)) {
             return;
@@ -1311,25 +1363,68 @@ export class ExtensionLoader {
         this.#held.add(file);
         this.#notify(
             "warning",
-            `${file} changed on disk, and ${runs}: it is a member of the app ${app}, which asks before each change. Ask Pi to apply it: the card shows the change.`,
+            `${file} changed on disk, and ${runs}: the app ${app} asks before this change (a wider power always asks). Ask Pi to apply it: the card shows the change.`,
         );
     }
 
     /**
-     * Whether a direct save of this drop-in waits for the owner's card: its files on disk are not the ones that run.
-     * Over once the version on disk runs, or the files are put back.
+     * A held save that the owner's card approved, as a staged change (`stageSaved`): its files go to the staged folder,
+     * and those of the version that runs go back in place, so the normal staged apply tries it and keeps an Undo.
+     * Undefined when no version of it runs: then nothing can go back, and the save loads as it is.
      */
-    held(file: string): boolean {
-        if (!this.#held.has(file)) {
-            return false;
+    stageSaved(file: string): Staged | undefined {
+        const running = this.#ranFiles.get(file);
+        const module = this.#module(file);
+
+        if (
+            running === undefined ||
+            this.#dropIn === undefined ||
+            module?.directory !== this.#dropIn ||
+            !this.#running.has(file) ||
+            this.#loading.has(file)
+        ) {
+            return undefined;
         }
 
-        // Its files are the approved ones again (put back, or approved since): over.
-        if (this.#holdSave?.(file, "save") === undefined) {
+        const change = stageSaved(this.#dropIn, file, running);
+
+        // The files in place are the ones that run: the watch's event for them loads nothing.
+        this.#stamps.set(file, stampOf(join(this.#dropIn, file)));
+        this.#held.delete(file);
+
+        return change;
+    }
+
+    /**
+     * Whether a direct save of this drop-in waits for the owner's card: its files on disk are not the ones that run,
+     * also when no watch saw the save yet. Over once the version on disk runs, or the files are put back.
+     */
+    held(file: string): boolean {
+        const module = this.#module(file);
+
+        if (
+            module?.source !== "drop-in" ||
+            module.directory !== this.#dropIn ||
+            !this.#isOn(module) ||
+            this.#loading.has(file)
+        ) {
+            return this.#held.has(file);
+        }
+
+        const app = this.#holdSave?.(file, "save");
+
+        // Its files are the approved ones (put back, or approved since), or Pi may update them: over.
+        if (app === undefined) {
             this.#held.delete(file);
 
             return false;
         }
+
+        this.#hold(
+            file,
+            app,
+            this.#running.has(file) ? "the version before still runs" : "no version of it runs",
+        );
 
         return true;
     }
@@ -1952,7 +2047,7 @@ export class ExtensionLoader {
                 registry.swap();
 
                 for (const [at, each] of held.entries()) {
-                    this.#runs(each.module, each.installed, sources[at]!);
+                    this.#runs(each.module, each.installed, sources[at]!, true, each.part);
                 }
 
                 // All of them are in place, and the files are theirs. Only now does code that is not the app's hear it.
@@ -2425,6 +2520,7 @@ export class ExtensionLoader {
         cacheBust: boolean,
         until?: number,
         swap?: Swap,
+        approved = false,
     ): Promise<Extension[]> {
         const module = swap?.module ?? this.#module(file);
 
@@ -2461,7 +2557,7 @@ export class ExtensionLoader {
         );
 
         try {
-            return await this.#build(module, generation, cacheBust, deadline, swap);
+            return await this.#build(module, generation, cacheBust, deadline, swap, approved);
         } catch (error) {
             // A load that no longer counts fails quietly too: the newer load, or the module turned off, says what holds.
             if (!(error instanceof Overtaken) && !this.#isLatest(file, generation)) {
@@ -2491,6 +2587,7 @@ export class ExtensionLoader {
         cacheBust: boolean,
         deadline: number,
         swap?: Swap,
+        approvedLoad = false,
     ): Promise<Extension[]> {
         const { file } = module;
         // An address for this load alone, even in the same millisecond. Drop-ins always get a fresh helper graph,
@@ -2670,6 +2767,43 @@ export class ExtensionLoader {
                 // Finish registration before the first host wait. Delayed code cannot add a store after preflight.
                 part.sealed = true;
                 this.#checkNames(file, extensions, undefined, swap?.group?.members);
+
+                // The 1 rule for powers, before any trial or publication: what the owner did not approve reaches no
+                // further than what they approved last. A group change always had its card.
+                const approved =
+                    approvedLoad || swap?.approved === true || swap?.group !== undefined;
+                const reach: ModuleReach = {
+                    ...this.#webs.reach(
+                        part,
+                        {
+                            extensions: reached.extensions,
+                            tools: [...reached.tools, ...agentTools],
+                        },
+                        pip === true,
+                    ),
+                    server: true,
+                    ...reachOfManifest(part, manifest),
+                };
+
+                this.#reaches.set(part, { reach, approved });
+
+                if (!approved && module.directory === this.#dropIn && this.#powers !== undefined) {
+                    const more = this.#powers.check(file, reach, swap?.staged === undefined);
+
+                    if (more.length > 0) {
+                        if (swap?.staged === undefined) {
+                            this.#hold(
+                                file,
+                                this.#holdSave?.(file, "save") ?? file.replace(/\.ts$/, ""),
+                                this.#running.has(file)
+                                    ? "the version before still runs"
+                                    : "no version of it runs",
+                            );
+                        }
+
+                        throw new WiderReach(file, more);
+                    }
+                }
             } else if (this.#edits !== undefined) {
                 const reach = {
                     ...this.#webs.reach(part, reached, pip === true),
@@ -2857,7 +2991,7 @@ export class ExtensionLoader {
                 throw error;
             }
 
-            this.#runs(module, installed, sources, staged !== undefined);
+            this.#runs(module, installed, sources, staged !== undefined, part);
 
             this.#webs.commit(part, [
                 ...installed.flatMap((extension) => declared(extension).tools),
@@ -2889,6 +3023,7 @@ export class ExtensionLoader {
         installed: Extension[],
         sources: RunningSources,
         staged = true,
+        part?: WebPart,
     ): void {
         this.#installed.set(file, installed);
         this.#errors.delete(file);
@@ -2898,6 +3033,18 @@ export class ExtensionLoader {
         // What runs now is what the owner approved (or a version from before apps asked): its digest is kept.
         if (directory === this.#dropIn) {
             this.#holdSave?.(file, "loaded");
+
+            try {
+                this.#ranFiles.set(file, readOwn(directory, file));
+            } catch {
+                this.#ranFiles.delete(file);
+            }
+
+            const reached = part === undefined ? undefined : this.#reaches.get(part);
+
+            if (reached !== undefined) {
+                this.#powers?.approve(file, reached.reach, reached.approved);
+            }
         }
 
         if (staged && sources.graph !== undefined) {
@@ -3547,6 +3694,49 @@ export class ExtensionLoader {
     }
 }
 
+/**
+ * Asked before a drop-in's files load from its folder (`customizations.ts` `holdSave`): the app's name when they wait
+ * for the owner's card. `loaded`: a version went live, or the owner turned it on. `card`: the digest that a card showed.
+ */
+type HoldSave = (
+    file: string,
+    event: "save" | "start" | "loaded",
+    card?: string,
+) => string | undefined;
+
+/** The 1 rule for a drop-in's powers (`customizations.ts`): `check` answers what reaches further, in words. */
+type Powers = {
+    /** What `reach` has that the approved version does not. `disk`: the files in the folder, not a staged version. */
+    check(file: string, reach: ModuleReach, disk: boolean): string[];
+    /** A version went live: it is the approved one when the owner approved it, or when none was known. */
+    approve(file: string, reach: ModuleReach, approved: boolean): void;
+};
+
+/** A version that reaches further than the owner approved is not published: only a card can allow it. */
+export class WiderReach extends HttpError {
+    readonly file: string;
+    readonly more: readonly string[];
+
+    constructor(file: string, more: readonly string[]) {
+        super(
+            409,
+            `${file} reaches further than the owner approved: ${more.join("; ")}. The version before still runs. It needs the owner's card: call change apply with this file.`,
+        );
+        this.file = file;
+        this.more = more;
+    }
+}
+
+/** A drop-in's files that wait for the owner's card do not load: the version before runs. */
+export class HeldSave extends HttpError {
+    constructor(file: string, app: string) {
+        super(
+            409,
+            `${file} changed on disk and waits for the owner's card: the app ${app} asks before this change. Ask Pi to apply it: the card shows the change.`,
+        );
+    }
+}
+
 /** A load that a newer one, or turning the module off, overtook: it installs nothing, and is no failure. */
 class Overtaken extends Error {
     constructor(file: string) {
@@ -3852,4 +4042,15 @@ export function watchTree(
         clearTimeout(timer);
         watcher.close();
     };
+}
+
+/** What a version's store quota adds to its `ModuleReach`: the store's own, else the manifest's. */
+function reachOfManifest(
+    part: WebPart,
+    manifest: ModuleManifest | undefined,
+): Pick<ModuleReach, "quotaMiB"> {
+    const store = part.depth.get("owned-stores") as { spec?: { quotaMiB?: number } } | undefined;
+    const quotaMiB = store?.spec?.quotaMiB ?? manifest?.data?.quotaMiB;
+
+    return quotaMiB === undefined ? {} : { quotaMiB };
 }
