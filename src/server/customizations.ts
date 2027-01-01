@@ -1246,23 +1246,29 @@ export class Customizations {
             ].join("\n");
         }
 
-        if (action === "undo") {
-            const refused = await this.#confirmStoreUndo(file, summary, api, by, context);
+        // The Undo that was checked (and, when it puts a store back, shown to the owner): the loader takes back this one
+        // only, not one that a change queued before it left in its place.
+        let approved: Staged | undefined;
 
-            if (refused !== undefined) {
-                return refused;
+        if (action === "undo") {
+            const checked = await this.#confirmStoreUndo(file, summary, api, by, context);
+
+            if (typeof checked === "string") {
+                return checked;
             }
+
+            approved = checked;
         }
 
-        if (action === "undo" && readUndo(realpathSync.native(this.#folder), file).first) {
-            return this.#undoFirst(file, id, by, signal);
+        if (approved?.first) {
+            return this.#undoFirst(file, id, by, approved, signal);
         }
 
         const check: ViewCheck | undefined = localId ? { ...asked, localId, signal } : undefined;
 
         return this.#withView(check, () =>
             module?.enabled === true
-                ? this.#stageEnabled(file, action, id, by, from, signal, check)
+                ? this.#stageEnabled(file, action, id, by, from, signal, check, approved)
                 : this.#stageFirst(
                       file,
                       action,
@@ -1285,6 +1291,7 @@ export class Customizations {
         from: Turn | undefined,
         signal?: AbortSignal,
         check?: ViewCheck,
+        approved?: Staged,
     ): Promise<string> {
         const still = () => this.#still(id, by, signal);
         let trial;
@@ -1293,22 +1300,18 @@ export class Customizations {
         let lines: string[] = [];
 
         try {
-            let release: Staged | undefined;
+            const directory = realpathSync.native(this.#folder);
+            // Every Undo gives the loader the one that was checked, with its store snapshot.
+            let release: Staged | undefined =
+                action === "undo" ? (approved ?? readUndo(directory, file)) : undefined;
 
             // An Undo that puts an owned store back to its snapshot says so too.
             if (!this.#app.loaderHooks.empty) {
-                lines = this.#reviewLines(
-                    (action === "apply" ? readStage : readUndo)(
-                        realpathSync.native(this.#folder),
-                        file,
-                    ),
-                );
+                lines = this.#reviewLines(release ?? readStage(directory, file));
             }
 
             if (from?.appTab) {
-                const directory = realpathSync.native(this.#folder);
-
-                release = (action === "undo" ? readUndo : readStage)(directory, file);
+                release ??= readStage(directory, file);
 
                 if (hasScript(release)) {
                     from = await this.#resume(from, still, signal);
@@ -1404,7 +1407,7 @@ export class Customizations {
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         by: string,
         context: Context,
-    ): Promise<string | undefined> {
+    ): Promise<string | Staged> {
         const directory = realpathSync.native(this.#folder);
         const module = file.replace(/\.ts$/, "");
 
@@ -1412,15 +1415,15 @@ export class Customizations {
             try {
                 return readUndo(directory, file);
             } catch {
-                // The Undo itself says why there is none.
                 return undefined;
             }
         };
 
-        const release = current();
+        // It says why there is none.
+        const release = readUndo(directory, file);
 
-        if (release === undefined || !undoRestoresStore(release)) {
-            return undefined;
+        if (!undoRestoresStore(release)) {
+            return release;
         }
 
         const digest = undoDigest(release);
@@ -1451,7 +1454,7 @@ export class Customizations {
             );
         }
 
-        return undefined;
+        return now;
     }
 
     /** What a staged Undo of the last change of `file` does: its files, and an owned store that the change migrated. */
@@ -2348,6 +2351,7 @@ export class Customizations {
         file: string,
         id: ConversationId,
         by: string,
+        approved: Staged,
         signal?: AbortSignal,
     ): Promise<string> {
         const user = this.#app.steeringUser(id, by);
@@ -2358,7 +2362,11 @@ export class Customizations {
                 throw new Error("the request ended first");
             }
 
-            await this.#withdraw(file, user, undefined, () => this.#still(id, by, signal));
+            await this.#app.loader.withdrawStaged(file, {
+                approved,
+                still: () => this.#still(id, by, signal),
+                turnOff: () => this.#app.setExtensionEnabled(user, file, false),
+            });
         } catch (error) {
             throw new Error(
                 `Not taken back: ${describe(error)}\n${file} is ${this.#dropIn(file)?.enabled === true ? "on" : "off"}, and newer files stay.`,

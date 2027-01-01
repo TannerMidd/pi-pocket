@@ -1071,6 +1071,12 @@ export class ExtensionLoader {
                 options.release ??
                 (options.undo ? readUndo : readStage)(directory, file);
 
+            // An Undo takes back the very change that was checked, with its store snapshot: not one that a change
+            // queued before it left in its place.
+            if (options.undo && options.release !== undefined && first === undefined) {
+                checkStage(directory, change);
+            }
+
             // The version that runs is the one that comes back when this one fails: it must be the one on disk.
             const settled = (generation?: number) => {
                 if (first !== undefined) {
@@ -2125,6 +2131,8 @@ export class ExtensionLoader {
         options: {
             expected?: string;
             removal?: Staged;
+            /** The Undo that was checked (`readUndo`): nothing else is taken back. */
+            approved?: Staged;
             still: () => void;
             turnOff: () => Promise<void>;
         },
@@ -2135,6 +2143,11 @@ export class ExtensionLoader {
             }
 
             const directory = this.#dropIn;
+
+            if (options.approved !== undefined) {
+                checkStage(directory, options.approved);
+            }
+
             const withdrawing = options.expected !== undefined;
             const change = options.removal ?? readUndo(directory, file, withdrawing);
 

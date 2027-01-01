@@ -648,6 +648,8 @@ export function checkStage(directory: string, change: Staged): void {
         same =
             now.first === change.first &&
             differences(now.digests, change.digests).length === 0 &&
+            // An Undo also puts back what the hooks kept with its change: an owned store's snapshot.
+            JSON.stringify(now.recorded ?? null) === JSON.stringify(change.recorded ?? null) &&
             now.shared.size === change.shared.size &&
             differences(now.sharedDigests, change.sharedDigests).length === 0 &&
             differences(now.base, change.base).length === 0;

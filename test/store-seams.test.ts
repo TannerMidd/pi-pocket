@@ -471,6 +471,74 @@ test("a staged Undo that puts a store back waits for the owner's tap on a card t
     assert.deepEqual(rows(app, "zeta"), ["a"]);
 });
 
+test("a files-only Undo queued behind a migration is refused, and puts no snapshot back", async (t) => {
+    const app = await openApp(model, join(root, "store-undo-queued"));
+    const dropIns = join(app.dataDir, "extensions");
+    const file = "kappa.ts";
+    const { readUndo } = await import("../src/server/staged-dropins.ts");
+    const { undoRestoresStore } = await import("../src/server/owned-store-disclosure.ts");
+
+    t.after(() => app.close());
+    write(dropIns, { [file]: storeModule("kappa", 1) });
+    await until(() => app.loader.list().some((each) => each.file === file), file);
+    await app.setExtensionEnabled(owner(app), file, true);
+    await fill(app, "kappa", 1, ["a"]);
+
+    // A change of files only: its Undo needs no card, and puts no store back.
+    write(beginStage(dropIns, file).folder, {
+        [file]: `${storeModule("kappa", 1)}// files only\n`,
+    });
+    await app.loader.applyStaged(file, { still: () => {} });
+    assert.equal(undoRestoresStore(readUndo(dropIns, file)), false);
+
+    // A migration waits in the queue, after its snapshot.
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    let paused = false;
+    const unpause = app.depth.ownedStores!.pauseAt("kappa", "snapshot-captured", async () => {
+        paused = true;
+        await held;
+    });
+
+    write(beginStage(dropIns, file).folder, { [file]: storeModule("kappa", 2) });
+
+    const migration = app.loader.applyStaged(file, { still: () => {} });
+
+    await until(() => paused, "the migration's snapshot");
+
+    // The files-only Undo is checked now, and waits behind the migration.
+    const applyStaged = app.loader.applyStaged.bind(app.loader);
+    let queued = false;
+
+    app.loader.applyStaged = (each, options) => {
+        queued ||= each === file && options.undo === true;
+
+        return applyStaged(each, options);
+    };
+
+    const id = await newSession(app);
+    const { submissionId } = await app.commands.submit(id, owner(app), {
+        text: `apply ${JSON.stringify({ kind: "extension_staged", file, action: "undo", summary: "kappa" })}`,
+        requestId: crypto.randomUUID(),
+    });
+
+    await until(() => queued, "the queued Undo");
+    unpause();
+    letGo();
+    await migration;
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+
+    // The migration stays, with its store and the Undo that would put its snapshot back.
+    assert.equal(served(app, "kappa"), 2);
+    assert.deepEqual((await app.depth.ownedStores!.state("kappa")).tableVersions, { events: 2 });
+    assert.equal(undoRestoresStore(readUndo(dropIns, file)), true);
+    assert.equal(app.approvals.forConversation(id).length, 0, "no card was shown");
+    assert.match(
+        (await modelTexts(app, id)).find((text) => text.includes("Not applied")) ?? "",
+        /changed meanwhile/,
+    );
+});
+
 test("the Undo of a staged change that turned a drop-in on and migrated its store waits for the owner's tap", async (t) => {
     const app = await openApp(model, join(root, "store-undo-first"));
     const dropIns = join(app.dataDir, "extensions");
