@@ -6,7 +6,7 @@
 // seams below. Each seam is a request to the track that owns it; until the track lands it, the test skips and says so.
 import { type App, openApp, owner, root, scriptedModel } from "../helpers.ts";
 import type { TestContext } from "node:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -161,10 +161,14 @@ export async function openWorld(
         },
         enable: (file, on) => app.setExtensionEnabled(owner(app), file, on),
         async applyStaged(file, files) {
+            // The app stages in the folder's native path, as `customizations.ts` does: on Windows the test root can be
+            // a short path (C:\Users\RUNNER~1), and the staged folder's link check compares native paths.
+            const directory = realpathSync.native(folder);
+
             // A refused change leaves its draft. As the owner would, move it away and stage again.
             const begin = () => {
                 try {
-                    return beginStage(folder, file).folder;
+                    return beginStage(directory, file).folder;
                 } catch (error) {
                     const left = /^(.*) already has changes that are not live/.exec(
                         (error as Error).message,
@@ -176,7 +180,7 @@ export async function openWorld(
 
                     rmSync(left, { recursive: true, force: true });
 
-                    return beginStage(folder, file).folder;
+                    return beginStage(directory, file).folder;
                 }
             };
 

@@ -311,8 +311,17 @@ test("a prebuilt native addon is locked, built offline, checked, loaded, and und
         assert.equal(liveReceipt(world.folder, MODULE)?.buildDigest, built.receipt.buildDigest);
     } finally {
         await world.close();
-        // Kept artifacts are read-only: remove them before cleanUp.
-        removeFolder(join(world.folder, ".artifacts"));
+
+        // Kept artifacts are read-only: remove them before cleanUp. Windows keeps the file of a loaded native addon
+        // open until the process ends, and Node cannot unload it: this test process loaded the v1 addon, so its file
+        // stays, and cleanUp says what it could not remove.
+        try {
+            removeFolder(join(world.folder, ".artifacts"));
+        } catch (error) {
+            if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") {
+                throw error;
+            }
+        }
     }
 });
 
