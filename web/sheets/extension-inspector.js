@@ -13,6 +13,7 @@ import { Collapse, focusLost, html, Icon, Loader, shortPath, Switch } from "../u
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
 import { iconOf, stateOf, summaryOf } from "./extension-library-model.js";
 import { RecordRecovery } from "./record-recovery.js";
+import { ModuleData } from "./extension-data.js";
 
 /** What Lancet Guard does here, given the module's switch and Pi's own setting. */
 export function guardNote(module, guard) {
@@ -902,6 +903,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         }
         ${module.enabled && html`<${ExtensionPreferences} module=${slug} />`}
         ${owner && dropIn && !module.enabled && html`<${RecordRecovery} module=${slug} />`}
+        ${owner && html`<${ModuleData} module=${slug} />`}
         <details class="ext-inspector-details">
             <summary><${Icon} name="terminal" size=${15} /> Technical details</summary>
             <div class="small mono">${
