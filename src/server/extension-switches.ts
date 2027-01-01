@@ -39,6 +39,29 @@ function entry(app: PocketApp, file: string): string {
     return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 }
 
+/**
+ * True when the live file is the one that the host's last staged apply of it left (its journal,
+ * `.staged/<module>/applied/change.json`, `after`): a card, "Let Pi update this app", or its Undo replaced it, not a
+ * hand. Any other bytes are not the host's.
+ */
+function hostApplied(app: PocketApp, file: string): boolean {
+    const folder = join(app.dataDir, "extensions");
+
+    try {
+        const journal = JSON.parse(
+            readFileSync(
+                join(folder, ".staged", file.slice(0, -3), "applied", "change.json"),
+                "utf8",
+            ),
+        ) as { after?: Record<string, string> };
+        const live = digestsOf(new Map([[file, readFileSync(join(folder, file))]]));
+
+        return journal.after?.[file] !== undefined && journal.after[file] === live[file];
+    } catch {
+        return false;
+    }
+}
+
 export function activation(
     app: PocketApp,
     file: string,
@@ -225,7 +248,18 @@ export function reviewSwitch(app: PocketApp, target: SwitchTarget) {
         }
 
         if (transformation && app.config.extensionActivations[file]?.entry !== entry(app, file)) {
-            throw new Error(`${file} was replaced. Review the current files explicitly instead.`);
+            if (!hostApplied(app, file)) {
+                throw new Error(
+                    `${file} was replaced. Review the current files explicitly instead.`,
+                );
+            }
+
+            // The host's own apply (a card, or "Let Pi update this app") replaced the file: keep its record.
+            app.config.setExtensionEnabled(
+                file,
+                module.enabled,
+                activation(app, file, app.config.extensionActivations[file]!.transformation),
+            );
         }
 
         if (module.enabled) {
