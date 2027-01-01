@@ -41,7 +41,7 @@ test("after Pi's edit, off by app takes 1 card; a file replaced by hand is still
 
         const path = join(world.dropIns, "shell.ts");
 
-        writeFileSync(`${path}.new`, member("shell", 3)["shell.ts"]);
+        writeFileSync(`${path}.new`, member("shell", 3)["shell.ts"]!);
         renameSync(`${path}.new`, path);
 
         const refused = await world.call({ action: "off", app: "pair", summary: "Off" });
