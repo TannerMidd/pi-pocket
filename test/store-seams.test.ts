@@ -1,7 +1,7 @@
 // The seams of owned stores (depth seam batch 2): knot ops of a store's intent journal, the store disclosure on the
 // approval cards of drop-ins, and owned stores through staged group changes and the withdrawal of a first activation.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -424,4 +424,52 @@ test("the answers of a change that migrated a store say that its Undo loses the 
         /Undo puts the owned store of zeta back to its snapshot from before this change: store writes saved since then are lost\./,
     );
     assert.equal(served(app, "zeta"), 1);
+});
+
+test("a drop-in opens only the store that its files declare, and its card promises no more", async (t) => {
+    const app = await openApp(model, join(root, "store-dynamic"));
+    const dropIns = join(app.dataDir, "extensions");
+    const { disclosureLines, storeDisclosure } =
+        await import("../src/server/owned-store-disclosure.ts");
+
+    t.after(() => app.close());
+
+    // The card says what Pi Pocket does, and that the server code runs with the owner's rights.
+    const lines = disclosureLines(
+        storeDisclosure(
+            "eta",
+            { purpose: "x", quotaMiB: undefined, durableIntents: false, tables: undefined },
+            {},
+        ),
+    ).join("\n");
+
+    assert.doesNotMatch(lines, /accounts|secrets|approval decisions/);
+    assert.match(lines, /server code still runs with your rights/);
+    assert.match(lines, /declared at run time\): Pi Pocket refuses it at activation/);
+
+    // A table made at run time: the card could not show it, so the drop-in does not load, and nothing opens.
+    write(dropIns, {
+        "eta.ts": `import { str, table } from "pi-pocket/store";
+
+const name = ["ev", "ents"].join("");
+
+export default (_host, web) => {
+    web.store({
+        optIn: true,
+        purpose: "Made at run time.",
+        tables: [table(name, { version: 1, columns: { id: str() }, key: ["id"] })],
+    });
+
+    return [];
+};
+`,
+    });
+    await until(() => app.loader.list().some((each) => each.file === "eta.ts"), "eta");
+    await app.setExtensionEnabled(owner(app), "eta.ts", true).catch(() => {});
+    assert.match(
+        app.loader.list().find((each) => each.file === "eta.ts")?.error ?? "",
+        /approval did not cover: its tables could not be read before it ran/,
+    );
+    assert.equal(app.depth.ownedStores!.liveBinding("eta"), undefined);
+    assert.equal(existsSync(storeFile(app.dataDir, "eta")), false);
 });

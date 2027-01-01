@@ -129,7 +129,7 @@ export function disclosureLines(disclosure: OwnedStoreDisclosure): string[] {
               ]
             : []),
         "Access rules: This extension owns this SQLite database and enforces its own read/write permissions. Pi Pocket does not filter individual rows inside it.",
-        `What Pi Pocket still guarantees: Isolated single-writer database file, ${quotaMiB} MiB storage cap, mandatory off-thread snapshot before migrations, owner-only export and deletion, and no access to your accounts, secrets, or approval decisions.`,
+        `What Pi Pocket still guarantees: Isolated single-writer database file, ${quotaMiB} MiB storage cap, mandatory off-thread snapshot before migrations, and owner-only export and deletion. The extension's server code still runs with your rights.`,
         "Recovery & Undo: Table migrations are forward-only. Pi Pocket saves a whole-store snapshot before migrating; restoring it undoes the migration and discards store edits saved afterward (conversation history stays unchanged).",
     ];
 }

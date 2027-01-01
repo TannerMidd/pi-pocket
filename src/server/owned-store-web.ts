@@ -34,7 +34,7 @@ import {
     type StoreOpLedgerDoc,
 } from "./api/owned-store.ts";
 import type { PocketApp } from "./app.ts";
-import { dropInStoreLines } from "./dropin-store-review.ts";
+import { checkDropInStore, dropInStoreLines } from "./dropin-store-review.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { DepthWebPart, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb } from "./host.ts";
@@ -382,6 +382,11 @@ class OwnedStoresService implements OwnedStores {
 
     log(line: string): void {
         this.#app.log(line);
+    }
+
+    /** A drop-in opens only the store that its files declare literally (what its card showed). */
+    checkDropIn(seam: DepthWebPart, spec: CheckedStoreSpec): void {
+        checkDropInStore(this.#app.dataDir, seam, spec);
     }
 
     declare(seam: DepthWebPart, spec: CheckedStoreSpec): StoreBinding {
@@ -737,7 +742,11 @@ export function registerOwnedStoreOnWeb(
             throw new HttpError(400, "web.store: a module declares one store.");
         }
 
-        const binding = service.declare(seam, checkStoreSpec(seam.module, spec));
+        const checked = checkStoreSpec(seam.module, spec);
+
+        service.checkDropIn(seam, checked);
+
+        const binding = service.declare(seam, checked);
 
         web.onDispose(() => service.disposed(binding));
 
