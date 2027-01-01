@@ -8,6 +8,7 @@ import {
     onPromotion,
     STARTUP_MS,
 } from "./extension-ui.js";
+import { DEPTH } from "./depth-flags.js";
 import { pageVisible } from "./host.js";
 import { changeLayoutItem, chooseModuleViews } from "./layout-choices.js";
 import { contributionId } from "./points.js";
@@ -493,7 +494,10 @@ export async function applyCustomization(hint) {
         const restore =
             hint.turnedOn && !error && hint.url !== null ? chooseModuleViews(hint.module) : null;
 
-        message = `${hint.title} updated. Undo restores files, and data only in a store that this change migrated.`;
+        // Without owned stores, no change migrates a store: beta 3's words.
+        message = DEPTH.ownedStores
+            ? `${hint.title} updated. Undo restores files, and data only in a store that this change migrated.`
+            : `${hint.title} updated. Undo restores files, not data.`;
 
         if (hint.turnedOn) {
             message += " Undo also turns it off.";

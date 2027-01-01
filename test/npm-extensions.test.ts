@@ -904,6 +904,45 @@ export default function setup(pocket) {
 }`;
 }
 
+test("with owned stores off, the npm answer says what beta 3 said of Undo", async () => {
+    const files = (version: string) =>
+        tar({
+            "package.json": JSON.stringify({
+                name: "undo-note",
+                version,
+                piPocket: { module: "undo-note", api: 2 },
+            }),
+            "undo-note.ts": "export default (_, web) => { web.provide({ note: () => 1 }); };",
+        });
+
+    const apply = async (version: string) => {
+        publish("undo-note", version, files(version));
+
+        const preview = await good(npm(version === "1.0.0" ? "install" : "update", "undo-note"));
+
+        return (
+            await good(npm(version === "1.0.0" ? "install" : "update", "undo-note", preview.digest))
+        ).result;
+    };
+
+    const depth = app.depth;
+
+    assert.equal(depth.flags.ownedStores, true);
+    app.depth = { ...depth, flags: Object.freeze({ ...depth.flags, ownedStores: false }) };
+
+    try {
+        assert.match((await apply("1.0.0"))!, /Staged Undo restores files, not data\./);
+    } finally {
+        app.depth = depth;
+    }
+
+    assert.match(
+        (await apply("1.1.0"))!,
+        /Staged Undo restores files, and data only in a store that this change migrated\./,
+    );
+    await good(npm("remove", "undo-note", (await good(npm("remove", "undo-note"))).digest));
+});
+
 test(
     "the owner's real npm card tries a bundled browser widget before making it live",
     { skip: !findBrowser() },
