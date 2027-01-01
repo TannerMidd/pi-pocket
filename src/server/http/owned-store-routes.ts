@@ -7,7 +7,8 @@
  * - `POST /<module>/snapshot` a snapshot now: the owner's, which retention keeps.
  * - `POST /<module>/recover` `{ snapshotId }` previews a restore (with `confirm`); `{ snapshotId, confirm }` restores.
  * - `POST /<module>/quarantined` `{ op, action: "retry" | "discard" }` tries a quarantined intent again, with the
- *   4-case rule (never twice), or drops it. `GET /<module>` lists them (`quarantined`).
+ *   4-case rule (never twice), or drops it. `discard` also drops an intent that waits and holds the ops after it
+ *   (one that Durable has already finishes instead). `GET /<module>` lists both (`quarantined`, `waiting`).
  * - `PATCH /<module>/quota` `{ quotaMiB }` (`null`: the module's own) sets the owner's quota.
  * - `DELETE /<module>/data` removes the store and its snapshots, only while the module is off.
  */
@@ -79,6 +80,7 @@ export async function ownedStoreRoutes(
     if (action === undefined && method === "GET") {
         const binding = stores.liveBinding(module);
         const open = entry?.open ?? false;
+        const state = await stores.state(module);
 
         return json(response, 200, {
             module,
@@ -93,7 +95,8 @@ export async function ownedStoreRoutes(
             tables: open ? entry!.tableVersions() : undefined,
             blocked: entry?.blocked,
             lastReconcile: entry?.lastReconcile,
-            quarantined: (await stores.state(module)).quarantinedIntents,
+            quarantined: state.quarantinedIntents,
+            waiting: state.pendingIntents,
             snapshots: stores.snapshots
                 .list(module)
                 .map(({ seal: _seal, ...manifest }) => manifest),

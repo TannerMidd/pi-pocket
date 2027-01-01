@@ -1072,8 +1072,20 @@ export class KnotService {
         }
 
         const entry = this.types.live(row.type);
-        const summary =
-            entry === undefined ? looseSummary(op.summary) : checkSummary(entry.spec, op.summary);
+        let summary: KnotSummary;
+
+        if (entry === undefined) {
+            // The type is not loaded now: the op waits until it loads, or until the owner discards it.
+            summary = looseSummary(op.summary);
+        } else {
+            try {
+                summary = checkSummary(entry.spec, op.summary);
+            } catch (error) {
+                // The live type refuses it, and no wait changes that: quarantined (the owner can retry it later).
+                throw new RefusedForGood(400, (error as Error).message);
+            }
+        }
+
         const next = { ...row.summary, ...summary };
 
         if (JSON.stringify(next) !== JSON.stringify(row.summary)) {

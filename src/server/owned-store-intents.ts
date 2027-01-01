@@ -17,7 +17,9 @@
  * An op whose step 2 the executor refuses for good (`RefusedForGood`, as a row that is gone) is quarantined, at once
  * or at the next open, and the store stays open. One whose step 2 fails otherwise keeps its intent, and holds the ops
  * after it: the next op applies it first, so that Durable takes the ops in their order. The owner sees the quarantined
- * intents, and can try one again (through the 4-case rule, so never twice) or discard it (`IntentJournal.retry`).
+ * and the waiting intents, and can try a quarantined one again (through the 4-case rule, so never twice) or discard
+ * either (`IntentJournal.settleQuarantined`): an executor that fails for good with a plain error holds the store only
+ * until the owner discards its intent.
  */
 import {
     defineTable,
@@ -715,41 +717,59 @@ export class IntentJournal {
     }
 
     /**
-     * The owner's choice for a quarantined intent, in a turn of the queue. `retry` puts it back among the intents and
-     * decides them all again with the 4-case rule: an op that Durable has is never applied twice, and one too old to
-     * decide goes back to quarantine. `discard` drops it, and Durable never gets it. Resolves with what the decision
-     * did (none for a discard).
+     * The owner's choice for a quarantined intent, or for one that waits, in a turn of the queue. `retry` puts a
+     * quarantined one back among the intents and decides them all again with the 4-case rule: an op that Durable has is
+     * never applied twice, and one too old to decide goes back to quarantine. `discard` drops a quarantined intent,
+     * and Durable never gets it. It also drops a waiting one (one that holds the ops after it), unless Durable already
+     * has its op: then it finishes as applied. Resolves with what the decision did (none for a quarantined discard).
      */
     settleQuarantined(
         op: string,
         action: "retry" | "discard",
     ): Promise<ReconcileReport | undefined> {
         return this.#queue.turn(async () => {
-            await this.#access.reservedTx(async (tx, tables) => {
+            const found = await this.#access.reservedTx(async (tx, tables) => {
                 const row = await tx.get(tables.quarantined, { op });
 
                 if (row === undefined) {
-                    throw new HttpError(404, `${this.module} has no quarantined op ${op}.`);
+                    if (
+                        action === "discard" &&
+                        (await tx.get(tables.intents, { op })) !== undefined
+                    ) {
+                        return "waiting";
+                    }
+
+                    throw new HttpError(
+                        404,
+                        `${this.module} has no ${action === "discard" ? "quarantined or waiting" : "quarantined"} op ${op}.`,
+                    );
                 }
 
                 if (action === "retry" && (await tx.get(tables.intents, { op })) !== undefined) {
                     throw new HttpError(409, `Op ${op} of ${this.module} waits already.`);
                 }
 
+                const payload = row.payload as DurableIntentOp;
+                const kind = String((payload as { kind?: unknown }).kind);
+
                 tx.delete(tables.quarantined, { op });
 
                 if (action === "retry") {
-                    const payload = row.payload as DurableIntentOp;
-
                     tx.put(tables.intents, {
                         op,
                         opSeq: row.opSeq,
                         at: Date.now(),
-                        opKind: String(payload.kind),
+                        opKind: kind,
                         payload: payload as never,
                     });
                 }
+
+                return "quarantined";
             });
+
+            if (found === "waiting") {
+                return this.#discardWaiting(op);
+            }
 
             this.#log(`${this.module}: the owner chose ${action} for quarantined op ${op}`);
 
@@ -761,6 +781,48 @@ export class IntentJournal {
 
             return this.#decideAll();
         });
+    }
+
+    /**
+     * The owner discards an intent that waits (in a turn of the queue). An op that Durable has already (or that step 3
+     * recorded) finishes as applied instead: it is never lost from the ledger's view. The intents after it are then
+     * decided again, so a store that it held goes on.
+     */
+    async #discardWaiting(op: string): Promise<ReconcileReport> {
+        const intent = (await this.#intents()).find((each) => each.op === op);
+
+        if (intent === undefined) {
+            throw new HttpError(404, `${this.module} has no waiting op ${op}.`);
+        }
+
+        const ledger = await this.ledger();
+        const entry = ledger && ledgerEntry(ledger, op);
+        const applied = (await this.#access.reserved().applied.get({ op }, context)) !== undefined;
+
+        if (entry !== undefined) {
+            await this.#finish(intent, entry.durableSeq);
+        } else {
+            await this.#access.reservedTx(async (tx, tables) => {
+                tx.delete(tables.intents, { op });
+            });
+        }
+
+        this.#awaitingStep3.delete(op);
+        this.#settleStep3();
+        this.#log(
+            entry === undefined && !applied
+                ? `${this.module}: the owner discarded waiting op ${op}; Durable never gets it`
+                : `${this.module}: waiting op ${op} was applied already; it finishes`,
+        );
+        this.#stalled = false;
+
+        const report = await this.#decideAll();
+
+        if (entry !== undefined || applied) {
+            report.alreadyAppliedOps.unshift(op);
+        }
+
+        return report;
     }
 
     /** Before a new op, in its turn: the intents an earlier failure left, in order. Throws 503 while one still waits. */

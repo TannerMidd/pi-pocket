@@ -566,7 +566,10 @@ export class StoreEntry {
         }
     }
 
-    /** The owner retries or discards a quarantined intent (exclusive turn, store open): `IntentJournal.settleQuarantined`. */
+    /**
+     * The owner retries or discards a quarantined intent, or discards a waiting one (exclusive turn, store open):
+     * `IntentJournal.settleQuarantined`.
+     */
     async settleQuarantined(
         op: string,
         action: "retry" | "discard",

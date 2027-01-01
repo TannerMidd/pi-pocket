@@ -1223,7 +1223,9 @@ export type RecordIntent = {
 export interface RecordIntentExecutor {
     check(module: string, op: { readonly kind: string }): void;
     precheck(
-        harness: Pick<DocumentReader, "snapshot">,
+        harness: Pick<DocumentReader, "snapshot"> & {
+            conversation(id: ConversationId, ctx: typeof context): Promise<unknown>;
+        },
         module: string,
         op: { readonly kind: string },
     ): Promise<void>;
@@ -1235,6 +1237,10 @@ export interface RecordIntentExecutor {
 /** The op does not fit its collection's stored history: no retry can apply it (the intent is quarantined). */
 const intentRefused = (message: string) =>
     new RefusedForGood(409, `record.applyChanges: ${message}`);
+
+/** A conversation that is gone (or never was) never comes back: no retry can apply the op. */
+const conversationGone = (id: number) =>
+    new RefusedForGood(404, `record.applyChanges: conversation ${id} does not exist.`);
 
 /**
  * Runs a check of the op's changes against its collection, or their application: a 4xx there (a row that is gone, a
@@ -1344,6 +1350,15 @@ export function recordApplyChangesExecutor(stores: RecordStores): RecordIntentEx
             }
 
             intentEdits(intentSet(decode(doc, module), intent), intent);
+
+            const id = intent.conversationId;
+
+            if (
+                id !== undefined &&
+                (await harness.conversation(id as unknown as ConversationId, context)) === undefined
+            ) {
+                throw conversationGone(id);
+            }
         },
         async apply(tx, module, op) {
             const intent = asIntent(op);
@@ -1358,6 +1373,16 @@ export function recordApplyChangesExecutor(stores: RecordStores): RecordIntentEx
             const set = intentSet(sets, intent);
             const edits = intentEdits(set, intent);
             const docs = documents(module, { reader: set, catalog: sets });
+
+            // Before the conversation's document, which rejects a missing conversation with a plain error.
+            if (
+                intent.conversationId !== undefined &&
+                (await tx.conversation(intent.conversationId as unknown as ConversationId)) ===
+                    undefined
+            ) {
+                throw conversationGone(intent.conversationId);
+            }
+
             const draft =
                 intent.conversationId === undefined
                     ? await tx.doc(docs.shared)

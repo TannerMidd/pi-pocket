@@ -1,9 +1,10 @@
 // Regressions of the beta 4 review (Tier B, Track 2): a change that the owned store refuses or takes back loses no
 // write that was saved, a version that fails to load leaves the store as it was, and an intent that Durable refuses
 // does not stop the store.
-import { cleanUp } from "./helpers.ts";
+import { cleanUp, newSession } from "./helpers.ts";
 import { openWorld } from "./fixtures/depth-kit.ts";
 import {
+    durable,
     eventsModule,
     ok,
     rowIds,
@@ -586,6 +587,140 @@ test("a saved version whose migration fails keeps its error, and retention keeps
         assert.ok(kept.includes(owners.id));
         assert.equal(owners.takenBy, "owner");
         assert.equal((await storeSeam(t, world).state(STORE_MODULE)).tableVersions.events, 1);
+    } finally {
+        await world.close();
+    }
+});
+
+test("a record op for a conversation that is gone never holds the store, and the owner discards an intent that waits", async (t) => {
+    const world = await openWorld(["ownedStores", "recordsV2"]);
+
+    try {
+        // A conversation collection, and a route whose Durable op adds a row to a conversation that it names.
+        const source = eventsModule().replace(
+            /\};\n$/,
+            `    const conv = web.records("conv", { versions: [{ version: 1, fields: { op: "string" } }] });
+    web.conversationRoute("POST", "seed/:id", async (r: any) => {
+        const { revision } = await conv.read(r);
+
+        await conv.save(r, revision, [{ add: { op: "seed" } }]);
+
+        return { ok: true };
+    }, { conversation: "id" });
+    web.route("POST", "conv", async (r: any) => {
+        const { op, id } = r.body;
+
+        await store.withDurable(op, async (tx: any) => tx.put(Events, row("c-" + op)), {
+            kind: "record.applyChanges",
+            collection: "conv",
+            conversationId: id,
+            changes: [{ add: { op } }],
+        });
+
+        return { ok: true };
+    });
+};\n`,
+        );
+
+        await startEvents(t, world, source);
+        await ok(
+            world.call(`x/${STORE_MODULE}/durable`, { body: { ops: ["op-seed"], record: true } }),
+        );
+
+        const id = await newSession(world.app as never);
+
+        await ok(world.call(`x/${STORE_MODULE}/seed/${id}`, { body: {} }));
+        await ok(world.call(`x/${STORE_MODULE}/conv`, { body: { op: "op-here", id } }));
+
+        // Refused before step 1: nothing is saved, nothing waits, and the next op goes on.
+        const gone = await world.call(`x/${STORE_MODULE}/conv`, {
+            body: { op: "op-gone", id: 999_999 },
+        });
+
+        assert.equal(gone.status, 404, gone.text);
+        await durable(world, ["op-next"]);
+
+        let entry = world.app.depth.ownedStores!.registry.entry(STORE_MODULE);
+
+        await entry.journal.drain(10_000);
+
+        let state = await storeSeam(t, world).state(STORE_MODULE);
+
+        assert.deepEqual(state.pendingIntents, []);
+        assert.equal(state.appliedOps.includes("op-gone"), false);
+
+        // An intent for a conversation that is gone, left as a crash leaves it: the next start quarantines it.
+
+        await entry.live().self.tx(async (tx) => {
+            tx.put(entry.live().reserved.intents, {
+                op: "op-left",
+                opSeq: 50,
+                at: Date.now(),
+                opKind: "record.applyChanges",
+                payload: {
+                    kind: "record.applyChanges",
+                    collection: "conv",
+                    conversationId: 999_999,
+                    changes: [{ add: { op: "op-left" } }],
+                },
+            });
+        }, BACKGROUND_CONTEXT);
+        await world.restart();
+        state = await storeSeam(t, world).state(STORE_MODULE);
+        assert.deepEqual(state.pendingIntents, []);
+        assert.deepEqual(
+            state.quarantinedIntents.map(({ op }) => op),
+            ["op-left"],
+        );
+        assert.match(state.quarantinedIntents[0]!.reason, /conversation 999999 does not exist/);
+        await durable(world, ["op-after"]);
+
+        // An intent that waits holds the ops after it. The owner sees it, and discards it: the ops after it go on.
+        const ops = world.app.depth.ownedStores!.ops;
+        const kv = ops.get("kv.patch")!;
+
+        ops.register("kv.patch", {
+            ...kv,
+            apply: () => Promise.reject(new Error("a failure that does not pass")),
+        });
+
+        const path = `extension-stores/${STORE_MODULE}`;
+
+        assert.equal(
+            (await world.call(`x/${STORE_MODULE}/durable`, { body: { ops: ["op-stuck"] } })).status,
+            503,
+        );
+        assert.equal(
+            (await world.call(`x/${STORE_MODULE}/durable`, { body: { ops: ["op-held"] } })).status,
+            503,
+        );
+        assert.deepEqual(
+            (await ok(world.call<{ waiting: { op: string }[] }>(path))).waiting.map(({ op }) => op),
+            ["op-stuck"],
+        );
+        await ok(
+            world.call(`${path}/quarantined`, { body: { op: "op-stuck", action: "discard" } }),
+        );
+        ops.register("kv.patch", kv);
+        await durable(world, ["op-last"]);
+        entry = world.app.depth.ownedStores!.registry.entry(STORE_MODULE);
+        await entry.journal.drain(10_000);
+        state = await storeSeam(t, world).state(STORE_MODULE);
+        assert.deepEqual(state.pendingIntents, []);
+        assert.equal(entry.blocked, undefined);
+        assert.deepEqual(Object.keys(state.mirror.namespaces.ops ?? {}).sort(), [
+            "op-after",
+            "op-last",
+            "op-next",
+        ]);
+        assert.deepEqual(await rowIds(world), [
+            "c-op-here",
+            "d-op-after",
+            "d-op-last",
+            "d-op-next",
+            "d-op-seed",
+            "d-op-stuck",
+        ]);
     } finally {
         await world.close();
     }
