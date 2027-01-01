@@ -1,0 +1,233 @@
+/**
+ * The store tier of `web.data` (`data-web.ts`, beta 5 design §2.1): the tables of a manifest's `data.tables` as Chord
+ * tables of the module's own store, and a `DataQuery` as a Chord query. The host reads the schema as JSON, with no code.
+ */
+import {
+    and,
+    bool,
+    defineTable,
+    eq,
+    int,
+    json,
+    num,
+    opt,
+    query,
+    str,
+    unknown,
+    type Query,
+} from "@earendil-works/chord";
+import type { DataField, DataQuery, DataScalar, DataTableSchema } from "./api/data.ts";
+import type { OwnedTable } from "./api/owned-store.ts";
+import { HttpError } from "./errors.ts";
+
+const bad = (message: string) => new HttpError(400, message);
+
+const SCALARS: ReadonlySet<string> = new Set(["str", "int", "num", "bool", "json"]);
+
+/** A field as its scalar and whether it may be left out. A `ref` field is records-only: undefined here. */
+export function fieldScalar(
+    field: DataField,
+): { readonly type: DataScalar; readonly optional: boolean } | undefined {
+    if (typeof field === "string") {
+        return SCALARS.has(field) ? { type: field, optional: false } : undefined;
+    }
+
+    if (typeof field !== "object" || field === null || "ref" in field) {
+        return undefined;
+    }
+
+    return SCALARS.has(field.type)
+        ? { type: field.type, optional: field.optional === true }
+        : undefined;
+}
+
+/** The key of a table: the schema's, or `["id"]` with a host-made `id`. */
+export function tableKey(schema: DataTableSchema): readonly string[] {
+    return schema.key ?? ["id"];
+}
+
+function column(type: DataScalar) {
+    switch (type) {
+        case "str":
+            return str();
+        case "int":
+            return int();
+        case "num":
+            return num();
+        case "bool":
+            return bool();
+        default:
+            return json(unknown(), { version: 1 });
+    }
+}
+
+/**
+ * The Chord table of a manifest table, for the module's store. The schema's own version is the table's version: a store
+ * serves it when it has no table of that name yet, or has it at the same version. A later version needs the earlier
+ * ones to migrate (`evolveTable`), which the manifest does not keep: it is refused with `feature_unavailable` by the
+ * caller.
+ */
+export function storeTable(name: string, schema: DataTableSchema): OwnedTable {
+    const key = tableKey(schema);
+    const columns: Record<string, ReturnType<typeof column> | ReturnType<typeof opt>> = {};
+
+    if (key.length === 1 && key[0] === "id" && !Object.hasOwn(schema.fields, "id")) {
+        columns.id = str();
+    }
+
+    for (const [field, declared] of Object.entries(schema.fields)) {
+        const scalar = fieldScalar(declared);
+
+        if (scalar === undefined) {
+            throw bad(
+                `web.data: table ${name}, field ${field}: a store field is str, int, num, bool or json.`,
+            );
+        }
+
+        if (key.includes(field) && (scalar.optional || !["str", "int"].includes(scalar.type))) {
+            throw bad(
+                `web.data: table ${name}: key field ${field} must be str or int, and not optional.`,
+            );
+        }
+
+        columns[field] = scalar.optional ? opt(column(scalar.type)) : column(scalar.type);
+    }
+
+    for (const field of key) {
+        if (!Object.hasOwn(columns, field)) {
+            throw bad(`web.data: table ${name}: key field ${field} is not one of its fields.`);
+        }
+    }
+
+    const indexes: Record<string, string[]> = {};
+
+    for (const [index, fields] of Object.entries(schema.indexes ?? {})) {
+        for (const field of fields) {
+            const scalar = Object.hasOwn(schema.fields, field)
+                ? fieldScalar(schema.fields[field]!)
+                : undefined;
+
+            if (field === "id" && columns.id !== undefined && !Object.hasOwn(schema.fields, "id")) {
+                continue;
+            }
+
+            if (scalar === undefined) {
+                throw bad(
+                    `web.data: table ${name}, index ${index}: ${field} is not one of its fields.`,
+                );
+            }
+
+            // Chord indexes only non-optional str, int and bool columns (`TableTailEditor.index`).
+            if (scalar.optional || !["str", "int", "bool"].includes(scalar.type)) {
+                throw bad(
+                    `web.data: table ${name}, index ${index}: ${field} is ${scalar.optional ? "optional" : scalar.type}; the store indexes only str, int and bool fields that are not optional.`,
+                );
+            }
+        }
+
+        indexes[index] = [...fields];
+    }
+
+    try {
+        return defineTable(name, {
+            version: schema.version,
+            columns: columns as never,
+            key: [...key] as never,
+            ...(Object.keys(indexes).length > 0 && { indexes: indexes as never }),
+        }) as unknown as OwnedTable;
+    } catch (error) {
+        throw bad(`web.data: table ${name}: ${(error as Error).message}`);
+    }
+}
+
+/** The key of `row` (or of a key given alone) as Chord takes it: an object of the key fields. */
+export function storeKey(
+    schema: DataTableSchema,
+    key: string | readonly unknown[] | Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+    const fields = tableKey(schema);
+
+    if (typeof key === "string") {
+        if (fields.length !== 1) {
+            throw bad(`This table's key has ${fields.length} fields: give them as a list.`);
+        }
+
+        return { [fields[0]!]: key };
+    }
+
+    if (Array.isArray(key)) {
+        if (key.length !== fields.length) {
+            throw bad(`This table's key has ${fields.length} fields.`);
+        }
+
+        return Object.fromEntries(fields.map((field, at) => [field, key[at]]));
+    }
+
+    return Object.fromEntries(
+        fields.map((field) => [field, (key as Readonly<Record<string, unknown>>)[field]]),
+    );
+}
+
+/** The Chord query of a `DataQuery`: equality on fields, and 1 order direction (Chord's rule). */
+export function storeQuery(
+    def: OwnedTable,
+    schema: DataTableSchema,
+    request: DataQuery = {},
+): Query {
+    let built = query(def) as unknown as Query;
+    const where = Object.entries(request.where ?? {});
+    const known = (field: string) =>
+        Object.hasOwn(schema.fields, field) || (field === "id" && tableKey(schema).includes("id"));
+
+    for (const [field] of where) {
+        if (!known(field)) {
+            throw bad(`The table has no field ${field}.`);
+        }
+    }
+
+    if (where.length > 0) {
+        built = built.where((row) =>
+            and(...where.map(([field, value]) => eq(row[field] as never, value as never))),
+        );
+    }
+
+    const order = orderOf(request.orderBy);
+
+    for (const field of order.fields) {
+        if (!known(field)) {
+            throw bad(`The table has no field ${field}.`);
+        }
+
+        built = built.orderBy((row) => row[field] as never, order.direction);
+    }
+
+    return built;
+}
+
+/** `orderBy` of a `DataQuery`: field names, `-name` for descending; 1 direction for all of them. */
+export function orderOf(orderBy: readonly string[] | undefined): {
+    fields: string[];
+    direction: "asc" | "desc";
+} {
+    const fields = (orderBy ?? []).map((each) => (each.startsWith("-") ? each.slice(1) : each));
+    const directions = new Set(
+        (orderBy ?? []).map((each) => (each.startsWith("-") ? "desc" : "asc")),
+    );
+
+    if (directions.size > 1) {
+        throw bad("A query orders its fields in 1 direction: all ascending, or all with -.");
+    }
+
+    return { fields, direction: directions.has("desc") ? "desc" : "asc" };
+}
+
+/** The page size of a `DataQuery`: 100 by default, 1 to 1,000. */
+export function pageLimit(limit: number | undefined): number {
+    const value = limit ?? 100;
+
+    if (!Number.isInteger(value) || value < 1 || value > 1000) {
+        throw bad("A page has 1 to 1000 rows.");
+    }
+
+    return value;
+}

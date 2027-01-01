@@ -1,0 +1,38 @@
+{
+    "manifest": {
+        "name": "data-lab-engine",
+        "api": 2,
+        "server": "src/server.ts",
+        "browser": {
+            "entry": "src/client.js",
+            "access": "owner"
+        },
+        "provides": ["cap:sql-engine"],
+        "build": {
+            "native": {
+                "polars": {
+                    "minNapiVersion": 8,
+                    "platforms": {
+                        "darwin-arm64": {
+                            "package": "nodejs-polars-darwin-arm64",
+                            "binary": "nodejs-polars.darwin-arm64.node"
+                        },
+                        "darwin-x64": {
+                            "package": "nodejs-polars-darwin-x64",
+                            "binary": "nodejs-polars.darwin-x64.node"
+                        },
+                        "linux-x64": {
+                            "package": "nodejs-polars-linux-x64-gnu",
+                            "binary": "nodejs-polars.linux-x64-gnu.node"
+                        },
+                        "linux-arm64": {
+                            "package": "nodejs-polars-linux-arm64-gnu",
+                            "binary": "nodejs-polars.linux-arm64-gnu.node"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "origin": "derived"
+}

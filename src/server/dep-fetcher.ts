@@ -416,6 +416,22 @@ export class TarballCache {
         return join(this.#folder, `${sha256(integrity)}.tgz`);
     }
 
+    /**
+     * The verified bytes of `integrity` from the cache, with no network: the unpacking and the bundling read only what
+     * the fetch before the card verified. Undefined when they are not there (or no longer verify).
+     */
+    read(integrity: string): Buffer | undefined {
+        const path = this.#path(integrity);
+
+        if (!existsSync(path)) {
+            return undefined;
+        }
+
+        const bytes = readFileSync(path);
+
+        return sha512Integrity(bytes) === integrity ? bytes : undefined;
+    }
+
     /** The verified bytes of `integrity`: from the cache, else downloaded from `url` (Stage A). */
     async get(
         fetcher: Fetcher,
@@ -486,6 +502,8 @@ export function nativeBinaries(
             binaryPath: prebuild.binaryPath,
             platform,
             tarballIntegrity: owner[1].integrity,
+            ...(prebuild.libraries !== undefined &&
+                prebuild.libraries.length > 0 && { libraries: [...prebuild.libraries] }),
         };
     });
 }

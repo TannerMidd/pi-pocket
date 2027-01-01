@@ -4,9 +4,13 @@
  * anything (an owner's bearer token from this machine, no browser cookie): a browser page has no review card for them.
  *
  * - `GET status`: the sandbox, the pinned bundler, and modules that need a restart.
- * - `POST preview-lockfile` `{ spec, action? }`: Stage A; the lockfile card, or one combined card. `spec` is
- *   `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`; `action` follows what is installed when left out.
- * - `POST run` `{ module?, digest }`: the owner approved the lockfile card; Stage B; the artifacts card.
+ * - `POST prepare` `{ spec, action? }`: the preparation before card 1 (`BuildPreparation`, design §2.4 rule 3): the
+ *   bounded, verified fetch on every platform; with an OS network sandbox, the offline build too and 1 combined card;
+ *   in `env-only-fallback`, the lockfile card. `spec` is `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`;
+ *   `action` follows what is installed when left out.
+ * - `POST preview-lockfile` `{ spec, action? }`: the first card of `prepare` only (beta 4's route).
+ * - `POST run` `{ module?, digest }`: the owner approved the lockfile card (`env-only-fallback`); Stage B; the
+ *   artifacts card.
  * - `POST activate` `{ module?, digest }`: the owner approved the artifacts (or combined) card; it goes live.
  */
 import type { DepBuilder } from "../dep-npm-bridge.ts";
@@ -54,7 +58,7 @@ export async function depRoutes(
 
     if (
         request.method !== "POST" ||
-        !["preview-lockfile", "run", "activate"].includes(action ?? "")
+        !["prepare", "preview-lockfile", "run", "activate"].includes(action ?? "")
     ) {
         throw new HttpError(404, "Not found");
     }
@@ -74,6 +78,14 @@ export async function depRoutes(
             stop.abort();
         }
     });
+
+    if (action === "prepare") {
+        return json(
+            response,
+            200,
+            await builder.prepare({ spec: body.spec, action: body.action }, stop.signal),
+        );
+    }
 
     if (action === "preview-lockfile") {
         return json(

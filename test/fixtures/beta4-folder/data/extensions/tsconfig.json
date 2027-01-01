@@ -1,0 +1,420 @@
+// Pi Pocket made this file so editors find its packages: it refreshes it at each start. Edits here are lost.
+{
+    "compilerOptions": {
+        "target": "esnext",
+        "module": "esnext",
+        "moduleResolution": "bundler",
+        "strict": true,
+        "noEmit": true,
+        "allowImportingTsExtensions": true,
+        "skipLibCheck": true,
+        "typeRoots": [
+            "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@types"
+        ],
+        "paths": {
+            "@earendil-works/chord": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/index.d.ts"
+            ],
+            "@earendil-works/chord/context": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/context/index.d.ts"
+            ],
+            "@earendil-works/chord/delta": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/delta/index.d.ts"
+            ],
+            "@earendil-works/chord/json": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/json.d.ts"
+            ],
+            "@earendil-works/chord/watch": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/watch.d.ts"
+            ],
+            "@earendil-works/chord/output": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/output.d.ts"
+            ],
+            "@earendil-works/chord/sqlite": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/sqlite/index.d.ts"
+            ],
+            "@earendil-works/chord/sqlite/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/sqlite/node.d.ts"
+            ],
+            "@earendil-works/chord/sqlite/cloudflare": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/sqlite/cloudflare.d.ts"
+            ],
+            "@earendil-works/chord/telemetry-sqlite": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/telemetry-sqlite/index.d.ts"
+            ],
+            "@earendil-works/chord/telemetry-sqlite/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/telemetry-sqlite/node.d.ts"
+            ],
+            "@earendil-works/chord/telemetry-ingest": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/telemetry-ingest/index.d.ts"
+            ],
+            "@earendil-works/chord/http": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/http/index.d.ts"
+            ],
+            "@earendil-works/chord/files": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/files/index.d.ts"
+            ],
+            "@earendil-works/chord/workers": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/workers/index.d.ts"
+            ],
+            "@earendil-works/chord/compression": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/compression.d.ts"
+            ],
+            "@earendil-works/chord/workers/child": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/workers/child.d.ts"
+            ],
+            "@earendil-works/chord/plugins": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/plugins/index.d.ts"
+            ],
+            "@earendil-works/chord/plugins/runtime": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/plugins/runtime.d.ts"
+            ],
+            "@earendil-works/chord/app": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/app/index.d.ts"
+            ],
+            "@earendil-works/chord/app/files": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/app/files-entry.d.ts"
+            ],
+            "@earendil-works/chord/web": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/web/index.d.ts"
+            ],
+            "@earendil-works/chord/surfaces": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/surfaces/index.d.ts"
+            ],
+            "@earendil-works/chord/react": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/react/index.d.ts"
+            ],
+            "@earendil-works/chord/tui": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/tui/index.d.ts"
+            ],
+            "@earendil-works/chord/tui/launcher": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/node/tui/index.d.ts"
+            ],
+            "@earendil-works/chord/sync": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/chord/dist/sync/index.d.ts"
+            ],
+            "@earendil-works/pi-ai": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/index.d.ts"
+            ],
+            "@earendil-works/pi-ai/models": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/models.d.ts"
+            ],
+            "@earendil-works/pi-ai/session-resources": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/session-resources.d.ts"
+            ],
+            "@earendil-works/pi-ai/compat": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/compat.d.ts"
+            ],
+            "@earendil-works/pi-ai/providers/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/providers/*.d.ts"
+            ],
+            "@earendil-works/pi-ai/api/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/api/*.d.ts"
+            ],
+            "@earendil-works/pi-ai/utils/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/utils/*.d.ts"
+            ],
+            "@earendil-works/pi-ai/oauth": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/oauth.d.ts"
+            ],
+            "@earendil-works/pi-ai/bedrock-provider": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/bedrock-provider.d.ts"
+            ],
+            "@earendil-works/pi-ai/bun-oauth": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/bun-oauth.d.ts"
+            ],
+            "@earendil-works/pi-ai/lazy-bedrock-provider": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/lazy-bedrock-provider.d.ts"
+            ],
+            "@earendil-works/pi-ai/lazy-oauth": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-ai/dist/lazy-oauth.d.ts"
+            ],
+            "@earendil-works/pi-codemode": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/index.d.ts"
+            ],
+            "@earendil-works/pi-codemode/declarations": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/declarations.d.ts"
+            ],
+            "@earendil-works/pi-codemode/names": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/names.d.ts"
+            ],
+            "@earendil-works/pi-codemode/discovery": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/discovery.d.ts"
+            ],
+            "@earendil-works/pi-codemode/source": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/source.d.ts"
+            ],
+            "@earendil-works/pi-codemode/portable": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/portable.d.ts"
+            ],
+            "@earendil-works/pi-codemode/cloudflare": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/cloudflare.d.ts"
+            ],
+            "@earendil-works/pi-codemode/worker": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-codemode/dist/runtime/worker.d.ts"
+            ],
+            "@earendil-works/pi-coding-agent": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
+            ],
+            "@earendil-works/pi-durable": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/env": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/env/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/env/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/env/node.d.ts"
+            ],
+            "@earendil-works/pi-durable/codemode": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/codemode/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/tool-search": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/tool-search/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/tools": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/tools/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/images": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/images/fit": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/fit.d.ts"
+            ],
+            "@earendil-works/pi-durable/images/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/node.d.ts"
+            ],
+            "@earendil-works/pi-durable/images/cloudflare": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/cloudflare.d.ts"
+            ],
+            "@earendil-works/pi-durable/images/pi-images": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/pi-images/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/images/pi-images/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/pi-images/node.d.ts"
+            ],
+            "@earendil-works/pi-durable/images/pi-images/cloudflare": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/images/pi-images/cloudflare.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/memory": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/memory.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/indexeddb": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/indexeddb.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/jsonl": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/jsonl/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/jsonl/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/jsonl/node.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/store": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/store/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/sqlite": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/sqlite/index.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/sqlite/cloudflare": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/sqlite/cloudflare.d.ts"
+            ],
+            "@earendil-works/pi-durable/storage/sqlite/node": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/storage/sqlite/node.d.ts"
+            ],
+            "@earendil-works/pi-durable/testing": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-durable/dist/testing/index.d.ts"
+            ],
+            "@earendil-works/pi-mcp": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-mcp/dist/index.d.ts"
+            ],
+            "@earendil-works/pi-mcp/config-schema": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-mcp/dist/config-schema.d.ts"
+            ],
+            "@earendil-works/pi-mcp/oauth": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-mcp/dist/oauth/index.d.ts"
+            ],
+            "@earendil-works/pi-mcp/testing": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-mcp/dist/testing/index.d.ts"
+            ],
+            "@earendil-works/pi-schema": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-schema/dist/index.d.ts"
+            ],
+            "@earendil-works/pi-schema/formats": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/@earendil-works/pi-schema/dist/formats/index.d.ts"
+            ],
+            "acorn": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/acorn/dist/acorn.d.mts"
+            ],
+            "dompurify": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/dompurify/dist/purify.es.d.mts"
+            ],
+            "heic-convert": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/heic-convert"
+            ],
+            "heic-convert/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/heic-convert/*"
+            ],
+            "htm": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/htm/dist/htm.d.ts"
+            ],
+            "htm/preact": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/htm/preact/index.d.ts"
+            ],
+            "htm/preact/standalone": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/htm/preact/index.d.ts"
+            ],
+            "htm/react": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/htm/react/index.d.ts"
+            ],
+            "htm/mini": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/htm/mini/index.d.ts"
+            ],
+            "jiti": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/jiti/lib/jiti.d.mts"
+            ],
+            "jiti/register": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/jiti/lib/jiti-register.d.mts"
+            ],
+            "jiti/native": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/jiti/lib/jiti.d.mts"
+            ],
+            "jiti/static": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/jiti/lib/jiti.d.mts"
+            ],
+            "katex": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/katex/types/katex.d.ts"
+            ],
+            "katex/contrib/auto-render": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/katex/types/contrib/auto-render.d.mts"
+            ],
+            "katex/contrib/mhchem": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/katex/types/contrib/mhchem.d.mts"
+            ],
+            "katex/contrib/copy-tex": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/katex/types/contrib/copy-tex.d.mts"
+            ],
+            "katex/contrib/mathtex-script-type": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/katex/types/contrib/mathtex-script-type.d.mts"
+            ],
+            "katex/contrib/render-a11y-string": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/katex/types/contrib/render-a11y-string.d.mts"
+            ],
+            "marked": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/marked/lib/marked.d.ts"
+            ],
+            "minimatch": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/minimatch/dist/esm/index.d.ts"
+            ],
+            "pele": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/pele/dist/index.d.ts"
+            ],
+            "pele/core": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/pele/dist/core.d.ts"
+            ],
+            "pele/lazy": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/pele/dist/lazy.d.ts"
+            ],
+            "pele/diagrams/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/pele/dist/entries/*.d.ts"
+            ],
+            "preact": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/src/index.d.ts"
+            ],
+            "preact/compat": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/compat/src/index.d.ts"
+            ],
+            "preact/debug": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/debug/src/index.d.ts"
+            ],
+            "preact/devtools": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/devtools/src/index.d.ts"
+            ],
+            "preact/hooks": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/hooks/src/index.d.ts"
+            ],
+            "preact/test-utils": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/test-utils/src/index.d.ts"
+            ],
+            "preact/compat/test-utils": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/test-utils/src/index.d.ts"
+            ],
+            "preact/jsx-runtime": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/jsx-runtime/src/index.d.ts"
+            ],
+            "preact/jsx-dev-runtime": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/jsx-runtime/src/index.d.ts"
+            ],
+            "preact/compat/client": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/compat/client.d.ts"
+            ],
+            "preact/compat/server": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/compat/server.d.ts"
+            ],
+            "preact/compat/server.browser": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/compat/server.d.ts"
+            ],
+            "preact/compat/jsx-runtime": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/jsx-runtime/src/index.d.ts"
+            ],
+            "preact/compat/jsx-dev-runtime": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/jsx-runtime/src/index.d.ts"
+            ],
+            "preact/compat/scheduler": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/preact/compat/scheduler.d.ts"
+            ],
+            "qrcode": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/qrcode"
+            ],
+            "qrcode/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/qrcode/*"
+            ],
+            "semver": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/semver"
+            ],
+            "semver/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/semver/*"
+            ],
+            "typebox/compile": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/compile/index.d.mts"
+            ],
+            "typebox/error": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/error/index.d.mts"
+            ],
+            "typebox/format": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/format/index.d.mts"
+            ],
+            "typebox/guard": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/guard/index.d.mts"
+            ],
+            "typebox/schema": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/schema/index.d.mts"
+            ],
+            "typebox/system": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/system/index.d.mts"
+            ],
+            "typebox/type": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/type/index.d.mts"
+            ],
+            "typebox/value": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/value/index.d.mts"
+            ],
+            "typebox": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/typebox/build/index.d.mts"
+            ],
+            "undici": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/undici"
+            ],
+            "undici/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/node_modules/undici/*"
+            ],
+            "pi-pocket": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/types/pocket.d.ts"
+            ],
+            "pi-pocket/api/*": [
+                "/Users/tannermiddleton/.pi-pocket/scratch/577181/beta4/src/server/api/*.ts"
+            ]
+        }
+    },
+    "exclude": [
+        "node_modules",
+        ".pocket-packages"
+    ]
+}

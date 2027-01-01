@@ -1,0 +1,13 @@
+{
+    "manifest": {
+        "name": "workbench",
+        "api": 2,
+        "server": "workbench.ts",
+        "browser": {
+            "entry": "workbench/index.js",
+            "access": "owner"
+        },
+        "provides": ["workbench"]
+    },
+    "origin": "derived"
+}

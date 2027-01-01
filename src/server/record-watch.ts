@@ -434,6 +434,9 @@ export class RecordWatch {
 
     /** The tab is gone: end its live queries and its invalidation list. */
     drop(client: Client) {
+        // And its `pocket.data` watches (`http/data-routes.ts`).
+        this.#app.data?.tabGone(client);
+
         for (const watch of this.#queries.get(client)?.values() ?? []) {
             watch.closed = true;
         }
@@ -483,6 +486,9 @@ export class RecordWatch {
 
     /** Visit only listeners for this particular list. Resolve the capability at most once per write. */
     recordChanged({ module, collection, source, users }: RecordChange) {
+        // `web.data` watches of the records tier (`data-web.ts`): the table changed.
+        this.#app.data?.changed(module, collection);
+
         if (this.#queries.size) {
             this.#refreshReaders(
                 module,
