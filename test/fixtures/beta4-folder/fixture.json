@@ -7,10 +7,10 @@
         "gus": "4cffeca8-426d-4ffc-af55-c9aee598448f"
     },
     "tokens": {
-        "owner": "hAZYoYfuah9rkPTj0986TQF0LTiDz-ps",
-        "Sam": "Gx4jul0VS9Z69VX4jT3uq8JIRWsvMGtt",
-        "Ana": "vRgoOWlz90SGh5iMVjd86tWz6OELHm_t",
-        "Gus": "-de0iEFS5kXfL3sTLwbQ5k94nPcWwt4j"
+        "owner": "fixture-owner-token-not-a-secret",
+        "Sam": "fixture-sam-token-not-a-secret",
+        "Ana": "fixture-ana-token-not-a-secret",
+        "Gus": "fixture-gus-token-not-a-secret"
     },
     "group": "ff31b97c-6460-4e75-9d72-13facf108b0c",
     "session": 6,

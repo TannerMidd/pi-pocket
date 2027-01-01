@@ -10,6 +10,7 @@
 // `reads.json` keeps what each person read. Run `npm run format` afterwards (Prettier lays out the 2 JSON files).
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fakeSecrets } from "./fake-secrets.ts";
 
 const [checkout, showcases] = process.argv.slice(2);
 
@@ -239,6 +240,9 @@ try {
         }
     }
 
+    // Fake tokens and no VAPID keys: the repository holds nothing that looks like a secret.
+    const tokens = fakeSecrets(out, Object.fromEntries(world.tokens));
+
     writeFileSync(join(here, "reads.json"), JSON.stringify(reads, null, 4) + "\n");
     writeFileSync(
         join(here, "fixture.json"),
@@ -247,8 +251,8 @@ try {
                 madeWith: "1.0.0-beta.4 (11f2a9df)",
                 flags: FLAGS,
                 people: { sam, ana, gus },
-                // Sign-in tokens of the throwaway server: they open only this fixture.
-                tokens: Object.fromEntries(world.tokens),
+                // Fake sign-in tokens (`fake-secrets.ts`): they open only this fixture.
+                tokens,
                 group,
                 session,
                 dataLab: lab,

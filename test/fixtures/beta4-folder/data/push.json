@@ -1,9 +1,5 @@
 {
 	"version": 1,
-	"vapid": {
-		"publicKey": "BA_tBJ7_QjTzeLx7VHVFP_kBwdLN1WsqGjfeatZSzdoXjCJrTAf6scWLGp9dIQhk2CzGiHHMZehpiE-TMlN3XhQ",
-		"privateKey": "dWAsmyDy9L6X9kFPGXWZOcSeVCdccGUFyqJUIoBzlmo"
-	},
 	"subscriptions": [],
 	"prefs": {}
 }
