@@ -161,10 +161,6 @@ async function session() {
             },
         });
 
-        if (process.env.APPS_DEBUG) {
-            console.log("TAP", reply.status, JSON.stringify(reply.body));
-        }
-
         return reply;
     };
 

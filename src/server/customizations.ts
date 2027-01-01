@@ -2475,6 +2475,7 @@ export class Customizations {
                         await app.loader.applyStaged(file, {
                             still: trial.still,
                             attempt: trial.attempt,
+                            quiet: true,
                             first: {
                                 change,
                                 turnOn: () => turnOn(app, { file }, activation(app, file, key)),
@@ -2488,6 +2489,7 @@ export class Customizations {
                             release: change,
                             still: trial.still,
                             attempt: trial.attempt,
+                            quiet: true,
                         });
                         back.push(async () => {
                             await app.loader.applyStaged(file, { undo: true, still: () => {} });

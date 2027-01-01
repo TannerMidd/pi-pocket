@@ -1055,6 +1055,8 @@ export class ExtensionLoader {
                 /** Turn it on for good, now. Returns how to take that back. */
                 turnOn: () => () => void;
             };
+            /** 1 member of an app change: the app's notice says it, not 1 for each member. */
+            quiet?: boolean;
         },
     ): Promise<readonly string[]> {
         const { first } = options;
@@ -1204,7 +1206,9 @@ export class ExtensionLoader {
                 await this.#hooks.afterStagePublish(stage);
             }
 
-            this.#notify("info", `Applied the staged version of ${file}.`);
+            if (options.quiet !== true) {
+                this.#notify("info", `Applied the staged version of ${file}.`);
+            }
 
             return change.changes;
         };
