@@ -584,33 +584,38 @@ export function ApprovalCard({ approval, section }) {
     const selected = choice && (edited?.choiceId === choice.id ? edited : pick(choice));
     const customization =
         approval.ownerOnly && approval.tool === "apply_customization" && approval.customization;
+    // 1 change of a whole app (design §2.4): 1 card, with the look and "Let Pi update this app" as choices.
+    const app = customization?.app;
+    const [updates, setUpdates] = useState(false);
 
-    const answer = (allow) => {
+    const answer = (allow, look = true) => {
         setBusy(true);
         attempt(async () => {
             const result = await actions.approve(approval.id, allow, allow && selected, {
                 customization: Boolean(customization),
                 // Only this card shows all that such a change reaches, so only it can name it.
-                group:
-                    customization?.group?.schema === "group-2" &&
-                    Array.isArray(customization.group.helpers)
-                        ? { schema: "group-2", digest: customization.group.digest }
-                        : customization?.disable
-                          ? { schema: "disable", digest: customization.disable.digest }
-                          : customization?.npm
-                            ? { schema: "npm", digest: customization.npm.digest }
-                            : customization?.build
-                              ? { schema: "build", digest: customization.build.digest }
-                              : customization?.storeUndo
-                                ? { schema: "store-undo", digest: customization.storeUndo.digest }
-                                : undefined,
+                group: app
+                    ? { schema: "app", digest: app.digest, look: app.look && look, updates }
+                    : customization?.group?.schema === "group-2" &&
+                        Array.isArray(customization.group.helpers)
+                      ? { schema: "group-2", digest: customization.group.digest }
+                      : customization?.disable
+                        ? { schema: "disable", digest: customization.disable.digest }
+                        : customization?.npm
+                          ? { schema: "npm", digest: customization.npm.digest }
+                          : customization?.build
+                            ? { schema: "build", digest: customization.build.digest }
+                            : customization?.storeUndo
+                              ? { schema: "store-undo", digest: customization.storeUndo.digest }
+                              : undefined,
             });
 
             if (
                 customization &&
                 allow &&
                 result?.ok &&
-                result.customization?.file === customization.file
+                (result.customization?.file === customization.file ||
+                    (app && result.customization?.kind === "app"))
             ) {
                 await applyCustomization(result.customization);
             }
@@ -637,8 +642,8 @@ export function ApprovalCard({ approval, section }) {
             ? customization.file.startsWith("_")
                 ? `${group.undo ? "Undo the last change of" : "Change"} ${customization.file} and the ${group.members.length} extensions that use it?`
                 : `${group.undo ? "Undo the last change of" : "Change"} ${group.members.length} ${group.members.length === 1 ? "extension" : "extensions"} together?`
-            : edit
-              ? `Change ${customization.title}?`
+            : edit || app
+              ? `${app ? customization.title : `Change ${customization.title}`}?`
               : customization.npm ||
                   customization.disable ||
                   customization.build ||
@@ -665,10 +670,20 @@ export function ApprovalCard({ approval, section }) {
                 change=${change}
                 busy=${busy || !canSteer()}
             />`,
-        Notice: !steer
-            ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
-            : ownCall &&
-              html`<div class="muted small">
+        Notice: app?.updates
+            ? html`<label class="small">
+                  <input
+                      type="checkbox"
+                      checked=${updates}
+                      disabled=${busy}
+                      onChange=${(event) => setUpdates(event.currentTarget.checked)}
+                  />
+                  ${" Let Pi update this app: its edits go live after a trial, with no card, and Undo. Its server code runs with your rights."}
+              </label>`
+            : !steer
+              ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
+              : ownCall &&
+                html`<div class="muted small">
                 Someone else has to allow this: it came from your message. You can deny it.
             </div>`,
         Cancel:
@@ -682,12 +697,21 @@ export function ApprovalCard({ approval, section }) {
             steer &&
             !pending &&
             !ownCall &&
-            html`<button
+            html`${
+                app?.look &&
+                html`<button
+                    class="button"
+                    disabled=${busy || safeMode()}
+                    onClick=${() => answer(true, false)}
+                >
+                    ${app.members.some((member) => !member.on) ? "Turn on" : "Change"} without this look
+                </button>`
+            }<button
                 class="button primary"
                 disabled=${busy || (customization && safeMode())}
                 onClick=${() => answer(true)}
             >
-                ${customization?.disable ? "Turn off" : customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : customization?.build ? (customization.build.phase === "lockfile" ? "Build" : "Install") : group?.undo || customization?.storeUndo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
+                ${app ? (app.members.some((member) => !member.on) ? "Turn on" : "Change") : customization?.disable ? "Turn off" : customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : customization?.build ? (customization.build.phase === "lockfile" ? "Build" : "Install") : group?.undo || customization?.storeUndo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
             </button>`,
     };
     const custom = cardLayout("approval", fields, busy);

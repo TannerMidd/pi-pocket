@@ -161,10 +161,18 @@ test("one tap turns on the new drop-in it names, and only its answer says what t
 
     assert.equal(enabled("desk"), false, "saving and asking turn nothing on");
     assert.equal(request.ownerOnly, true);
+    // The card is drawn from the manifest (design §2.3): one derived from the beta 4 code here.
     assert.deepEqual(request.customization, {
         file: "desk.ts",
         title: "desk",
-        summary: "sessions on the right",
+        summary: [
+            "sessions on the right",
+            "Manifest: derived from the beta 4 code.",
+            "Server: desk.ts runs once, with the owner's rights.",
+            "Browser: desk/index.js loads in the owner's tabs, with the rights of each person.",
+            "Editor access: no.",
+            "Screen access: no.",
+        ].join("\n"),
     });
 
     const said = await allow(request.id);

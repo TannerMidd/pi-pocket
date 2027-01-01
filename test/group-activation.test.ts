@@ -354,7 +354,11 @@ test("2 consumers and their helper change in 1 step, after 1 card that names the
     const { request, end } = await card();
     const { group, ...rest } = request.customization!;
 
-    assert.deepEqual(rest, { file: HELPER, title: HELPER, summary: "say it in other words" });
+    assert.deepEqual(rest, { file: HELPER, title: HELPER, summary: rest.summary });
+    // The card says what each member's manifest says (design §2.3), by member.
+    assert.equal(rest.summary.split("\n")[0], "say it in other words");
+    assert.match(rest.summary, /\nclock\.ts · Manifest: derived from the beta 4 code\./);
+    assert.match(rest.summary, /\ndesk\.ts · Provides: desk\./);
     assert.deepEqual(group!.members, [
         { file: "clock.ts", files: ["clock.ts", "clock/index.js"] },
         { file: "desk.ts", files: ["desk.ts", "desk/index.js"] },

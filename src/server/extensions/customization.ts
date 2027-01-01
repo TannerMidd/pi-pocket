@@ -22,7 +22,10 @@ export default function createCustomization(host: Host) {
     const build = typeof host.buildExtension === "function";
     const switches = typeof host.manageExtensions === "function";
     const changes = ["extension", "theme", "layout"] as const;
+    // Beta 5 (design §2.9): 2 kinds. The old kinds stay accepted, and the description shows only these.
+    const apps = groups && switches;
     const kinds = [
+        ...(apps ? (["change", "look"] as const) : []),
         ...(stages ? (["extension_staged"] as const) : []),
         ...changes,
         ...(switches ? (["extensions"] as const) : []),
@@ -32,17 +35,10 @@ export default function createCustomization(host: Host) {
         ...(groups ? (["extension_group"] as const) : []),
     ];
     const about = [
-        switches &&
-            "extensions: list installed drop-ins, or disable by file, members or exact transformation key (one owner tap)",
-        npm &&
-            "npm: install, update or remove a Pi Pocket extension by package name. The owner reviews each change",
-        build &&
-            "build: build an extension that declares piPocket.build on this machine, from package (npm name[@version] or git+https://host/repo.git#ref); action install or update, or none. The owner approves its lockfile, then its built files",
-        stages &&
-            "extension_staged: begin BEFORE writing, edit only the draft, then apply once. New/off needs Turn on. Web waits for the asking tab to return; no follow-up message. extension uses live files; direct saves when on go live separately",
-        checks && "extension_check: saved files in asking tab; file alone",
-        groups &&
-            "extension_group: schema group-2, sorted enabled members and helpers (or []); or file _format.ts for all consumers",
+        apps &&
+            'change: the only way new code goes live. Give 1 of app (the host finds its members and key), file or package (npm name[@version], or git+https://host/repo.git#ref). begin BEFORE writing (drafts), apply once with a summary: 1 owner card covers the whole app. undo takes it back; off turns it off; list alone. A member of an app names it in its pocket.json ("app")',
+        apps &&
+            "look: a theme (theme) or a layout item (slot and id), with show, hide, earlier or later. No code, no card",
     ]
         .filter(Boolean)
         .join(". ");
@@ -51,7 +47,7 @@ export default function createCustomization(host: Host) {
     const tool = defineTool({
         name: "apply_customization",
         description: stages
-            ? "Change the owner's app. For multi-file drop-ins start with extension_staged, action begin."
+            ? "Change the owner's app: kind change for code (begin, write the drafts, apply), kind look for a theme or layout item."
             : "Change the owner's tab: drop-in or built-in edit (first needs a tap), theme or layout item.",
         parameters: obj(
             {
@@ -66,6 +62,17 @@ export default function createCustomization(host: Host) {
                           ),
                       }
                     : {}),
+                ...(apps
+                    ? {
+                          app: opt(
+                              str({
+                                  description:
+                                      "change: the app's name, as its members' pocket.json says",
+                              }),
+                          ),
+                      }
+                    : {}),
+                ...(apps ? { theme: opt(str({ description: "look: a theme id" })) } : {}),
                 ...(groups || switches ? { members: opt(arr(str())) } : {}),
                 ...(groups
                     ? {
@@ -113,11 +120,12 @@ export default function createCustomization(host: Host) {
                             ...actions,
                             ...(switches ? (["list", "disable"] as const) : []),
                             ...(stages ? (["begin", "apply"] as const) : []),
+                            ...(apps ? (["off"] as const) : []),
                             ...(npm ? (["install", "update", "remove"] as const) : []),
                             ...(build && !npm ? (["install", "update"] as const) : []),
                         ] as const,
                         {
-                            description: `layout: show, hide, earlier, later. extension: undo or original for built-in edits${stages ? ". Stages/groups: begin, apply, undo" : ""}`,
+                            description: `change: begin, apply, undo, off or list. look: show, hide, earlier, later`,
                         },
                     ),
                 ),
@@ -151,6 +159,41 @@ export default function createCustomization(host: Host) {
 
             const paths = (value: unknown): value is string[] =>
                 Array.isArray(value) && value.every((path) => typeof path === "string");
+            const said = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
+
+            if (kind === "change") {
+                return said(await changeApp(args, api, context));
+            }
+
+            if (kind === "look") {
+                const { theme } = args;
+                const valid =
+                    (action === "show" ||
+                        action === "hide" ||
+                        action === "earlier" ||
+                        action === "later") &&
+                    (typeof theme === "string"
+                        ? slot === undefined && id === undefined && action === "show"
+                        : typeof slot === "string" && typeof id === "string");
+
+                if (!valid) {
+                    throw new Error(
+                        "look takes theme with show, or slot and id with show, hide, earlier or later.",
+                    );
+                }
+
+                const line = typeof summary === "string" ? summary : `${action} ${theme ?? id}`;
+
+                return said(
+                    await host.applyCustomization(
+                        typeof theme === "string"
+                            ? { kind: "theme", id: theme, summary: line }
+                            : { kind: "layout", slot: slot!, id: id!, action, summary: line },
+                        api,
+                        context,
+                    ),
+                );
+            }
 
             if (kind === "extensions") {
                 if (
@@ -386,6 +429,96 @@ export default function createCustomization(host: Host) {
             return { output: [{ type: "text" as const, text }] };
         },
     });
+
+    /** `kind: "change"` (design §2.9), on the engines of the old kinds: 1 card for a whole app. */
+    async function changeApp(
+        args: Record<string, unknown>,
+        api: Parameters<NonNullable<Host["stageGroup"]>>[2],
+        context: Parameters<NonNullable<Host["stageGroup"]>>[3],
+    ): Promise<string> {
+        const { action, app, file, summary, id } = args;
+        const spec = args.package;
+        const targets = [app, file, spec].filter((each) => each !== undefined);
+        const line = typeof summary === "string" ? summary : undefined;
+
+        if (!host.stageGroup || !host.manageExtensions) {
+            throw new Error("This Pi Pocket cannot change an app as one. Restart it first.");
+        }
+
+        if (
+            Object.keys(args).some(
+                (key) =>
+                    !["kind", "action", "app", "file", "package", "summary", "id"].includes(key),
+            ) ||
+            targets.some((each) => typeof each !== "string") ||
+            (action === "list" ? targets.length !== 0 : targets.length !== 1) ||
+            !["begin", "apply", "undo", "off", "list"].includes(action as string) ||
+            (id !== undefined && (typeof file !== "string" || action !== "apply"))
+        ) {
+            throw new Error(
+                "change takes 1 of app, file or package, and begin, apply, undo or off; or list alone.",
+            );
+        }
+
+        if (action === "list") {
+            return host.manageExtensions("list", {}, api, context);
+        }
+
+        if (action === "off") {
+            if (typeof spec === "string") {
+                throw new Error("Turn off a package by its file, or its app.");
+            }
+
+            return host.manageExtensions(
+                "disable",
+                typeof app === "string"
+                    ? { transformation: `app:${app}` }
+                    : { members: [file as string] },
+                api,
+                context,
+            );
+        }
+
+        const step = action as "begin" | "apply" | "undo";
+
+        if (typeof spec === "string") {
+            if (step !== "apply") {
+                throw new Error("A package takes apply: it installs or updates it, with its card.");
+            }
+
+            if (spec.startsWith("git+")) {
+                if (!host.buildExtension) {
+                    throw new Error("This Pi Pocket cannot build an extension.");
+                }
+
+                return host.buildExtension(spec, undefined, api, context);
+            }
+
+            if (!host.npmExtension) {
+                throw new Error("This Pi Pocket cannot install npm extensions.");
+            }
+
+            try {
+                return await host.npmExtension(spec, "install", api, context);
+            } catch (error) {
+                // Refused before its card: the package is installed, so this is its update.
+                if (!/is installed\. Use update instead/.test(String(error))) {
+                    throw error;
+                }
+
+                return host.npmExtension(spec, "update", api, context);
+            }
+        }
+
+        // A file stands for its app: the host finds it, and an edit asks with the app's card.
+        const target = typeof app === "string" ? `app:${app}` : `app:@${file as string}`;
+
+        if (typeof file === "string" && step === "apply" && id !== undefined) {
+            return host.stageExtension(file, "apply", api, context, line, id as string);
+        }
+
+        return host.stageGroup(target, step, api, context, line);
+    }
 
     return defineExtension({ name: "pocket-customization", tools: [tool] });
 }
