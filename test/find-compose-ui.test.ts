@@ -96,7 +96,18 @@ test("Find composes a rule and a drawing from different modules, with independen
         );
     });
     const { app, id, page, base, see, type, open } = await screenBrowser(t, model);
-    const edit = (name: string, js: string) => writeFileSync(join(folder, `find-${name}.js`), js);
+
+    // Beta 5 (design §2.4 rule 7): the owner lets Pi update these apps, so a save of their files goes live.
+    const letPiUpdate = () => {
+        for (const { transformation } of Object.values(app.config.extensionActivations)) {
+            app.config.setPiUpdates(transformation, true);
+        }
+    };
+
+    const edit = (name: string, js: string) => {
+        letPiUpdate();
+        writeFileSync(join(folder, `find-${name}.js`), js);
+    };
 
     const click = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);

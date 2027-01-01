@@ -23,7 +23,7 @@ export default function createCustomization(host: Host) {
     const switches = typeof host.manageExtensions === "function";
     const changes = ["extension", "theme", "layout"] as const;
     // Beta 5 (design §2.9): 2 kinds. The old kinds stay accepted, and the description shows only these.
-    const apps = groups && switches;
+    const apps = typeof host.changeApp === "function" && switches;
     const kinds = [
         ...(apps ? (["change", "look"] as const) : []),
         ...(stages ? (["extension_staged"] as const) : []),
@@ -433,15 +433,15 @@ export default function createCustomization(host: Host) {
     /** `kind: "change"` (design §2.9), on the engines of the old kinds: 1 card for a whole app. */
     async function changeApp(
         args: Record<string, unknown>,
-        api: Parameters<NonNullable<Host["stageGroup"]>>[2],
-        context: Parameters<NonNullable<Host["stageGroup"]>>[3],
+        api: Parameters<NonNullable<Host["changeApp"]>>[1],
+        context: Parameters<NonNullable<Host["changeApp"]>>[2],
     ): Promise<string> {
         const { action, app, file, summary, id } = args;
         const spec = args.package;
         const targets = [app, file, spec].filter((each) => each !== undefined);
         const line = typeof summary === "string" ? summary : undefined;
 
-        if (!host.stageGroup || !host.manageExtensions) {
+        if (!host.changeApp || !host.manageExtensions) {
             throw new Error("This Pi Pocket cannot change an app as one. Restart it first.");
         }
 
@@ -464,22 +464,11 @@ export default function createCustomization(host: Host) {
             return host.manageExtensions("list", {}, api, context);
         }
 
-        if (action === "off") {
-            if (typeof spec === "string") {
-                throw new Error("Turn off a package by its file, or its app.");
-            }
-
-            return host.manageExtensions(
-                "disable",
-                typeof app === "string"
-                    ? { transformation: `app:${app}` }
-                    : { members: [file as string] },
-                api,
-                context,
-            );
+        if (action === "off" && typeof spec === "string") {
+            throw new Error("Turn off a package by its file, or its app.");
         }
 
-        const step = action as "begin" | "apply" | "undo";
+        const step = action as "begin" | "apply" | "undo" | "off";
 
         if (typeof spec === "string") {
             if (step !== "apply") {
@@ -511,13 +500,19 @@ export default function createCustomization(host: Host) {
         }
 
         // A file stands for its app: the host finds it, and an edit asks with the app's card.
-        const target = typeof app === "string" ? `app:${app}` : `app:@${file as string}`;
-
         if (typeof file === "string" && step === "apply" && id !== undefined) {
             return host.stageExtension(file, "apply", api, context, line, id as string);
         }
 
-        return host.stageGroup(target, step, api, context, line);
+        return host.changeApp(
+            {
+                action: step,
+                ...(typeof app === "string" ? { app } : { file: file as string }),
+                ...(line === undefined ? {} : { summary: line }),
+            },
+            api,
+            context,
+        );
     }
 
     return defineExtension({ name: "pocket-customization", tools: [tool] });

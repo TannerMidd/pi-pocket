@@ -565,6 +565,8 @@ export class ExtensionWebs {
      * does an edit of the browser module go live by itself; otherwise it waits for that load, and goes live with it.
      */
     runsLatest: (file: string) => boolean = () => true;
+    /** A save of an app member's browser module waits for the owner's card when this names its app (`reload.ts`). */
+    holdSave: ((file: string) => string | undefined) | undefined;
     /** How often each module with a browser module was installed. Kept when it goes, so no address comes back. */
     readonly #generations = new Map<string, number>();
     /** The versions of the present load that went live, by module, so that none gets an earlier one's address. */
@@ -2623,7 +2625,12 @@ export class ExtensionWebs {
     }
 
     #recheck(part: WebPart): void {
-        if (this.#paused || !this.#watching || part.edit !== undefined) {
+        if (
+            this.#paused ||
+            !this.#watching ||
+            part.edit !== undefined ||
+            this.holdSave?.(part.file) !== undefined
+        ) {
             return;
         }
 

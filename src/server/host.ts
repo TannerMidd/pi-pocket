@@ -378,6 +378,20 @@ export interface ApprovalRequest {
             /** Each drop-in that gets the new code, and those of its own files that change. */
             members: { file: string; files: string[] }[];
         };
+        /**
+         * 1 change of a whole app (design §2.4): the tap says `{ schema: "app", digest, look, updates }` again, with
+         * the owner's 2 choices: the look, and "Let Pi update this app".
+         */
+        app?: {
+            digest: string;
+            name: string;
+            key: string | null;
+            members: { file: string; joins: boolean; on: boolean; changes: readonly string[] }[];
+            /** A member has a browser part: the card offers "Turn on without this look". */
+            look: boolean;
+            /** The card can offer "Let Pi update this app". */
+            updates: boolean;
+        };
     };
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
@@ -1078,6 +1092,20 @@ export interface PocketHost {
         call: ToolCallRef,
         context: Context,
         summary?: string,
+    ): Promise<string>;
+    /**
+     * Change a whole app with 1 card (design §2.4, §2.7, §2.9: `kind: "change"`). `app` names it; `file` stands for its
+     * app, which the host finds (a module in no app is an app of 1). None on a server that cannot keep a change whole.
+     */
+    changeApp?(
+        input: {
+            action: "begin" | "apply" | "undo" | "off";
+            app?: string;
+            file?: string;
+            summary?: string;
+        },
+        call: ToolCallRef,
+        context: Context,
     ): Promise<string>;
     /** Earlier turns of a tool call's own session (`app/transcript-recall-api.ts`). */
     readonly transcriptRecall: TranscriptRecall;

@@ -711,6 +711,22 @@ export interface Host {
         summary?: string,
     ): Promise<string>;
     /**
+     * Change a whole app with 1 card (design §2.4, §2.7, §2.9: `kind: "change"`). `app` names it; `file` stands for its
+     * app, which the host finds (a module in no app is an app of 1). None on a server that cannot keep a change whole.
+     * @since 1.0.0
+     * @experimental
+     */
+    changeApp?(
+        input: {
+            action: "begin" | "apply" | "undo" | "off";
+            app?: string;
+            file?: string;
+            summary?: string;
+        },
+        call: ToolCallRef,
+        context: Context,
+    ): Promise<string>;
+    /**
      * Cleans up archived sessions, for the owner. Each member takes the request of an owner-only route.
      * @since 1.0.0
      * @experimental

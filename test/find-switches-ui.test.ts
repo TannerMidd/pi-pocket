@@ -189,6 +189,11 @@ test("Find switches preserve the search across mouse, touch, keyboard and a brok
     assert.equal(await page.evaluate("document.activeElement === pressed"), "true");
 
     // A broken edit: the app's own rule with no switches, and the keyboard back in the field. The mended one goes on.
+    // Beta 5 (design §2.4 rule 7): the owner lets Pi update these apps, so a save of their files goes live.
+    for (const { transformation } of Object.values(app.config.extensionActivations)) {
+        app.config.setPiUpdates(transformation, true);
+    }
+
     writeFileSync(join(folder, "find-case.js"), rule.replace('when: "words"', 'when: "word"'));
     await finds(...all.map((each) => each.slice(0, -1)));
     await switches();

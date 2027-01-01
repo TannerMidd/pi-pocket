@@ -21,6 +21,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { noDirectoryWatch } from "./directory-watch.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const data = join(root, "data");
@@ -44,19 +45,27 @@ let app: App;
 let server: Server;
 let base = "";
 
-before(async () => {
-    mkdirSync(marks, { recursive: true });
+async function start() {
     app = await openApp(model, data);
     app.customizations.reportMs = 50;
     server = createServer(createHandler({ app, listen: {}, restart: () => {} } as never));
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/`;
-});
+}
 
-after(async () => {
+async function stop() {
     server?.closeAllConnections();
     server?.close();
     await app?.close();
+}
+
+before(async () => {
+    mkdirSync(marks, { recursive: true });
+    await start();
+});
+
+after(async () => {
+    await stop();
     cleanUp();
 });
 
@@ -148,13 +157,13 @@ async function session() {
 
     const tap = async (
         card: NonNullable<Awaited<ReturnType<typeof ask>>>,
-        choices: { look?: boolean; updates?: boolean } = {},
+        choices: { look?: boolean; updates?: boolean; connection?: string } = {},
     ) => {
         const reply = await post(`approvals/${encodeURIComponent(card.id)}`, {
             source: "app",
             allow: true,
             customization: true,
-            connection: tab.client.connection,
+            connection: choices.connection ?? tab.client.connection,
             group: {
                 schema: "app",
                 digest: card.customization.app.digest,
@@ -371,4 +380,105 @@ test("a companion that a manifest names is installed from npm on the same card, 
     assert.ok(key("bed")?.startsWith("garden#"));
     assert.equal(key("seeds"), key("bed"));
     assert.ok(existsSync(join(dropIns, "seeds.npm.json")));
+});
+
+test("an update of 2 members goes back whole when the second fails, and any owner tab of the session can tap", async () => {
+    const { id, ask, tap, done, send } = await session();
+    const other = fakeTab(id, owner(app));
+
+    await app.attach(other.client);
+
+    for (const module of ["first", "second"]) {
+        await send({ action: "begin", file: `${module}.ts` });
+        await done();
+    }
+
+    draft("first", moduleFiles("first", "duo"));
+    draft("second", moduleFiles("second", "duo"));
+    assert.equal(
+        (await tap((await ask({ action: "apply", app: "duo", summary: "On" }))!)).status,
+        200,
+    );
+    await done();
+    await send({ action: "begin", app: "duo" });
+    await done();
+    draft("first", moduleFiles("first", "duo", "", "2"));
+    draft("second", moduleFiles("second", "duo", 'throw new Error("second fails");', "2"));
+
+    const card = await ask({ action: "apply", app: "duo", summary: "Both" });
+
+    assert.match(card!.customization.summary, /first\.ts: changes first\.ts\./);
+    assert.match(card!.customization.summary, /second\.ts: changes second\.ts\./);
+
+    // A tab that did not ask can tap: it runs the trial. The first member went live, then comes back.
+    const reply = await tap(card!, { connection: other.client.connection });
+
+    assert.equal(reply.status, 409, JSON.stringify(reply.body));
+    assert.match(await done(), /second fails.*The whole app duo went back/s);
+
+    const setups = (module: string) => said(module).filter((line) => line.startsWith("setup"));
+
+    assert.deepEqual(setups("first"), ["setup 1", "setup 2", "setup 1"], "first went back");
+    assert.equal(setups("second").at(-1), "setup 2", "the failed load ran, and did not go live");
+    assert.match(readFileSync(join(dropIns, "first.ts"), "utf8"), /setup 1/);
+    assert.match(readFileSync(join(dropIns, "second.ts"), "utf8"), /setup 1/);
+    assert.ok(on("first") && on("second"));
+    assert.equal(key("first"), key("second"));
+    app.detach(other.client);
+});
+
+test("a direct save of an app member waits for a card, also across a restart; one in no app loads as in beta 4", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    const first = await session();
+
+    await first.send({ action: "begin", file: "keeper.ts" });
+    await first.done();
+    draft("keeper", moduleFiles("keeper", "saver"));
+    assert.equal(
+        (await first.tap((await first.ask({ action: "apply", app: "saver", summary: "On" }))!))
+            .status,
+        200,
+    );
+    await first.done();
+
+    // A drop-in in no app: its save loads, as in beta 4.
+    writeFileSync(join(dropIns, "loose.ts"), moduleFiles("loose", "none")["loose.ts"]!);
+    await app.setExtensionEnabled(owner(app), "loose.ts", true);
+    writeFileSync(join(dropIns, "loose.ts"), moduleFiles("loose", "none", "", "2")["loose.ts"]!);
+    await until(() => said("loose").includes("setup 2"), "the save of a drop-in in no app");
+
+    // The member's save is held: the version before runs, and the owner hears of it.
+    writeFileSync(
+        join(dropIns, "keeper.ts"),
+        moduleFiles("keeper", "saver", "", "2")["keeper.ts"]!,
+    );
+    await until(() => app.loader.held("keeper.ts"), "the save to be held");
+    assert.ok(!said("keeper").includes("import 2"), "the held code never ran");
+    assert.ok(app.loader.runningVersion("keeper.ts") !== undefined);
+
+    // A restart does not load it either.
+    await stop();
+    await start();
+    assert.ok(!said("keeper").includes("import 2"), "not after a restart");
+    assert.equal(app.loader.runningVersion("keeper.ts"), undefined);
+    assert.ok(app.loader.held("keeper.ts"));
+
+    // Only the card puts it live.
+    const after = await session();
+    const card = await after.ask({ action: "apply", file: "keeper.ts", summary: "Saved" });
+
+    assert.ok(card, "a held save asks with a card");
+    assert.match(card.customization.summary, /keeper\.ts: saved on disk, and waits for this card/);
+    assert.ok(!said("keeper").includes("import 2"));
+    assert.equal((await after.tap(card)).status, 200);
+    await after.done();
+    assert.ok(said("keeper").includes("setup 2"));
+    assert.equal(app.loader.held("keeper.ts"), false);
 });

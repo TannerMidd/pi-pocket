@@ -96,8 +96,24 @@ test("a chosen screen keeps its host, guards the working parts, and restores the
     }
 
     const folder = join(root, "data", "extensions");
-    const edit = (name: string, source: string) =>
+    // Beta 5 (design §2.4 rule 7): the owner lets Pi update these apps, so a save of their files goes live.
+    let opened = false;
+
+    const letPiUpdate = () => {
+        // The first files are written before the app opens: nothing is on yet.
+        if (!opened) {
+            return;
+        }
+
+        for (const { transformation } of Object.values(app.config.extensionActivations)) {
+            app.config.setPiUpdates(transformation, true);
+        }
+    };
+
+    const edit = (name: string, source: string) => {
+        letPiUpdate();
         writeFileSync(join(folder, `${name}.js`), source);
+    };
 
     mkdirSync(folder, { recursive: true });
 
@@ -129,6 +145,8 @@ test("a chosen screen keeps its host, guards the working parts, and restores the
         return fauxAssistantMessage([apply], { stopReason: "toolUse" });
     });
     const { app, id, page, base, see, type, open } = await screenBrowser(t, model);
+
+    opened = true;
     const shown = (text: string) =>
         `document.querySelector('.sheet-body')?.innerText.includes(${JSON.stringify(text)})`;
 

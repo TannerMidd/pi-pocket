@@ -445,6 +445,10 @@ export class ExtensionLoader {
     /** The import rules of each edited version's folder, kept while the server runs: old code may still import. */
     readonly #editImports = new Map<string, () => void>();
     readonly #editFailed: (file: string, revision: string, why: string) => void;
+    readonly #holdSave:
+        ((file: string, event: "save" | "start" | "loaded") => string | undefined) | undefined;
+    /** Drop-ins whose direct save waits for the owner's card: what runs is not what is on disk. */
+    readonly #held = new Set<string>();
     /** The depth tracks' hooks of staged changes (`loader-hooks.ts`). None while every depth flag is off. */
     readonly #hooks: LoaderHooks | undefined;
 
@@ -476,6 +480,11 @@ export class ExtensionLoader {
             groups?: GroupStore;
             /** The depth tracks' hooks (`loader-hooks.ts`). Without it, none run. */
             hooks?: LoaderHooks;
+            /**
+             * A direct save of a drop-in that is on waits for a card when this names its app (design §2.4 rule 7,
+             * "Let Pi update this app" off): the version that runs stays. Undefined: it loads, as in beta 4.
+             */
+            holdSave?: (file: string, event: "save" | "start" | "loaded") => string | undefined;
         } = {},
     ) {
         this.#registry = registry;
@@ -494,6 +503,26 @@ export class ExtensionLoader {
         this.#turnOff = options.turnOff;
         this.#groups = options.groups;
         this.#hooks = options.hooks;
+        this.#holdSave = options.holdSave;
+
+        if (options.holdSave !== undefined) {
+            // A browser module's save waits for the same card (`extension-web.ts`).
+            this.#webs.holdSave = (file) => {
+                // A staged change that puts its files in place is no save: it asked already.
+                if (this.#loading.has(file)) {
+                    return undefined;
+                }
+
+                const app = options.holdSave!(file, "save");
+
+                if (app !== undefined) {
+                    this.#hold(file, app, "the version before still runs");
+                }
+
+                return app;
+            };
+        }
+
         this.#webs.loaderHooks = options.hooks;
 
         if (this.#edits) {
@@ -821,6 +850,17 @@ export class ExtensionLoader {
             }
 
             if (!this.#isOn(module)) {
+                continue;
+            }
+
+            // A member of an app whose files are not the ones the owner approved does not load: it waits for a card.
+            const held =
+                module.directory === this.#dropIn
+                    ? this.#holdSave?.(module.file, "start")
+                    : undefined;
+
+            if (held !== undefined) {
+                this.#hold(module.file, held, "no version of it runs");
                 continue;
             }
 
@@ -1258,6 +1298,38 @@ export class ExtensionLoader {
         }
 
         return running;
+    }
+
+    /** A member's files on disk wait for the owner's card: said once, with the app and the file. */
+    #hold(file: string, app: string, runs: string): void {
+        if (this.#held.has(file)) {
+            return;
+        }
+
+        this.#held.add(file);
+        this.#notify(
+            "warning",
+            `${file} changed on disk, and ${runs}: it is a member of the app ${app}, which asks before each change. Ask Pi to apply it: the card shows the change.`,
+        );
+    }
+
+    /**
+     * Whether a direct save of this drop-in waits for the owner's card: its files on disk are not the ones that run.
+     * Over once the version on disk runs, or the files are put back.
+     */
+    held(file: string): boolean {
+        if (!this.#held.has(file)) {
+            return false;
+        }
+
+        // Its files are the approved ones again (put back, or approved since): over.
+        if (this.#holdSave?.(file, "save") === undefined) {
+            this.#held.delete(file);
+
+            return false;
+        }
+
+        return true;
     }
 
     /** Pin a switch even when no version runs: a failed load, reload or uninstall changes this number. */
@@ -2809,6 +2881,12 @@ export class ExtensionLoader {
         this.#installed.set(file, installed);
         this.#errors.delete(file);
         this.#running.set(file, sources);
+        this.#held.delete(file);
+
+        // What runs now is what the owner approved (or a version from before apps asked): its digest is kept.
+        if (directory === this.#dropIn) {
+            this.#holdSave?.(file, "loaded");
+        }
 
         if (staged && sources.graph !== undefined) {
             this.#sources.set(file, directory);
@@ -3393,8 +3471,18 @@ export class ExtensionLoader {
                 helpers: this.#helpers.get(file)?.stamps,
             })
         ) {
+            this.#held.delete(file);
             // An edit of its browser module waited for this.
             this.#webs.look(file);
+
+            return;
+        }
+
+        // A member of an app that asks before each change: the save waits for its card (`customizations.ts`).
+        const app = directory === this.#dropIn ? this.#holdSave?.(file, "save") : undefined;
+
+        if (app !== undefined) {
+            this.#hold(file, app, "the version before still runs");
 
             return;
         }

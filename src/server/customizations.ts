@@ -348,6 +348,8 @@ type AppMember = {
     readonly on: boolean;
     /** It is not a member of the app's key yet: only this card adds it. */
     readonly joins: boolean;
+    /** A direct save that waits for this card (`holdSave`): the files on disk go live after the tap, with no Undo. */
+    readonly saved?: true;
     /** The card's lines of its new version: its manifest, and what the depth hooks say of its data. */
     readonly lines: readonly string[];
     /** The manifest lines of the version that runs, when it changes: a different line needs a card. */
@@ -376,20 +378,8 @@ type AppCompanion = {
     readonly prepared: Awaited<ReturnType<typeof prepareNpm>>;
 };
 
-/**
- * What the card of an app change gets (`ApprovalRequest.customization.app`, a seam change for the lead): the tap says
- * `{ schema: "app", digest, look, updates }` again, with the owner's 2 choices.
- */
-type AppCard = {
-    digest: string;
-    name: string;
-    key: string | null;
-    members: { file: string; joins: boolean; on: boolean; changes: readonly string[] }[];
-    /** A member has a browser part: the card offers "Turn on without this look". */
-    look: boolean;
-    /** The card can offer "Let Pi update this app": the app has no npm, gallery or built member. */
-    updates: boolean;
-};
+/** What the card of an app change gets (`ApprovalRequest.customization.app`). */
+type AppCard = NonNullable<NonNullable<ApprovalRequest["customization"]>["app"]>;
 
 /** What went live: the members in order, and the token of the notice's Undo. */
 type AppDone = { files: string[]; undo: string; said: string };
@@ -2077,7 +2067,9 @@ export class Customizations {
 
         const line = summaryLine(summary ?? "");
         const plan = await this.#appCompanions(this.#appPlan(name, true, only), signal);
-        const changed = plan.members.filter((member) => member.change || member.joins);
+        const changed = plan.members.filter(
+            (member) => member.change || member.joins || member.saved,
+        );
 
         if (changed.length === 0 && plan.companions.length === 0) {
             return `Nothing in the app ${name} changes: no member has a draft with new files, and none is new. Begin first, then edit the drafts.`;
@@ -2279,8 +2271,9 @@ export class Customizations {
                 change = readFirst(directory, file);
             }
 
+            const saved = on && change === undefined && app.loader.held(file);
             const lines =
-                change === undefined && keyed.has(file)
+                change === undefined && keyed.has(file) && !saved
                     ? []
                     : change === undefined
                       ? cardManifestLines(app, module, directory)
@@ -2291,6 +2284,7 @@ export class Customizations {
                 on,
                 joins: !keyed.has(file),
                 lines,
+                ...(saved ? { saved: true as const } : {}),
                 ...(change === undefined ? {} : { change }),
                 ...(on && change !== undefined
                     ? { before: cardManifestLines(app, module, directory) }
@@ -2317,7 +2311,11 @@ export class Customizations {
                         each.file,
                         each.on,
                         each.joins,
-                        each.change === undefined ? null : versionOf(each.change),
+                        each.change === undefined
+                            ? each.saved
+                                ? dropInDigest(this.#folder, each.file)
+                                : null
+                            : versionOf(each.change),
                         each.lines,
                     ]),
                 ]),
@@ -2416,6 +2414,7 @@ export class Customizations {
             !this.#app.config.piUpdates(plan.key) ||
             plan.members.some(
                 (member) =>
+                    member.saved === true ||
                     member.joins ||
                     !member.on ||
                     (member.change !== undefined &&
@@ -2451,13 +2450,15 @@ export class Customizations {
 
         for (const member of plan.members) {
             const { file, change } = member;
-            const what = member.joins
-                ? "new member"
-                : !member.on
-                  ? "turns on"
-                  : change === undefined
-                    ? "stays as it runs"
-                    : `changes ${change.changes.join(", ")}`;
+            const what = member.saved
+                ? "saved on disk, and waits for this card: it runs after the tap. A direct save has no Undo"
+                : member.joins
+                  ? "new member"
+                  : !member.on
+                    ? "turns on"
+                    : change === undefined
+                      ? "stays as it runs"
+                      : `changes ${change.changes.join(", ")}`;
 
             lines.push(`${file}: ${what}.`);
 
@@ -2566,9 +2567,14 @@ export class Customizations {
         signal?: AbortSignal,
     ): Promise<AppDone> {
         const app = this.#app;
+        // A direct save last: it has no Undo, so the steps that can go back come first.
         const steps = plan.members
-            .filter((member) => member.change !== undefined || member.joins)
-            .sort((a, b) => Number(!a.on) - Number(!b.on));
+            .filter((member) => member.change !== undefined || member.joins || member.saved)
+            .sort(
+                (a, b) =>
+                    Number(a.saved === true) - Number(b.saved === true) ||
+                    Number(!a.on) - Number(!b.on),
+            );
         const key =
             plan.key ??
             transformationKey(app, steps[0]?.file ?? `${plan.companions[0]!.name}.ts`, plan.name);
@@ -2608,8 +2614,22 @@ export class Customizations {
                 files.push(file);
             }
 
-            for (const { file, change, joins } of steps) {
+            for (const { file, change, joins, saved } of steps) {
                 still();
+
+                // The held save: the files on disk load now. When they fail, the version before keeps running.
+                if (saved) {
+                    await app.reloadExtension(file).catch((error: unknown) => {
+                        throw new Error(`${file} did not go live: ${describe(error)}`);
+                    });
+
+                    if (joins) {
+                        join(file);
+                    }
+
+                    files.push(file);
+                    continue;
+                }
 
                 if (change === undefined) {
                     join(file);
@@ -2699,7 +2719,9 @@ export class Customizations {
 
         const changed = [
             ...plan.companions.map(({ prepared }) => prepared.change.file),
-            ...steps.filter((step) => step.change !== undefined).map((step) => step.file),
+            ...steps
+                .filter((step) => step.change !== undefined || step.saved)
+                .map((step) => step.file),
         ];
         const unchanged = plan.members
             .filter((member) => member.change === undefined && !member.joins)
@@ -2784,6 +2806,82 @@ export class Customizations {
     // ─── Enabled drop-ins, with or without shared helpers ───────────────────
 
     /**
+     * The loader asks (`reload.ts` `holdSave`): whether the files of a drop-in that is on must wait for the owner's card.
+     * Only a member of an app, with "Let Pi update this app" off, whose files differ from those the owner approved last.
+     * `loaded`: a version went live, so its files are the approved ones now. A drop-in in no app: as in beta 4.
+     */
+    holdSave(file: string, event: "save" | "start" | "loaded"): string | undefined {
+        const { config } = this.#app;
+        const key = config.extensionActivations[file]?.transformation;
+
+        if (key === undefined) {
+            return undefined;
+        }
+
+        let digest: string;
+
+        try {
+            digest = dropInDigest(this.#folder, file);
+        } catch {
+            // Gone, or it names code outside its own files: the loader says why it does not load.
+            return undefined;
+        }
+
+        if (event === "loaded" || config.piUpdates(key)) {
+            config.setApprovedDigest(file, digest);
+
+            return undefined;
+        }
+
+        const approved = config.approvedDigest(file);
+
+        // A start of a member that no version of this server loaded yet: what is there is what ran before.
+        if (approved === undefined && event === "start") {
+            config.setApprovedDigest(file, digest);
+
+            return undefined;
+        }
+
+        return approved === digest ? undefined : key.split("#")[0];
+    }
+
+    /**
+     * `change` with `app` or `file` (design §2.9, `host.changeApp`): the host finds the app, its members and its key.
+     * `off` turns the whole app off with 1 card.
+     */
+    async changeApp(
+        input: {
+            action: "begin" | "apply" | "undo" | "off";
+            app?: string;
+            file?: string;
+            summary?: string;
+        },
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<string> {
+        const { action, app, file, summary } = input;
+
+        if ((app === undefined) === (file === undefined)) {
+            throw new Error("Give the app, or 1 file of it.");
+        }
+
+        if (action === "off") {
+            return this.manage(
+                "disable",
+                app === undefined ? { members: [file!] } : { transformation: `app:${app}` },
+                api,
+                context,
+            );
+        }
+
+        if (action !== "begin" && action !== "apply" && action !== "undo") {
+            throw new Error("An app takes begin, apply, undo or off.");
+        }
+
+        return this.#appChange(app ?? `@${file}`, action, api, context, summary);
+    }
+
+    /**
      * `begin` copies an exact set of files to a folder where nothing runs. `apply` and `undo` ask the owner,
      * always: that a version ran before is no yes to it now. After
      * the tap, all of them load and are tried in the tab that asked, and go live together or not at all.
@@ -2795,15 +2893,6 @@ export class Customizations {
         context: Context,
         summary?: string,
     ): Promise<string> {
-        // `change` with `app` (design §2.9): the host finds the app's members and key.
-        if (typeof target === "string" && target.startsWith("app:")) {
-            if (action !== "begin" && action !== "apply" && action !== "undo") {
-                throw new Error("An app needs begin, apply or undo.");
-            }
-
-            return this.#appChange(target.slice(4), action, api, context, summary);
-        }
-
         const asked: Origin = {};
         const id = api.conversationId;
         const by = await this.#requester(id, context, asked);
@@ -3447,6 +3536,11 @@ export class Customizations {
         }
 
         if (module.enabled) {
+            // A direct save that waits for a card (`holdSave`) goes live only with the app's card.
+            if (this.#app.loader.held(file)) {
+                return this.#appChange(`@${file}`, "apply", api, context, summary);
+            }
+
             return this.#again(file, id, by, context, check);
         }
 
@@ -3849,7 +3943,7 @@ export class Customizations {
     ): Promise<string | undefined> {
         const { file } = asked;
         const approval = `${api.taskId}:${api.callId}${suffix}`;
-        const card: ApprovalRequest["customization"] & { app?: AppCard } = {
+        const card: ApprovalRequest["customization"] = {
             file,
             title,
             summary: [line, ...lines].join("\n"),
@@ -4092,25 +4186,49 @@ export class Customizations {
                 throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
             }
 
-            const { from } = asked.app;
+            // The tab that taps runs the trial and takes the look (design §2.4 rule 6): any tab of the owner's that
+            // shows this session, not only the one that asked.
+            const tapping = [...app.clients].find(
+                (client) =>
+                    typeof connection === "string" &&
+                    client.connection === connection &&
+                    client.user.id === user.id &&
+                    client.user.role === "owner" &&
+                    client.user.sessions === undefined &&
+                    client.conversationId === request.conversationId &&
+                    client.visit !== undefined,
+            );
 
-            if (
-                from === undefined ||
-                typeof connection !== "string" ||
-                this.#returned(from)?.connection !== connection
-            ) {
+            if (tapping === undefined) {
                 throw new HttpError(
                     409,
-                    "Only the tab that asked for this can allow it. Return to this session in that tab, or decline here.",
+                    "Tap in a tab that shows this session: it tries the change first. Or decline here.",
                 );
             }
+
+            const from: Turn = {
+                conversationId: request.conversationId,
+                requestId: asked.app.from?.requestId ?? randomUUID(),
+                by: user.id,
+                tab: tapping.id,
+                connection: tapping.connection,
+                visit: tapping.visit,
+                ...(tapping.appTab === undefined ? {} : { appTab: tapping.appTab }),
+            };
 
             this.#asked.delete(id);
 
             // The look is a choice only for an app with a browser part.
             const look = tap.look && this.#appCard(asked.app.plan).look;
 
-            return this.#allowApp(request, asked, asked.app, user, look, tap.updates === true);
+            return this.#allowApp(
+                request,
+                asked,
+                { ...asked.app, from },
+                user,
+                look,
+                tap.updates === true,
+            );
         }
 
         if (

@@ -203,6 +203,11 @@ interface PocketConfig {
      * §2.4 rule 7). Absent: none. Never a new member, new third-party bytes or a wider power. An older Pi Pocket ignores it.
      */
     piUpdates?: string[];
+    /**
+     * The digest of each app member's files that the owner approved last (`dropInDigest`), by file: a direct save or
+     * a start that finds other files holds the member for a card (design §2.4 rule 7). An older Pi Pocket ignores it.
+     */
+    approvedDigests?: Record<string, string>;
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -728,6 +733,22 @@ export class ConfigStore {
     /** Whether the owner lets Pi update the app with this key with no card (off by default). */
     piUpdates(key: string): boolean {
         return this.#config.piUpdates?.includes(key) === true;
+    }
+
+    /** The digest of the files of an app member that the owner approved last, if any. */
+    approvedDigest(file: string): string | undefined {
+        return this.#config.approvedDigests?.[file];
+    }
+
+    setApprovedDigest(file: string, digest: string): void {
+        if (this.#config.approvedDigests?.[file] === digest) {
+            return;
+        }
+
+        const before = { ...this.#config };
+
+        this.#config.approvedDigests = { ...this.#config.approvedDigests, [file]: digest };
+        this.#saveOrRestore(before);
     }
 
     setPiUpdates(key: string, on: boolean): void {

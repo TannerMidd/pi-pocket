@@ -281,6 +281,11 @@ export function createPocketHost(
 
                       return app.customizations.stageGroup(target, action, call, context, summary);
                   },
+                  changeApp: async (input, call, context) => {
+                      await requireLiveTask(app, call, context);
+
+                      return app.customizations.changeApp(input, call, context);
+                  },
               }),
         transcriptRecall: transcriptRecallApi(app),
         cards: cardsApi({

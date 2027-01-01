@@ -129,7 +129,7 @@ const see = (page: BrowserPage, expression: string) =>
 
 after(cleanUp);
 
-test("the owner can change this browser in the open conversation, undo, and edit live", async (t) => {
+test("the owner can change this browser in the open conversation, undo, and an edit of its app waits for a card", async (t) => {
     if (!findBrowser()) {
         t.skip("no Chromium-based browser on this machine");
 
@@ -276,13 +276,21 @@ test("the owner can change this browser in the open conversation, undo, and edit
         `(await import('/extension-ui.js')).browserModuleState('desk')?.status === 'ready'`,
     );
     await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 800 });
+    // Beta 5 (design §2.4 rule 7): desk is an app of 1, and "Let Pi update this app" is off. Pi's direct edit of its
+    // file waits for a card: the version before keeps running, and the owner hears which file and app wait.
     await send(edit);
-    await shows("Search");
-    assert.equal(saved, client);
     await until(() => !app.isBusy(id), "the edit to finish");
-    await send(undo);
+    assert.equal(saved, client);
+    await until(() => app.loader.held("desk.ts"), "the edit to be held");
+    await see(
+        page,
+        `[...document.querySelectorAll('.notice')].some((each) => each.innerText.includes('desk.ts changed on disk'))`,
+    );
     await shows("Find");
+    await send(undo);
     await until(() => !app.isBusy(id), "the restore to finish");
+    await until(() => !app.loader.held("desk.ts"), "the files to be the approved ones again");
+    await shows("Find");
     assert.equal(readFileSync(path, "utf8"), saved);
     assert.equal(app.loader.enabled("desk.ts"), true);
     assert.equal(app.loader.enabled("loose.ts"), false);
