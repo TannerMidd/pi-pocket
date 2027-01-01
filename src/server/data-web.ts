@@ -36,7 +36,6 @@ import {
     type DataTier,
     type DataWatchEvent,
     DATA_READ_CHECKS,
-    dataReadRule,
     dataTier,
     type WebData,
 } from "./api/data.ts";
@@ -49,7 +48,7 @@ import { describe, FeatureUnavailable, HttpError } from "./errors.ts";
 import { ExtensionRequest } from "./extension-request.ts";
 import type { DepthWebPart, ExtensionWebs, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb, WebRequest } from "./host.ts";
-import { readManifest, type ManifestSource } from "./module-manifest.ts";
+import { declaredReads, readManifest, type ManifestSource } from "./module-manifest.ts";
 import { STORE_PART_KEY } from "./npm-store-review.ts";
 import { checkStoreSpec, storeAccess, tableOf, type StoreAccess } from "./owned-store.ts";
 import { storedVersions } from "./owned-store-disclosure.ts";
@@ -61,6 +60,7 @@ import { pageLimit, storeKey, storeQuery, storeTable, tableKey } from "./owned-s
 import type { OwnedStores, StoreBinding } from "./owned-store-web.ts";
 import { flatRow, putChange, recordId, recordOptions, recordPage } from "./record-data.ts";
 import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
+import { declaration } from "./record-schema.ts";
 import type { Staged } from "./staged-dropins.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -466,7 +466,15 @@ class DataEngine implements DataService {
         const tables = manifest?.data?.tables ?? {};
         const module = version.module;
 
-        if (manifest === undefined || Object.keys(tables).length === 0) {
+        // With no manifest, the module is on the beta 4 path: `web.data` is not there for it (design §2.3, §2.6).
+        if (manifest === undefined) {
+            throw new FeatureUnavailable(
+                "web.data.table",
+                `${module} has no manifest (pocket.json) that declares its tables`,
+            );
+        }
+
+        if (Object.keys(tables).length === 0) {
             throw bad(
                 `web.data: ${module} has no tables: declare them in its manifest (pocket.json, data.tables).`,
             );
@@ -554,6 +562,18 @@ class DataEngine implements DataService {
                 plain: true,
                 def,
             });
+        }
+
+        // A retired records name keeps its stored history and rows, with no declaration (`preflight`).
+        for (const name of retired) {
+            if (pins[name] !== "store" && stored[name] === undefined) {
+                const binding = declaration(name, {
+                    versions: [{ version: 1, fields: { retired: "string" } }],
+                    scope: "app",
+                });
+
+                (version.part.records ??= []).push({ ...binding, retired: true });
+            }
         }
 
         for (const [name, schema, declared] of options) {
@@ -804,11 +824,10 @@ class DataEngine implements DataService {
         rule: DataReadRule;
     } {
         const version = this.version(module);
-        const declared = version?.manifest()?.[side]?.reads;
-        const spec =
-            declared !== undefined && Object.hasOwn(declared, name) ? declared[name] : undefined;
+        // The reads that the manifest declares, as Track B1 admits them (`declaredReads`).
+        const read = declaredReads(version?.manifest(), side).get(name);
 
-        if (version === undefined || spec === undefined) {
+        if (version === undefined || read === undefined) {
             throw refused(`${module} does not declare reads of ${name} for the ${side}.`);
         }
 
@@ -818,8 +837,7 @@ class DataEngine implements DataService {
             throw new HttpError(404, `${module} has no table ${name} now.`);
         }
 
-        const normal = readSpec(spec);
-        const fields = new Set(normal.fields);
+        const fields = new Set(read.fields);
 
         if (op.kind === "query") {
             for (const field of [
@@ -832,14 +850,19 @@ class DataEngine implements DataService {
             }
         }
 
-        const rule = table.grants || normal.knot !== undefined ? "per-row" : "owner-alone";
+        // The table as it is stored decides, never the manifest alone: row grants only where the rows have them.
+        const rule: DataReadRule =
+            table.grants || read.knot !== undefined ? "per-row" : "owner-alone";
 
-        // The frozen rule (`dataReadRule`) where there is a schema; the same facts where a beta 4 table has none.
         return {
             version,
             table,
-            spec: normal,
-            rule: table.schema === undefined ? rule : dataReadRule(table.schema, spec),
+            spec: {
+                fields: read.fields,
+                ...(read.knot !== undefined && { knot: read.knot }),
+                ...(read.tools !== undefined && { tools: read.tools }),
+            },
+            rule,
         };
     }
 
@@ -1399,6 +1422,39 @@ function intentsOf(
     return intents;
 }
 
+let lastMs = 0;
+let sequence = 0;
+
+/**
+ * A host-made row id: a UUID of version 7, whose first 48 bits are the time in ms and the next 12 a counter in that
+ * ms. So the ids sort in the order the host made them, and a query in key order gives the rows in that order.
+ */
+export function newRowId(): string {
+    const now = Date.now();
+
+    sequence = now === lastMs ? sequence + 1 : 0;
+    lastMs = now;
+
+    const bytes = new Uint8Array(16);
+
+    crypto.getRandomValues(bytes);
+
+    let ms = now;
+
+    for (let at = 5; at >= 0; at--) {
+        bytes[at] = ms % 256;
+        ms = Math.floor(ms / 256);
+    }
+
+    bytes[6] = 0x70 | ((sequence >> 8) & 0x0f);
+    bytes[7] = sequence & 0xff;
+    bytes[8] = 0x80 | (bytes[8]! & 0x3f);
+
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** Writes the store rows of `writes` in the store transaction of step 1. */
 function storeRows(writes: readonly Write[]): (tx: OwnedStoreTx) => Promise<void> {
     return async (tx) => {
@@ -1417,7 +1473,7 @@ function storeRows(writes: readonly Write[]): (tx: OwnedStoreTx) => Promise<void
             const key = tableKey(schema);
             const row =
                 key.length === 1 && key[0] === "id" && write.row.id === undefined
-                    ? { ...write.row, id: randomUUID() }
+                    ? { ...write.row, id: newRowId() }
                     : write.row;
 
             tx.put(write.table.def!, row as never);
@@ -1439,8 +1495,8 @@ function answer(key: string, outcome: JournalOutcome<unknown>): DataResult {
 }
 
 /**
- * The records history of a collection must be stored before a host intent can change it (`record.applyChanges`): a
- * save with no change commits it, with `access`.
+ * The records history of a collection must be stored before a host intent can change it (`record.applyChanges`): the
+ * host commits it, with `access`, and no row.
  */
 async function storeHistory(
     engine: DataEngine,
@@ -1450,26 +1506,14 @@ async function storeHistory(
 ): Promise<void> {
     const missing = tables.filter((table) => table.records!.binding.stored === undefined);
 
-    if (missing.length === 0) {
-        return;
-    }
-
-    const part = version.part;
-    const batch: Record<string, { revision: string; changes: [] }> = {};
-
-    for (const table of missing) {
-        const handle = engine.webs.stores.handle(
-            part.module,
-            part.records ?? [],
-            table.records!.binding,
-            access,
+    if (missing.length > 0) {
+        await engine.webs.stores.commitHistory(
+            version.module,
+            version.part.records ?? [],
+            missing.map((table) => table.name),
+            () => access(),
         );
-        const { revision } = await handle.query({} as never, { limit: 1 });
-
-        batch[table.name] = { revision, changes: [] };
     }
-
-    await engine.webs.stores.save(part.module, part.records ?? [], batch as never, () => access());
 }
 
 /** The owner's access to the module's records, for a job: the host acts, with no person's request. */
@@ -1607,12 +1651,14 @@ async function dataWrites(
         const source =
             who.call !== undefined ? who.call.access.source : requestSource(engine, who.request!);
 
-        await storeHistory(
-            engine,
-            version,
-            records,
-            () => who.call?.access ?? hostAccess(engine).access,
-        );
+        // The caller's access was checked above; the host stores the records history of a table that has none yet.
+        const host = who.call === undefined ? hostAccess(engine) : undefined;
+
+        try {
+            await storeHistory(engine, version, records, () => who.call?.access ?? host!.access);
+        } finally {
+            host?.close();
+        }
 
         const intents = intentsOf(list, source === undefined ? undefined : Number(source));
 

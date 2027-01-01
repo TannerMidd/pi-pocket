@@ -198,6 +198,11 @@ export type KnotRoleInput = {
     readonly seesConversation: (id: number) => boolean;
     /** A place below the knot's place that the person opens it through. */
     readonly through?: string;
+    /**
+     * The person's role at each place, kept for 1 request (a query reads many knots in the same places). Never keep it
+     * across requests: roles change.
+     */
+    readonly places?: Map<string, KnotDecision>;
 };
 
 /**
@@ -208,6 +213,20 @@ export type KnotRoleInput = {
  */
 export function knotRole(input: KnotRoleInput): KnotDecision {
     const { person, knot, tree, overlays } = input;
+
+    const at = (placeId: string): KnotDecision => {
+        const known = input.places?.get(placeId);
+
+        if (known !== undefined) {
+            return known;
+        }
+
+        const decision = placeRole(tree, overlays, placeId, person.id);
+
+        input.places?.set(placeId, decision);
+
+        return decision;
+    };
 
     if (person.role === "owner") {
         return { role: "admin", via: "Server owner" };
@@ -242,14 +261,14 @@ export function knotRole(input: KnotRoleInput): KnotDecision {
     }
 
     if (knot.placeId !== undefined) {
-        best = higher(best, placeRole(tree, overlays, knot.placeId, person.id));
+        best = higher(best, at(knot.placeId));
 
         if (
             input.through !== undefined &&
             input.through !== knot.placeId &&
             within(tree, input.through, knot.placeId)
         ) {
-            const below = placeRole(tree, overlays, input.through, person.id);
+            const below = at(input.through);
 
             best = higher(best, { role: lower(below.role, "participant"), via: below.via });
         }

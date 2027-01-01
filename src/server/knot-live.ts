@@ -8,14 +8,14 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { KnotEnvelope } from "./api/knots.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import type { KnotRow } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import type { KnotService } from "./knot-mesh.ts";
+import type { KnotView } from "./knot-store.ts";
 import type { KnotTypeEntry } from "./knot-types.ts";
 import { ThingHub } from "./thing-hub.ts";
 
 type Graph = Awaited<ReturnType<KnotService["graph"]>>;
-type Cache = { rows: Readonly<Record<string, KnotRow>>; graph: Graph };
+type Cache = { rows: Pick<KnotView, "row">; graph: Graph };
 
 /** The events the host sends itself: a type cannot publish these. */
 const RESERVED = new Set(["ready", "presence", "knot", "closed", "deleted", "event"]);
@@ -71,14 +71,14 @@ export class KnotLive {
                 this.#stale = false;
 
                 const [rows, graph] = await Promise.all([
-                    this.#service.catalog.rows(),
+                    this.#service.store.view(),
                     this.#service.graph(),
                 ]);
 
                 this.#cache = { rows, graph };
 
                 for (const id of this.hub.activeThings()) {
-                    if (!Object.hasOwn(rows, id)) {
+                    if (rows.row(id) === undefined) {
                         this.hub.deleted(id);
                         continue;
                     }
@@ -96,8 +96,7 @@ export class KnotLive {
 
     #envelope(id: string, user: User): KnotEnvelope | undefined {
         const cache = this.#cache;
-        const row =
-            cache !== undefined && Object.hasOwn(cache.rows, id) ? cache.rows[id] : undefined;
+        const row = cache?.rows.row(id);
 
         if (row === undefined || cache === undefined) {
             return undefined;
@@ -164,7 +163,7 @@ export class KnotLive {
             throw new Error("publish: send 64 KiB of JSON at most");
         }
 
-        const row = this.#cache?.rows[id];
+        const row = this.#cache?.rows.row(id);
 
         if (row === undefined || row.type !== entry.id) {
             return;

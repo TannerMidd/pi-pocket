@@ -17,6 +17,7 @@ import type { DataService } from "../data-web.ts";
 import { TIER_PINS_FILE } from "../data-web.ts";
 import { FeatureUnavailable, HttpError } from "../errors.ts";
 import { mayUse } from "../extension-web.ts";
+import { ledgerEntry } from "../owned-store-docs.ts";
 import { checkStoreModule, storeFolder } from "../owned-store-paths.ts";
 import type { Client } from "../room.ts";
 import { type ApiRequest, json, readJson } from "./io.ts";
@@ -236,10 +237,10 @@ export async function dataRoutes(
                           ownerQuotaMiB: stores?.ownerQuotaMiB(module),
                           snapshots: stores?.snapshots.list(module).length ?? 0,
                       },
-            waiting: (state?.pendingIntents ?? []).map((each) => ({
-                ...each,
-                key: keyOf(each.op),
-            })),
+            // An intent that Durable has waits only for its checkpoint: it is applied, not waiting.
+            waiting: (state?.pendingIntents ?? [])
+                .filter((each) => ledgerEntry(state!.ledger as never, each.op) === undefined)
+                .map((each) => ({ ...each, key: keyOf(each.op) })),
             setAside: (state?.quarantinedIntents ?? []).map((each) => ({
                 ...each,
                 key: keyOf(each.op),

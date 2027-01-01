@@ -25,25 +25,13 @@ import type {
 import type { PocketApp } from "./app.ts";
 import { runningCall } from "./app/tool-call.ts";
 import type { User } from "./config.ts";
-import {
-    KnotCatalogDoc,
-    KnotRolesDoc,
-    type KnotLink,
-    type KnotRoleOverlay,
-    type KnotRow,
-} from "./docs.ts";
+import { KnotRolesDoc, type KnotLink, type KnotRoleOverlay, type KnotRow } from "./docs.ts";
 import { HttpError, RefusedForGood } from "./errors.ts";
 import type { ToolCallRef } from "pi-pocket";
 import type { ExtensionWeb, WebRequest } from "./host.ts";
-import {
-    KnotCatalog,
-    MAX_LINKS,
-    MAX_LINKS_PER_KNOT,
-    newKnotId,
-    newLinkId,
-    page,
-    summaryFilter,
-} from "./knot-catalog.ts";
+import { KnotCatalog, newKnotId, newLinkId, page, summaryFilter } from "./knot-catalog.ts";
+import { migrationHooks, openKnotStore } from "./knot-migration.ts";
+import { KnotStore, type KnotDraft, type KnotPlan } from "./knot-store.ts";
 import {
     agentRole,
     atLeast,
@@ -120,7 +108,10 @@ export interface Knots {
     /** For `host.knots`: any module's request or running tool call. */
     readonly api: KnotsApi;
     readonly types: KnotTypes;
+    /** The beta 4 catalog document and the cleanup jobs of deleted knots. */
     readonly catalog: KnotCatalog;
+    /** Where envelopes, grants and links are kept now (`knot-store.ts`). */
+    readonly store: KnotStore;
     readonly widgets: WidgetKnots;
     readonly sharing: KnotSharing;
     /** A module's `web.knots`: its own requests only. */
@@ -143,6 +134,8 @@ export interface Knots {
     overlays(): Promise<Record<string, KnotRoleOverlay>>;
     /** The knot ops of a module store's intent journal (`withDurable`, Track 2), inside its Durable commit. */
     readonly intents: { apply(tx: Tx, module: string, op: KnotIntentOp): Promise<void> };
+    /** A person's name, for the inspector's grant details. */
+    personName(id: string): string | undefined;
     /** The server stops. */
     close(): Promise<void>;
 }
@@ -199,17 +192,27 @@ export class KnotService {
     readonly #app: PocketApp;
     readonly types: KnotTypes;
     readonly catalog: KnotCatalog;
+    readonly store: KnotStore;
     readonly widgets: WidgetKnots;
+    /** The rows that the last query read: a test sees that an index narrowed it. */
+    examined = 0;
     /**
      * The knots that the running action removed, each as the row that its delete commit read. Only these deletes can
      * give an action's outcome: a delete by another caller, or one the host cannot trace, refuses it.
      */
     readonly #removedBy = new AsyncLocalStorage<Map<string, KnotRow>>();
 
-    constructor(app: PocketApp, types: KnotTypes, catalog: KnotCatalog, widgets: WidgetKnots) {
+    constructor(
+        app: PocketApp,
+        types: KnotTypes,
+        catalog: KnotCatalog,
+        store: KnotStore,
+        widgets: WidgetKnots,
+    ) {
         this.#app = app;
         this.types = types;
         this.catalog = catalog;
+        this.store = store;
         this.widgets = widgets;
     }
 
@@ -259,9 +262,22 @@ export class KnotService {
         };
     }
 
-    #personRole(user: User, row: KnotRow, graph: Graph, through?: string): KnotDecision {
+    #personRole(
+        user: User,
+        row: KnotRow,
+        graph: Graph,
+        through?: string,
+        memo?: Map<string, Map<string, KnotDecision>>,
+    ): KnotDecision {
         if (this.widgets.owns(row.id)) {
             return this.widgets.role(row.id, user);
+        }
+
+        let places = memo?.get(user.id);
+
+        if (memo !== undefined && places === undefined) {
+            places = new Map();
+            memo.set(user.id, places);
         }
 
         return knotRole({
@@ -271,20 +287,36 @@ export class KnotService {
             overlays: graph.overlays,
             seesConversation: this.#sees(user),
             ...(through === undefined ? {} : { through }),
+            ...(places === undefined ? {} : { places }),
         });
     }
 
-    /** The principal's role. An agent's is the lowest of its requester's and of every viewer's. */
-    role(principal: Principal, row: KnotRow, graph: Graph, through?: string): KnotDecision {
+    /**
+     * The principal's role. An agent's is the lowest of its requester's and of every viewer's. `memo` keeps the place
+     * roles of each person for 1 request only.
+     */
+    role(
+        principal: Principal,
+        row: KnotRow,
+        graph: Graph,
+        through?: string,
+        memo?: Map<string, Map<string, KnotDecision>>,
+    ): KnotDecision {
         if (principal.kind === "person") {
-            return this.#personRole(this.#fresh(principal.user), row, graph, through);
+            return this.#personRole(this.#fresh(principal.user), row, graph, through, memo);
         }
 
-        const requester = this.#personRole(this.#fresh(principal.requester), row, graph, through);
+        const requester = this.#personRole(
+            this.#fresh(principal.requester),
+            row,
+            graph,
+            through,
+            memo,
+        );
         const viewers = principal.viewers.flatMap((viewer) => {
             const fresh = this.#app.config.userById(viewer.id);
 
-            return fresh === undefined ? [] : [this.#personRole(fresh, row, graph, through)];
+            return fresh === undefined ? [] : [this.#personRole(fresh, row, graph, through, memo)];
         });
 
         return agentRole(requester, viewers);
@@ -370,7 +402,7 @@ export class KnotService {
             return undefined;
         }
 
-        return this.widgets.owns(id) ? this.widgets.row(id) : this.catalog.row(id);
+        return this.widgets.owns(id) ? this.widgets.row(id) : (await this.store.view()).row(id);
     }
 
     #through(graph: Graph, through: unknown): string | undefined {
@@ -383,6 +415,70 @@ export class KnotService {
         }
 
         return through;
+    }
+
+    /**
+     * The index paths that can reach a knot for the principal (contract 1): the owner, the grant rows of the person and
+     * of the person's groups, the places where the person has a role (a place passes its roles down, so each place's
+     * own role counts), and the sessions the person sees, for knots in no place. A query through a place reads that
+     * place and, with `includeAncestors`, its ancestors. An agent reaches at most what the person who asked reaches.
+     * Each row's role is read again after this: the plan only narrows.
+     */
+    #plan(
+        principal: Principal,
+        graph: Graph,
+        type: unknown,
+        place: string | undefined,
+        filter: KnotQuery,
+    ): KnotPlan {
+        const typed = typeof type === "string" ? { type } : {};
+
+        if (place !== undefined) {
+            const places = [place];
+
+            if (filter.includeAncestors === true) {
+                for (
+                    let at = graph.tree.places[place]?.parent, depth = 0;
+                    at !== undefined && depth <= 16;
+                    at = graph.tree.places[at]?.parent, depth++
+                ) {
+                    places.push(at);
+                }
+            }
+
+            return { ...typed, places };
+        }
+
+        const person = this.#app.config.userById(KnotService.actorOf(principal).id);
+
+        if (person === undefined) {
+            return { ...typed, places: [] };
+        }
+
+        if (person.role === "owner") {
+            return { all: true, ...typed };
+        }
+
+        const sees = this.#sees(person);
+
+        if (person.sessions !== undefined) {
+            return { ...typed, conversations: sees };
+        }
+
+        const groups = Object.entries(graph.tree.groups)
+            .filter(([, group]) => Object.hasOwn(group.members, person.id))
+            .map(([id]) => ({ kind: "group" as const, subject: id }));
+        const places = Object.keys(graph.tree.places).filter(
+            (id) => placeRole(graph.tree, graph.overlays, id, person.id).role !== "none",
+        );
+
+        return {
+            ...typed,
+            ownerId: person.id,
+            subjects: [{ kind: "person", subject: person.id }, ...groups],
+            places,
+            conversations: sees,
+        };
     }
 
     async query(principal: Principal, filter: KnotQuery = {}) {
@@ -403,13 +499,17 @@ export class KnotService {
             throw new HttpError(400, "Check the knot query.");
         }
 
+        const view = await this.store.view();
         const rows = [
-            ...Object.values(await this.catalog.rows()),
+            ...view.candidates(this.#plan(principal, graph, filter.type, place, filter)),
             ...(filter.type === undefined || filter.type === WIDGET_TYPE
                 ? this.widgets.rows()
                 : []),
         ];
+
+        this.examined = view.examined;
         const items: (KnotEnvelope & { name: string; updatedAt: number; createdAt: number })[] = [];
+        const memo = new Map<string, Map<string, KnotDecision>>();
 
         for (const row of rows) {
             if (
@@ -457,7 +557,7 @@ export class KnotService {
                 continue;
             }
 
-            const decision = this.role(principal, row, graph, through);
+            const decision = this.role(principal, row, graph, through, memo);
 
             if (decision.role === "none") {
                 continue;
@@ -586,6 +686,7 @@ export class KnotService {
         };
 
         admit(await this.graph());
+        await this.store.writable();
 
         const now = this.#app.now();
         const id = newKnotId(now);
@@ -632,26 +733,20 @@ export class KnotService {
         }
 
         try {
-            await this.catalog.commit(async (tx, items) => {
-                const graph = await KnotService.graphIn(tx);
+            await this.store.commit(async (draft) => {
+                const graph = await KnotService.graphIn(draft.tx);
 
                 admit(graph);
-                KnotCatalog.room(items);
 
                 if (
                     spec.override === true &&
                     placeId !== undefined &&
-                    Object.values(items).some(
-                        (each) =>
-                            each.type === entry.id &&
-                            each.placeId === placeId &&
-                            each.archivedAt === undefined,
-                    )
+                    draft.liveInPlace(entry.id, placeId)
                 ) {
                     throw new HttpError(409, "This place has a knot of this type already.");
                 }
 
-                items[id] = row;
+                draft.add(row);
             });
         } catch (error) {
             if (spec.lifecycle?.onDelete !== undefined) {
@@ -811,13 +906,7 @@ export class KnotService {
         principal: Principal,
         id: string,
         min: (row: KnotRow) => KnotRole,
-        change: (
-            row: KnotRow,
-            graph: Graph,
-            items: Record<string, KnotRow>,
-            tx: Tx,
-            links: Record<string, KnotLink>,
-        ) => Promise<void> | void,
+        change: (row: KnotRow, graph: Graph, draft: KnotDraft) => Promise<void> | void,
         through?: string,
     ): Promise<KnotRow> {
         if (this.widgets.owns(id)) {
@@ -826,14 +915,16 @@ export class KnotService {
             return this.widgets.refuse("move, archive, or share");
         }
 
-        return this.catalog.commit(async (tx, items, links) => {
-            const row = typeof id === "string" && Object.hasOwn(items, id) ? items[id] : undefined;
+        await this.store.writable();
+
+        return this.store.commit(async (draft) => {
+            const row = draft.row(id);
 
             if (row === undefined) {
                 throw hidden();
             }
 
-            const graph = await KnotService.graphIn(tx);
+            const graph = await KnotService.graphIn(draft.tx);
             const { role } = this.role(principal, row, graph, this.#through(graph, through));
 
             if (role === "none") {
@@ -844,7 +935,7 @@ export class KnotService {
                 throw new HttpError(403, "Your role on this knot does not allow that.");
             }
 
-            await change(row, graph, items, tx, links);
+            await change(row, graph, draft);
 
             return JSON.parse(JSON.stringify(row)) as KnotRow;
         });
@@ -855,11 +946,7 @@ export class KnotService {
      * declaration while its module is off): `row` cannot be live there too. With no declaration since the start, whether
      * the type overrides is not known: it is refused as well, until the type is declared again.
      */
-    #checkOverride(
-        row: KnotRow,
-        placeId: string | undefined,
-        items: Record<string, KnotRow>,
-    ): void {
+    #checkOverride(row: KnotRow, placeId: string | undefined, draft: KnotDraft): void {
         const spec = (
             this.types.live(row.type) ??
             this.types.list().find((each) => each.id === row.type)?.last
@@ -868,13 +955,7 @@ export class KnotService {
         if (
             (spec !== undefined && spec.override !== true) ||
             placeId === undefined ||
-            !Object.values(items).some(
-                (other) =>
-                    other.id !== row.id &&
-                    other.type === row.type &&
-                    other.placeId === placeId &&
-                    other.archivedAt === undefined,
-            )
+            !draft.liveInPlace(row.type, placeId, row.id)
         ) {
             return;
         }
@@ -906,7 +987,7 @@ export class KnotService {
             principal,
             id,
             (each) => (to === null ? "admin" : this.#moveRole(each)),
-            (each, graph, items) => {
+            (each, graph, draft) => {
                 from = each.placeId;
 
                 // A move takes the knot out of its place too: the role there counts, not only a grant on the knot.
@@ -931,7 +1012,7 @@ export class KnotService {
                             : new HttpError(403, "You cannot move knots into that place.");
                     }
 
-                    this.#checkOverride(each, to, items);
+                    this.#checkOverride(each, to, draft);
                 }
 
                 if (each.placeId === (to ?? undefined)) {
@@ -970,14 +1051,14 @@ export class KnotService {
             principal,
             id,
             () => "admin",
-            (each, _graph, items) => {
+            (each, _graph, draft) => {
                 if ((each.archivedAt !== undefined) === archived) {
                     return;
                 }
 
                 // Back from the archive, as at creation: one live knot of an override type in a place.
                 if (!archived) {
-                    this.#checkOverride(each, each.placeId, items);
+                    this.#checkOverride(each, each.placeId, draft);
                 }
 
                 if (archived) {
@@ -1009,29 +1090,32 @@ export class KnotService {
             principal,
             id,
             () => "admin",
-            async (each, _graph, items, tx, links) => {
-                delete items[each.id];
-                KnotCatalog.unlinkAll(links, each.id);
-                await KnotCatalog.retire(tx, each.id, each.type, this.#app.now());
+            async (each, _graph, draft) => {
+                draft.remove(each.id);
+                await KnotCatalog.retire(draft.tx, each.id, each.type, this.#app.now());
             },
         );
 
         // A remove inside an action marks that action, with the row as the delete commit read it.
-        this.#removedBy.getStore()?.set(row.id, row);
+        this.markRemoved(row);
 
         await this.retire(row.type);
     }
 
-    #rowIn(items: Record<string, KnotRow>, id: unknown): KnotRow | undefined {
+    /**
+     * A remove inside the running action marks that action, with the row as the delete read it: also a remove that an
+     * owned store's journal applies (`removeWithStore`), so the action's outcome goes to its audience.
+     */
+    markRemoved(row: KnotRow): void {
+        this.#removedBy.getStore()?.set(row.id, row);
+    }
+
+    #rowIn(source: { row(id: string): KnotRow | undefined }, id: unknown): KnotRow | undefined {
         if (typeof id !== "string") {
             return undefined;
         }
 
-        return this.widgets.owns(id)
-            ? this.widgets.row(id)
-            : Object.hasOwn(items, id)
-              ? items[id]
-              : undefined;
+        return this.widgets.owns(id) ? this.widgets.row(id) : source.row(id);
     }
 
     #linkView(link: KnotLink, other: KnotRow): KnotLinkView {
@@ -1062,14 +1146,10 @@ export class KnotService {
 
         await this.open(principal, id);
 
-        const [graph, links, items] = await Promise.all([
-            this.graph(),
-            this.catalog.links(),
-            this.catalog.rows(),
-        ]);
+        const [graph, view] = await Promise.all([this.graph(), this.store.view()]);
         const views: KnotLinkView[] = [];
 
-        for (const link of Object.values(links)) {
+        for (const link of view.linksOf(id)) {
             const outgoing = link.from === id && direction !== "to";
             const incoming = link.to === id && direction !== "from";
 
@@ -1077,10 +1157,7 @@ export class KnotService {
                 continue;
             }
 
-            const other = this.#rowIn(
-                items as Record<string, KnotRow>,
-                outgoing ? link.to : link.from,
-            );
+            const other = this.#rowIn(view, outgoing ? link.to : link.from);
 
             if (other !== undefined && this.role(principal, other, graph).role !== "none") {
                 views.push(this.#linkView(link, other));
@@ -1101,10 +1178,12 @@ export class KnotService {
             throw new HttpError(400, "A knot does not link to itself.");
         }
 
-        return this.catalog.commit(async (tx, items, links) => {
-            const graph = await KnotService.graphIn(tx);
-            const source = this.#rowIn(items, from);
-            const target = this.#rowIn(items, to);
+        await this.store.writable();
+
+        return this.store.commit(async (draft) => {
+            const graph = await KnotService.graphIn(draft.tx);
+            const source = this.#rowIn(draft, from);
+            const target = this.#rowIn(draft, to);
             const sourceRole =
                 source === undefined ? "none" : this.role(principal, source, graph).role;
 
@@ -1120,21 +1199,12 @@ export class KnotService {
                 throw hidden();
             }
 
-            const all = Object.values(links);
-            const same = all.find(
-                (each) => each.from === from && each.to === to && each.rel === rel,
-            );
+            const same = draft
+                .linksOf(from)
+                .find((each) => each.from === from && each.to === to && each.rel === rel);
 
             if (same !== undefined) {
                 return this.#linkView(same, target);
-            }
-
-            if (
-                all.length >= MAX_LINKS ||
-                all.filter((each) => [each.from, each.to].some((end) => end === from || end === to))
-                    .length >= MAX_LINKS_PER_KNOT
-            ) {
-                throw new HttpError(409, "Too many links. Remove some first.");
             }
 
             const now = this.#app.now();
@@ -1147,26 +1217,24 @@ export class KnotService {
                 createdAt: now,
             };
 
-            links[link.id] = link;
+            draft.addLink(link);
 
             return this.#linkView(link, target);
         });
     }
 
     async unlink(principal: Principal, linkId: string): Promise<void> {
-        await this.catalog.commit(async (tx, items, links) => {
-            const link =
-                typeof linkId === "string" && Object.hasOwn(links, linkId)
-                    ? links[linkId]
-                    : undefined;
+        await this.store.writable();
+        await this.store.commit(async (draft) => {
+            const link = draft.link(linkId);
 
             if (link === undefined) {
                 throw new HttpError(404, "No such link.");
             }
 
-            const graph = await KnotService.graphIn(tx);
+            const graph = await KnotService.graphIn(draft.tx);
             // The end that still exists decides: the source, else the target of a link whose source is gone.
-            const end = this.#rowIn(items, link.from) ?? this.#rowIn(items, link.to);
+            const end = this.#rowIn(draft, link.from) ?? this.#rowIn(draft, link.to);
             const role = end === undefined ? "none" : this.role(principal, end, graph).role;
 
             if (role === "none") {
@@ -1177,7 +1245,7 @@ export class KnotService {
                 throw new HttpError(403, "Your role on this knot does not allow that.");
             }
 
-            delete links[linkId];
+            draft.removeLink(linkId);
         });
     }
 
@@ -1187,8 +1255,11 @@ export class KnotService {
      * its store, and it is safe to run again.
      */
     async applyIntent(tx: Tx, module: string, op: KnotIntentOp): Promise<void> {
-        const doc = await tx.doc(KnotCatalogDoc);
-        const row = Object.hasOwn(doc.items, op.knotId) ? doc.items[op.knotId] : undefined;
+        await this.store.inTx(tx, (draft) => this.#applyIntent(draft, module, op));
+    }
+
+    async #applyIntent(draft: KnotDraft, module: string, op: KnotIntentOp): Promise<void> {
+        const row = draft.row(op.knotId);
 
         if (row === undefined) {
             return;
@@ -1207,8 +1278,7 @@ export class KnotService {
         }
 
         if (op.kind === "knot.retire") {
-            delete doc.items[op.knotId];
-            KnotCatalog.unlinkAll((doc.links ??= {}), op.knotId);
+            draft.remove(op.knotId);
 
             return;
         }
@@ -1243,7 +1313,7 @@ export class KnotService {
         entry: KnotTypeEntry,
         id: string,
         min: KnotRole,
-    ): Promise<void> {
+    ): Promise<KnotRow> {
         if (this.types.live(entry.id) !== entry) {
             throw new HttpError(503, `Knot type "${entry.id}" is currently disabled`);
         }
@@ -1263,6 +1333,10 @@ export class KnotService {
         if (!atLeast(decision.role, min)) {
             throw new HttpError(403, "Your role on this knot does not allow that.");
         }
+
+        await this.store.writable();
+
+        return row;
     }
 
     async setGrant(
@@ -1451,8 +1525,9 @@ export class KnotService {
 export function createKnots(app: PocketApp): Knots {
     const types = new KnotTypes();
     const catalog = new KnotCatalog(app);
+    const store = new KnotStore(app);
     const widgets = new WidgetKnots(app);
-    const service = new KnotService(app, types, catalog, widgets);
+    const service = new KnotService(app, types, catalog, store, widgets);
     const live = new KnotLive(app, service);
     const builtIn: KnotOwner = { module: "pocket", live: () => true };
 
@@ -1474,12 +1549,25 @@ export function createKnots(app: PocketApp): Knots {
     };
 
     const sharing = new KnotSharing(app, () => void sharingChanged().catch(() => {}));
-    const stopCommits = catalog.onCommitted(() => void live.refresh().catch(() => {}));
+    const stopCommits = store.onCommitted(() => void live.refresh().catch(() => {}));
+
+    store.open = async () => {
+        if (app.harness === undefined) {
+            throw new HttpError(503, "Knots open when the server has started.");
+        }
+
+        await openKnotStore(app, store);
+    };
 
     types.define("pocket", widgetType(app), builtIn, true);
 
     // Cleanup jobs run once their type is live: soon after a version declares it, and now and then after that.
     const sweep = () => {
+        // The move runs soon after the start, not at the first knot call only.
+        if (migrationHooks.paused !== true) {
+            void store.ready().catch(() => {});
+        }
+
         for (const { id, entry } of types.list()) {
             if (entry !== undefined) {
                 void service.retire(id).catch(() => {});
@@ -1599,6 +1687,7 @@ export function createKnots(app: PocketApp): Knots {
         api: apiOf(),
         types,
         catalog,
+        store,
         widgets,
         sharing,
         service,
@@ -1614,7 +1703,7 @@ export function createKnots(app: PocketApp): Knots {
                 updateWithStore: async <T>(
                     caller: KnotCaller,
                     id: KnotId,
-                    store: Pick<OwnedStore, "withDurable">,
+                    owned: Pick<OwnedStore, "withDurable">,
                     op: string,
                     writeRows: (tx: OwnedStoreTx) => Promise<T>,
                     summary: Partial<KnotSummary>,
@@ -1627,7 +1716,7 @@ export function createKnots(app: PocketApp): Knots {
                     );
 
                     const checked = checkSummary(entry.spec, summary);
-                    const result = await store.withDurable(op, writeRows, {
+                    const result = await owned.withDurable(op, writeRows, {
                         kind: "knot.upsertSummary",
                         knotId: id,
                         summary: checked,
@@ -1640,22 +1729,24 @@ export function createKnots(app: PocketApp): Knots {
                 removeWithStore: async <T>(
                     caller: KnotCaller,
                     id: KnotId,
-                    store: Pick<OwnedStore, "withDurable">,
+                    owned: Pick<OwnedStore, "withDurable">,
                     op: string,
                     writeRows: (tx: OwnedStoreTx) => Promise<T>,
                 ): Promise<T> => {
-                    await service.storeAccess(
+                    const row = await service.storeAccess(
                         await principal(caller, true, web),
                         entry,
                         id,
                         "admin",
                     );
 
-                    const result = await store.withDurable(op, writeRows, {
+                    const result = await owned.withDurable(op, writeRows, {
                         kind: "knot.retire",
                         knotId: id,
                     });
 
+                    // Inside an action that removes its own knot: its outcome goes to its audience (a 200, not a 404).
+                    service.markRemoved(row);
                     void live.refresh().catch(() => {});
 
                     return result;
@@ -1669,6 +1760,7 @@ export function createKnots(app: PocketApp): Knots {
         intents: { apply: (tx, module, op) => service.applyIntent(tx, module, op) },
         person,
         agent,
+        personName: (id) => app.config.userById(id)?.name,
         close: async () => {
             stop();
         },
