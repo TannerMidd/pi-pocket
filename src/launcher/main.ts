@@ -31,6 +31,7 @@ import {
     TAILSCALE_MISSING_MESSAGE,
     tailscaleAddress,
 } from "./access.ts";
+import { backupBeforeStart, runBackup, verifiedBackup } from "./backup-step.ts";
 import { RUNNING_FILE, removeRunning, writeRunning } from "./desktop.ts";
 import { fail, parseArgs } from "./options.ts";
 import { removeStaleServe, TailscaleServe } from "./serve.ts";
@@ -596,7 +597,67 @@ function maybeShowPanel(): void {
 
 // ─── The server ─────────────────────────────────────────────────────────
 
+/** The backup step of this launcher ran, and runs now. */
+const backup = { tried: false, running: false };
+
+/**
+ * Start the server, after the verified backup with the server stopped (design §2.2 step 1), while the data folder has
+ * no verified backup marker: once per launcher, and again before each new version that an update brings. After an
+ * update, the new version does not start without one.
+ */
 function startServer(first: boolean): void {
+    if (backup.running) {
+        return;
+    }
+
+    if (
+        verifiedBackup(options.data) !== undefined ||
+        (backup.tried && readPending(APP_ROOT) === undefined)
+    ) {
+        spawnServer(first);
+
+        return;
+    }
+
+    backup.tried = true;
+    backup.running = true;
+    void backupBeforeStart({
+        appRoot: APP_ROOT,
+        data: options.data,
+        backup: () => {
+            log(dim("  Making a verified backup of the data folder before the server starts…"));
+
+            return runBackup(APP_ROOT, options.data, log);
+        },
+        pending: () => readPending(APP_ROOT),
+        rollBack: () => rollBackUpdate(APP_ROOT),
+    })
+        .catch((error: Error) => ({
+            start: false as const,
+            line: `The backup step failed: ${error.message}`,
+        }))
+        .then((step) => {
+            backup.running = false;
+
+            if (quitting) {
+                return;
+            }
+
+            if (step.line !== undefined) {
+                log(step.start ? yellow(`  ${step.line}`) : red(`  ${step.line}`));
+            }
+
+            if (!step.start) {
+                void quit(1);
+
+                return;
+            }
+
+            spawnServer(first);
+        });
+}
+
+function spawnServer(first: boolean): void {
     try {
         restoreMissingNpmPackage(APP_ROOT);
     } catch (error) {
@@ -631,6 +692,8 @@ function startServer(first: boolean): void {
             PI_POCKET_LAUNCHER: "1",
             PI_POCKET_ROLLBACK: "1",
             PI_POCKET_NPM_ROLLBACK: "1",
+            // This launcher makes the verified backup before a new version starts (`backup-step.ts`).
+            PI_POCKET_LAUNCHER_BACKUP: "1",
             // Node reads files with 4 threads at most: 4 reads that hang, in a network folder say, would stop every other
             // one, the web app's own files too.
             UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? "64",
