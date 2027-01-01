@@ -155,6 +155,14 @@ const isToolCall = (caller: KnotCaller): caller is ToolCallRef =>
 
 const hidden = () => new HttpError(404, "No such knot.");
 
+/** Everyone but the requester and the owner who sees the session now: an agent's audience. */
+function sessionViewers(app: PocketApp, conversationId: ConversationId, requester: User): User[] {
+    return app.config.users.filter(
+        (user) =>
+            user.id !== requester.id && user.role !== "owner" && app.canSee(user, conversationId),
+    );
+}
+
 function checkJson(value: unknown, what: string): void {
     let text: string | undefined;
 
@@ -696,7 +704,7 @@ export class KnotService {
 
         checkJson(input, "The action's input");
 
-        return spec.handler(
+        const result = await spec.handler(
             {
                 ...(principal.request === undefined ? {} : { request: principal.request }),
                 principal: KnotService.kindOf(principal),
@@ -709,6 +717,47 @@ export class KnotService {
             },
             input,
         );
+
+        // Access can change while the action runs: its result goes only to an audience that may still use it now.
+        const now = await this.#row(row.id);
+        const graph = await this.graph();
+        const again =
+            now === undefined
+                ? undefined
+                : this.role(this.#now(principal), now, graph, this.#through(graph, through));
+
+        if (again === undefined || again.role === "none") {
+            throw hidden();
+        }
+
+        if (
+            !grantedCapabilities(entry.spec, again.role, KnotService.kindOf(principal)).has(
+                spec.capability,
+            )
+        ) {
+            throw new HttpError(
+                403,
+                "The action ran, but your role on this knot changed meanwhile: its result is not given.",
+            );
+        }
+
+        return result;
+    }
+
+    /** The principal as it stands now: an agent's audience is who sees its session now. */
+    #now(principal: Principal): Principal {
+        if (principal.kind === "person") {
+            return principal;
+        }
+
+        return {
+            ...principal,
+            viewers: sessionViewers(
+                this.#app,
+                principal.request.conversationId,
+                this.#fresh(principal.requester),
+            ),
+        };
     }
 
     /** One change of a catalog knot, with the role read again inside the commit, through the same place. */
@@ -1394,12 +1443,7 @@ export function createKnots(app: PocketApp): Knots {
             );
         }
 
-        const viewers = app.config.users.filter(
-            (user) =>
-                user.id !== requester.id &&
-                user.role !== "owner" &&
-                app.canSee(user, conversationId),
-        );
+        const viewers = sessionViewers(app, conversationId, requester);
 
         return {
             kind: "agent",

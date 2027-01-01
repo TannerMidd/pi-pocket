@@ -236,12 +236,17 @@ test("participate overlays, the downward cap, the agent cap, a type that goes of
     // capability.
     const { service } = app.depth.knots!;
     const owner = app.config.users.find((user) => user.role === "owner")!;
+    const seen = await newSession(app);
+
+    await share(me, { session: Number(seen), place: "private" });
+    await share(me, { session: Number(seen), user: alice.user.id, allow: true });
+
     const agent = {
         kind: "agent" as const,
         requester: owner,
         viewers: [app.config.userById(alice.user.id)!],
-        conversationId: 1,
-        request: { conversationId: 1, taskId: 1, callId: "c" } as never,
+        conversationId: Number(seen),
+        request: { conversationId: seen, taskId: 1, callId: "c" } as never,
     };
 
     await assert.rejects(service.invoke(agent, doc1, "edit", undefined), { status: 403 });
@@ -752,4 +757,80 @@ test("a move needs the move role at the source place too, and admin for a config
     // The owner still moves it (design §4: an unavailable type's knots stay host-movable by admins).
     assert.equal((await move(me, setting, lab)).status, 200);
     assert.equal(await at(setting), lab);
+});
+
+test("an action's result is given only if the audience may still use the action when it ends", async () => {
+    const me = app.config.ownerToken;
+    const erin = app.config.addUser("Erin", "guest");
+    let entered!: () => void;
+    let release!: () => void;
+    let arrived = new Promise<void>((resolve) => (entered = resolve));
+    let gate = Promise.resolve();
+
+    load("acme-slow.ts", (web) =>
+        web.defineKnotType!({
+            name: "note",
+            schemaVersion: 1,
+            title: "Note",
+            description: "A note with a slow read.",
+            category: "content",
+            capabilities: { read: { label: "Read", atLeast: "viewer" } },
+            actions: {
+                peek: {
+                    capability: "read",
+                    handler: async () => {
+                        entered();
+                        await gate;
+
+                        return { secret: "s3cret" };
+                    },
+                },
+            },
+            storage: { mode: "envelope" },
+        }),
+    );
+
+    const view = await share(me, { create: "workspace", name: "Vault" });
+    const vault = view.places.find((each: { name: string }) => each.name === "Vault").id;
+
+    await share(me, { grant: vault, user: erin.user.id, access: "read" });
+
+    const made = await call(me, "POST", "/api/knots", {
+        type: "acme-slow.note",
+        name: "Keys",
+        placeId: vault,
+    });
+
+    assert.equal(made.status, 201, made.text);
+
+    // Erin sees the session on her own, whatever her grant in Vault.
+    const conversation = await newSession(app);
+
+    await share(me, { session: Number(conversation), place: "private" });
+    await share(me, { session: Number(conversation), user: erin.user.id, allow: true });
+
+    const { service } = app.depth.knots!;
+    const owner = app.config.users.find((user) => user.role === "owner")!;
+    const agent = {
+        kind: "agent" as const,
+        requester: owner,
+        viewers: [app.config.userById(erin.user.id)!],
+        conversationId: Number(conversation),
+        request: { conversationId: conversation, taskId: 1, callId: "c" } as never,
+    };
+
+    assert.deepEqual(await service.invoke(agent, made.json.id, "peek", undefined), {
+        secret: "s3cret",
+    });
+
+    // Her read grant goes while the action runs: its result does not reach the session she sees.
+    arrived = new Promise<void>((resolve) => (entered = resolve));
+    gate = new Promise<void>((resolve) => (release = resolve));
+
+    const running = service.invoke(agent, made.json.id, "peek", undefined);
+
+    await arrived;
+    await share(me, { grant: vault, user: erin.user.id, access: null });
+    release();
+    await assert.rejects(running, { status: 404 });
 });
