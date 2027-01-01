@@ -31,7 +31,11 @@ const documents = web.defineKnotType({
         edit: { label: "Edit", atLeast: "editor", implies: ["comment"] },
     },
     actions: {
-        read: { capability: "read", handler: async ({ knot }) => loadText(knot.id) },
+        read: {
+            capability: "read",
+            replay: "safe",
+            handler: async ({ knot }) => loadText(knot.id),
+        },
         comment: {
             capability: "comment",
             replay: "unsafe",
@@ -44,7 +48,7 @@ const documents = web.defineKnotType({
 
 A module declares only its own types, `<module>.<name>`; `pocket.*` is the app's. Declare each type once, while the module loads. When the module goes off, its knots stay, with `available: false`: they show in a generic card, and their actions answer 503 until the module comes back.
 
-The host runs an action only when the caller's role gives its capability. Your handler never decides who may call it. `ctx.principal` says whether a person or an agent acts, and `ctx.request` is the request or tool call, when there is one.
+The host runs an action only when the caller's role gives its capability. Your handler never decides who may call it. `ctx.principal` says whether a person or an agent acts, and `ctx.request` is the request or tool call, when there is one. A `GET` route runs only an action with `replay: "safe"`: a browser can send a `GET` again. `ctx.updateSummary` reads the role again through the same `throughPlaceId` as the action.
 
 ## Roles
 

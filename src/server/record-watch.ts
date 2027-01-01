@@ -89,6 +89,16 @@ export class RecordWatch {
             throw new HttpError(404, "No such record collection.");
         }
 
+        // The host runs this query, so no route rule of the module applies: as for a tool, a collection without
+        // grants is the owner's alone, also as a join target. Check the live declarations on each run.
+        if (actor.role !== "owner") {
+            const { target, bindings } = prepareQuery(entry.binding, spec.query);
+
+            if ([entry.binding, target, ...bindings].some((set) => set && !set.reader.grants)) {
+                throw new HttpError(403, "This tab cannot watch these records.");
+            }
+        }
+
         // A read, never the owner's management view: grants and places stay out of every delta.
         const access = "view";
         const source =
@@ -389,7 +399,8 @@ export class RecordWatch {
             return;
         }
 
-        this.drop(client);
+        // Only the invalidation list: the tab's live queries stay (`watchQuery`).
+        this.#dropWatches(client);
         const watches: Watch[] = [];
 
         this.#tabs.set(client, { seq, watches });
@@ -420,13 +431,17 @@ export class RecordWatch {
         }
     }
 
+    /** The tab is gone: end its live queries and its invalidation list. */
     drop(client: Client) {
         for (const watch of this.#queries.get(client)?.values() ?? []) {
             watch.closed = true;
         }
 
         this.#queries.delete(client);
+        this.#dropWatches(client);
+    }
 
+    #dropWatches(client: Client) {
         for (const watch of this.#tabs.get(client)?.watches ?? []) {
             const { module, collection, conversationId } = watch.spec;
             const scopes = this.#targets.get(module)!;

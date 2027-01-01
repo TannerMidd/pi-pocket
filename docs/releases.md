@@ -156,3 +156,5 @@ A pre-release on GitHub is not the repository's latest release, and the version 
 - **A git checkout**: `git checkout v0.27.0-beta.1`, then `npm install`.
 
 A beta is tested less than a release. Back up `~/.pi-pocket` before you run one: a beta can change stored data one way, and then the version before it cannot read the data.
+
+From 1.0.0-beta.4 back to 1.0.0-beta.3, or with the depth feature `recordsV2` turned off: an extension's records collection that uses [the wider limits](extensions/reference/limits.md#versioned-records) does not load. Its rows stay. Turn `recordsV2` on again, or restore a backup from before the collection grew.

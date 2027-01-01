@@ -11,7 +11,17 @@ Design: `pocket-malleable/depth-design.md`. Naming: the typed shared object laye
 ## Flags (`src/server/depth-flags.ts`)
 
 All flags are off by default. With all of them off, Pi Pocket is 1.0.0-beta.3: no depth member on `web` or `host`, no
-depth route, no hook, no new document kind. A flag is read once, when the app opens.
+depth route, no hook, no new document kind, and no `server.depth` in `hello`. A flag is read once, when the app opens.
+
+Two known differences stay with every flag off (review finding 8):
+
+- The tool names `knot_list`, `knot_get`, `knot_invoke` and `knot_move` are reserved (`things/plugin.json`), also with
+  `universalKnots` off. A drop-in that uses one does not load. Pi Pocket does not offer these tools while the flag is
+  off. The reservation stops a drop-in from taking a name that the knot tools need when the flag is on.
+- A records collection whose stored history uses the wider `recordsV2` limits (33 to 48 fields or versions, 17 to 24
+  indexes, or a history over 64 KiB) cannot go back. With `recordsV2` off, its module does not load, and its error says
+  to turn `recordsV2` on again. 1.0.0-beta.3 refuses the same module with "cannot verify stored history". In both, the
+  stored rows and history stay as they are, and the module loads again with `recordsV2` on.
 
 ```ts
 interface DepthFlags {

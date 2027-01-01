@@ -29,7 +29,7 @@ import {
     writeSharing,
     type SharingContext,
 } from "./record-sharing.ts";
-import { recordLimits, reference, rowId, validName } from "./record-fields.ts";
+import { recordLimits, reference, rowId, validName, withV2Limits } from "./record-fields.ts";
 import { nativeTree } from "./sharing-docs.ts";
 import { type BaseRead, BaseTables, RecordIndexes } from "./record-index.ts";
 import type { RecordChange as RecordEdit, RecordChangeSet } from "./api/records-v2.ts";
@@ -134,12 +134,30 @@ export function encode(sets: History[]) {
 }
 
 export function decode(doc: unknown, module: string): History[] {
+    const sets = decoded(doc, module);
+
+    if (sets) {
+        return sets;
+    }
+
+    // Saved while `recordsV2` was on, with more than the beta 3 bounds: say so, and keep it as it is.
+    if (!recordLimits().v2 && withV2Limits(() => decoded(doc, module))) {
+        throw new HttpError(
+            409,
+            "web.records: the stored history uses the wider limits of the depth feature recordsV2. Turn it on again to use these records. They are kept.",
+        );
+    }
+
+    unavailable();
+}
+
+function decoded(doc: unknown, module: string): History[] | undefined {
     if (
         !exact(doc, ["schema"]) ||
         typeof doc.schema !== "string" ||
         Buffer.byteLength(doc.schema) > (recordLimits().historyBytes + 1) * SETS + 1
     ) {
-        unavailable();
+        return undefined;
     }
 
     try {
@@ -147,7 +165,7 @@ export function decode(doc: unknown, module: string): History[] {
         const entries = Array.isArray(parsed) ? parsed : [parsed];
 
         if (!entries.length || entries.length > SETS) {
-            unavailable();
+            return undefined;
         }
 
         const checked = entries.map((entry) => {
@@ -175,7 +193,7 @@ export function decode(doc: unknown, module: string): History[] {
         // Do not quote data or raw JSON errors.
     }
 
-    unavailable();
+    return undefined;
 }
 
 /** Runs before Harness.open too. No scan, activation write, or access to conversation values. */
