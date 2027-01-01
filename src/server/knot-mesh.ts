@@ -729,12 +729,12 @@ export class KnotService {
             );
         } catch (error) {
             // An error can quote the knot as well: it goes only to the same audience as a result.
-            await this.#stillAllowed(principal, entry.spec, row.id, spec.capability, through);
+            await this.#stillAllowed(principal, entry.spec, row, spec.capability, through);
 
             throw error;
         }
 
-        await this.#stillAllowed(principal, entry.spec, row.id, spec.capability, through);
+        await this.#stillAllowed(principal, entry.spec, row, spec.capability, through);
 
         return result;
     }
@@ -742,20 +742,18 @@ export class KnotService {
     /**
      * Access can change while an action runs: its outcome, a result or an error, goes only to an audience that may still
      * use the action now. Else it throws the refusal of a knot that is not there (or of a role that lost the action).
+     * An action can remove its own knot: then the audience of today counts on `last`, the row as the action began.
      */
     async #stillAllowed(
         principal: Principal,
         spec: KnotTypeEntry["spec"],
-        id: string,
+        last: KnotRow,
         capability: string,
         through: unknown,
     ): Promise<void> {
-        const now = await this.#row(id);
+        const now = (await this.#row(last.id)) ?? last;
         const graph = await this.graph();
-        const again =
-            now === undefined
-                ? undefined
-                : this.role(this.#now(principal), now, graph, this.#through(graph, through));
+        const again = this.role(this.#now(principal), now, graph, this.#through(graph, through));
 
         if (again === undefined || again.role === "none") {
             throw hidden();

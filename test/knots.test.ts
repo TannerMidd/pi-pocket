@@ -896,6 +896,68 @@ test("an action's error is given only if the audience may still use the action w
     });
 });
 
+test("an action that removes its own knot gives its outcome to the audience that may still use it", async () => {
+    const me = app.config.ownerToken;
+    const { service } = app.depth.knots!;
+    const owner = app.config.users.find((user) => user.role === "owner")!;
+    const gone = (id: string) => service.remove({ kind: "person", user: owner }, id);
+
+    load("acme-drop.ts", (web) =>
+        web.defineKnotType!({
+            name: "note",
+            schemaVersion: 1,
+            title: "Note",
+            description: "A note that can delete itself.",
+            category: "content",
+            capabilities: { drop: { label: "Delete", atLeast: "admin" } },
+            actions: {
+                drop: {
+                    capability: "drop",
+                    handler: async ({ knot }) => {
+                        await gone(knot.id);
+
+                        return { deleted: true };
+                    },
+                },
+                fail: {
+                    capability: "drop",
+                    handler: async ({ knot }) => {
+                        await gone(knot.id);
+
+                        throw new Error("Deleted, but the clean-up failed.");
+                    },
+                },
+            },
+            storage: { mode: "envelope" },
+        }),
+    );
+
+    const make = async () => {
+        const made = await call(me, "POST", "/api/knots", { type: "acme-drop.note", name: "N" });
+
+        assert.equal(made.status, 201, made.text);
+
+        return made.json.id as string;
+    };
+
+    const act = (id: string, action: string) =>
+        call(me, "POST", `/api/knots/${id}/actions/${action}`, {});
+
+    // The delete worked: it does not read as a knot that was never there.
+    const dropped = await make();
+    const done = await act(dropped, "drop");
+
+    assert.equal(done.status, 200, done.text);
+    assert.deepEqual(done.json.output, { deleted: true });
+    assert.equal((await call(me, "GET", `/api/knots/${dropped}`)).status, 404);
+
+    // Its own error reaches the same audience.
+    const failed = await act(await make(), "fail");
+
+    assert.equal(failed.status, 500, failed.text);
+    assert.match(failed.text, /the clean-up failed/);
+});
+
 test("an override knot comes back from the archive only where no other one of its type is live", async () => {
     const me = app.config.ownerToken;
 
