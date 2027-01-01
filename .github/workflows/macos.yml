@@ -501,6 +501,11 @@ jobs:
                   node-version: 26
                   cache: npm
 
+            # Spotlight indexes each new file of npm ci and of the tests. On the runner its processes took most of the
+            # CPU (a load of 48 on 3 cores at the start of the job), and the timing gates measured that.
+            - name: Turn off Spotlight
+              run: sudo mdutil -a -i off
+
             - run: npm ci
 
             - run: npm run check

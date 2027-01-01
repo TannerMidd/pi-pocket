@@ -486,13 +486,19 @@ if ("checkpointWhen" in definition || Explicit.definition.checkpointWhen !== che
     try {
         const tab = fakeTab(undefined, appOwner(app));
 
-        app.attach(tab.client);
+        // The owner's first tab also gets the notices of the start, when its attach ends: wait for it, and count only
+        // the notices of the turn-on.
+        await app.attach(tab.client);
+        const before = tab.events.length;
+
         await app.setExtensionEnabled(appOwner(app), "legacy.ts", true);
-        const warnings = tab.events.filter(
-            (event) =>
-                event.event === "notice" &&
-                String(event.data.message).includes("has no checkpointWhen"),
-        );
+        const warnings = tab.events
+            .slice(before)
+            .filter(
+                (event) =>
+                    event.event === "notice" &&
+                    String(event.data.message).includes("has no checkpointWhen"),
+            );
 
         assert.equal(warnings.length, 2);
         const id = await newSession(app);
