@@ -10,7 +10,9 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
+    rmSync,
     statSync,
+    utimesSync,
     writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -184,3 +186,45 @@ test(
         assert.deepEqual(readdirSync(join(root, "failing-backups")), []);
     },
 );
+
+test("of the copies that the check refused, only the newest one stays", async () => {
+    const data = openModesFolder("refusing");
+    const folder = join(root, "refused-backups");
+    const backup = (name: string) =>
+        backupDataFolder({ data, to: join(folder, name), verify: true });
+    const kept = () => readdirSync(folder).sort();
+
+    const sql = (statement: string) => {
+        const db = new DatabaseSync(join(data, "pocket.sqlite"));
+
+        db.exec(statement);
+        db.close();
+    };
+
+    // A document with no base: the check refuses every copy.
+    const damage = () => sql("INSERT INTO documents VALUES (1, '{}', NULL)");
+    const refused = (name: string) => assert.rejects(backup(name), /has no base/);
+
+    damage();
+    await refused("one");
+    await refused("two");
+    assert.deepEqual(kept(), ["two"]);
+
+    // Another folder at that path is not the refused copy: it stays.
+    rmSync(join(folder, "two"), { recursive: true });
+    mkdirSync(join(folder, "two"));
+    await refused("three");
+    assert.deepEqual(kept(), ["three", "two"]);
+
+    // A refused copy whose database was written since is somebody's data: it stays.
+    utimesSync(join(folder, "three", "pocket.sqlite"), new Date(), new Date(0));
+    await refused("four");
+    assert.deepEqual(kept(), ["four", "three", "two"]);
+
+    // A checked backup is never deleted.
+    sql("DELETE FROM documents");
+    await backup("good");
+    damage();
+    await refused("five");
+    assert.deepEqual(kept(), ["five", "good", "three", "two"]);
+});

@@ -18,6 +18,7 @@ import {
     readlinkSync,
     renameSync,
     rmSync,
+    statSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -28,8 +29,11 @@ import type { DocumentRecord } from "@earendil-works/pi-durable";
 import { type BackupMarker, KNOT_STORE } from "./api/data.ts";
 import { takeLock } from "./lock.ts";
 
+/** Names the newest copy that the check refused: written into the data folder and into that copy. */
+const REFUSED = "backup-refused.json";
+
 /**
- * What the copy leaves out, at the top of the data folder: the server's locks, the marker itself, and the working
+ * What the copy leaves out, at the top of the data folder: the server's locks, the marker itself, `REFUSED`, and the working
  * folders of agents (scratch space and git worktrees, which belong to their repositories).
  */
 const LEFT_OUT = new Set([
@@ -38,6 +42,7 @@ const LEFT_OUT = new Set([
     "launcher.lock",
     "launcher.lock.identity",
     KNOT_STORE.backupMarker,
+    REFUSED,
     "scratch",
     "worktrees",
 ]);
@@ -302,6 +307,46 @@ export function readBackupMarker(data: string): BackupMarker | undefined {
     }
 }
 
+/** `written` is the time of the copy's database when it was refused. */
+type Refused = { path: string; at: string; written: number };
+
+function readRefused(folder: string): Refused | undefined {
+    try {
+        return JSON.parse(readFileSync(join(folder, REFUSED), "utf8")) as Refused;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Of the copies that the check refused, only the newest stays: repeated starts must not fill the disk. The one before is
+ * deleted only while it is still that copy: it holds the same record, and no server has used it.
+ */
+function keepNewestRefused(data: string, copy: string, at: string): void {
+    const before = readRefused(data);
+
+    if (before !== undefined) {
+        const old = resolve(before.path);
+        const apart = old !== data && !old.startsWith(data + sep) && !data.startsWith(old + sep);
+
+        if (
+            apart &&
+            lstatSync(old, { throwIfNoEntry: false })?.isDirectory() &&
+            JSON.stringify(readRefused(old)) === JSON.stringify(before) &&
+            !existsSync(join(old, "harness.lock")) &&
+            statSync(join(old, "pocket.sqlite")).mtimeMs === before.written
+        ) {
+            rmSync(old, { recursive: true, force: true });
+        }
+    }
+
+    const written = statSync(join(copy, "pocket.sqlite")).mtimeMs;
+    const record = `${JSON.stringify({ path: copy, at, written } satisfies Refused)}\n`;
+
+    writeFileSync(join(copy, REFUSED), record, { mode: 0o600 });
+    writeFileSync(join(data, REFUSED), record, { mode: 0o600 });
+}
+
 export type BackupOptions = {
     /** The data folder (default: `PI_POCKET_DIR`, else `~/.pi-pocket`). */
     readonly data: string;
@@ -314,7 +359,7 @@ export type BackupOptions = {
 
 /**
  * Copies the data folder with the server stopped (it holds the server's lock while it works), and with `verify`, checks
- * the copy and writes the marker. A copy that fails its check stays, and no marker is written.
+ * the copy and writes the marker. A copy that fails its check stays until the next one fails, and no marker is written.
  */
 export async function backupDataFolder(options: BackupOptions): Promise<BackupMarker | undefined> {
     const data = resolve(options.data);
@@ -352,7 +397,20 @@ export async function backupDataFolder(options: BackupOptions): Promise<BackupMa
             return undefined;
         }
 
-        const checked = await verifyCopy(data, to);
+        let checked: Inspection;
+
+        try {
+            checked = await verifyCopy(data, to);
+        } catch (error) {
+            try {
+                keepNewestRefused(data, to, now.toISOString());
+            } catch {
+                // The check's error is the one to report.
+            }
+
+            throw error;
+        }
+
         const marker: BackupMarker = {
             version: 1,
             path: to,
