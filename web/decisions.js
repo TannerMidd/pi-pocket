@@ -273,6 +273,22 @@ function Body({ now, cards, stop, peeks, where }) {
         style="display:flex;flex-direction:column;gap:8px"
     >
         ${
+            // First: Stop shows even when what waits is longer than the surface.
+            stop &&
+            html`<div class="decisions-line">
+                <span class="muted small">Pi is working</span>
+                <span class="decisions-fill"></span>
+                <button
+                    class="button small deny"
+                    data-part="decisions-stop"
+                    aria-label="Stop"
+                    onClick=${() => stopSession(now.id)}
+                >
+                    Stop
+                </button>
+            </div>`
+        }
+        ${
             cards &&
             now.approvals.map(
                 (approval, index) => html`<${ApprovalCard}
@@ -327,21 +343,6 @@ function Body({ now, cards, stop, peeks, where }) {
             (session) =>
                 html`<${OtherSession} key=${session.id} session=${session} peek=${peeks[session.id]} />`,
         )}
-        ${
-            stop &&
-            html`<div class="decisions-line">
-                <span class="muted small">Pi is working</span>
-                <span class="decisions-fill"></span>
-                <button
-                    class="button small deny"
-                    data-part="decisions-stop"
-                    aria-label="Stop"
-                    onClick=${() => stopSession(now.id)}
-                >
-                    Stop
-                </button>
-            </div>`
-        }
     </div>`;
 }
 

@@ -241,6 +241,8 @@ test(
             "subagent approval",
         );
 
+        // Stop still shows, above all that waits.
+        await see(visible('[data-part="decisions-stop"]'), "Stop, with all that waits");
         await page.click({ selector: '[data-part="decisions-stop"]' });
         await until(async () => !app.isBusy(first), "Stop ends the run");
 
