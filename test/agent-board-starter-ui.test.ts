@@ -570,8 +570,6 @@ test(
         await type(box, "Draft across the edit");
         await fits();
 
-        // Beta 5 (design §2.4 rule 7): the owner lets Pi update this app, so a save of its own files goes live.
-        app.config.setPiUpdates(app.config.extensionActivations[file]!.transformation, true);
         // A real file save. Do not call reload, re-select the view, or reopen the page.
         writeFileSync(client, deskClient.replace('"Open newest"', '"Read latest"'));
         await has(button, "Read latest · 1");

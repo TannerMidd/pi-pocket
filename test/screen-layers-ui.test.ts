@@ -72,24 +72,7 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
 
     mkdirSync(folder, { recursive: true });
 
-    // Beta 5 (design §2.4 rule 7): the owner lets Pi update these apps, so a save of their files goes live.
-    let opened = false;
-
-    const letPiUpdate = () => {
-        // The first files are written before the app opens: nothing is on yet.
-        if (!opened) {
-            return;
-        }
-
-        for (const { transformation } of Object.values(app.config.extensionActivations)) {
-            app.config.setPiUpdates(transformation, true);
-        }
-    };
-
-    const edit = (name: string, js: string) => {
-        letPiUpdate();
-        writeFileSync(join(folder, `${name}.js`), js);
-    };
+    const edit = (name: string, js: string) => writeFileSync(join(folder, `${name}.js`), js);
 
     for (const name of ["find-case", "find-compact", "quick-pick"]) {
         for (const type of ["ts", "js"]) {
@@ -138,8 +121,6 @@ test("layers of 2 authors share screens with a rule, a view and each other", asy
         return fauxAssistantMessage(text === "Where is the Port?" ? "Portland." : "Ready.");
     });
     const { app, id, page, browsers, base, see, type, open } = await screenBrowser(t, model);
-
-    opened = true;
 
     const click = async (selector: string) => {
         await see(`document.querySelector('${selector}')`);

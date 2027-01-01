@@ -199,10 +199,11 @@ interface PocketConfig {
     enabledExtensions?: string[];
     extensionActivations?: Record<string, ExtensionActivation>;
     /**
-     * The apps (by key) whose own files Pi may update with no card, after a trial ("Let Pi update this app", design
-     * §2.4 rule 7). Absent: none. Never a new member, new third-party bytes or a wider power. An older Pi Pocket ignores it.
+     * The owner's choice of "Let Pi update this app" (design §2.4 rule 7, owner's decision 1), by the app's key. Absent:
+     * the default, on for a local app and off for one from npm, the gallery or a build (`customizations.ts`). It never
+     * covers a new member, new third-party bytes or a wider power. An older Pi Pocket ignores it.
      */
-    piUpdates?: string[];
+    piUpdates?: Record<string, boolean>;
     /**
      * The digest of each app member's files that the owner approved last (`dropInDigest`), by file: a direct save or
      * a start that finds other files holds the member for a card (design §2.4 rule 7). An older Pi Pocket ignores it.
@@ -730,9 +731,9 @@ export class ConfigStore {
         return this.#config.extensionActivations ?? {};
     }
 
-    /** Whether the owner lets Pi update the app with this key with no card (off by default). */
-    piUpdates(key: string): boolean {
-        return this.#config.piUpdates?.includes(key) === true;
+    /** The owner's own choice of "Let Pi update this app" for the app with this key, or undefined: the default. */
+    piUpdates(key: string): boolean | undefined {
+        return this.#config.piUpdates?.[key];
     }
 
     /** The digest of the files of an app member that the owner approved last, if any. */
@@ -753,20 +754,8 @@ export class ConfigStore {
 
     setPiUpdates(key: string, on: boolean): void {
         const before = { ...this.#config };
-        const keys = new Set(this.#config.piUpdates ?? []);
 
-        if (on) {
-            keys.add(key);
-        } else {
-            keys.delete(key);
-        }
-
-        if (keys.size === 0) {
-            delete this.#config.piUpdates;
-        } else {
-            this.#config.piUpdates = [...keys].sort();
-        }
-
+        this.#config.piUpdates = { ...this.#config.piUpdates, [key]: on };
         this.#saveOrRestore(before);
     }
 

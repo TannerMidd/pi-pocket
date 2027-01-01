@@ -53,24 +53,7 @@ test("the launcher keeps its field, authority and recovery while the results mov
     }
 
     const folder = join(root, "data", "extensions");
-    // Beta 5 (design §2.4 rule 7): the owner lets Pi update these apps, so a save of their files goes live.
-    let opened = false;
-
-    const letPiUpdate = () => {
-        // The first files are written before the app opens: nothing is on yet.
-        if (!opened) {
-            return;
-        }
-
-        for (const { transformation } of Object.values(app.config.extensionActivations)) {
-            app.config.setPiUpdates(transformation, true);
-        }
-    };
-
-    const edit = (source: string) => {
-        letPiUpdate();
-        writeFileSync(join(folder, "jumps.js"), source);
-    };
+    const edit = (source: string) => writeFileSync(join(folder, "jumps.js"), source);
 
     mkdirSync(folder, { recursive: true });
     writeFileSync(
@@ -93,8 +76,6 @@ test("the launcher keeps its field, authority and recovery while the results mov
               ),
     );
     const { app, page, id, base, see, type } = await screenBrowser(t, model);
-
-    opened = true;
     const read = (selector: string) => `document.querySelector('${selector}')`;
 
     const press = async (selector: string) => {

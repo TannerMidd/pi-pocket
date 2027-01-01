@@ -256,7 +256,7 @@ test("a member that fails takes the whole app back", async () => {
     assert.equal(key("omega"), undefined);
 });
 
-test("Let Pi update is off by default; an update reloads only the changed member, and a wider power asks", async () => {
+test("a local app lets Pi update it by default; an update reloads only the changed member; a wider power or the switch off asks", async () => {
     const { ask, tap, done, send } = await session();
     const render =
         "web.route('POST', 'render', () => { setTimeout(() => appendFileSync(" +
@@ -275,43 +275,32 @@ test("Let Pi update is off by default; an update reloads only the changed member
         200,
     );
     await done();
-    assert.equal(app.config.piUpdates(key("face")!), false, "off by default");
+    // A local app (drop-ins written in this Pocket) lets Pi update it by default (owner's decision 1).
+    assert.equal(app.config.piUpdates(key("face")!), undefined);
+    assert.equal(app.customizations.letsPiUpdate(key("face")!), true, "on by default");
 
-    // With it off, an edit of the app's own files asks with a card.
+    // An edit within the same powers: no card, live after its trial. A render runs in the unchanged core while the
+    // shell changes (Astra detail 5): the core is not reloaded, and the render goes on to its end.
     await send({ action: "begin", file: "face.ts" });
     await done();
     draft("face", moduleFiles("face", "atelier", "", "2"));
-
-    const edit = await ask({ action: "apply", file: "face.ts", summary: "New face" });
-
-    assert.ok(edit, "an edit asks");
-    assert.match(edit.customization.summary, /face\.ts: changes face\.ts\./);
-    assert.match(edit.customization.summary, /engine\.ts: stays as it runs\./);
-    assert.equal(edit.customization.app.updates, true);
-
-    // A render runs in the unchanged core while the shell changes (Astra detail 5).
     assert.equal((await post("x/engine/render", {})).status, 200);
-    assert.equal((await tap(edit, { updates: true })).status, 200);
-    assert.match(await done(), /Not reloaded, as their files did not change: engine\.ts/);
+    assert.equal(await ask({ action: "apply", file: "face.ts", summary: "New face" }), undefined);
+
+    const quiet = await done();
+
+    assert.match(quiet, /No card: the owner lets Pi update this app/);
+    assert.match(quiet, /Not reloaded, as their files did not change: engine\.ts/);
     assert.ok(said("face").includes("setup 2") && said("face").includes("dispose 1"));
     assert.deepEqual(said("engine"), ["import 1", "setup 1"], "the core is not reloaded");
     await until(() => said("engine").includes("render done"), "the render to end");
     assert.deepEqual(said("engine"), ["import 1", "setup 1", "render done"]);
-    assert.equal(app.config.piUpdates(key("face")!), true);
 
-    // With it on: an edit within the same powers has no card, and goes live after its trial.
-    await send({ action: "begin", file: "face.ts" });
-    await done();
-    draft("face", moduleFiles("face", "atelier", "", "3"));
-    assert.equal(await ask({ action: "apply", file: "face.ts", summary: "Newer" }), undefined);
-    assert.match(await done(), /No card: the owner lets Pi update this app/);
-    assert.ok(said("face").includes("setup 3"));
-
-    // A wider power always asks, also with it on.
+    // A wider power always asks, also with the switch on.
     await send({ action: "begin", file: "face.ts" });
     await done();
     draft("face", {
-        ...moduleFiles("face", "atelier", "", "4"),
+        ...moduleFiles("face", "atelier", "", "3"),
         "face/pocket.json": JSON.stringify({
             name: "face",
             app: "atelier",
@@ -326,7 +315,21 @@ test("Let Pi update is off by default; an update reloads only the changed member
     assert.match(wider.customization.summary, /Provides: cap:faces/);
     await post(`approvals/${encodeURIComponent(wider.id)}`, { source: "app", allow: false });
     await done();
-    assert.ok(!said("face").includes("setup 4"));
+    assert.ok(!said("face").includes("setup 3"));
+
+    // The owner turns the switch off: each edit asks with a card, which offers to turn it on again.
+    app.config.setPiUpdates(key("face")!, false);
+    draft("face", moduleFiles("face", "atelier", "", "3"));
+
+    const edit = await ask({ action: "apply", file: "face.ts", summary: "Newer face" });
+
+    assert.ok(edit, "with the switch off, an edit asks");
+    assert.match(edit.customization.summary, /face\.ts: changes face\.ts\./);
+    assert.match(edit.customization.summary, /engine\.ts: stays as it runs\./);
+    assert.equal(edit.customization.app.updates, true);
+    assert.equal((await tap(edit)).status, 200);
+    await done();
+    assert.ok(said("face").includes("setup 3"));
 });
 
 test("a companion that a manifest names is installed from npm on the same card, and joins the app", async () => {
@@ -373,7 +376,8 @@ test("a companion that a manifest names is installed from npm on the same card, 
         card.customization.summary,
         /seeds\.ts: new member, installed from npm: @garden\/seeds@1\.0\.0\./,
     );
-    assert.equal(card.customization.app.updates, false, "an npm member: no opt-in");
+    // An npm member: "Let Pi update this app" is off by default, and the card offers it.
+    assert.equal(card.customization.app.updates, true);
     assert.equal((await tap(card)).status, 200);
     await done();
     assert.ok(on("bed") && on("seeds"));
@@ -400,6 +404,8 @@ test("an update of 2 members goes back whole when the second fails, and any owne
         200,
     );
     await done();
+    // The owner turned "Let Pi update this app" off, so the update asks with a card.
+    app.config.setPiUpdates(key("first")!, false);
     await send({ action: "begin", app: "duo" });
     await done();
     draft("first", moduleFiles("first", "duo", "", "2"));
@@ -427,7 +433,7 @@ test("an update of 2 members goes back whole when the second fails, and any owne
     app.detach(other.client);
 });
 
-test("a direct save of an app member waits for a card, also across a restart; one in no app loads as in beta 4", async (t) => {
+test("direct saves: a local app's goes live; with the switch off, or in an npm app, it waits for a card, also across a restart", async (t) => {
     if (noDirectoryWatch) {
         t.skip("this file system has no directory watch");
 
@@ -437,6 +443,11 @@ test("a direct save of an app member waits for a card, also across a restart; on
     app.loader.watch();
 
     const first = await session();
+    const save = (module: string, app: string, version: string) =>
+        writeFileSync(
+            join(dropIns, `${module}.ts`),
+            moduleFiles(module, app, "", version)[`${module}.ts`]!,
+        );
 
     await first.send({ action: "begin", file: "keeper.ts" });
     await first.done();
@@ -448,25 +459,37 @@ test("a direct save of an app member waits for a card, also across a restart; on
     );
     await first.done();
 
-    // A drop-in in no app: its save loads, as in beta 4.
+    // A local app, with the default: its save goes live at once, as in beta 4.
+    save("keeper", "saver", "2");
+    await until(() => said("keeper").includes("setup 2"), "the save of a local app");
+    assert.equal(app.loader.held("keeper.ts"), false);
+
+    // A drop-in in no app: as in beta 4 too.
     writeFileSync(join(dropIns, "loose.ts"), moduleFiles("loose", "none")["loose.ts"]!);
     await app.setExtensionEnabled(owner(app), "loose.ts", true);
-    writeFileSync(join(dropIns, "loose.ts"), moduleFiles("loose", "none", "", "2")["loose.ts"]!);
+    save("loose", "none", "2");
     await until(() => said("loose").includes("setup 2"), "the save of a drop-in in no app");
 
-    // The member's save is held: the version before runs, and the owner hears of it.
+    // An npm app (the companion from npm above): off by default, so its save is held.
+    assert.equal(app.customizations.letsPiUpdate(key("seeds")!), false);
     writeFileSync(
-        join(dropIns, "keeper.ts"),
-        moduleFiles("keeper", "saver", "", "2")["keeper.ts"]!,
+        join(dropIns, "seeds.ts"),
+        "export default (_, web) => { web.provide({ count: () => 2 }); };",
     );
+    await until(() => app.loader.held("seeds.ts"), "the save of an npm app to be held");
+
+    // The owner turns the switch off for the local app: its save is held, the version before runs, and the owner
+    // hears of it.
+    app.config.setPiUpdates(key("keeper")!, false);
+    save("keeper", "saver", "3");
     await until(() => app.loader.held("keeper.ts"), "the save to be held");
-    assert.ok(!said("keeper").includes("import 2"), "the held code never ran");
+    assert.ok(!said("keeper").includes("import 3"), "the held code never ran");
     assert.ok(app.loader.runningVersion("keeper.ts") !== undefined);
 
     // A restart does not load it either.
     await stop();
     await start();
-    assert.ok(!said("keeper").includes("import 2"), "not after a restart");
+    assert.ok(!said("keeper").includes("import 3"), "not after a restart");
     assert.equal(app.loader.runningVersion("keeper.ts"), undefined);
     assert.ok(app.loader.held("keeper.ts"));
 
@@ -476,9 +499,9 @@ test("a direct save of an app member waits for a card, also across a restart; on
 
     assert.ok(card, "a held save asks with a card");
     assert.match(card.customization.summary, /keeper\.ts: saved on disk, and waits for this card/);
-    assert.ok(!said("keeper").includes("import 2"));
+    assert.ok(!said("keeper").includes("import 3"));
     assert.equal((await after.tap(card)).status, 200);
     await after.done();
-    assert.ok(said("keeper").includes("setup 2"));
+    assert.ok(said("keeper").includes("setup 3"));
     assert.equal(app.loader.held("keeper.ts"), false);
 });

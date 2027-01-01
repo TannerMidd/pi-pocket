@@ -152,11 +152,6 @@ test("a tag view and a preview layer use shipped contracts and reset separately"
     const script = join(folder, "screen-picks.js");
     const good = readFileSync(script, "utf8");
 
-    // Beta 5 (design §2.4 rule 7): the owner lets Pi update these apps, so a save of their files goes live.
-    for (const { transformation } of Object.values(app.config.extensionActivations)) {
-        app.config.setPiUpdates(transformation, true);
-    }
-
     writeFileSync(script, good.replace("tags.map(", "tags.slice(1).map("));
     await see(
         `!document.querySelector('#frequent-tags') && document.querySelectorAll('.tags-sheet .tags-choice').length === 9`,

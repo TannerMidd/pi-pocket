@@ -365,7 +365,7 @@ type AppPlan = {
     readonly key: string | undefined;
     readonly members: readonly AppMember[];
     readonly digest: string;
-    /** No member came from npm or a build: only such an app can let Pi update it with no card. */
+    /** No member came from npm or a build: a local app, which lets Pi update it by default. */
     readonly own: boolean;
     /** The members that a manifest's `companions` names and that are not installed yet: npm releases, prepared. */
     readonly companions: readonly AppCompanion[];
@@ -2403,15 +2403,30 @@ export class Customizations {
     }
 
     /**
-     * A card, unless the owner lets Pi update this app and the change only edits its own files: no new member, nothing
-     * turns on, no npm, gallery or built member, and no power, access, read or data line differs (§2.4 rule 7).
+     * Whether Pi may update the app with this key with no card ("Let Pi update this app", owner's decision 1): the
+     * owner's own choice, else on for a local app (drop-ins written in this Pocket) and off for one with a member from
+     * npm, the gallery or a machine build. It never covers a new member, new third-party bytes or a wider power.
+     */
+    letsPiUpdate(key: string): boolean {
+        return (
+            this.#app.config.piUpdates(key) ??
+            appMembers(this.#app, key).every(
+                (file) =>
+                    !fromGallery(this.#folder, file) &&
+                    !existsSync(join(this.#folder, `${file.slice(0, -3)}.npm.json`)),
+            )
+        );
+    }
+
+    /**
+     * A card, unless Pi may update this app and the change only edits its own files: no new member, nothing turns on,
+     * no new npm or built bytes, and no power, access, read or data line differs (§2.4 rule 7).
      */
     #appNeedsCard(plan: AppPlan): boolean {
         return (
             plan.key === undefined ||
-            !plan.own ||
             plan.companions.length > 0 ||
-            !this.#app.config.piUpdates(plan.key) ||
+            !this.letsPiUpdate(plan.key) ||
             plan.members.some(
                 (member) =>
                     member.saved === true ||
@@ -2437,10 +2452,11 @@ export class Customizations {
             look:
                 plan.members.some(({ change }) => change !== undefined && hasScript(change)) ||
                 plan.companions.some(({ prepared }) => hasScript(prepared.change)),
+            // The card offers the switch only where it is off: a new local app has it on by default.
             updates:
-                plan.own &&
-                plan.companions.length === 0 &&
-                !(plan.key !== undefined && this.#app.config.piUpdates(plan.key)),
+                plan.key === undefined
+                    ? !plan.own || plan.companions.length > 0
+                    : !this.letsPiUpdate(plan.key),
         };
     }
 
@@ -2541,7 +2557,7 @@ export class Customizations {
 
         const key = app.config.extensionActivations[done.files[0]!]?.transformation;
 
-        if (updates && plan.own && key !== undefined) {
+        if (updates && key !== undefined) {
             app.config.setPiUpdates(key, true);
         }
 
@@ -2827,7 +2843,7 @@ export class Customizations {
             return undefined;
         }
 
-        if (event === "loaded" || config.piUpdates(key)) {
+        if (event === "loaded" || this.letsPiUpdate(key)) {
             config.setApprovedDigest(file, digest);
 
             return undefined;

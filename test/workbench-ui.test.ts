@@ -304,12 +304,7 @@ test(
         await rest();
         await shot("brief");
 
-        // An edit of what is on: live, with no question, as the owner lets Pi update these apps (design §2.4 rule
-        // 7). Then back.
-        for (const file of ["workbench.ts", "workbench-next.ts"]) {
-            app.config.setPiUpdates(app.config.extensionActivations[file]!.transformation, true);
-        }
-
+        // An edit of what is on: live, with no question. Then back.
         await send("Call it Waiting.");
         await see(`${heads}.join() === "Brief,Waiting"`);
         await rest();
