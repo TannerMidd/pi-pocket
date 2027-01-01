@@ -163,7 +163,7 @@ A week with nothing to ship has no release. A change that is not ready by the fr
 
 1. On the release branch, set the version: `npm version 0.27.0-beta.1 --no-git-tag-version`, then commit "Version 0.27.0-beta.1".
 2. Run `npm run check`, `npm run lint`, and `npm test`.
-3. On the release machine, run the 2 showcases, Wickshade Studio and Data Lab, unchanged: `PI_POCKET_SHOWCASES=<the folder with wickshade-studio/ and data-lab/> node --test test/beta5-showcases.test.ts test/beta5-fixture.test.ts`. Every test must pass, and none may skip. The showcases are private, so CI runs only their public patterns (`test/beta5-patterns.test.ts`). A failure here blocks the release.
+3. On the release machine, run the 2 showcases, Wickshade Studio and Data Lab, unchanged: `PI_POCKET_SHOWCASES=<the folder with wickshade-studio/ and data-lab/> node --test test/beta5-showcases.test.ts test/beta5-fixture.test.ts`. Run it on a quiet machine: Data Lab's test "a query past the memory limit is stopped by its worker" can run out of time under load. The harness then runs it once more alone and names it. Every test must pass, and none may skip. The showcases are private, so CI runs only their public patterns (`test/beta5-patterns.test.ts`). A failure here blocks the release.
 4. Push the branch and the tag `v0.27.0-beta.1`.
 5. Make a GitHub release from the tag and mark it as a pre-release. Its notes are short: what is new since the last beta, with credits, written as [release-notes.md](release-notes.md) says.
 6. Publishing the release runs `.github/workflows/publish.yml`. A version with a pre-release part goes to npm's `beta` dist-tag, never to `latest`.

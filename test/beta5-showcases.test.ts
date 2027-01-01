@@ -21,11 +21,18 @@ const FLAGS: DepthFlag[] = [
 ];
 
 for (const name of ["wickshade-studio", "data-lab"] as const) {
+    // A loaded machine makes these runs long: they get 20 minutes. Run the release check on a quiet machine.
     test(
         `${name}'s own tests pass on this checkout, unchanged`,
-        { skip: showcaseSkip },
-        async () => {
+        { skip: showcaseSkip, timeout: 20 * 60_000 },
+        async (t) => {
             const run = await runOwnTests(name);
+
+            for (const retried of run.retried) {
+                t.diagnostic(
+                    `"${retried}" needs a quiet machine: it failed under load and passed alone`,
+                );
+            }
 
             assert.equal(run.code, 0, run.output.slice(-4000));
             assert.equal(run.fail, 0);
