@@ -366,6 +366,8 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     await names.save(me, { id: "ws:shop-shop", name: "Store" });
     await shows(`document.querySelector(".workspace-field input").value === "Store"`, "its name");
     await click(".workspace-foot button", "Save");
+    // The name came from the other device: the title shows it before this Save ends. The sheet closes after it.
+    await shows(`!document.querySelector(".workspace-field input")`, "the sheet closes after Save");
     await title("Store");
     assert.deepEqual(await folders(), { Store: [api] });
 

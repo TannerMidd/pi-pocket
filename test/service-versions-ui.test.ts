@@ -78,7 +78,9 @@ test("a pending choice binds to the same session through a refused and a compati
             staleRequests++;
         }
     });
-    assert.equal(Number(id), 6);
+    // Zebra's session: its id depends on the documents that the start made before it.
+    const zebra = Number(id);
+
     await rename(id, "Zebra");
 
     for (let i = 1; i <= 6; i++) {
@@ -231,7 +233,7 @@ test("a pending choice binds to the same session through a refused and a compati
     await old.press("Pin Zebra");
     await old.pins("Zebra");
     await next.pins("No pins");
-    assert.equal(await page.evaluate("JSON.stringify(window.sent)"), "[[null,6]]");
+    assert.equal(await page.evaluate("JSON.stringify(window.sent)"), `[[null,${zebra}]]`);
 
     // A moved number no longer matches the chosen id. A fresh choice still works.
     await next.press("7. Zebra");
@@ -239,7 +241,7 @@ test("a pending choice binds to the same session through a refused and a compati
     await rename(zulu, "Aardvark");
     await old.shows("Aardvark");
     await next.see(
-        `window.probe.resolveService('shelf', 2, { read: true }).service.read().rows.some(r => r.id === 6 && r.key === 8)`,
+        `window.probe.resolveService('shelf', 2, { read: true }).service.read().rows.some(r => r.id === ${zebra} && r.key === 8)`,
     );
     await next.press("Pin Zebra");
     await next.shows("Cannot confirm 7 for Zebra. Pick again.");
@@ -248,11 +250,11 @@ test("a pending choice binds to the same session through a refused and a compati
     await next.shows("Pin Zebra");
     await rename(zulu, "Zulu");
     await next.see(
-        `window.probe.resolveService('shelf', 2, { read: true }).service.read().rows.some(r => r.id === 6 && r.key === 7)`,
+        `window.probe.resolveService('shelf', 2, { read: true }).service.read().rows.some(r => r.id === ${zebra} && r.key === 7)`,
     );
     await rename(zulu, "Aardvark");
     await next.see(
-        `window.probe.resolveService('shelf', 2, { read: true }).service.read().rows.some(r => r.id === 6 && r.key === 8)`,
+        `window.probe.resolveService('shelf', 2, { read: true }).service.read().rows.some(r => r.id === ${zebra} && r.key === 8)`,
     );
     await next.press("Pin Zebra");
     await next.shows("Cannot confirm 8 for Zebra. Pick again.");
@@ -260,7 +262,7 @@ test("a pending choice binds to the same session through a refused and a compati
     await next.press("8. Zebra");
     await next.press("Pin Zebra");
     await next.pins("Zebra");
-    assert.equal(await next.tab.evaluate("JSON.stringify(window.sent)"), "[[8,6]]");
+    assert.equal(await next.tab.evaluate("JSON.stringify(window.sent)"), `[[8,${zebra}]]`);
 
     const beta = await add("Beta");
 
