@@ -678,12 +678,20 @@ export class AgentFacetHost {
 
         if (mine === undefined || mine.generation < version.generation) {
             const before = mine;
-
-            mine = {
+            const modules = loaded;
+            const entry: Loaded = {
                 generation: version.generation,
                 ready: this.#load(id, process, version, before, model, signal),
             };
-            loaded.set(module, mine);
+
+            mine = entry;
+            modules.set(module, entry);
+            // A failed load is not kept: the next step of the session tries again.
+            entry.ready.catch(() => {
+                if (modules.get(module) === entry) {
+                    modules.delete(module);
+                }
+            });
 
             let holders = this.#holders.get(module);
 

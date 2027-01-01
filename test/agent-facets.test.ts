@@ -415,3 +415,34 @@ test("a facet that does not load, or opens SQLite itself, never goes live", asyn
         "the live facet passes",
     );
 });
+
+test("a failed load in a session is not kept: the next call loads the facet again", async () => {
+    // The probe (conversation 0) loads it; the first load in a session's process fails once.
+    await goLive(`
+export default (ctx) => {
+    if (ctx.session.conversationId !== 0 && !globalThis.notesTried) {
+        globalThis.notesTried = true;
+        throw new Error("not ready yet");
+    }
+
+    return {
+        tools: [
+            {
+                name: "search",
+                description: "Finds notes.",
+                parameters: { type: "object", properties: {} },
+                async execute() {
+                    return { output: "loaded" };
+                },
+            },
+        ],
+    };
+};
+`);
+
+    const first = await run("search", 5);
+
+    assert.equal((first as { isError?: boolean }).isError, true);
+    assert.match(text(first), /did not load in this session: .*not ready yet/);
+    assert.equal(text(await run("search", 5)), "loaded", "the next call tries again");
+});
