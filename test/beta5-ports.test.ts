@@ -68,6 +68,22 @@ for (const name of NAMES) {
     });
 }
 
+test(
+    "the ports make no op id of their own, and start no entry that their manifests name",
+    { skip: portSkip },
+    () => {
+        for (const name of NAMES) {
+            const code = Object.entries(portFiles(name))
+                .filter(([path]) => /\.(ts|js)$/.test(path))
+                .map(([, bytes]) => bytes.toString("utf8"))
+                .join("\n");
+
+            assert.doesNotMatch(code, /\b(?:withDurable|updateWithStore|removeWithStore)\(/, name);
+            assert.doesNotMatch(code, /\bweb\.client\(|\bagentFacet\(/, name);
+        }
+    },
+);
+
 /**
  * The beta 4 fixture with `name` ported and the other showcase unchanged: every module loads, and each person reads what
  * they read on beta 4.
@@ -134,13 +150,8 @@ test("Wickshade Studio, ported, opens the beta 4 data and reads the same", compa
     opensBeta4Data("wickshade-studio"),
 );
 
-test(
-    "Data Lab, ported, opens the beta 4 data and reads the same",
-    {
-        ...compat,
-        todo: "beta 5 cannot open the beta 4 store of calls (version 2 from evolveTable), and refuses data.retired (PORT-NOTES.md)",
-    },
-    () => opensBeta4Data("data-lab"),
+test("Data Lab, ported, opens the beta 4 data and reads the same", compat, () =>
+    opensBeta4Data("data-lab"),
 );
 
 test("Wickshade Studio, ported, turns on with 1 card", slow, async (t) => {
