@@ -59,11 +59,15 @@ test("a gallery drop-in can import a real public server utility, never a private
         );
 
     assert.deepEqual(problems("sample.ts", "pi-pocket/api/fence"), []);
+    // `web.store` tables come from `pi-pocket/store` (web.md).
+    assert.deepEqual(problems("sample.ts", "pi-pocket/store"), []);
 
     for (const spec of [
         "pi-pocket/api/no-such-utility",
         "pi-pocket/src/server/app",
         "pi-pocket/api/../config",
+        "pi-pocket/store/../config",
+        "pi-pocket",
     ]) {
         assert.equal(problems("sample.ts", spec).length, 1);
     }

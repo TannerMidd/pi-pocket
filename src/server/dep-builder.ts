@@ -979,7 +979,10 @@ export class MachineBuilder {
             ];
             const job = join(work, "job.json");
 
-            writeFileSync(job, JSON.stringify({ esbuild: bundler.main, root, entries }), {
+            // What Pi Pocket supplies to drop-ins stays an import of server code (`importProblems` checks it below).
+            const host = ["pi-pocket", ...Object.keys(pocketPackage.dependencies ?? {})];
+
+            writeFileSync(job, JSON.stringify({ esbuild: bundler.main, root, host, entries }), {
                 mode: 0o600,
             });
 

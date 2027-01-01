@@ -427,6 +427,94 @@ test("a git source is pinned to its commit, refuses an escaping symlink, and run
     }
 });
 
+/** Publish a machine-built extension `module` whose server entry is `server`, with no dependencies. */
+function publishPlain(npm: ReturnType<typeof registry>, module: string, server: string) {
+    npm.publish(
+        `@depth/${module}`,
+        "1.0.0",
+        tar({
+            "package.json": JSON.stringify({
+                name: `@depth/${module}`,
+                version: "1.0.0",
+                piPocket: { module, api: 2, build: { serverEntry: "server.ts" } },
+            }),
+            "server.ts": server,
+        }),
+    );
+}
+
+// `web.md` tells authors to import `pi-pocket/store`; a library Pi Pocket supplies may stay out of the package too.
+test("a machine build leaves Pi Pocket's own packages as imports, and the module resolves them when it loads", async (t) => {
+    const world = await openWorld(["depBuilder"]);
+
+    try {
+        const seam = builder(t, world);
+
+        if (seam === undefined) {
+            return;
+        }
+
+        const npm = registry();
+
+        seam.fetch = npm.fetch;
+        publishPlain(
+            npm,
+            "hostlibs",
+            `import { str, table } from "pi-pocket/store";
+import { valid } from "semver";
+const rows = table("rows", { version: 3, columns: { id: str() }, key: ["id"] });
+export default (_host: any, web: any) => {
+    web.route("GET", "hi", () => ({ table: rows.name, version: rows.version, valid: valid("1.2.3") }));
+};
+`,
+        );
+
+        const locked = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: "@depth/hostlibs",
+        });
+        const built = await build<BuildArtifactPreview>(world, "run", {
+            module: "hostlibs",
+            digest: locked.digest,
+        });
+        const code = readFileSync(
+            join(world.folder, ".artifacts", "hostlibs", built.receipt.buildDigest, "hostlibs.ts"),
+            "utf8",
+        );
+
+        assert.match(code, /from "pi-pocket\/store"/);
+        assert.match(code, /from "semver"/);
+        await build(world, "activate", { module: "hostlibs", digest: built.digest });
+        assert.deepEqual((await world.call("x/hostlibs/hi")).body, {
+            table: "rows",
+            version: 3,
+            valid: "1.2.3",
+        });
+
+        // Only Pi Pocket's public entries: a private path stays out.
+        publishPlain(
+            npm,
+            "private",
+            `import { HttpError } from "pi-pocket/src/server/errors.ts";
+export default (_host: any, web: any) => web.route("GET", "hi", () => ({ hi: String(HttpError) }));
+`,
+        );
+
+        const other = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: "@depth/private",
+        });
+        const refused = await world.call("extensions/build/run", {
+            body: { module: "private", digest: other.digest },
+        });
+
+        assert.equal(refused.status, 400, refused.text);
+        assert.match(refused.text, /outside its drop-in or the public Pi Pocket libraries/);
+    } finally {
+        await world.close();
+        // Kept artifacts are read-only: remove them before cleanUp.
+        removeFolder(join(world.folder, ".artifacts"));
+    }
+});
+
 const PLAIN = `export default (host: any, web: any) => {
     web.route("GET", "hi", () => ({ hi: 1 }));
 };

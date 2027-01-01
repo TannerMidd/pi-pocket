@@ -1,8 +1,10 @@
 /**
  * Stage B's worker: bundles a package's declared entry points with Pi Pocket's pinned esbuild, offline, inside the
  * sandbox of `dep-sandbox.ts`. It never runs package code or lifecycle scripts: esbuild only reads and parses files.
- * A path that resolves out of the package's folder is refused. It imports nothing of Pi Pocket's own, so the sandbox
- * reads only this file, Node, and esbuild. Input: the path of a job file; output: one JSON line.
+ * A path that resolves out of the package's folder is refused. Server code keeps the packages that Pi Pocket supplies to
+ * drop-ins as imports (`pi-pocket/store`, and a library the package does not have): they resolve from Pi Pocket when the
+ * module loads. It imports nothing of Pi Pocket's own, so the sandbox reads only this file, Node, and esbuild. Input:
+ * the path of a job file; output: one JSON line.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -14,6 +16,8 @@ interface Job {
     readonly esbuild: string;
     /** The package's folder: every input must be in it. */
     readonly root: string;
+    /** The packages Pi Pocket supplies to drop-ins: `pi-pocket` and its own dependencies. */
+    readonly host: readonly string[];
     readonly entries: readonly {
         readonly kind: "server" | "agent" | "client";
         readonly entry: string;
@@ -51,6 +55,13 @@ interface PluginBuild {
 const NODE_BANNER =
     'import { createRequire as __pocketCreateRequire } from "node:module";\nconst require = __pocketCreateRequire(import.meta.url);';
 
+/** A package's name from a specifier: `@scope/name` or `name`, without the path in it. */
+function packageOf(spec: string): string {
+    const parts = spec.split("/");
+
+    return spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+}
+
 function say(value: unknown): void {
     process.stdout.write(JSON.stringify(value) + "\n");
 }
@@ -63,8 +74,9 @@ async function main(): Promise<void> {
         default?: Esbuild;
     };
     const esbuild = loaded.default ?? loaded;
+    const host = new Set(job.host);
 
-    const guard = {
+    const guard = (node: boolean) => ({
         name: "pocket-inside",
         setup(build: PluginBuild) {
             build.onResolve({ filter: /.*/ }, async (args) => {
@@ -74,6 +86,11 @@ async function main(): Promise<void> {
 
                 if (isBuiltin(args.path)) {
                     return undefined;
+                }
+
+                // Pi Pocket itself is never bundled: its public entries resolve from the server that loads the module.
+                if (node && packageOf(args.path) === "pi-pocket") {
+                    return { path: args.path, external: true };
                 }
 
                 if (/\.node$/i.test(args.path)) {
@@ -92,6 +109,16 @@ async function main(): Promise<void> {
                     resolveDir: args.resolveDir,
                     pluginData: { guarded: true },
                 });
+
+                // A library Pi Pocket supplies, which the package does not have: Pi Pocket's copy, when it loads.
+                if (
+                    node &&
+                    result.errors.length > 0 &&
+                    /^[@a-z]/i.test(args.path) &&
+                    host.has(packageOf(args.path))
+                ) {
+                    return { path: args.path, external: true };
+                }
 
                 if (result.errors.length > 0 || result.external) {
                     return result;
@@ -112,7 +139,7 @@ async function main(): Promise<void> {
                 return result;
             });
         },
-    };
+    });
 
     for (const { kind, entry, outfile } of job.entries) {
         const node = kind !== "client";
@@ -134,7 +161,7 @@ async function main(): Promise<void> {
                 minify: false,
                 nodePaths: [],
                 logLevel: "silent",
-                plugins: [guard],
+                plugins: [guard(node)],
             })
             .catch((error: { errors?: Message[]; message?: string }) => ({
                 errors: error.errors ?? [{ text: error.message ?? String(error) }],

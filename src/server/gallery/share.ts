@@ -63,9 +63,12 @@ function specifiers(source: string): Map<string, boolean> {
     return specs;
 }
 
-/** A public server helper that the installed package actually exports. No path or private entry points. */
+/**
+ * A public server helper that the installed package actually exports (`pi-pocket/api/*`, and `pi-pocket/store`). No
+ * path or private entry points.
+ */
 function publicHelper(spec: string): boolean {
-    if (!/^pi-pocket\/api\/[a-z][a-z0-9-]*$/.test(spec)) {
+    if (!/^pi-pocket\/(?:api\/[a-z][a-z0-9-]*|store)$/.test(spec)) {
         return false;
     }
 

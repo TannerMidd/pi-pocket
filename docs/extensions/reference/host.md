@@ -2418,6 +2418,8 @@ Unreleased · Experimental
 
 Asks the owner to build one extension on this machine: `spec` is `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`. The owner approves the lockfile, then the built files (one card when an approved lockfile builds the same bytes again). Without `action`, it follows what is installed. Feature `depBuilder`.
 
+The build bundles the package's own dependencies. Server code keeps `pi-pocket/store`, `pi-pocket/api/*`, and a library that Pi Pocket supplies and the package does not have, as imports: they resolve from Pi Pocket when the module loads. Another `pi-pocket` path is refused.
+
 ### `knots`
 
 ```ts
