@@ -53,6 +53,7 @@ import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
 import { describe } from "./errors.ts";
 import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
 import { agentInfo } from "./models.ts";
+import { agentRole } from "./agent-facet-rpc.ts";
 import {
     type ClientBlock,
     type ClientEntry,
@@ -1080,8 +1081,29 @@ export class Room {
             approvals: this.#app.approvals
                 .forConversation(this.id)
                 .filter((review) => !review.ownerOnly || client.user.role === "owner"),
+            agentRole: this.#agentRoleFor(client),
             ...fields,
         });
+    }
+
+    /**
+     * The role Pi acts with when this tab's person sends (beta 5 design §3): the agent's cap (`agentRole`, as agent entries
+     * get it) with this person as the requester and everyone who can see the session as the audience.
+     */
+    #agentRoleFor(client: Client): { role: User["role"] } {
+        const app = this.#app;
+        const role = agentRole(
+            {
+                requester: () => ({ id: client.user.id, role: client.user.role }),
+                audience: (id) =>
+                    app.config.users
+                        .filter((user) => app.canSee(user, id))
+                        .map((user) => ({ id: user.id, role: user.role })),
+            },
+            this.id,
+        )?.role;
+
+        return { role: role ?? client.user.role };
     }
 
     /** The surfaces this tab has not got at their revision, as its person sees them, and the ones that went since. */
