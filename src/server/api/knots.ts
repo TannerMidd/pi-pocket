@@ -72,6 +72,7 @@ export interface KnotActionContext {
 export interface KnotActionSpec<I = unknown, O = unknown> {
     readonly capability: string;
     readonly inputSchema?: Record<string, unknown>;
+    /** "safe": the action can run again with no other effect. Only such an action runs from a GET route. */
     readonly replay?: "safe" | "unsafe";
     handler(ctx: KnotActionContext, input: I): O | Promise<O>;
 }

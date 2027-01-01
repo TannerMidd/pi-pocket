@@ -13,6 +13,7 @@ import {
     scalar,
     reference,
     recordLimits,
+    widerLimit,
 } from "./record-fields.ts";
 
 export type Fields = Record<string, string | boolean | number>;
@@ -37,7 +38,7 @@ function indexDefinitions(value: unknown, fields: RecordVersion["fields"]) {
     const { indexes: most, width } = recordLimits();
 
     if (!plain(value) || Object.keys(value).length > most) {
-        invalid(`declare up to ${most} named indexes`);
+        invalid(`declare up to ${most} named indexes${widerLimit("indexes")}`);
     }
 
     const indexes: Record<string, string[]> = {};
@@ -89,7 +90,9 @@ export function history(
         !versions.length ||
         versions.length > width
     ) {
-        invalid(`give one stable name and up to ${width} versions starting at 1`);
+        invalid(
+            `give one stable name and up to ${width} versions starting at 1${widerLimit("width")}`,
+        );
     }
 
     if (!plainArray(versions, width)) {
@@ -137,7 +140,7 @@ export function history(
         const names = Object.keys(fields).sort();
 
         if (names.length > width) {
-            invalid(`version ${version} exceeds ${width} fields`);
+            invalid(`version ${version} exceeds ${width} fields${widerLimit("width")}`);
         }
 
         const next: Record<string, RecordVersion["fields"][string]> = {};
@@ -253,7 +256,9 @@ export function history(
     const budget = adoption ? SIZE : historyBytes;
 
     if (Buffer.byteLength(JSON.stringify(checked)) > budget) {
-        invalid(`the history exceeds ${budget} bytes of JSON`);
+        invalid(
+            `the history exceeds ${budget} bytes of JSON${adoption ? "" : widerLimit("historyBytes")}`,
+        );
     }
 
     // Defaults must also stay bounded after a split, conversion or join.

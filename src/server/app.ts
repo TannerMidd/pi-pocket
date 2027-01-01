@@ -4209,8 +4209,9 @@ export class PocketApp {
                 modelAutoCompactAt: { ...this.config.modelAutoCompactAt },
                 // The most hours a run waits for a provider's limit to clear; 0: it does not wait (`limit-gate.ts`).
                 limitWaitHours: this.config.limitWaitHours,
-                // The depth feature flags this run opened with (`depth-flags.ts`); the page carries the same ones.
-                depth: this.depth.flags,
+                // The depth feature flags this run opened with (`depth-flags.ts`); the page carries the same ones. With
+                // every flag off, none, as in 1.0.0-beta.3.
+                ...(anyDepth(this.depth.flags) ? { depth: this.depth.flags } : {}),
             },
             // Read after the guard's wait, so a connecting device does not replace a live update with an older list.
             folderFavorites: await this.folderFavorites.list(user),

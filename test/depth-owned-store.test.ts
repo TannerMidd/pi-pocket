@@ -84,6 +84,12 @@ test("a failing migration rolls back at activation with no write lost; Undo reve
             return reply.status === 200 ? id : undefined;
         });
 
+        // When an assert below fails, the world closes under these calls: the failure, not their refused fetch, is
+        // what the test reports.
+        for (const each of meanwhile) {
+            each.catch(() => {});
+        }
+
         await assert.rejects(applying, /row 180|migrat/i);
 
         const landedMeanwhile = (await Promise.all(meanwhile)).filter((id) => id !== undefined);

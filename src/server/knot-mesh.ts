@@ -658,6 +658,8 @@ export class KnotService {
         through?: unknown,
     ): Promise<unknown> {
         const { row, decision, envelope } = await this.open(principal, id, through);
+        // `open` checked the place: the summary change reads the role through it again.
+        const place = through === undefined || through === null ? undefined : String(through);
         const entry = this.#spec(row.type);
 
         if (entry === undefined) {
@@ -671,6 +673,15 @@ export class KnotService {
 
         if (spec === undefined) {
             throw new HttpError(404, "No such action.");
+        }
+
+        // A GET can come again from a prefetch or a reload: it runs only what the type says is safe to repeat.
+        if (
+            principal.kind === "person" &&
+            principal.request?.method === "GET" &&
+            spec.replay !== "safe"
+        ) {
+            throw new HttpError(403, "Use a non-GET request to run this action.");
         }
 
         const capabilities = grantedCapabilities(
@@ -694,13 +705,13 @@ export class KnotService {
                 capabilities,
                 knot: envelope,
                 updateSummary: (summary) =>
-                    this.updateSummary(principal, entry, row.id, summary, spec.capability),
+                    this.updateSummary(principal, entry, row.id, summary, spec.capability, place),
             },
             input,
         );
     }
 
-    /** One change of a catalog knot, with the role read again inside the commit. */
+    /** One change of a catalog knot, with the role read again inside the commit, through the same place. */
     async #change(
         principal: Principal,
         id: string,
@@ -712,9 +723,10 @@ export class KnotService {
             tx: Tx,
             links: Record<string, KnotLink>,
         ) => Promise<void> | void,
+        through?: string,
     ): Promise<KnotRow> {
         if (this.widgets.owns(id)) {
-            await this.open(principal, id);
+            await this.open(principal, id, through);
 
             return this.widgets.refuse("move, archive, or share");
         }
@@ -727,7 +739,7 @@ export class KnotService {
             }
 
             const graph = await KnotService.graphIn(tx);
-            const { role } = this.role(principal, row, graph);
+            const { role } = this.role(principal, row, graph, this.#through(graph, through));
 
             if (role === "none") {
                 throw hidden();
@@ -1184,6 +1196,7 @@ export class KnotService {
         id: string,
         summary: unknown,
         capability?: string,
+        through?: string,
     ): Promise<KnotEnvelope> {
         if (this.types.live(entry.id) !== entry) {
             throw new HttpError(503, `Knot type "${entry.id}" is currently disabled`);
@@ -1204,7 +1217,7 @@ export class KnotService {
                     capability !== undefined &&
                     !grantedCapabilities(
                         entry.spec,
-                        this.role(principal, each, graph).role,
+                        this.role(principal, each, graph, through).role,
                         KnotService.kindOf(principal),
                     ).has(capability)
                 ) {
@@ -1215,9 +1228,22 @@ export class KnotService {
                 each.updatedAt = this.#app.now();
                 each.revision += 1;
             },
+            through,
         );
+        const graph = await this.graph();
 
-        return this.envelope(principal, row, this.role(principal, row, await this.graph()));
+        return this.envelope(
+            principal,
+            row,
+            this.role(
+                principal,
+                row,
+                graph,
+                through !== undefined && Object.hasOwn(graph.tree.places, through)
+                    ? through
+                    : undefined,
+            ),
+        );
     }
 
     /** Runs the cleanup jobs of a type while it is live. A job that fails stays, and runs again later. */

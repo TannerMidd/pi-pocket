@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import type { RecordQueryDeltaEvent, RecordQueryResultV2 } from "../src/server/api/records-v2.ts";
 import type { User } from "../src/server/config.ts";
+import { withV2Limits } from "../src/server/record-fields.ts";
+import { history } from "../src/server/record-schema.ts";
+import { decode, encode } from "../src/server/record-stores.ts";
 
 after(cleanUp);
 
@@ -315,6 +318,260 @@ test("live joined queries send each audience exact deltas and no hidden data", a
 
         assert.equal(told.includes(SECRET_PROJECT), false);
         assert.equal(told.includes(SECRET_TASK), false);
+    } finally {
+        await world.close();
+    }
+});
+
+// Review finding 1: the host runs a live query, so no route rule of the module applies. A guest must never read a
+// plain collection (no `grants: true`) through a join from a protected root: not live, and not through a service.
+const CRM = `export default (_host: any, web: any) => {
+    const notes = web.records("notes", {
+        versions: [{ version: 1, fields: { text: "string" } }],
+        scope: "app",
+        services: "read",
+    });
+    const tasks = web.records("tasks", {
+        versions: [{ version: 1, fields: { title: "string", noteId: { ref: "notes" } } }],
+        scope: "app",
+        grants: true,
+        services: "read",
+    });
+    const all: Record<string, any> = { notes, tasks };
+
+    web.client("crm.js", { access: "view" });
+    web.route("POST", "save/:name", async (request: any) => {
+        const records = all[request.params.name];
+        const { revision } = await records.read(request);
+
+        return records.save(request, revision, request.body.changes);
+    });
+    web.provide({ query: (request: any, query: any) => tasks.query(request, query) });
+};
+`;
+
+const DESK = `export default (_host: any, web: any) => {
+    web.client("desk.js", { access: "view" });
+    web.route(
+        "GET",
+        "ask",
+        (request: any) => web.use("crm").query(request, JSON.parse(request.query.get("q"))),
+        { access: "view" },
+    );
+};
+`;
+
+const SECRET_NOTE = "Note Hidden-Heron";
+
+test("a guest never reads a plain collection through a join, live or one-shot", async (t) => {
+    const world = await openWorld(["recordsV2"]);
+
+    try {
+        const { app } = world;
+        const jay = world.person("Jay", "guest");
+        const probe = await world.call("extension-records/watch-query", { body: {} });
+
+        if (
+            !landed(
+                t,
+                1,
+                probe.status !== 404,
+                "POST /api/extension-records/watch-query (design §1(a).4)",
+            )
+        ) {
+            return;
+        }
+
+        await world.dropIn({ "crm.ts": CRM, "crm.js": "export default () => {};\n" }, "crm.ts");
+        await world.dropIn({ "desk.ts": DESK, "desk.js": "export default () => {};\n" }, "desk.ts");
+
+        const save = async (name: string, changes: unknown[]) => {
+            const reply = await world.call<{
+                rows: { id: string; fields: Record<string, unknown> }[];
+            }>(`x/crm/save/${name}`, { body: { changes } });
+
+            assert.equal(reply.status, 200, reply.text);
+
+            return reply.body.rows;
+        };
+
+        const [note] = await save("notes", [{ add: { text: SECRET_NOTE } }]);
+        const [task] = await save("tasks", [{ add: { title: "Call", noteId: note!.id } }]);
+
+        await save("tasks", [{ grant: task!.id, user: jay, access: "read" }]);
+
+        const query = { limit: 20, joins: { note: { via: "noteId", kind: "left" } } };
+        const jayTab = await tab(world, app.config.userById(jay)!, "Jay");
+        const ownerTab = await tab(world, owner(app), "owner");
+
+        const watch = (who: Tab) =>
+            world.call<{ result: RecordQueryResultV2 }>("extension-records/watch-query", {
+                who: who.who,
+                body: {
+                    connection: who.connection,
+                    watchId: `w-${who.who}`,
+                    consumer: "crm",
+                    module: "crm",
+                    collection: "tasks",
+                    query,
+                },
+            });
+
+        // The owner reads the join; this is what a guest must not get.
+        const mine = await watch(ownerTab);
+
+        assert.equal(mine.status, 200, mine.text);
+        assert.equal(mine.body.result.rows[0]?.joined?.note?.fields.text, SECRET_NOTE);
+
+        // Live: the guest's watch is refused, and a later write sends the guest nothing.
+        const live = await watch(jayTab);
+
+        assert.equal(live.status, 403, live.text);
+        await save("notes", [{ replace: note!.id, fields: { text: `${SECRET_NOTE} 2` } }]);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        // One-shot, through another module's service: refused too.
+        const once = await world.call(`x/desk/ask?q=${encodeURIComponent(JSON.stringify(query))}`, {
+            who: "Jay",
+        });
+
+        assert.equal(once.status, 403, once.text);
+
+        for (const text of [live.text, once.text, JSON.stringify(jayTab.events)]) {
+            assert.equal(text.includes(SECRET_NOTE), false);
+        }
+    } finally {
+        await world.close();
+    }
+});
+
+// Review finding 5: `pocket.onRecords` replaces the tab's list of invalidation watches. That must not end the tab's live
+// queries without a word.
+test("a new onRecords list keeps the tab's live queries", async (t) => {
+    const world = await openWorld(["recordsV2"]);
+
+    try {
+        const { app } = world;
+        const probe = await world.call("extension-records/watch-query", { body: {} });
+
+        if (
+            !landed(
+                t,
+                1,
+                probe.status !== 404,
+                "POST /api/extension-records/watch-query (design §1(a).4)",
+            )
+        ) {
+            return;
+        }
+
+        await world.dropIn({ "crm.ts": CRM, "crm.js": "export default () => {};\n" }, "crm.ts");
+
+        const save = async (name: string, changes: unknown[]) => {
+            const reply = await world.call(`x/crm/save/${name}`, { body: { changes } });
+
+            assert.equal(reply.status, 200, reply.text);
+        };
+
+        await save("notes", [{ add: { text: "First" } }]);
+
+        const mine = await tab(world, owner(app), "owner");
+        const live = await world.call("extension-records/watch-query", {
+            body: {
+                connection: mine.connection,
+                watchId: "notes",
+                consumer: "crm",
+                module: "crm",
+                collection: "notes",
+                query: { limit: 20 },
+            },
+        });
+
+        assert.equal(live.status, 200, live.text);
+
+        const list = await world.call("extension-records/watch", {
+            body: {
+                connection: mine.connection,
+                seq: 1,
+                watches: [{ consumer: "crm", module: "crm", collection: "tasks" }],
+            },
+        });
+
+        assert.equal(list.status, 200, list.text);
+        await save("notes", [{ add: { text: "Second" } }]);
+
+        const started = Date.now();
+
+        while (!deltas(mine, "notes").length) {
+            assert.ok(Date.now() - started < 10_000, "the live query still sends its changes");
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+
+        const [event] = deltas(mine, "notes");
+
+        assert.equal(event?.kind, "delta");
+        assert.equal(event?.seq, 2);
+    } finally {
+        await world.close();
+    }
+});
+
+// Review finding 8: a collection that uses the wider `recordsV2` limits cannot go back to the beta 3 limits. With the
+// flag off, its module does not load and says why; its rows stay, and come back with the flag on.
+const WIDE = `export default (_host: any, web: any) => {
+    const fields: Record<string, any> = {};
+
+    for (let at = 0; at < 40; at++) {
+        fields[\`f\${at}\`] = { type: "string", optional: true };
+    }
+
+    const wide = web.records("wide", { versions: [{ version: 1, fields }], scope: "app" });
+
+    web.route("GET", "rows", async (request: any) => (await wide.read(request)).rows.length);
+    web.route("POST", "add", async (request: any) => {
+        const { revision } = await wide.read(request);
+
+        return (await wide.save(request, revision, [{ add: { f39: "kept" } }])).rows.length;
+    });
+};
+`;
+
+test("a collection with the wider recordsV2 limits says why it does not load with the flag off", async () => {
+    const world = await openWorld(["recordsV2"]);
+
+    try {
+        await world.dropIn({ "wide.ts": WIDE }, "wide.ts");
+
+        const added = await world.call("x/wide/add", { body: {} });
+
+        assert.equal(added.status, 200, added.text);
+
+        await world.restart([]);
+        assert.match(world.error("wide.ts") ?? "", /recordsV2/);
+
+        // The stored ledger says the same, also for code that no longer declares the wide version.
+        const fields = Object.fromEntries(
+            Array.from({ length: 40 }, (_, at) => [`f${at}`, { type: "string", optional: true }]),
+        );
+        const ledger = {
+            schema: encode([
+                withV2Limits(() =>
+                    history("wide", [{ version: 1, fields }], undefined, {
+                        scope: "app",
+                    }),
+                ),
+            ]),
+        };
+
+        assert.throws(() => decode(ledger, "wide"), /wider limits of the depth feature recordsV2/);
+
+        await world.restart(["recordsV2"]);
+        assert.equal(world.error("wide.ts"), undefined);
+
+        const rows = await world.call("x/wide/rows");
+
+        assert.equal(rows.status, 200, rows.text);
+        assert.equal(rows.body, 1);
     } finally {
         await world.close();
     }

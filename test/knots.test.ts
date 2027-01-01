@@ -112,7 +112,8 @@ const docType = (calls: string[]): KnotTypeSpec => ({
         vote: { label: "Vote", atLeast: "viewer", for: "people" },
     },
     actions: {
-        read: { capability: "read", handler: () => ({ did: "read" }) },
+        // Replay-safe: another module's GET route runs it (e).
+        read: { capability: "read", replay: "safe", handler: () => ({ did: "read" }) },
         comment: { capability: "comment", handler: () => ({ did: "comment" }) },
         edit: { capability: "edit", handler: () => ({ did: "edit" }) },
         vote: { capability: "vote", handler: () => ({ did: "vote" }) },
@@ -596,4 +597,81 @@ test("live streams, links, store intents, and the sharing prune", async () => {
     assert.equal((await call(me, "GET", `/api/knots/${other}`)).status, 404);
     assert.deepEqual((await call(me, "GET", `/api/knots/${board}/links`)).json.items, []);
     assert.deepEqual(ops, ["bump", "drop"]);
+});
+
+// Review finding 7: an action's `updateSummary` reads the role through the same place as the action, and a GET route
+// runs only an action that its type marks replay-safe.
+test("an action through a place changes the summary, and a GET route runs only replay-safe actions", async () => {
+    const me = app.config.ownerToken;
+    const dana = app.config.addUser("Dana", "guest");
+    const counter: KnotTypeSpec = {
+        name: "counter",
+        schemaVersion: 1,
+        title: "Counter",
+        description: "A count.",
+        category: "content",
+        summaryFields: { count: "number" },
+        capabilities: {
+            read: { label: "Read", atLeast: "viewer" },
+            bump: { label: "Bump", atLeast: "participant", implies: ["read"] },
+        },
+        actions: {
+            bump: {
+                capability: "bump",
+                handler: async (ctx) =>
+                    (await ctx.updateSummary({ count: Number(ctx.knot.summary.count ?? 0) + 1 }))
+                        .summary,
+            },
+            look: { capability: "read", replay: "safe", handler: () => ({ did: "look" }) },
+        },
+        storage: { mode: "envelope" },
+    };
+
+    load("acme-count.ts", (web) => web.defineKnotType!(counter));
+    load("acme-count-route.ts", (web) =>
+        web.route(
+            "GET",
+            "/run/:id/:action",
+            (request) => web.knots!.invoke(request, request.params.id!, request.params.action!),
+            { access: "view" },
+        ),
+    );
+
+    let view = await share(me, { create: "workspace", name: "Support" });
+    const support = view.places.find((each: { name: string }) => each.name === "Support").id;
+
+    view = await share(me, { create: "project", name: "Tickets", parent: support });
+    const tickets = view.places.find((each: { name: string }) => each.name === "Tickets").id;
+
+    await share(me, { grant: tickets, user: dana.user.id, access: "edit" });
+
+    const made = await call(me, "POST", "/api/knots", {
+        type: "acme-count.counter",
+        name: "Queue",
+        placeId: support,
+    });
+
+    assert.equal(made.status, 201, made.text);
+
+    const id = made.json.id as string;
+
+    // Dana has no role at Support: only through Tickets, as a participant.
+    const bumped = await call(dana.token, "POST", `/api/knots/${id}/actions/bump`, {
+        throughPlaceId: tickets,
+    });
+
+    assert.equal(bumped.status, 200, bumped.text);
+    assert.deepEqual(bumped.json.output, { count: 1 });
+    assert.equal((await call(me, "GET", `/api/knots/${id}`)).json.summary.count, 1);
+
+    // A GET route cannot run a changing action, even for the owner; a replay-safe one runs.
+    const viaGet = await call(me, "GET", `/api/x/acme-count-route/run/${id}/bump`);
+
+    assert.equal(viaGet.status, 403, viaGet.text);
+    assert.equal((await call(me, "GET", `/api/knots/${id}`)).json.summary.count, 1);
+
+    const look = await call(me, "GET", `/api/x/acme-count-route/run/${id}/look`);
+
+    assert.equal(look.status, 200, look.text);
+    assert.deepEqual(look.json, { did: "look" });
 });
