@@ -148,8 +148,8 @@ async function checkHost(url: string, transport?: GitTransport): Promise<string[
     return addresses;
 }
 
-/** Run git, hardened, and return its output (`limit` bytes at most). */
-function git(
+/** Run git, hardened, and return its output (`limit` bytes at most). Exported for tests. */
+export function git(
     args: readonly string[],
     options: {
         home: string;
@@ -258,6 +258,13 @@ function git(
                 reject(new HttpError(502, `git failed: ${line.slice(0, 300)}`));
             } else {
                 resolve(Buffer.concat(out));
+            }
+        });
+        // git may exit, or close its input, before it reads all of it (a refusal, or a command that reads none). The
+        // exit code and stderr then say what happened: a broken pipe alone is no failure.
+        child.stdin.on("error", (cause: NodeJS.ErrnoException) => {
+            if (cause.code !== "EPIPE" && cause.code !== "ECONNRESET" && cause.code !== "EOF") {
+                failure ??= new HttpError(502, `Could not write to git: ${cause.message}`);
             }
         });
         child.stdin.end(options.input ?? "");

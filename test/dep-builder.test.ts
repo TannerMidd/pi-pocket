@@ -20,7 +20,7 @@ import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import type { BuildArtifactPreview, BuildPreview } from "../src/server/api/dep-builder.ts";
 import { readArchive } from "../src/server/dep-archive.ts";
-import { fetchGitSource, gitSpec, publicAddress } from "../src/server/dep-git-source.ts";
+import { fetchGitSource, git, gitSpec, publicAddress } from "../src/server/dep-git-source.ts";
 import { hostPlatform } from "../src/server/dep-lockfile.ts";
 import type { DepBuilder } from "../src/server/dep-npm-bridge.ts";
 import { runSandboxed, sandboxDisclosure, sandboxMode } from "../src/server/dep-sandbox.ts";
@@ -493,6 +493,32 @@ test("a git source is pinned to its commit, and a link in it is refused", async 
     } finally {
         builder.gitRemote = () => undefined;
     }
+});
+
+test("git that exits before it reads its input is no broken pipe: its own exit code counts", async () => {
+    const home = join(root, "git-epipe");
+
+    mkdirSync(home, { recursive: true });
+
+    // `git --version` reads no input: writing 8 MiB to it breaks the pipe, and git still succeeds.
+    const out = await git(["--version"], {
+        home,
+        pinned: [],
+        input: "x".repeat(8 * 1024 * 1024),
+        limit: 1024 * 1024,
+    });
+
+    assert.match(out.toString(), /^git version/);
+    // A git that fails early reports its own error, not the broken pipe.
+    await assert.rejects(
+        git(["no-such-command"], {
+            home,
+            pinned: [],
+            input: "x".repeat(8 * 1024 * 1024),
+            limit: 1024,
+        }),
+        (error: Error) => /git failed/.test(error.message) && !/EPIPE/.test(error.message),
+    );
 });
 
 test("strict archives, private git hosts, and the offline sandbox", async (t) => {
