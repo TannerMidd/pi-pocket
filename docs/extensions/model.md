@@ -50,7 +50,7 @@ Tools, prompt sections and hooks are as in Pi Durable ([Tools](tools.md), [Promp
     "indexes": { "recent": ["at"] } } } }
 ```
 
-The host picks the storage for each table once, and keeps it for the table's life. It keeps snapshots, quotas and recovery. You need not know which storage it is, but the choice has 2 effects: a table with `share: "rows"`, a `ref` field or `live: "deltas"` gets row grants, joins and row deltas; every other table is large and fast, and a watch hears only that it changed.
+The host picks the storage for each table once, at the first sight of its name, and pins it for the table's life (`data-tiers.json` in the data folder). A schema changes only in additive steps: a higher `version` with new optional fields or indexes. Other changes are refused: there are no migrations yet. It keeps snapshots, quotas and recovery. You need not know which storage it is, but the choice has 2 effects: a table with `share: "rows"`, a `ref` field or `live: "deltas"` gets row grants, joins and row deltas; every other table is large and fast, and a watch hears only that it changed.
 
 Agents and browsers read only what the manifest declares (`agent.reads`, `browser.reads`): the tables, the fields, and for an agent the tools that may read. A table with no row grants and no knot rule has no audience check, so the host lets an agent read it only when the owner alone sees the session, and a browser only in the owner's tabs. For reads that other people share, declare `share: "rows"` or a knot rule, or serve the rows from your own route.
 
@@ -60,7 +60,7 @@ No table call waits while the module loads: it rejects at once. Use `web.data.on
 
 ### 6. Knots
 
-A knot is a shared object with an owner, a place, roles, a summary, links and actions ([Knots](knots.md)). Declare a knot type with `web.defineKnotType`. The host keeps the envelope, checks the caller's role on each read, applies the lowest-role rule to agents, and draws an inspector for a knot that your screens do not show. The module keeps the knot's other data in its own tables.
+A knot is a shared object with an owner, a place, roles, a summary, links and actions ([Knots](knots.md)). Declare a knot type with `web.defineKnotType`. The host keeps the envelope, checks the caller's role on each read, applies the lowest-role rule to agents, and draws an inspector for a knot that your screens do not show. The module keeps the knot's other data in its own tables. A server keeps at most 100,000 knots ([Limits](knots.md#limits)).
 
 An action shows in the inspector only with `inspector: true`. An action with `danger: "…"` asks the person with that text before it runs.
 

@@ -572,19 +572,24 @@ jobs:
                   test/depth-agent-facets.test.ts
                   test/depth-dep-builder.test.ts
                   test/depth-knots.test.ts
+                  test/beta5-patterns.test.ts
+                  test/beta5-fixture.test.ts
+                  test/beta5-flags.test.ts
 
             # The Windows release gate of beta 5 (design §2.6): the owned-store and machine-build suites, with both
-            # features on, as they are on macOS and Linux. Machine builds here take the 2-card path of
+            # features on, as they are on macOS and Linux, and the speed gate (150 ops in less than 500 ms). Machine builds here take the 2-card path of
             # `env-only-fallback`: Windows has no OS network sandbox.
             - name: Store and build suites with the features on (release gate)
               env:
                   PI_POCKET_DEPTH_OWNED_STORES: "1"
                   PI_POCKET_DEPTH_DEP_BUILDER: "1"
+              # 1 file at a time: the speed gate measures time.
               run: >
-                  node --test --test-concurrency=2 --test-timeout=300000
+                  node --test --test-concurrency=1 --test-timeout=300000
                   "test/owned-store*.test.ts"
                   "test/store-seams.test.ts"
                   "test/depth-owned-store*.test.ts"
                   "test/depth-store-ledger.test.ts"
+                  "test/data-speed.test.ts"
                   "test/dep-builder.test.ts"
                   "test/depth-dep-builder.test.ts"

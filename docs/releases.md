@@ -163,12 +163,31 @@ A week with nothing to ship has no release. A change that is not ready by the fr
 
 1. On the release branch, set the version: `npm version 0.27.0-beta.1 --no-git-tag-version`, then commit "Version 0.27.0-beta.1".
 2. Run `npm run check`, `npm run lint`, and `npm test`.
-3. On the release machine, run the 2 showcases, Wickshade Studio and Data Lab, unchanged: `PI_POCKET_SHOWCASES=<the folder with wickshade-studio/ and data-lab/> node --test test/beta5-showcases.test.ts test/beta5-fixture.test.ts`. Run it on a quiet machine: Data Lab's test "a query past the memory limit is stopped by its worker" can run out of time under load. The harness then runs it once more alone and names it. Every test must pass, and none may skip. The showcases are private, so CI runs only their public patterns (`test/beta5-patterns.test.ts`). A failure here blocks the release.
+3. For 1.0.0-beta.5 and later betas: go through [the beta 5 checklist](#the-beta-5-checklist). A failed item blocks the release.
 4. Push the branch and the tag `v0.27.0-beta.1`.
 5. Make a GitHub release from the tag and mark it as a pre-release. Its notes are short: what is new since the last beta, with credits, written as [release-notes.md](release-notes.md) says.
 6. Publishing the release runs `.github/workflows/publish.yml`. A version with a pre-release part goes to npm's `beta` dist-tag, never to `latest`.
 
 A pre-release on GitHub is not the repository's latest release, and the version tag of a beta is not a release tag for updates. So people who do not choose betas never get one.
+
+## The beta 5 checklist
+
+Beta 5 changes stored data (the knot move) and the extension model. Each item must pass on the release commit.
+
+1. **CI on 3 platforms is green.** Linux, macOS and Windows run the public patterns of the showcases: `test/beta5-patterns.test.ts` (an app of 2 drop-ins, a store with intents from a runner, records with a reference, knots with roles, agent facets) and, on Linux, `test/beta5-patterns-ui.test.ts` (the whole-window view). `test/beta5-fixture.test.ts` opens the beta 4 data folder without the showcases' code.
+2. **The gates of the depth flags.** The Windows job's release gate step runs the store and build suites green, and `test/data-speed.test.ts` holds there (150 ops under 500 ms, no block of 50 ms). No severe store or build bug is open. Only then set `passed: true` for the gate in `DEPTH_GATES` (`src/server/depth-flags.ts`), 1 commit for each flag. A flag whose gate did not pass stays a switch.
+3. **The private showcases, on the release machine.** Run them unchanged, on a quiet machine (no other test runs, load under the number of cores):
+
+    ```sh
+    PI_POCKET_SHOWCASES=<the folder with wickshade-studio/ and data-lab/> \
+        node --test --test-concurrency=1 test/beta5-showcases.test.ts test/beta5-fixture.test.ts
+    ```
+
+    Every test must pass, and none may skip. Data Lab's test "a query past the memory limit is stopped by its worker" can run out of time under load: the harness then runs it once more alone, and names it in the output. If it fails alone too, the release waits. The showcases are private, so CI does not run this step.
+
+4. **The measures.** Run `node --test test/beta5-measures.test.ts` and put its values in the release notes (design §7). A todo row that is still open says which track it waits for.
+5. **The notes' warning.** The release notes have a `[!WARNING]` alert: quit Pi Pocket and run `pi-pocket backup --verify` before the first start (knots stay read-only without it), and do not start beta 4 on data that beta 5 moved: restore the backup to go back.
+6. **The 2 version numbers.** `POCKET_API` stays 2 (beta 5 only adds); the manifest's `api` is 3 (`MANIFEST_API`). The notes say both.
 
 ## Running betas
 

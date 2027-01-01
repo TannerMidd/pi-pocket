@@ -4,7 +4,8 @@
  *
  * Sources, last one wins: the default of the platform (`depthDefaults`), then `config.json`
  * `experimental.depth.<flag>` (a boolean), then the environment `PI_POCKET_DEPTH_<FLAG>` (`1`/`true` on, `0`/`false`
- * off). Frozen after Day 0: tracks read flags, never add them here.
+ * off). Frozen after Day 0: tracks read flags, never add them here. Beta 5 removes the flags behind the release gates
+ * of `DEPTH_GATES` (design §2.6).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,6 +52,42 @@ export function depthDefaults(platform: NodeJS.Platform = process.platform): Dep
     });
 }
 
+/** A gate of design §2.6: what must pass on CI before a flag stops being a switch. */
+export interface DepthGate {
+    readonly gate: string;
+    /** Set to true only in the change that records that the gate passed on CI, on the release commit. */
+    readonly passed: boolean;
+}
+
+/**
+ * The release gates of beta 5 (design §2.6). A flag whose gate passed is no longer a switch: it is on, on every
+ * platform, and `experimental.depth.<flag>` in `config.json` is read and ignored, with 1 line in the server log. Its
+ * `PI_POCKET_DEPTH_*` variable stays as an emergency off, for the owner's troubleshooting only, until 1.0. A flag whose
+ * gate did not pass keeps its beta 4 behavior.
+ */
+export const DEPTH_GATES: Readonly<Record<DepthFlag, DepthGate>> = Object.freeze({
+    recordsV2: {
+        gate: "On everywhere since beta 4; test/depth-records.test.ts runs green on Linux, macOS and Windows CI.",
+        passed: false,
+    },
+    agentFacets: {
+        gate: "On everywhere since beta 4; test/depth-agent-facets.test.ts runs green on Linux, macOS and Windows CI.",
+        passed: false,
+    },
+    universalKnots: {
+        gate: "On everywhere since beta 4; test/depth-knots.test.ts runs green on Linux, macOS and Windows CI.",
+        passed: false,
+    },
+    ownedStores: {
+        gate: "Windows CI runs the store suites green on the release commit, 150 ops take less than 500 ms there (test/data-speed.test.ts), and no severe store bug is open.",
+        passed: false,
+    },
+    depBuilder: {
+        gate: "Windows CI runs the build suites green on the release commit (the 2-card path), and no severe build bug is open.",
+        passed: false,
+    },
+});
+
 const ENV: Readonly<Record<DepthFlag, string>> = {
     recordsV2: "PI_POCKET_DEPTH_RECORDS_V2",
     ownedStores: "PI_POCKET_DEPTH_OWNED_STORES",
@@ -77,6 +114,8 @@ export function depthFlags(
     config: unknown,
     env: NodeJS.ProcessEnv = process.env,
     platform: NodeJS.Platform = process.platform,
+    gates: Readonly<Record<DepthFlag, DepthGate>> = DEPTH_GATES,
+    log: (line: string) => void = (line) => console.log(line),
 ): DepthFlags {
     const experimental = (config as { experimental?: { depth?: unknown } } | null | undefined)
         ?.experimental;
@@ -87,7 +126,16 @@ export function depthFlags(
     const flags = { ...depthDefaults(platform) };
 
     for (const flag of Object.keys(DEPTH_OFF) as DepthFlag[]) {
-        if (typeof depth[flag] === "boolean") {
+        if (gates[flag].passed) {
+            // Plain Pocket now: on everywhere, and the config key is ignored. The variable stays an emergency off.
+            flags[flag] = true;
+
+            if (typeof depth[flag] === "boolean") {
+                log(
+                    `config.json: experimental.depth.${flag} is ignored: the feature is always on. ${ENV[flag]}=0 turns it off for troubleshooting.`,
+                );
+            }
+        } else if (typeof depth[flag] === "boolean") {
             flags[flag] = depth[flag];
         }
 

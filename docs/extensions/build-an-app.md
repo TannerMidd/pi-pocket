@@ -147,10 +147,39 @@ Notes shares through its route: anyone who can view the app reads the whole list
 - **Knots.** Make each shared thing a knot ([Knots](knots.md)), and link the rows to it: `"reads": { "cells": { "fields": […], "knot": { "field": "notebook", "capability": "read" } } }`. A row is read only when the caller's lowest role gives `read` on its knot.
 - **Your own rule.** Keep the rule in your route or `web.agentRpc` handler.
 
-A knot type gets the host's inspector for free. Mark the actions that it may show:
+To make each list a knot, declare a knot type in the server entry. The host keeps the envelope and checks each role; your table keeps the notes, with the knot's id in a field:
+
+```ts
+const list = web.defineKnotType({
+    name: "list",
+    schemaVersion: 1,
+    title: "List",
+    description: "A list of notes",
+    category: "content",
+    summaryFields: { open: "number" },
+    capabilities: {
+        read: { label: "Read", atLeast: "viewer" },
+        edit: { label: "Edit", atLeast: "editor", implies: ["read"] },
+    },
+    actions: {
+        clear: {
+            capability: "edit",
+            inspector: true,
+            danger: "Mark every note in this list as done?",
+            handler: async (ctx) => {
+                // … mark the list's rows done in the notes table …
+                return ctx.updateSummary({ open: 0 });
+            },
+        },
+    },
+    storage: { mode: "envelope" },
+});
+```
+
+A knot type gets the host's inspector for free: it shows an action only with `inspector: true`, and asks with the text of `danger` before it runs. The manifest says the same, so the card can show it with no code run:
 
 ```json
-"knots": { "list": { "actions": { "rename": { "inspector": true }, "clear": { "inspector": true, "danger": "Delete every note in this list?" } } } }
+"knots": { "list": { "actions": { "clear": { "inspector": true, "danger": "Mark every note in this list as done?" } } } }
 ```
 
 Only a person with the manage role sees the roles and grants there. An agent acts with the lowest role of the people in its session.
@@ -199,7 +228,7 @@ Copy the folder's files into the drop-in folder (`~/.pi-pocket/extensions/`). Th
 { "kind": "change", "action": "apply", "app": "notes" }
 ```
 
-The owner taps 1 card. It lists what runs where, the routes, the tools, what Pi may read, the tables and the look. The tab that tapped runs the trial and then shows the app. **Undo** in the notice takes the whole app back.
+The owner taps 1 card. It lists what runs where, the routes, the tools, what Pi may read, the tables and the look. A card that adds a module to an app names the app and its members. If the app changes before the tap, the tap is void. The tab that tapped runs the trial and then shows the app. **Undo** in the notice takes the whole app back. After a build update, the notice shows **Undo** too. It works offline.
 
 On another device, or for another person: Appearance → **Use the Notes look**.
 
@@ -209,7 +238,9 @@ Ask Pi for the change. Pi writes a draft, and the owner taps 1 card for each edi
 
 For an app of your own, the owner can turn on **Let Pi update this app**: then an edit within the approved powers goes live after its trial with no card, and **Undo** always shows. It is off by default, and never on by default for an app from npm, the gallery or a build. The app's server code runs with the owner's rights.
 
-A new version of a table adds optional fields and indexes. Give the new `version` and the new fields with `"optional": true`. Retire a table that you no longer use with `"data": { "retired": ["old"] }`: its name stays reserved and its rows stay.
+The host picks each table's storage the first time that it sees the table's name, and pins it for the table's life in `data-tiers.json` in the data folder. Stored data and the pin win over the rule: a later schema that needs the other storage is refused, never moved.
+
+A schema changes only in additive steps: a higher `version` with new optional fields (`"optional": true`) or new indexes. Any other change, such as a removed or renamed field or a new type, is refused with `feature_unavailable`: this Pi Pocket has no migrations. Retire a table that you no longer use with `"data": { "retired": ["old"] }`: its name stays reserved and its rows stay.
 
 ## 10. From beta 4
 
@@ -222,7 +253,7 @@ Beta 4 modules keep working. To move one to this model:
 | `web.client(file, { access, editor, screens })` | the manifest's `browser` block                                   |
 | `web.agentFacet(entry)`, `ctx.serviceCall`      | the manifest's `agent` block, `ctx.use`                          |
 | A facet's read through `ctx.serverCall`         | `ctx.data`, with `agent.reads`                                   |
-| `typeof web.store === "function"`               | nothing: in API 3 every member is there                          |
+| `typeof web.store === "function"`               | nothing: every member is there                                   |
 | 2 turn-on cards and Layout choices              | 1 card, with the look                                            |
 | `host.loadNativeAddon(web, name)`               | `web.native(name)`, with `build.native` in the manifest          |
 

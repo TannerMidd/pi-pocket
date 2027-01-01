@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { agentRole } from "../src/server/agent-facet-rpc.ts";
+import { agentRole, sessionAudience } from "../src/server/agent-facet-rpc.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -68,10 +68,7 @@ test(
 
                         return user && { id: user.id, role: user.role };
                     },
-                    audience: (each) =>
-                        app.config.users
-                            .filter((user) => app.canSee(user, each))
-                            .map((user) => ({ id: user.id, role: user.role })),
+                    audience: (each) => sessionAudience(app, each),
                 },
                 session,
             )?.role;
