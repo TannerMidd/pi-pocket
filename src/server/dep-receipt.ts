@@ -1,9 +1,10 @@
 /**
  * Build receipts and the content-addressed artifact store of machine builds:
  * `extensions/.artifacts/<module>/<buildDigest>/` holds `receipt.json`, `pocket-deps.lock.json`, the built files (at
- * their drop-in paths: `<module>.ts`, `<module>/…`), and native addons (`native/<addon>.node`), all read-only. `approved.json` beside them lists the builds the
- * owner approved, newest last: the host's journal, which a receipt in the drop-in (`<module>/build.ts`) must match
- * before a native addon loads or an Undo goes live. Undo needs no network and no rebuild: the files are kept.
+ * their drop-in paths: `<module>.ts`, `<module>/…`), and native addons (`native/<addon>.node`, or
+ * `native/<addon>/<addon>.node` with the addon's sidecar libraries beside it), all read-only. `approved.json` beside
+ * them lists the builds the owner approved, newest last: the host's journal, which a receipt in the drop-in
+ * (`<module>/build.ts`) must match before a native addon loads or an Undo goes live. Undo needs no network and no rebuild: the files are kept.
  */
 import {
     chmodSync,
@@ -27,7 +28,14 @@ import type {
     SupportedPlatformArch,
 } from "./api/dep-builder.ts";
 import { HttpError } from "./errors.ts";
-import { canonicalJson, checkLockfile, digestOf, PLATFORMS, sha256 } from "./dep-lockfile.ts";
+import {
+    canonicalJson,
+    checkLockfile,
+    digestOf,
+    MAX_LIBRARIES,
+    PLATFORMS,
+    sha256,
+} from "./dep-lockfile.ts";
 import { openNoFollowSync } from "./no-follow.ts";
 
 /**
@@ -48,6 +56,27 @@ const MODULE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const HEX = /^[a-f0-9]{64}$/;
 const FILE = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/){0,6}[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const bad = (message: string) => new HttpError(400, message);
+
+/** Where a build keeps a native addon: beside its sidecar libraries, in a folder of its own, when it has some. */
+export const addonPath = (addon: string, libraries: boolean) =>
+    libraries ? `native/${addon}/${addon}.node` : `native/${addon}.node`;
+
+/** The native files of one addon of a build: the addon, then each sidecar library. */
+export interface NativeFiles {
+    readonly binary: Uint8Array;
+    /** By their path beside the addon. */
+    readonly libraries?: ReadonlyMap<string, Uint8Array>;
+}
+
+/** Every native file of a receipt, with the SHA-256 and size it must have. */
+export function nativeFilesOf(
+    receipt: BuildReceipt,
+): { relativePath: string; sha256: string; bytes: number }[] {
+    return Object.values(receipt.nativeAddons).flatMap((item) => [
+        item,
+        ...Object.values(item.libraries ?? {}),
+    ]);
+}
 
 /** The digest a receipt's `buildDigest` must be: of all its other fields. */
 export function buildDigestOf(receipt: Omit<BuildReceipt, "buildDigest">): string {
@@ -88,13 +117,30 @@ export function checkReceipt(value: unknown, module?: string): BuildReceipt {
     }
 
     for (const [addon, item] of Object.entries(receipt.nativeAddons ?? {})) {
+        const libraries =
+            item?.libraries === undefined ? undefined : Object.entries(item.libraries);
+
         if (
-            item?.relativePath !== `native/${addon}.node` ||
+            item?.relativePath !== addonPath(addon, libraries !== undefined) ||
             !HEX.test(item.sha256) ||
             !Number.isSafeInteger(item.bytes) ||
-            item.platform !== receipt.platform
+            item.platform !== receipt.platform ||
+            (libraries !== undefined &&
+                (libraries.length === 0 || libraries.length > MAX_LIBRARIES))
         ) {
             throw invalid(`native addon ${addon}`);
+        }
+
+        for (const [path, library] of libraries ?? []) {
+            if (
+                !FILE.test(path) ||
+                path === `${addon}.node` ||
+                library?.relativePath !== `native/${addon}/${path}` ||
+                !HEX.test(library.sha256) ||
+                !Number.isSafeInteger(library.bytes)
+            ) {
+                throw invalid(`library ${path} of native addon ${addon}`);
+            }
         }
     }
 
@@ -273,7 +319,7 @@ export function verifyArtifacts(directory: string, receipt: BuildReceipt, approv
         check(path, item);
     }
 
-    for (const item of Object.values(receipt.nativeAddons)) {
+    for (const item of nativeFilesOf(receipt)) {
         check(item.relativePath, item);
     }
 }
@@ -413,7 +459,7 @@ export function makeReceipt(fields: {
     builderVersion: string;
     sandboxMode: SandboxMode;
     artifacts: ReadonlyMap<string, Uint8Array>;
-    native: ReadonlyMap<string, Uint8Array>;
+    native: ReadonlyMap<string, NativeFiles>;
 }): BuildReceipt {
     const { lockfile } = fields;
     const unsealed = {
@@ -433,13 +479,28 @@ export function makeReceipt(fields: {
         nativeAddons: Object.fromEntries(
             [...fields.native]
                 .sort(([a], [b]) => (a < b ? -1 : 1))
-                .map(([addon, bytes]) => [
+                .map(([addon, { binary, libraries }]) => [
                     addon,
                     {
-                        relativePath: `native/${addon}.node`,
-                        sha256: sha256(bytes),
-                        bytes: bytes.length,
+                        relativePath: addonPath(addon, libraries !== undefined),
+                        sha256: sha256(binary),
+                        bytes: binary.length,
                         platform: lockfile.platform,
+                        // Only an addon with libraries has the field: a beta 4 build keeps its digest.
+                        ...(libraries !== undefined && {
+                            libraries: Object.fromEntries(
+                                [...libraries]
+                                    .sort(([a], [b]) => (a < b ? -1 : 1))
+                                    .map(([path, bytes]) => [
+                                        path,
+                                        {
+                                            relativePath: `native/${addon}/${path}`,
+                                            sha256: sha256(bytes),
+                                            bytes: bytes.length,
+                                        },
+                                    ]),
+                            ),
+                        }),
                     },
                 ]),
         ),

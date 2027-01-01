@@ -1381,6 +1381,21 @@ test("only actual activations join a saved set across calls, including staged tu
     await send({ action: "disable", transformation });
     assert.match(await done(), /was replaced/);
     assert.ok(enabled("panelkeys") && enabled("sidepanel"));
+    // A module joins an app only on a card that names it, and only while the app is as the card said (design §2.7).
+    write("joiner");
+    await send({ kind: "extension", file: "joiner.ts", summary: "Joins", transformation });
+    await until(() => !!waiting(id), "the card that names the app");
+    assert.ok(
+        waiting(id)!.customization!.summary.includes(
+            `Joins the app desk (${transformation}), with panelkeys.ts, sidepanel.ts.`,
+        ),
+        waiting(id)!.customization!.summary,
+    );
+    await app.setExtensionEnabled(owner(app), "sidepanel.ts", false);
+    assert.equal((await allow(waiting(id)!.id)).status, 409);
+    assert.match(await done(), /changed since the card/);
+    assert.ok(!enabled("joiner"));
+    assert.equal(app.config.extensionActivations["joiner.ts"], undefined);
     app.detach(tab);
 });
 
