@@ -1,5 +1,6 @@
-// F bug 1: a machine-build update that Pi asked for shows the same Undo notice as an npm update, in the tab that
-// asked, and its Undo puts the earlier build back, offline, with no rebuild. Public npm is never contacted.
+// A machine-build update that Pi asks for: 1 card where an OS network sandbox exists, 2 in env-only-fallback (design
+// §2.4 rule 3). F bug 1: the tab that asked shows the same Undo notice as for an npm update, and its Undo puts the earlier
+// build back, offline, with no rebuild. Public npm is never contacted.
 import { cleanUp, fakeTab, lastText, newSession, owner, scriptedModel, until } from "./helpers.ts";
 import { DEP_BUILDER_SEAM, type DepBuilderSeam, openWorld, seamOf } from "./fixtures/depth-kit.ts";
 import { tar } from "./npm-tar.ts";
@@ -30,7 +31,7 @@ const model = scriptedModel((request) => {
         : fauxAssistantMessage([fauxText(text)]);
 });
 
-test("a machine-build update shows an Undo notice, and its Undo puts the earlier build back offline", async (t) => {
+test("a machine-build update takes 1 card with a sandbox and 2 without, and its Undo notice works offline", async (t) => {
     const world = await openWorld(["depBuilder"], model);
     const files = new Map<string, Buffer>();
     let offline = false;
@@ -82,6 +83,8 @@ test("a machine-build update shows an Undo notice, and its Undo puts the earlier
             return reply.body;
         };
 
+        // The 2-card routes of beta 4.
+        world.app.depth.depBuilder!.noSandbox = true;
         publish("1.0.0");
         const locked = await step<BuildLockfilePreview>("preview-lockfile", { spec: NAME });
         const first = await step<BuildArtifactPreview>("run", {
@@ -91,53 +94,74 @@ test("a machine-build update shows an Undo notice, and its Undo puts the earlier
 
         await step("activate", { module: MODULE, digest: first.digest });
 
-        // Version 2, as Pi asks for it from the owner's tab, with both cards.
+        // Versions 2 and 3, as Pi asks for them from the owner's tab: 1 card where an OS network sandbox exists, 2 in
+        // env-only-fallback (design §2.4 rule 3).
         const { app } = world;
         const id = await newSession(app);
         const { client, last } = fakeTab(id, owner(app));
 
-        await app.attach(client);
-        publish("1.1.0");
+        const update = async (version: string) => {
+            publish(version);
 
-        const submitted = await world.call(`c/${id}/submit`, {
-            body: {
-                text: `build ${JSON.stringify({ package: NAME, action: "update" })}`,
-                requestId: crypto.randomUUID(),
-                tab: client.id,
-                connection: client.connection,
-            },
-        });
-
-        assert.equal(submitted.status, 200, submitted.text);
-
-        for (const phase of ["lockfile", "artifacts"]) {
-            await until(
-                () =>
-                    app.approvals.forConversation(id)[0]?.customization?.build?.phase === phase ||
-                    !app.isBusy(id),
-                `the ${phase} card`,
-            );
-            const card = app.approvals.forConversation(id)[0];
-            const build = card?.customization?.build;
-
-            assert.equal(build?.phase, phase);
-
-            const tapped = await world.call(`approvals/${encodeURIComponent(card!.id)}`, {
+            const submitted = await world.call(`c/${id}/submit`, {
                 body: {
-                    source: "app",
-                    customization: true,
-                    allow: true,
+                    text: `build ${JSON.stringify({ package: NAME, action: "update" })}`,
+                    requestId: crypto.randomUUID(),
+                    tab: client.id,
                     connection: client.connection,
-                    group: { schema: "build", digest: build!.digest },
                 },
             });
+            const phases: string[] = [];
 
-            assert.equal(tapped.status, 200, tapped.text);
-        }
+            assert.equal(submitted.status, 200, submitted.text);
 
-        await until(() => !app.isBusy(id), "the build reply");
-        assert.notEqual(liveReceipt(world.folder, MODULE)?.buildDigest, first.receipt.buildDigest);
-        assert.deepEqual((await world.call(`x/${MODULE}/v`)).body, { v: "1.1.0" });
+            while (true) {
+                await until(
+                    () => app.approvals.forConversation(id).length > 0 || !app.isBusy(id),
+                    "a card or the reply",
+                );
+                const card = app.approvals.forConversation(id)[0];
+                const build = card?.customization?.build;
+
+                if (card === undefined) {
+                    break;
+                }
+
+                phases.push(build!.phase);
+
+                const tapped = await world.call(`approvals/${encodeURIComponent(card.id)}`, {
+                    body: {
+                        source: "app",
+                        customization: true,
+                        allow: true,
+                        connection: client.connection,
+                        group: { schema: "build", digest: build!.digest },
+                    },
+                });
+
+                assert.equal(tapped.status, 200, tapped.text);
+                await until(() => app.approvals.forConversation(id)[0] !== card, "the card to go");
+            }
+
+            assert.deepEqual((await world.call(`x/${MODULE}/v`)).body, { v: version });
+
+            return phases;
+        };
+
+        await app.attach(client);
+        world.app.depth.depBuilder!.noSandbox = false;
+
+        const sandboxed = world.app.depth.depBuilder!.status().sandboxMode !== "env-only-fallback";
+
+        assert.deepEqual(
+            await update("1.1.0"),
+            sandboxed ? ["combined"] : ["lockfile", "artifacts"],
+        );
+        const second = liveReceipt(world.folder, MODULE)?.buildDigest;
+
+        world.app.depth.depBuilder!.noSandbox = true;
+        assert.deepEqual(await update("1.2.0"), ["lockfile", "artifacts"]);
+        assert.notEqual(liveReceipt(world.folder, MODULE)?.buildDigest, second);
 
         const hint = last("customization");
 
@@ -152,8 +176,8 @@ test("a machine-build update shows an Undo notice, and its Undo puts the earlier
         });
 
         assert.equal(undone.status, 200, undone.text);
-        assert.equal(liveReceipt(world.folder, MODULE)?.buildDigest, first.receipt.buildDigest);
-        assert.deepEqual((await world.call(`x/${MODULE}/v`)).body, { v: "1.0.0" });
+        assert.equal(liveReceipt(world.folder, MODULE)?.buildDigest, second);
+        assert.deepEqual((await world.call(`x/${MODULE}/v`)).body, { v: "1.1.0" });
         app.detach(client);
     } finally {
         await world.close();

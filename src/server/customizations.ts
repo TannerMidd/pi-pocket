@@ -2653,8 +2653,9 @@ export class Customizations {
     }
 
     /**
-     * A machine build, with the owner's cards (`dep-builder.ts`): the lockfile card, then the card of the built files,
-     * or one combined card when the same lockfile builds the same bytes again. Only this owner's own request shows them.
+     * A machine build, with the owner's cards (`dep-builder.ts` `prepare`): 1 card of the lockfile and the built bytes
+     * where an OS network sandbox exists, else the lockfile card, then the card of the built files. Only this owner's own
+     * request shows them.
      */
     async build(
         spec: string,
@@ -2699,7 +2700,8 @@ export class Customizations {
             );
         };
 
-        let preview: BuildPreview = await builder.preview({ spec, action }, signal);
+        // The bounded, verified fetch, and with an OS network sandbox the offline build too: then 1 card (design §2.4).
+        let preview: BuildPreview = (await builder.prepare({ spec, action }, signal)).preview;
         let refused = await card(preview, "");
 
         if (refused) {
