@@ -76,16 +76,14 @@ function beta4Catalog(ownerId: string, count: number, grants = 2): Catalog {
 }
 
 /**
- * A data folder as beta 4 left it: the catalog with its knots and links, a cleanup job and a stale overlay. The move
- * does not start while it is made (no knot call runs, and the start's sweep is paused).
+ * A data folder as beta 4 left it: the catalog with its knots and links, a cleanup job and a stale overlay. It is made
+ * with knots off, so no move runs on it before the test opens it with knots on.
  */
 async function beta4Folder(make: (ownerId: string) => Catalog): Promise<{
     world: DepthWorld;
     catalog: Catalog;
 }> {
-    migrationHooks.paused = true;
-
-    const world = await openWorld(["universalKnots"]);
+    const world = await openWorld([]);
     const catalog = make(owner(world.app).id);
 
     await world.app.harness.commit(async (tx) => {
@@ -112,10 +110,8 @@ async function beta4Folder(make: (ownerId: string) => Catalog): Promise<{
     return { world, catalog };
 }
 
-/** Opens the folder again (the server starts), with the move free to run. */
-async function reopen(world: DepthWorld): Promise<DepthWorld> {
-    migrationHooks.paused = false;
-
+/** Opens the folder with knots on: the server starts, and the move decides before owned-store intents resume. */
+function reopen(world: DepthWorld): Promise<DepthWorld> {
     return openWorld(["universalKnots"], scriptedModel(), world.data);
 }
 
@@ -250,21 +246,30 @@ test("the move copies in pages, survives a crash at each step with 1 authority, 
         await backupDataFolder({ data: made.data, to: `${made.data}-backup`, verify: true });
 
         for (const crash of ["page:1", "page:5", "before-switch", "after-switch"]) {
+            let crashed = 0;
+
             migrationHooks.step = (step) => {
                 if (step === crash) {
+                    crashed++;
+
                     throw new Error(`crash at ${step}`);
                 }
             };
 
+            // The move runs at the start and stops at the step; the server still starts.
             const world = await reopen(made);
 
-            await assert.rejects(world.app.depth.knots!.store.ready(), /crash at/);
+            try {
+                assert.ok(crashed > 0, `a crash at ${crash}`);
 
-            const marker = await world.app.harness.snapshot(KnotStoreDoc, context);
+                const marker = await world.app.harness.snapshot(KnotStoreDoc, context);
 
-            // Before the switch, the catalog alone answers; after it, the tables alone.
-            assert.equal(marker?.version === 2, crash === "after-switch", crash);
-            await world.close();
+                // Before the switch, the catalog alone answers; after it, the tables alone.
+                assert.equal(marker?.version === 2, crash === "after-switch", crash);
+            } finally {
+                await world.close();
+            }
+
             assert.ok(oldDocuments(made.data) === before, `the old documents after ${crash}`);
 
             if (crash === "after-switch") {
@@ -322,26 +327,25 @@ test("the move copies in pages, survives a crash at each step with 1 authority, 
     } finally {
         migrationHooks.pageChanges = undefined;
         migrationHooks.step = undefined;
-        migrationHooks.paused = false;
     }
 });
 
 test("with no verified backup, knots stay read-only on the catalog, and the owner hears why", async () => {
     const { world: made, catalog } = await beta4Folder((ownerId) => beta4Catalog(ownerId, 3));
 
-    // A marker of another catalog covers nothing: here, one made before a knot was added.
+    // No backup marker: the start decides read-only, and the server starts.
     const world = await reopen(made);
-    const notices: string[] = [];
-
-    world.app.ownerNotice = (_level, message) => void notices.push(message);
 
     try {
         const { store } = world.app.depth.knots!;
         const id = Object.keys(catalog.items)[0]!;
 
-        await store.ready();
         assert.equal(store.mode, "read-only");
-        assert.match(notices.join("\n"), /pi-pocket backup --verify/);
+
+        const state = await world.call<{ mode: string; line: string }>("knots/store");
+
+        assert.equal(state.body.mode, "read-only");
+        assert.match(state.body.line, /pi-pocket backup --verify/);
         // Reads work, from the catalog.
         assert.equal((await world.call<{ name: string }>(`knots/${id}`)).body.name, "Note 0");
         assert.equal(
@@ -386,23 +390,21 @@ test("a catalog over the new limits stays the authority, with the owner's notice
     await backupDataFolder({ data: made.data, to: `${made.data}-backup`, verify: true });
 
     const world = await reopen(made);
-    const notices: string[] = [];
-
-    world.app.ownerNotice = (_level, message) => void notices.push(message);
 
     try {
         const { store } = world.app.depth.knots!;
 
-        await store.ready();
         assert.equal(store.mode, "held");
-        assert.match(
-            notices.join("\n"),
-            /Knots stay in the beta 4 catalog: 1 knot does not fit the new limits/,
+
+        const state = await world.call<{ mode: string; line: string; held: { knots: unknown[] } }>(
+            "knots/store",
         );
 
-        const state = await world.call<{ mode: string; held: { knots: unknown[] } }>("knots/store");
-
         assert.equal(state.status, 200, state.text);
+        assert.equal(
+            state.body.line,
+            "Knots stay in the beta 4 catalog: 1 knot does not fit the new limits.",
+        );
         assert.deepEqual(state.body.held.knots, [
             { id: heavy.id, name: heavy.name, type: "acme.note", over: "maxGrants", by: 2 },
         ]);
@@ -860,6 +862,78 @@ test("at the cap, a query reads an index, not every knot, with a p95 under 20 ms
         for (const value of results) {
             assert.ok(value < 20, `p95 ${value} ms`);
         }
+    } finally {
+        await world.close();
+    }
+});
+
+test("the manifest's inspector and danger reach the knot type, and win over the code", async () => {
+    const world = await openWorld(["universalKnots"]);
+
+    try {
+        await world.app.depth.knots!.store.ready();
+        await world.dropIn(
+            {
+                "acme-m.ts": `export default (_host: any, web: any) => {
+    web.defineKnotType({
+        name: "note",
+        schemaVersion: 1,
+        title: "Note",
+        description: "",
+        category: "content",
+        capabilities: { read: { label: "Read", atLeast: "viewer" } },
+        actions: {
+            push: { capability: "read", inspector: false, danger: "The code asks.", handler: () => ({ pushed: true }) },
+            peek: { capability: "read", inspector: true, handler: () => ({}) },
+            tag: { capability: "read", handler: () => ({}) },
+        },
+        storage: { mode: "envelope" },
+    });
+};
+`,
+                "acme-m/pocket.json": JSON.stringify({
+                    name: "acme-m",
+                    api: 3,
+                    knots: {
+                        note: {
+                            actions: {
+                                push: { inspector: true, danger: "The manifest asks." },
+                                peek: { inspector: false },
+                            },
+                        },
+                    },
+                }),
+            },
+            "acme-m.ts",
+        );
+        assert.equal(world.error("acme-m.ts"), undefined);
+
+        const { actions } = world.app.depth.knots!.types.live("acme-m.note")!.spec;
+
+        assert.deepEqual(
+            Object.fromEntries(
+                Object.entries(actions).map(([name, each]) => [
+                    name,
+                    [each.inspector, each.danger],
+                ]),
+            ),
+            {
+                push: [true, "The manifest asks."],
+                peek: [false, undefined],
+                tag: [undefined, undefined],
+            },
+        );
+
+        const made = await world.call<{ id: string }>("knots", {
+            body: { type: "acme-m.note", name: "N" },
+        });
+        const shown = await world.call<{ actions: { name: string; danger?: string }[] }>(
+            `knots/${made.body.id}/inspector`,
+        );
+
+        assert.deepEqual(shown.body.actions, [
+            { name: "push", label: "Read", fields: [], danger: "The manifest asks." },
+        ]);
     } finally {
         await world.close();
     }

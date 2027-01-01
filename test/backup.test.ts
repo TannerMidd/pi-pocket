@@ -13,16 +13,14 @@ import { backupDataFolder, inspectData, verifyCopy } from "../src/server/backup.
 import { TIER_PINS_FILE } from "../src/server/data-web.ts";
 import { KnotCatalogDoc } from "../src/server/docs.ts";
 import { newKnotId } from "../src/server/knot-catalog.ts";
-import { migrationHooks } from "../src/server/knot-migration.ts";
 
 after(cleanUp);
 
 const run = promisify(execFile);
 
 test("a verified backup opens, matches its counts and hashes, and a changed byte fails it", async () => {
-    migrationHooks.paused = true;
-
-    const world = await openWorld(["universalKnots"]);
+    // Made with knots off, as beta 4 left it: no move runs on it.
+    const world = await openWorld([]);
     const id = newKnotId();
 
     try {
@@ -50,7 +48,6 @@ test("a verified backup opens, matches its counts and hashes, and a changed byte
         );
     } finally {
         await world.close();
-        migrationHooks.paused = false;
     }
 
     // The data engine's tier pins (`data-tiers.json`, Track A1) are stored data: the copy keeps and checks them.

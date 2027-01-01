@@ -30,7 +30,7 @@ import { HttpError, RefusedForGood } from "./errors.ts";
 import type { ToolCallRef } from "pi-pocket";
 import type { ExtensionWeb, WebRequest } from "./host.ts";
 import { KnotCatalog, newKnotId, newLinkId, page, summaryFilter } from "./knot-catalog.ts";
-import { migrationHooks, openKnotStore } from "./knot-migration.ts";
+import { openKnotStore } from "./knot-migration.ts";
 import { KnotStore, type KnotDraft, type KnotPlan } from "./knot-store.ts";
 import {
     agentRole,
@@ -1563,10 +1563,8 @@ export function createKnots(app: PocketApp): Knots {
 
     // Cleanup jobs run once their type is live: soon after a version declares it, and now and then after that.
     const sweep = () => {
-        // The move runs soon after the start, not at the first knot call only.
-        if (migrationHooks.paused !== true) {
-            void store.ready().catch(() => {});
-        }
+        // The move runs at the start (`app.ts`); here too, when a module's type comes, in case it failed.
+        void store.ready().catch(() => {});
 
         for (const { id, entry } of types.list()) {
             if (entry !== undefined) {

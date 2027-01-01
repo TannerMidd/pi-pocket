@@ -478,35 +478,44 @@ type Drafts = {
 class IndexedDraft implements KnotDraft {
     readonly tx: Tx;
     readonly #tables: KnotTables;
+    /** The tables whose log notes the revision that this commit stamps. */
+    readonly #stampers: KnotTables;
     readonly #docs: Drafts;
     readonly #touched = new Map<string, Touched>();
     readonly #links = new Map<string, KnotLink | undefined>();
 
-    constructor(tx: Tx, tables: KnotTables, docs: Drafts) {
+    constructor(tx: Tx, tables: KnotTables, stampers: KnotTables, docs: Drafts) {
         this.tx = tx;
         this.#tables = tables;
+        this.#stampers = stampers;
         this.#docs = docs;
     }
 
-    static async open(tx: Tx, tables: KnotTables, reader: PocketApp["harness"]) {
+    /**
+     * Opens the 3 drafts. A table whose committed indexes are at another revision than this commit (a commit came
+     * between) is indexed again from the draft, for this commit only. It never reads a snapshot inside a commit.
+     */
+    static async open(tx: Tx, tables: KnotTables) {
         const docs: Drafts = {
             knots: await tx.doc(KnotEnvelopesDoc),
             subjects: await tx.doc(KnotSubjectsDoc),
             links: await tx.doc(KnotLinksDoc),
         };
+        const fresh = knotTables();
+        const lookup: KnotTables = {
+            knots: tables.knots,
+            subjects: tables.subjects,
+            links: tables.links,
+        };
 
         for (const name of ["knots", "subjects", "links"] as const) {
             if (tables[name].revision !== docs[name].revision) {
-                await tables[name].sync(reader);
-            }
-
-            if (tables[name].revision !== docs[name].revision) {
-                // Another commit is between the indexes and this one: it runs again on the new state.
-                throw new HttpError(503, "The knots changed meanwhile: try again.");
+                fresh[name].adopt(docs[name] as never);
+                (lookup as Record<string, unknown>)[name] = fresh[name];
             }
         }
 
-        return new IndexedDraft(tx, tables, docs);
+        return new IndexedDraft(tx, lookup, tables, docs);
     }
 
     #committed(id: string): KnotRow | undefined {
@@ -739,15 +748,15 @@ class IndexedDraft implements KnotDraft {
         }
 
         if (changed.knots.size > 0) {
-            this.#tables.knots.stamp(knots, changed.knots);
+            this.#stampers.knots.stamp(knots, changed.knots);
         }
 
         if (changed.subjects.size > 0) {
-            this.#tables.subjects.stamp(subjects, changed.subjects);
+            this.#stampers.subjects.stamp(subjects, changed.subjects);
         }
 
         if (this.#links.size > 0) {
-            this.#tables.links.stamp(links, this.#links.keys());
+            this.#stampers.links.stamp(links, this.#links.keys());
         }
     }
 }
@@ -851,6 +860,13 @@ export class KnotStore {
         await this.ready();
 
         for (;;) {
+            // The indexes come to the committed state before the commit: inside it, no snapshot is read.
+            if (this.#mode === "indexed") {
+                await Promise.all(
+                    Object.values(this.tables).map((table) => table.sync(this.#app.harness)),
+                );
+            }
+
             try {
                 const result = await this.#app.harness.commit(
                     (tx) => this.inTx(tx, change),
@@ -876,7 +892,7 @@ export class KnotStore {
      */
     async inTx<T>(tx: Tx, change: (draft: KnotDraft) => Promise<T>): Promise<T> {
         if (this.#mode === "indexed") {
-            const draft = await IndexedDraft.open(tx, this.tables, this.#app.harness);
+            const draft = await IndexedDraft.open(tx, this.tables);
             const result = await change(draft);
 
             draft.flush();

@@ -40,8 +40,6 @@ const context = BACKGROUND_CONTEXT;
 export const migrationHooks: {
     pageChanges?: number;
     step?: (step: string) => void;
-    /** While true, the move does not start by itself. */
-    paused?: boolean;
 } = {};
 
 type Catalog = { items: Record<string, KnotRow>; links: Record<string, KnotLink> };
