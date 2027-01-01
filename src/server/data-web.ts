@@ -18,7 +18,7 @@
  *   in the frozen order, or in 1 Durable commit.
  */
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -51,14 +51,29 @@ import type { ExtensionWeb, WebRequest } from "./host.ts";
 import { declaredReads, readManifest, type ManifestSource } from "./module-manifest.ts";
 import { STORE_PART_KEY } from "./npm-store-review.ts";
 import { checkStoreSpec, storeAccess, tableOf, type StoreAccess } from "./owned-store.ts";
-import { storedVersions } from "./owned-store-disclosure.ts";
 import { ledgerEntry, recordLedgerOp, storeOpLedgerDoc } from "./owned-store-docs.ts";
 import { type DurableIntentExecutor, type JournalOutcome, opOf } from "./owned-store-intents.ts";
 import { knotIntentExecutor } from "./knot-intents.ts";
-import { recordApplyChangesExecutor } from "./record-stores.ts";
-import { pageLimit, storeKey, storeQuery, storeTable, tableKey } from "./owned-store-data.ts";
+import { recordApplyChangesExecutor, recordHistory } from "./record-stores.ts";
+import {
+    pageLimit,
+    storedTables,
+    storeKey,
+    storeQuery,
+    storeStep,
+    storeTable,
+    tableKey,
+} from "./owned-store-data.ts";
+import { storesFolder } from "./owned-store-paths.ts";
 import type { OwnedStores, StoreBinding } from "./owned-store-web.ts";
-import { flatRow, putChange, recordId, recordOptions, recordPage } from "./record-data.ts";
+import {
+    flatRow,
+    putChange,
+    readRecordHistories,
+    recordId,
+    recordOptions,
+    recordPage,
+} from "./record-data.ts";
 import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
 import { declaration } from "./record-schema.ts";
 import type { Staged } from "./staged-dropins.ts";
@@ -171,6 +186,9 @@ export interface TableState {
     readonly def?: OwnedTable;
     /** Records tier: the collection's binding, and the module's own handle (the checks of `web.records`). */
     readonly records?: { readonly binding: RecordBinding; readonly handle: ConversationRecords };
+    /** Its tier is not proven yet: the host proves it at the first call (`DataEngine.prove`). */
+    readonly unproven?: true;
+    proof?: Promise<void>;
 }
 
 /** What 1 module version has of `web.data`. */
@@ -481,8 +499,18 @@ class DataEngine implements DataService {
         }
 
         const retired = new Set(manifest.data?.retired ?? []);
+
+        // The pre-load pass: each stored name has its pin (also when the pins' file was lost), before any table.
+        this.#pinStored();
+
         const pins = readPins(this.#app.dataDir).modules[module] ?? {};
-        const stored = storedVersions(this.#app.dataDir, module);
+        const stored = storedTables(this.#app.dataDir, module);
+        // The records histories as they are stored now (read-only, no module code); undefined: they cannot be read.
+        const histories = readRecordHistories(this.#app.dataDir, module);
+        const before = this.version(module);
+        const history = (name: string) =>
+            before?.part.records?.find((binding) => binding.reader.name === name)?.stored ??
+            histories?.get(module)?.find((set) => set.name === name);
         const targets = new Set(
             Object.values(tables).flatMap((schema) =>
                 Object.values(schema.fields).flatMap((field) =>
@@ -493,13 +521,24 @@ class DataEngine implements DataService {
             ),
         );
         const tiers: Record<string, DataTier> = {};
+        const unproven = new Set<string>();
 
         for (const [name, schema] of Object.entries(tables)) {
             if (retired.has(name)) {
                 throw bad(`web.data: table ${name} is both declared and retired.`);
             }
 
-            const pinned = pins[name] ?? (stored[name] === undefined ? undefined : "store");
+            const onRecords = history(name) !== undefined;
+            const onStore = stored.has(name);
+
+            if ((onRecords && onStore) || (onRecords && pins[name] === "store")) {
+                throw new HttpError(
+                    409,
+                    `web.data: table ${name} has stored data on both tiers; the host serves neither.`,
+                );
+            }
+
+            const pinned = pins[name] ?? (onStore ? "store" : onRecords ? "records" : undefined);
             const rule = dataTier(schema, { targeted: targets.has(name) });
             const tier = dataTier(schema, {
                 targeted: targets.has(name),
@@ -513,27 +552,31 @@ class DataEngine implements DataService {
                 );
             }
 
-            tiers[name] = tier;
+            // No pin and no proof that the name has no records rows: prove it at the first call, never serve it empty.
+            if (pinned === undefined && tier === "store" && histories === undefined) {
+                unproven.add(name);
+            } else {
+                tiers[name] = tier;
+            }
         }
 
-        const store = Object.entries(tables).filter(([name]) => tiers[name] === "store");
+        const store = Object.entries(tables).filter(
+            ([name]) => tiers[name] === "store" || unproven.has(name),
+        );
         const records = Object.entries(tables).filter(([name]) => tiers[name] === "records");
 
-        // Check all before any declaration: a refused manifest declares nothing.
+        // Check all before any declaration: a refused manifest declares nothing. Only additive steps (design §2.1).
         const defs = store.map(([name, schema]) => {
-            const before = stored[name];
+            const kept = stored.get(name);
 
-            if (before === undefined ? schema.version !== 1 : before !== schema.version) {
-                throw new FeatureUnavailable(
-                    "web.data.table",
-                    `table ${name} is at version ${schema.version} and its store serves ${before ?? "none"}; this Pi Pocket serves a new table at version 1, and a stored one at its own version`,
-                );
-            }
-
-            return [name, schema, storeTable(name, schema)] as const;
+            return [
+                name,
+                schema,
+                kept === undefined ? storeTable(name, schema) : storeStep(name, schema, kept),
+            ] as const;
         });
         const options = records.map(
-            ([name, schema]) => [name, schema, recordOptions(name, schema)] as const,
+            ([name, schema]) => [name, schema, recordOptions(name, schema, history(name))] as const,
         );
 
         if (records.length > 0 && version.web === undefined) {
@@ -561,12 +604,13 @@ class DataEngine implements DataService {
                 grants: false,
                 plain: true,
                 def,
+                ...(unproven.has(name) && { unproven: true }),
             });
         }
 
         // A retired records name keeps its stored history and rows, with no declaration (`preflight`).
         for (const name of retired) {
-            if (pins[name] !== "store" && stored[name] === undefined) {
+            if (pins[name] !== "store" && !stored.has(name)) {
                 const binding = declaration(name, {
                     versions: [{ version: 1, fields: { retired: "string" } }],
                     scope: "app",
@@ -597,6 +641,86 @@ class DataEngine implements DataService {
         }
 
         version.declared = true;
+    }
+
+    #pinned = false;
+
+    /**
+     * Once, before the first table: pins every stored name that has no pin yet, from the stored data alone (the records
+     * histories, and the tables of each store). So a beta 4 records collection stays records, and a lost pins file comes
+     * back as it was. A name stored on both tiers gets no pin (the host refuses it).
+     */
+    #pinStored(): void {
+        if (this.#pinned) {
+            return;
+        }
+
+        this.#pinned = true;
+
+        const dataDir = this.#app.dataDir;
+        const histories = readRecordHistories(dataDir);
+        const modules = new Set<string>(histories?.keys() ?? []);
+        let folders: string[] = [];
+
+        try {
+            folders = readdirSync(storesFolder(dataDir), { withFileTypes: true })
+                .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+                .map((entry) => entry.name);
+        } catch {
+            // No stores.
+        }
+
+        folders.forEach((module) => modules.add(module));
+
+        for (const module of modules) {
+            const records = new Set((histories?.get(module) ?? []).map((set) => set.name));
+            const store = new Set(storedTables(dataDir, module).keys());
+            const tiers: Record<string, DataTier> = {};
+
+            for (const name of records) {
+                if (!store.has(name)) {
+                    tiers[name] = "records";
+                }
+            }
+
+            for (const name of store) {
+                if (!records.has(name)) {
+                    tiers[name] = "store";
+                }
+            }
+
+            if (Object.keys(tiers).length > 0) {
+                pinTiers(dataDir, module, tiers);
+            }
+        }
+    }
+
+    /**
+     * The first call of a table whose tier the host could not prove at its declaration (the records histories could not
+     * be read then): the host reads the module's records history through Durable. A name stored there is refused with
+     * 409, and pinned to the records tier for the next load; never served empty. Else the store tier is pinned.
+     */
+    prove(version: VersionData, table: TableState): Promise<void> {
+        if (table.unproven !== true) {
+            return Promise.resolve();
+        }
+
+        table.proof ??= (async () => {
+            const sets = await recordHistory(this.#app.durableStorage(), version.module);
+
+            if (sets?.some((set) => set.name === table.name)) {
+                pinTiers(this.#app.dataDir, version.module, { [table.name]: "records" });
+
+                throw new HttpError(
+                    409,
+                    `web.data: table ${table.name} has stored records rows: it is pinned to the records tier now, and serves them once the module loads again.`,
+                );
+            }
+
+            pinTiers(this.#app.dataDir, version.module, { [table.name]: "store" });
+        })();
+
+        return table.proof;
     }
 
     #declareStore(
@@ -907,6 +1031,9 @@ class DataEngine implements DataService {
                     ? undefined
                     : (row: DataRow) =>
                           this.#knotAllows(principal, row[spec.knot!.field], spec.knot!.capability);
+
+            await this.prove(version, table);
+
             const result =
                 table.tier === "store"
                     ? await this.storeRead(version, table, read.op)
@@ -983,6 +1110,9 @@ class DataEngine implements DataService {
                 context: scope.context,
                 commit: scope.commit,
             });
+
+            await this.prove(version, table);
+
             const result =
                 table.tier === "store"
                     ? await this.storeRead(version, table, read.op)
@@ -1215,6 +1345,7 @@ async function read(
 ): Promise<DataRow | DataPage | undefined> {
     if (table.tier === "store") {
         await engine.caller(version, caller, false);
+        await engine.prove(version, table);
 
         return engine.storeRead(version, table, op);
     }
@@ -1606,6 +1737,8 @@ async function dataWrites(
 
     try {
         const list = await collect(version, writes, false);
+
+        await proveAll(engine, version, list);
         const key = randomUUID();
         const store = list.some(
             (write) => write.kind !== "summary" && write.table.tier === "store",
@@ -1665,6 +1798,15 @@ async function dataWrites(
         return await journaled(engine, version, `tx:${key}`, key, intents, list);
     } finally {
         who.call?.close();
+    }
+}
+
+/** Proves the tier of each table that `list` writes (`DataEngine.prove`), before any write. */
+async function proveAll(engine: DataEngine, version: VersionData, list: readonly Write[]) {
+    for (const write of list) {
+        if (write.kind !== "summary") {
+            await engine.prove(version, write.table);
+        }
     }
 }
 
@@ -1868,6 +2010,8 @@ async function dataJob(
     }
 
     const list = await collect(version, writes, true);
+
+    await proveAll(engine, version, list);
     const records = [
         ...new Set(
             list.flatMap((write) =>

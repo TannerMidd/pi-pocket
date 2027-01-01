@@ -81,7 +81,7 @@ test("the frozen tier rule and read rule", () => {
     );
 });
 
-test("a beta 4 module loads as before; one that needs web.data does not; /api/data answers 501", async () => {
+test("a beta 4 module loads as before; web.data needs its tables in the manifest; /api/data is the owner's", async () => {
     const world = await openWorld([
         "recordsV2",
         "ownedStores",
@@ -101,39 +101,53 @@ test("a beta 4 module loads as before; one that needs web.data does not; /api/da
         );
         assert.deepEqual((await world.call("x/plain/hello")).body, { hello: "function" });
 
+        // A module that asks for a table that no manifest declares does not load, and says where to declare it.
+        const notes = `export default (_host: any, web: any) => {
+            const notes = web.data.table("notes");
+
+            web.route("POST", "add", (request: any) => notes.put(request, { id: "a", title: "Milk" }));
+            web.route("GET", "list", (request: any) => notes.query(request, {}));
+        };`;
         let failed = "";
 
         try {
-            await world.dropIn(
-                {
-                    "notes.ts": `export default (_host: any, web: any) => {
-                        web.data.table("notes");
-                        web.route("GET", "list", () => []);
-                    };`,
-                },
-                "notes.ts",
-            );
+            await world.dropIn({ "notes.ts": notes }, "notes.ts");
         } catch (error) {
             failed = String(error);
         }
 
         assert.match(
             `${failed} ${world.error("notes.ts") ?? ""}`,
-            /feature_unavailable: web\.data\.table:/,
+            /feature_unavailable: web\.data\.table: notes has no manifest \(pocket\.json\)/,
         );
         assert.equal((await world.call("x/notes/list")).status, 404);
 
+        // With the table in its manifest, it loads and its table works.
+        await world.enable("notes.ts", false);
+        await world.dropIn(
+            {
+                "notes/pocket.json": JSON.stringify({
+                    name: "notes",
+                    api: 3,
+                    server: "notes.ts",
+                    data: {
+                        tables: { notes: { version: 1, fields: { id: "str", title: "str" } } },
+                    },
+                }),
+            },
+            "notes.ts",
+        );
+        assert.equal(world.error("notes.ts"), undefined);
+        assert.equal((await world.call("x/notes/add", { body: {} })).status, 200);
+        assert.deepEqual(
+            ((await world.call<{ rows: unknown[] }>("x/notes/list")).body.rows ?? []).length,
+            1,
+        );
+
+        // The Data tab's routes are the owner's; an unknown path answers 404.
         world.person("Guest", "guest");
-
-        const answer = await world.call("data/notes/snapshots");
-
-        assert.equal(answer.status, 501);
-        assert.deepEqual(answer.body, {
-            error: "feature_unavailable: /api/data: it is not available in this Pi Pocket yet.",
-            code: FEATURE_UNAVAILABLE,
-            feature: "/api/data",
-        });
         assert.equal((await world.call("data/notes/snapshots", { who: "Guest" })).status, 403);
+        assert.equal((await world.call("data/notes/snapshots")).status, 404, "no such path");
     } finally {
         await world.close();
     }

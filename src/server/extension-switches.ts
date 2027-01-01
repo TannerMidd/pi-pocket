@@ -1,8 +1,11 @@
 /** Activation receipts and owner review for switching drop-ins off. No edits, installs or file restores. */
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import type { DataTier } from "./api/data.ts";
 import type { PocketApp } from "./app.ts";
+import { TIER_PINS_FILE } from "./data-web.ts";
+import { findManifest, manifestLines } from "./module-manifest.ts";
 import type { ExtensionActivation } from "./config.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import { quoted } from "./fence.ts";
@@ -50,6 +53,25 @@ export function appMembers(app: PocketApp, key: string): string[] {
         .filter(([, saved]) => saved.transformation === key)
         .map(([file]) => file)
         .sort();
+}
+
+/** The key of the app with this name (the label of its key). Throws in words for Pi when none or 2 have it. */
+export function appKey(app: PocketApp, name: string): string {
+    const keys = [
+        ...new Set(
+            Object.values(app.config.extensionActivations).map((each) => each.transformation),
+        ),
+    ].filter((key) => key.split("#")[0] === name);
+
+    if (keys.length !== 1) {
+        throw new Error(
+            keys.length === 0
+                ? `No app called ${name} is on. Check change list.`
+                : `${keys.length} apps are called ${name}: ${keys.join(", ")}. Turn off their members by file.`,
+        );
+    }
+
+    return keys[0]!;
 }
 
 /**
@@ -112,35 +134,69 @@ export function switchCode(app: PocketApp, file: string) {
  * store it declares. None while every depth flag is off, and then nothing is read.
  */
 export function turnOnReview(app: PocketApp, file: string): string[] {
-    if (app.loaderHooks.empty) {
-        return [];
-    }
-
     const directory = realpathSync.native(join(app.dataDir, "extensions"));
     const files = read(directory, file);
+    const manifest = cardManifestLines(app, file.slice(0, -3), files);
+
+    if (app.loaderHooks.empty) {
+        return manifest;
+    }
+
     const digests = digestsOf(files);
 
-    return app.loaderHooks.reviewLines({
-        directory,
-        file,
-        module: file.slice(0, -3),
-        change: {
+    return [
+        ...manifest,
+        ...app.loaderHooks.reviewLines({
+            directory,
             file,
-            files,
-            digests,
-            base: digests,
-            shared: new Map(),
-            sharedDigests: {},
-            changes: [],
-            undo: false,
-            first: true,
-        },
-    });
+            module: file.slice(0, -3),
+            change: {
+                file,
+                files,
+                digests,
+                base: digests,
+                shared: new Map(),
+                sharedDigests: {},
+                changes: [],
+                undo: false,
+                first: true,
+            },
+        }),
+    ];
+}
+
+/**
+ * The card's lines from a module version's manifest (design §2.3): the declared one, else the one derived from its
+ * beta 4 code, else 1 line that says it has none. The tier of a table that has stored data is the pinned one. Runs no
+ * module code; a manifest that is refused throws, and the card is not shown.
+ */
+export function cardManifestLines(
+    app: PocketApp,
+    module: string,
+    files: ReadonlyMap<string, Buffer> | string,
+): string[] {
+    let pins: Record<string, DataTier> = {};
+
+    try {
+        const stored = JSON.parse(readFileSync(join(app.dataDir, TIER_PINS_FILE), "utf8")) as {
+            modules?: Record<string, Record<string, DataTier>>;
+        };
+
+        pins = stored.modules?.[module] ?? {};
+    } catch {
+        // No table has a pinned tier yet.
+    }
+
+    return manifestLines(findManifest(module, files), (table) => pins[table]);
 }
 
 /** Resolve again at the tap. The tool supplies no display text and can never extend a saved set by inference. */
 export function reviewSwitch(app: PocketApp, target: SwitchTarget) {
-    const { members, transformation } = target;
+    const { members } = target;
+    // `app:<name>` (`change off` with `app`): the host finds the key of the app with that name.
+    const transformation = target.transformation?.startsWith("app:")
+        ? appKey(app, target.transformation.slice(4))
+        : target.transformation;
     const files =
         members ??
         Object.entries(app.config.extensionActivations)

@@ -4,6 +4,10 @@ Test a module before you turn it on for everyone, and before you share it. Do no
 
 **From an installed package**, use [the standalone author commands](authoring.md): `pi-pocket plugin new my-title`, then `pi-pocket plugin test my-title --browser`. They do not need a checkout, a package install, or an owner profile.
 
+## Test a module with `pi-pocket/testing`
+
+`pi-pocket/testing` runs a module with no server and no checkout: `testWeb()` gives its `web` with in-memory tables, people, places and knots, and Pi's `ctx` for a tool call with the reads that the manifest declares. `startTestServer()` opens a whole throwaway Pi Pocket with a scripted model, and `mapSource(url, folder)` lets a machine build fetch a git source from a local folder. [Build an app](build-an-app.md#7-test-it) has an example.
+
 ## Write a test
 
 In a checkout, a test runs Pi Pocket on a temporary data folder, with a scripted model. Nothing goes to a real model provider, and nothing touches your data. Pi Pocket's own test helpers (`test/helpers.ts`) do the work.

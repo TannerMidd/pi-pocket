@@ -83,7 +83,13 @@ test("a kill at each step of a job: recovery finishes each intent once with no m
                     }
                 }),
                 exited.then(() => assert.fail(`the child ended before ${point}`)),
-            ]);
+                new Promise((_, fail) =>
+                    setTimeout(
+                        () => fail(new Error(`the child did not reach ${point}`)),
+                        60_000,
+                    ).unref(),
+                ),
+            ]).finally(() => child.kill("SIGKILL"));
             child.kill("SIGKILL");
             await exited;
 
@@ -140,6 +146,128 @@ test("a kill at each step of a job: recovery finishes each intent once with no m
         const summary = await world.call<{ summary: { rows: number } }>(`knots/${book}`);
 
         assert.equal(summary.body.summary.rows, 1);
+    } finally {
+        if (open) {
+            await world.close();
+        }
+    }
+});
+
+test("a kill after the store step of a job that Durable refuses for good: recovery sets it aside, and the key answers set-aside", async () => {
+    const data = join(root, "data-set-aside");
+    const marker = join(root, "aside-loads");
+    let world = await dataWorld(data);
+    let open = true;
+
+    try {
+        await world.dropIn(ledgerFiles(marker), LEDGER_FILE);
+
+        const book = (
+            await world.call<{ id: string }>("knots", { body: { type: "ledger.book", name: "B" } })
+        ).body.id;
+        // A first job stores the records history.
+        const first = await world.call(`x/${LEDGER_MODULE}/job/k0`, { body: { book } });
+
+        assert.deepEqual(first.body, { outcome: "applied", key: "k0" });
+        await world.close();
+        open = false;
+
+        const tmp = join(root, "child-aside");
+
+        mkdirSync(tmp, { recursive: true });
+
+        const child = spawn(
+            process.execPath,
+            [
+                join(import.meta.dirname, "fixtures", "data-child.ts"),
+                data,
+                "after-step-1",
+                "lost",
+                book,
+                "lost",
+            ],
+            { env: { ...process.env, TMPDIR: tmp }, stdio: ["ignore", "pipe", "inherit"] },
+        );
+        const exited = new Promise((done) => child.once("exit", done));
+
+        await Promise.race([
+            new Promise<void>((done) => {
+                let said = "";
+
+                child.stdout.on("data", (chunk) => {
+                    said += chunk;
+
+                    if (said.includes("paused")) {
+                        done();
+                    }
+                });
+            }),
+            exited.then(() => assert.fail("the child ended before step 1")),
+            new Promise((_, fail) =>
+                setTimeout(() => fail(new Error("the child did not reach step 1")), 60_000).unref(),
+            ),
+        ]).finally(() => child.kill("SIGKILL"));
+        child.kill("SIGKILL");
+        await exited;
+
+        // Recovery with the module off: no module code runs, and the intent goes to the owner, never applied.
+        const config = join(data, "config.json");
+        const saved = JSON.parse(readFileSync(config, "utf8"));
+
+        saved.enabledExtensions = (saved.enabledExtensions ?? []).filter(
+            (file: string) => file !== LEDGER_FILE,
+        );
+        saved.disabledExtensions = [...(saved.disabledExtensions ?? []), LEDGER_FILE];
+        writeFileSync(config, JSON.stringify(saved, null, 2), { mode: 0o600 });
+
+        const loads = lines(marker).length;
+
+        world = await dataWorld(data);
+        open = true;
+
+        const seam = seamOf<OwnedStoresSeam>(world.app.depth.ownedStores, OWNED_STORES_SEAM)!;
+        const state = await seam.state(LEDGER_MODULE);
+
+        assert.equal(lines(marker).length, loads, "no module code ran in recovery");
+        assert.deepEqual(state.pendingIntents, []);
+        assert.deepEqual(
+            state.quarantinedIntents.map((each) => each.op),
+            ["job:lost"],
+        );
+        assert.ok(!state.appliedOps.includes("job:lost"));
+
+        // The owner's Data tab shows it with its key; the store row stays.
+        const tab = await world.call<{ setAside: { op: string; key: string }[] }>(
+            `data/${LEDGER_MODULE}`,
+        );
+
+        assert.deepEqual(
+            tab.body.setAside.map(({ op, key }) => ({ op, key })),
+            [{ op: "job:lost", key: "lost" }],
+        );
+
+        await world.enable(LEDGER_FILE, true);
+        assert.notEqual(
+            (await world.call<{ row: unknown }>(`x/${LEDGER_MODULE}/rows/lost`)).body.row,
+            null,
+        );
+
+        // The same key answers with its first outcome, set-aside, and its writes do not run again.
+        const again = await world.call(`x/${LEDGER_MODULE}/lost/lost`, { body: {} });
+
+        assert.equal(again.status, 409, again.text);
+        assert.match(again.text, /set-aside: lost/);
+
+        // Retry goes through the 4-case rule: refused again, it stays set aside, never applied twice.
+        const retry = await world.call(`data/${LEDGER_MODULE}/changes`, {
+            body: { op: "job:lost", action: "retry" },
+        });
+
+        assert.equal(retry.status, 200, retry.text);
+        assert.deepEqual(
+            (await seam.state(LEDGER_MODULE)).quarantinedIntents.map((each) => each.op),
+            ["job:lost"],
+        );
     } finally {
         if (open) {
             await world.close();

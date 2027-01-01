@@ -1,0 +1,37 @@
+{
+    "name": "notes",
+    "app": "notes",
+    "api": 3,
+    "server": "notes.ts",
+    "browser": {
+        "entry": "notes/index.js",
+        "access": "view"
+    },
+    "agent": {
+        "entry": "notes/agent.ts",
+        "tools": ["open_notes"],
+        "reads": {
+            "notes": {
+                "fields": ["title", "done"],
+                "tools": ["open_notes"]
+            }
+        }
+    },
+    "data": {
+        "tables": {
+            "notes": {
+                "version": 1,
+                "fields": {
+                    "id": "str",
+                    "title": "str",
+                    "done": "bool",
+                    "at": "int"
+                },
+                "indexes": {
+                    "recent": ["at"],
+                    "open": ["done"]
+                }
+            }
+        }
+    }
+}

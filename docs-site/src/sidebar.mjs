@@ -6,6 +6,8 @@ export const SIDEBAR = [
         label: "Getting started",
         items: [
             ["docs/extensions.md", "Extension API"],
+            ["docs/extensions/model.md", "The author's model"],
+            ["docs/extensions/build-an-app.md", "Build an app"],
             ["docs/extensions/first-extension.md", "Your first extension"],
             ["docs/extensions/authoring.md", "Build a plugin outside the app"],
             ["docs/customizing.md", "Changes without code"],

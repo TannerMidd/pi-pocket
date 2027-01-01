@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PocketApp } from "./app.ts";
 import { browserSummary, withinReview } from "./browser-review.ts";
 import type { ExtensionActivation, User } from "./config.ts";
+import { cardManifestLines } from "./extension-switches.ts";
 import { HttpError } from "./errors.ts";
 import type { WebPart } from "./extension-web.ts";
 import { checkNpmCode } from "./npm-code.ts";
@@ -459,6 +460,8 @@ export async function prepareNpm(
         ...(release?.provided ?? []),
         ...npmHooks.lines(release?.depth),
         ...(!remove && !Object.keys(item.requires).length ? ["No other extensions required."] : []),
+        // The card is drawn from the release's manifest too (design §2.3): no code of it runs for that.
+        ...(release ? cardManifestLines(app, item.module, release.files) : []),
         `Files: ${Object.keys(item.files).join(", ")}`,
     ].join("\n");
     const reason = remove

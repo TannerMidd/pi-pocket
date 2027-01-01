@@ -42,6 +42,13 @@ export default (_host: any, web: any) => {
             tx.knot("ledger.book").summary(request.body.book, { rows: 1 });
         }),
     );
+    // A job whose records change Durable refuses for good (a row that is not there): its intent is set aside.
+    web.route("POST", "lost/:key", (request: any) =>
+        web.data.job(request.params.key, (tx: any) => {
+            tx.put(rows, { id: request.params.key, n: 2 });
+            tx.put(log, { id: "00000000-0000-4000-8000-000000000000", key: request.params.key });
+        }),
+    );
     // Many journaled writes in 1 turn: the store rows of 150 transactions.
     web.route("POST", "many/:count", async (request: any) => {
         const count = Number(request.params.count);

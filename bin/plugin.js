@@ -13,6 +13,8 @@ import { scanFiles, SCAN_FILE, stripComments } from "../src/server/gallery/reach
 import { declarations, shareDraft } from "../src/server/gallery/share.ts";
 import { NPM_LIMITS, packageSpec, serviceKey } from "../src/server/npm-package.ts";
 import { moduleFiles } from "../src/server/plugin-metadata.ts";
+import { MANIFEST_API, MANIFEST_FILE } from "../src/server/api/manifest.ts";
+import { findManifest, findPackageManifest } from "../src/server/module-manifest.ts";
 import { BUILT_IN_MODULES } from "../src/server/reload.ts";
 import { pocketPackage, pocketVersion } from "../src/server/versions.ts";
 import { checkNpmTrial, inspectNpm, installNpmTrial } from "./plugin-npm.js";
@@ -74,14 +76,53 @@ async function create(root, name, { npm, bundle }) {
         }
     }
 
+    if (!npm) {
+        // The module's manifest (design §2.3): what it is and needs, for the card. An npm package keeps it in
+        // package.json#piPocket instead.
+        const manifest = {
+            name,
+            app: name,
+            api: MANIFEST_API,
+            server: `${name}.ts`,
+            browser: { entry: client, access: "owner" },
+        };
+
+        await mkdir(join(root, name));
+        await writeFile(join(root, name, MANIFEST_FILE), JSON.stringify(manifest, null, 4) + "\n", {
+            flag: "wx",
+        });
+    }
+
     // Do not alias browser libraries to this installation's server packages in esbuild.
     writeDropInConfig(root, bundle ? {} : modulesForEditor());
     const ignored = "/tsconfig.json\n/node_modules/\n" + (bundle ? `/${name}/\n` : "");
 
     await writeFile(join(root, ".gitignore"), ignored, { flag: "wx" });
     console.log(
-        `Created ${name}.ts, ${client}, plugin.test.mjs and local editor paths in tsconfig.json.`,
+        `Created ${name}.ts, ${client}, ${npm ? "" : `${name}/${MANIFEST_FILE}, `}plugin.test.mjs and local editor paths in tsconfig.json.`,
     );
+}
+
+/**
+ * Print the module's manifest: its own `pocket.json` (or `package.json#piPocket`), checked, or the one that the host
+ * derives from its beta 4 forms, so an author can save it. It is the host's own reading (`module-manifest.ts`), and
+ * runs no module code. A refused manifest stops the check with its line.
+ */
+function showManifest(root, name, npm) {
+    const found = npm ? findPackageManifest(root) : findManifest(name, root);
+    const text = found.manifest && JSON.stringify(found.manifest, null, 4);
+
+    if (found.origin === "derived") {
+        console.log(
+            `No ${name}/${MANIFEST_FILE}: the module loads as in beta 4. Its derived manifest, to save there:`,
+        );
+        console.log(text);
+    } else if (found.manifest) {
+        console.log(`${npm ? "package.json#piPocket" : `${name}/${MANIFEST_FILE}`}:`);
+        console.log(text);
+    } else {
+        console.log(`No manifest: ${found.reason}. The module loads as in beta 4.`);
+    }
 }
 
 /** An immutable input to both the trial and its output. Run only the files Gallery would share. */
@@ -372,6 +413,10 @@ export async function prepare(command, root, options, dropIns) {
     };
 
     if (command === "check") {
+        if (!options.archive) {
+            showManifest(root, name, Boolean(npm));
+        }
+
         if (options.pack) {
             await packNpm();
         }
