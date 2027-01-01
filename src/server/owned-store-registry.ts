@@ -367,15 +367,16 @@ export class StoreEntry {
             }
 
             await this.#probe(undefined);
+
+            // In the same try: a store whose intents were not decided closes again, and the next open decides them.
+            this.journal.reset();
+            this.lastReconcile = await this.journal.reconcile();
+            this.blocked = this.lastReconcile.blocked;
         } catch (error) {
             await this.#closeFiles();
 
             throw error;
         }
-
-        this.journal.reset();
-        this.lastReconcile = await this.journal.reconcile();
-        this.blocked = this.lastReconcile.blocked;
     }
 
     /**

@@ -9,7 +9,7 @@ import type { DurableIntentOp } from "../src/server/api/owned-store.ts";
 import { int, str, table } from "../src/server/api/owned-store-entry.ts";
 import { storeMirrorDoc, storeOpLedgerDoc } from "../src/server/owned-store-docs.ts";
 import type { JournalPause, StorePause } from "../src/server/owned-store-intents.ts";
-import type { StoreEntry } from "../src/server/owned-store-registry.ts";
+import { OwnedStoreRegistry, type StoreEntry } from "../src/server/owned-store-registry.ts";
 import { childSnapshotWorker, type SnapshotWorker } from "../src/server/owned-store-snapshot.ts";
 import { context, openFixture, spec, type Fixture } from "./owned-store-fixture.ts";
 
@@ -307,6 +307,52 @@ test("a restore past the 1,024-op window never applies an op twice: pins, the ca
         assert.ok(await entry.live().reserved.quarantined.get({ op: "op-case-4" }, context));
         assert.equal((await store.stats()).quarantinedIntents, 1);
         assert.equal((await store.stats()).pendingIntents, 0);
+    } finally {
+        await f.close();
+    }
+});
+
+test("an open whose reconcile fails closes the store again, and the next open decides the intents", async () => {
+    const f = await openFixture();
+
+    try {
+        const entry = await f.bind(checked);
+        const seq = (await ledger(f))?.lastOpSeq ?? 0;
+
+        // A crash after step 1: rows and intent, no Durable commit.
+        await leaveIntent(entry, "op-left", seq + 1);
+        await f.restart();
+
+        // Durable is not there for the first open's reconcile.
+        let down = 1;
+        const registry = new OwnedStoreRegistry({
+            ...f.registry.options,
+            durable: {
+                harness: async () => {
+                    if (down-- > 0) {
+                        throw new Error("Durable is not open yet");
+                    }
+
+                    return f.harness;
+                },
+            },
+        });
+        const again = registry.entry("ledger");
+
+        try {
+            await assert.rejects(
+                again.gate.exclusive(() => again.openFiles()),
+                /Durable is not open yet/,
+            );
+            assert.equal(again.open, false, "a store with undecided intents does not stay open");
+
+            await again.gate.exclusive(() => again.openFiles());
+            assert.deepEqual(again.lastReconcile?.rolledForwardOps, ["op-left"]);
+            assert.deepEqual(await intents(again), []);
+            assert.equal((await mirror(f))?.namespaces.ops?.["op-left"], true);
+        } finally {
+            await registry.closeAll();
+        }
     } finally {
         await f.close();
     }
