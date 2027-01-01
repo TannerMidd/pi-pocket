@@ -28,10 +28,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { SlotName } from "../../types/pocket.d.ts";
-import type { BuildPreview } from "./api/dep-builder.ts";
+import type { BuildPreview, BuildReceipt } from "./api/dep-builder.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import type { ModuleReach } from "./config.ts";
+import { liveReceipt } from "./dep-receipt.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -2658,7 +2659,9 @@ export class Customizations {
 
         const id = api.conversationId;
         const signal = context.abortSignal;
-        const by = await this.#requester(id, context, {});
+        const asked: Origin = {};
+        const by = await this.#requester(id, context, asked);
+        const from = asked.stage ?? asked.from;
         const still = () => this.#still(id, by, signal);
 
         const card = (preview: BuildPreview, suffix: string) => {
@@ -2703,7 +2706,80 @@ export class Customizations {
 
         still();
 
-        return builder.activate(this.#app.steeringUser(id, by)!, preview.digest, preview.module);
+        const built = preview.phase === "combined" ? preview.artifacts.receipt : preview.receipt;
+        const result = await builder.activate(
+            this.#app.steeringUser(id, by)!,
+            preview.digest,
+            preview.module,
+        );
+        const shown = this.#builtUndo(`${preview.module}.ts`, built, id, by, from, signal);
+
+        return shown ? `${result} The tab that asked shows it, with an Undo.` : result;
+    }
+
+    /**
+     * The Undo of a machine build, as for an npm release (F bug 1): the same notice, and the same offline Undo of the
+     * staged change (`undoNpm`). Only for the exact build that went live, while the tab that asked is still there.
+     */
+    #builtUndo(
+        file: string,
+        built: BuildReceipt,
+        id: ConversationId,
+        by: string,
+        from: Turn | undefined,
+        signal?: AbortSignal,
+    ): boolean {
+        const app = this.#app;
+        const tab = from && this.#asker(from, signal);
+        const revision = app.loader.runningVersion(file);
+
+        if (!from || !tab || revision === undefined || this.#dropIn(file)?.enabled !== true) {
+            return false;
+        }
+
+        let release: Staged;
+
+        try {
+            const directory = realpathSync.native(this.#folder);
+
+            if (liveReceipt(directory, built.module)?.buildDigest !== built.buildDigest) {
+                return false;
+            }
+
+            release = readUndo(directory, file);
+        } catch {
+            return false;
+        }
+
+        // A build that turned the module on: its Undo turns it off, as for a first npm install.
+        if (release.first) {
+            this.#send(tab, this.#hint(file, id, by, { undo: this.#keptFirst(file, by) }));
+
+            return true;
+        }
+
+        const token = randomUUID();
+
+        this.#updates.set(file, {
+            from,
+            token,
+            revision,
+            digest: versionOf({
+                digests: release.base,
+                base: release.digests,
+                sharedDigests: release.sharedDigests,
+            }),
+            first: false,
+        });
+        tab.send("customization", {
+            ...this.#hint(file, id, by, {}),
+            kind: "extension_update",
+            npmUndo: token,
+            turnedOn: false,
+            restoresStore: this.#restoredStores([file]).length > 0,
+        });
+
+        return true;
     }
 
     /** Only this owner's own request can show the package card. Even an enabled update needs a fresh tap. */
