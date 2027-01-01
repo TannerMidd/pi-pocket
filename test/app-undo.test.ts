@@ -482,10 +482,15 @@ test("Pi's Undo after 2 changes takes back the newest one, with no card when no 
 });
 
 /** The npm registry has version `version` of `@orchard/<module>`, with these files. */
-function publish(module: string, version: string, files: Record<string, string>) {
+function publish(
+    module: string,
+    version: string,
+    files: Record<string, string>,
+    piPocket: object = { module, api: 2 },
+) {
     const name = `@orchard/${module}`;
     const bytes = tar({
-        "package.json": JSON.stringify({ name, version, piPocket: { module, api: 2 } }),
+        "package.json": JSON.stringify({ name, version, piPocket }),
         ...files,
     });
     const tarball = `https://registry.npmjs.org/${name}/-/${module}-${version}.tgz`;
@@ -784,3 +789,26 @@ test(
         }
     },
 );
+
+test("an npm package whose manifest declares web.data store tables installs with 1 card", async () => {
+    const pi = await session();
+    const module = "ledgerly";
+    const code = `export default (_host: any, web: any) => {
+    const notes = web.data.table("notes");
+
+    web.route("POST", "put", (request: any) => notes.put(request, { id: "a", title: "first" }));
+    web.route("GET", "get", async (request: any) => ({ row: (await notes.get(request, "a")) ?? null }));
+};
+`;
+    const manifest = {
+        name: module,
+        api: 3,
+        data: { tables: { notes: { version: 1, fields: { title: "str" } } } },
+    };
+
+    await npm(pi, "install", publish(module, "1.0.0", { [`${module}.ts`]: code }, manifest));
+    assert.equal((await post(`x/${module}/put`, {})).status, 200);
+    assert.deepEqual((await post(`x/${module}/get`, undefined)).body, {
+        row: { id: "a", title: "first" },
+    });
+});

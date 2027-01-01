@@ -7,7 +7,11 @@
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { OwnedStoreDisclosure } from "./api/owned-store.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { dataTier, type DataTier } from "./api/data.ts";
 import { parseCode } from "./dropin-code.ts";
+import { findManifest } from "./module-manifest.ts";
 import type { WebPart } from "./extension-web.ts";
 import type { StageEvent } from "./loader-hooks.ts";
 import type { NpmHook, NpmReview } from "./npm-hooks.ts";
@@ -389,18 +393,37 @@ export function storeReviewHook(dataDir: string): NpmHook {
                 seen.set(file.module, [...(seen.get(file.module) ?? []), ...found]);
             }
         },
-        review({ module }): NpmReview | undefined {
+        review({ module, files }): NpmReview | undefined {
             const found = seen.get(module);
 
             seen.delete(module);
 
-            if (found === undefined) {
+            // The store-tier tables that the manifest declares for `web.data` (`data-web.ts` `#declareStore`) are in the
+            // same store: the card shows them, and the release may open only what it shows.
+            const data = dataStoreDeclaration(dataDir, module, files);
+
+            if (found === undefined && data === undefined) {
                 return undefined;
             }
 
-            const first = found[0]!;
-            const same = found.every((each) => JSON.stringify(each) === JSON.stringify(first));
-            const declared = same ? first : { ...first, tables: undefined };
+            const first = found?.[0];
+            const same =
+                found?.every((each) => JSON.stringify(each) === JSON.stringify(first)) ?? true;
+            const literal = first === undefined || same ? first : { ...first, tables: undefined };
+            const declared: StaticStoreDeclaration =
+                literal === undefined
+                    ? data!
+                    : data === undefined
+                      ? literal
+                      : {
+                            purpose: literal.purpose,
+                            quotaMiB: literal.quotaMiB ?? data.quotaMiB,
+                            durableIntents: true,
+                            tables:
+                                literal.tables === undefined
+                                    ? undefined
+                                    : [...literal.tables, ...data.tables!],
+                        };
             const disclosure = storeDisclosure(module, declared, storedVersions(dataDir, module));
 
             return {
@@ -452,4 +475,61 @@ export function stagedStoreLines(dataDir: string, stage: StageEvent): string[] {
             storedVersions(dataDir, stage.module),
         ),
     );
+}
+
+/**
+ * The store that a release's manifest declares for `web.data`: its tables that go to the store tier, at their versions,
+ * with the manifest's quota, as `DataEngine` declares it (`data-web.ts` `#declareStore`). A table that has stored data
+ * keeps its pinned tier (`data-tiers.json`). None when no table goes to the store tier. Runs no code.
+ */
+function dataStoreDeclaration(
+    dataDir: string,
+    module: string,
+    files: ReadonlyMap<string, Buffer>,
+): StaticStoreDeclaration | undefined {
+    let manifest;
+
+    try {
+        manifest = findManifest(module, files).manifest;
+    } catch {
+        // A manifest that is refused: the release does not install.
+        return undefined;
+    }
+
+    const tables = Object.entries(manifest?.data?.tables ?? {});
+    let pins: Record<string, DataTier> = {};
+
+    try {
+        const stored = JSON.parse(readFileSync(join(dataDir, "data-tiers.json"), "utf8")) as {
+            modules?: Record<string, Record<string, DataTier>>;
+        };
+
+        pins = stored.modules?.[module] ?? {};
+    } catch {
+        // No table has a pinned tier yet.
+    }
+
+    const targeted = (name: string) =>
+        tables.some(([, schema]) =>
+            Object.values(schema.fields).some(
+                (field) => typeof field === "object" && "ref" in field && field.ref === name,
+            ),
+        );
+    const store = tables
+        .filter(
+            ([name, schema]) =>
+                dataTier(schema, { stored: pins[name], targeted: targeted(name) }) === "store",
+        )
+        .map(([name, schema]) => ({ name, version: schema.version }));
+
+    if (store.length === 0) {
+        return undefined;
+    }
+
+    return {
+        purpose: `The tables of ${module}.`,
+        quotaMiB: manifest?.data?.quotaMiB,
+        durableIntents: true,
+        tables: store,
+    };
 }
