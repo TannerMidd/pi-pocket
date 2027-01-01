@@ -596,7 +596,7 @@ export async function applyNpm(
 
     return preview.action === "remove"
         ? `Removed ${target}. Stored data stays.`
-        : `${target} (${file}) is on. Its server part loaded. Staged Undo restores files, not data.${!trial && preview.action === "update" ? ` Ask Pi in an owner conversation to undo the last staged update of ${file}.` : ""}`;
+        : `${target} (${file}) is on. Its server part loaded. Staged Undo restores files, and data only in a store that this change migrated.${!trial && preview.action === "update" ? ` Ask Pi in an owner conversation to undo the last staged update of ${file}.` : ""}`;
 }
 
 /** Called by the staged transaction after all its checks. Restore a former off choice on rollback. */
