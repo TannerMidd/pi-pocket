@@ -13,6 +13,7 @@ import { fileProblem, NAME } from "./gallery/entry.ts";
 import { download, type Fetcher } from "./gallery/fetch.ts";
 import { textOf } from "./gallery/files.ts";
 import type { RecordCall } from "./npm-records.ts";
+import { isModuleManifest, manifestPath, parseManifest } from "./module-manifest.ts";
 import { npmHooks } from "./npm-hooks.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { pocketPackage, pocketVersion } from "./versions.ts";
@@ -576,7 +577,15 @@ export async function checkNpmArchive(
     const entries = await archive(packed, applicationAllowed);
     const manifest = json(entries.get("package.json"));
     const { name, version } = manifest;
-    const pocket = object(manifest.piPocket);
+    // Beta 5: `piPocket` is the module manifest (design §2.3). It is kept as `<module>/pocket.json`, the 1 place the
+    // loader and the card read it, for every source.
+    const declared = isModuleManifest(manifest.piPocket)
+        ? parseManifest(manifest.piPocket, { where: "package.json#piPocket" })
+        : undefined;
+    const pocket: Record<string, unknown> =
+        declared === undefined
+            ? object(manifest.piPocket)
+            : { module: declared.name, api: declared.api };
     const module = moduleName(pocket.module);
     const api = pocket.api;
 
@@ -731,6 +740,16 @@ export async function checkNpmArchive(
 
     if (!files.has(`${module}.ts`)) {
         throw bad(`There is no file ${module}.ts`);
+    }
+
+    if (declared !== undefined) {
+        if (files.has(manifestPath(module))) {
+            throw bad(
+                `Give the manifest once: package.json#piPocket, not also ${manifestPath(module)}.`,
+            );
+        }
+
+        files.set(manifestPath(module), Buffer.from(JSON.stringify(declared, null, 4) + "\n"));
     }
 
     const { checkNpmCode } = await import("./npm-code.ts");

@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "last-title",
+        "api": 2,
+        "server": "last-title.ts",
+        "browser": {
+            "entry": "last-title.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

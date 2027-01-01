@@ -1,9 +1,11 @@
 /**
  * Prebuilt N-API native addons of machine builds: the binary check before a build keeps one (`checkNativeBinary`), and
  * `host.loadNativeAddon(web, addonName)`, which loads one only after its SHA-256 matches the module's approved
- * `BuildReceipt`. Node cannot unload a loaded library: when a module's server addon changes (an update or an Undo), the
- * old one stays loaded, and Pi Pocket says "Restart required" until the server restarts. An agent facet runs in its own
- * process, which ends on reload: it loads with `loadVerifiedAddon` and needs no restart.
+ * `BuildReceipt`. An addon's sidecar libraries (`libraries`) stay beside it and are checked by their SHA-256 too, before
+ * the addon loads. Node cannot unload a loaded library: when a module's server addon changes its bytes (an update or an
+ * Undo), the old one stays loaded, and Pi Pocket says "Restart required" until the server restarts. A change with the
+ * same addon bytes needs no restart. An agent facet runs in its own process, which ends on reload: it loads with
+ * `loadVerifiedAddon` and needs no restart.
  */
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,7 +13,7 @@ import type { BuildReceipt, SupportedPlatformArch } from "./api/dep-builder.ts";
 import type { PocketApp } from "./app.ts";
 import { HttpError } from "./errors.ts";
 import type { ExtensionWeb } from "./host.ts";
-import { sha256 } from "./dep-lockfile.ts";
+import { digestOf, sha256 } from "./dep-lockfile.ts";
 import {
     artifactFolder,
     checkReceipt,
@@ -32,16 +34,19 @@ const ELF_MACHINE = { x64: 62, arm64: 183 } as const;
 
 /**
  * Check that `bytes` is a native addon for `platform`: the binary format and CPU of that platform (Mach-O, ELF, or PE),
- * a shared library, and an N-API module (it registers with `napi_register_module_v1` or `napi_module_register`).
- * Throws in words for the owner. This reads headers; it does not prove what the code does.
+ * a shared library, and an N-API module (it registers with `napi_register_module_v1` or `napi_module_register`). A
+ * sidecar library (`napi` false) needs only the format, the CPU and the shared library. Throws in words for the owner.
+ * This reads headers; it does not prove what the code does.
  */
 export function checkNativeBinary(
     bytes: Buffer,
     platform: SupportedPlatformArch,
     what: string,
+    napi = true,
 ): void {
     const [os, arch] = platform.split("-") as ["darwin" | "linux" | "win32", "arm64" | "x64"];
-    const refuse = (why: string) => bad(`${what} is not a native addon for ${platform}: ${why}.`);
+    const refuse = (why: string) =>
+        bad(`${what} is not a native ${napi ? "addon" : "library"} for ${platform}: ${why}.`);
 
     if (bytes.length < 64) {
         throw refuse("too small");
@@ -105,18 +110,41 @@ export function checkNativeBinary(
         }
     }
 
-    if (!bytes.includes("napi_register_module_v1") && !bytes.includes("napi_module_register")) {
+    if (
+        napi &&
+        !bytes.includes("napi_register_module_v1") &&
+        !bytes.includes("napi_module_register")
+    ) {
         throw refuse("not an N-API module (it does not register with napi_register_module_v1)");
     }
 }
 
-/** The path of an approved, unchanged native addon of `module`, checked against its live receipt. */
+type NativeItem = BuildReceipt["nativeAddons"][string];
+
+/**
+ * What a loaded addon is: its SHA-256, or, with sidecar libraries, the digest of its own and theirs. A change of any of
+ * them loads new code, which Node cannot unload: it needs a restart.
+ */
+export const nativeIdentity = (item: NativeItem): string =>
+    item.libraries === undefined
+        ? item.sha256
+        : digestOf({
+              addon: item.sha256,
+              libraries: Object.fromEntries(
+                  Object.entries(item.libraries).map(([path, each]) => [path, each.sha256]),
+              ),
+          });
+
+/**
+ * The path of an approved, unchanged native addon of `module`, checked against its live receipt, with each of its
+ * sidecar libraries.
+ */
 export function verifiedAddon(
     directory: string,
     module: string,
     addonName: string,
     receipt: BuildReceipt | undefined = liveReceipt(directory, module),
-): { path: string; sha256: string; buildDigest: string } {
+): { path: string; sha256: string; identity: string; buildDigest: string } {
     const missing = () =>
         new HttpError(404, `${module} has no approved native addon ${JSON.stringify(addonName)}.`);
 
@@ -145,17 +173,36 @@ export function verifiedAddon(
         throw new HttpError(409, `The kept build of ${module} has another receipt.`);
     }
 
+    const changed = (what: string) =>
+        new HttpError(
+            409,
+            `${what} of ${module} changed on disk. It does not load. Build it again.`,
+        );
     const path = resolve(folder, ...item.relativePath.split("/"));
     const bytes = readNoFollow(path, NATIVE_LIMIT);
 
     if (bytes.length !== item.bytes || sha256(bytes) !== item.sha256) {
-        throw new HttpError(
-            409,
-            `The native addon ${addonName} of ${module} changed on disk. It does not load. Build it again.`,
-        );
+        throw changed(`The native addon ${addonName}`);
     }
 
-    return { path, sha256: item.sha256, buildDigest: receipt.buildDigest };
+    // The libraries load with the addon, by the OS: each must be the approved bytes first.
+    for (const [name, library] of Object.entries(item.libraries ?? {})) {
+        const found = readNoFollow(
+            resolve(folder, ...library.relativePath.split("/")),
+            NATIVE_LIMIT,
+        );
+
+        if (found.length !== library.bytes || sha256(found) !== library.sha256) {
+            throw changed(`The library ${name} of the native addon ${addonName}`);
+        }
+    }
+
+    return {
+        path,
+        sha256: item.sha256,
+        identity: nativeIdentity(item),
+        buildDigest: receipt.buildDigest,
+    };
 }
 
 /** Load a verified addon in this process (an agent facet's worker uses this too). */
@@ -174,6 +221,7 @@ export function loadVerifiedAddon<T = unknown>(
 
 /** The server process's loaded addons, and the modules that need a restart. */
 export class NativeAddons {
+    /** By `module\0addon\0identity`; `sha256` holds the identity (`nativeIdentity`). */
     readonly #loaded = new Map<string, { sha256: string; exports: unknown }>();
     readonly #restart = new Set<string>();
     /** Receipts of versions that go live now, before their files do (the builder's own activation). */
@@ -202,7 +250,7 @@ export class NativeAddons {
      * old one, which Node cannot unload, so a second build of one addon in this process flags "Restart required".
      */
     load<T>(module: string, addonName: string, staged?: ReadonlyMap<string, Uint8Array>): T {
-        const { path, sha256: digest } = verifiedAddon(
+        const { path, identity: digest } = verifiedAddon(
             this.#directory,
             module,
             addonName,
@@ -230,12 +278,20 @@ export class NativeAddons {
         return holder.exports;
     }
 
-    /** A version of `module` went live with `receipt`: when it changed a loaded addon, the server needs a restart. */
+    /**
+     * A version of `module` went live with `receipt`: when it changed the bytes of a loaded addon or of its libraries,
+     * the server needs a restart. The same bytes need none.
+     */
     published(module: string, receipt: BuildReceipt | undefined): void {
         for (const [key, loaded] of this.#loaded) {
             const [owner, addon] = key.split("\0") as [string, string];
 
-            if (owner === module && receipt?.nativeAddons[addon]?.sha256 !== loaded.sha256) {
+            const item = receipt?.nativeAddons[addon];
+
+            if (
+                owner === module &&
+                (item === undefined || nativeIdentity(item) !== loaded.sha256)
+            ) {
                 this.#flag(module);
 
                 return;
@@ -246,6 +302,11 @@ export class NativeAddons {
     /** Whether a server-loaded addon of `module` is in this process (its update or Undo needs a restart). */
     holds(module: string): boolean {
         return [...this.#loaded.keys()].some((key) => key.startsWith(`${module}\0`));
+    }
+
+    /** Whether `module` changed a loaded addon's bytes, and the server must restart to run the new ones. */
+    needsRestart(module: string): boolean {
+        return this.#restart.has(module);
     }
 
     get restartRequired(): string[] {

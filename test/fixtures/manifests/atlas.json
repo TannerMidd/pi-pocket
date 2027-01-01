@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "atlas",
+        "api": 2,
+        "server": "atlas.ts",
+        "browser": {
+            "entry": "atlas/index.js",
+            "access": "view"
+        }
+    },
+    "origin": "derived"
+}

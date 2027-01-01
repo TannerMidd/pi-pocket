@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "link-check",
+        "api": 2,
+        "server": "link-check.ts",
+        "browser": {
+            "entry": "link-check.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

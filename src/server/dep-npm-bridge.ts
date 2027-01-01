@@ -1,12 +1,17 @@
 /**
- * Track 4 seam: machine-built dependencies (`api/dep-builder.ts`). `app.ts` calls `createDepBuilder` once at start only
+ * The seam of machine-built dependencies (`api/dep-builder.ts`). `app.ts` calls `createDepBuilder` once at start only
  * while the `depBuilder` depth flag is on. The builder registers its hooks here: npm review (`npm-hooks.ts`) accepts
  * `piPocket.build` but refuses to install such a package without a build, and the loader hooks (`loader-hooks.ts`)
  * keep the before and after build digests with each staged change, check a build's kept artifacts before it goes live
  * (also on Undo), and flag "Restart required" when a server-loaded native addon changes.
  */
 import type { PocketApp } from "./app.ts";
-import type { BuildArtifactPreview, BuildPreview, BuildStatus } from "./api/dep-builder.ts";
+import type {
+    BuildArtifactPreview,
+    BuildPreparation,
+    BuildPreview,
+    BuildStatus,
+} from "./api/dep-builder.ts";
 import type { User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import { MachineBuilder } from "./dep-builder.ts";
@@ -33,7 +38,16 @@ export interface DepBuilder {
     readonly native: NativeAddons;
     status(): BuildStatus;
     /**
-     * Stage A and the first card (`lockfile`), or one `combined` card. `spec`: `<name>[@<version>]` (npm, `npm:` prefix
+     * The preparation API (design §2.4 rule 3): the bounded, verified fetch before card 1 on every platform, and, where
+     * an OS network sandbox exists, the offline build too. `cards` says whether 1 card shows it all or `run` follows
+     * the tap on the lockfile card. `spec` and `action` as for `preview`.
+     */
+    prepare(
+        input: { spec?: unknown; action?: unknown },
+        signal?: AbortSignal,
+    ): Promise<BuildPreparation>;
+    /**
+     * The first card of `prepare`: `combined` with an OS network sandbox, else `lockfile`. `spec`: `<name>[@<version>]` (npm, `npm:` prefix
      * optional) or `git+https://<host>/<path>[#<ref>]`. `action` (`install`, `update`) follows what is installed when
      * left out.
      */
@@ -49,6 +63,8 @@ export interface DepBuilder {
     fetch: Fetcher;
     /** Tests only: a local bare repository for an HTTPS git URL, or undefined for the network. */
     gitRemote: (url: string) => string | undefined;
+    /** Tests only: act as in `env-only-fallback` (2 cards). It can only take the OS network sandbox away. */
+    noSandbox: boolean;
     /** The server stops: end running builds. */
     close(): Promise<void>;
 }
@@ -72,9 +88,10 @@ function stagedReceipt(directory: string, stage: StageEvent) {
 }
 
 export function createDepBuilder(app: PocketApp): DepBuilder {
-    const seams: Pick<DepBuilder, "fetch" | "gitRemote"> = {
+    const seams: Pick<DepBuilder, "fetch" | "gitRemote" | "noSandbox"> = {
         fetch: (url, init) => app.gallery.fetch(url, init),
         gitRemote: () => undefined,
+        noSandbox: false,
     };
     const builder = new MachineBuilder(app, {
         fetch: () => seams.fetch,
@@ -83,6 +100,7 @@ export function createDepBuilder(app: PocketApp): DepBuilder {
 
             return folder === undefined ? undefined : localTransport(url, folder);
         },
+        noSandbox: () => seams.noSandbox,
     });
 
     const live = (module: string) => {
@@ -172,6 +190,7 @@ export function createDepBuilder(app: PocketApp): DepBuilder {
     return {
         native: builder.native,
         status: () => builder.status(),
+        prepare: (input, signal) => builder.prepare(input, signal),
         preview: (input, signal) => builder.preview(input, signal),
         run: (digest, signal, module) => builder.run(digest, signal, module),
         activate: (user, digest, module) => builder.activate(user, digest, module),
@@ -186,6 +205,13 @@ export function createDepBuilder(app: PocketApp): DepBuilder {
         },
         set gitRemote(map) {
             seams.gitRemote = map;
+        },
+        get noSandbox() {
+            return seams.noSandbox;
+        },
+        set noSandbox(off) {
+            // A test can take the sandbox away, and give it back; nothing else reaches this.
+            seams.noSandbox = off === true;
         },
         close: async () => {
             removeNpm();

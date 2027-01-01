@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "find-people",
+        "api": 2,
+        "server": "find-people.ts",
+        "browser": {
+            "entry": "find-people.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

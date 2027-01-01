@@ -1,0 +1,13 @@
+{
+    "manifest": {
+        "name": "control-room",
+        "api": 2,
+        "server": "control-room.ts",
+        "browser": {
+            "entry": "control-room.js",
+            "access": "owner",
+            "screens": true
+        }
+    },
+    "origin": "derived"
+}

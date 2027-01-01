@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "approval-monitor",
+        "api": 2,
+        "server": "approval-monitor.ts"
+    },
+    "origin": "derived"
+}

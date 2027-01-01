@@ -12,6 +12,7 @@ import type { AgentProcess, FacetSay } from "./agent-process.ts";
 import type { AgentRpcHandler } from "./api/agent-facet.ts";
 import type { KnotsApi } from "./api/knots.ts";
 import type { Role } from "./config.ts";
+import type { AgentDataRead, DataService } from "./data-web.ts";
 import { describe, HttpError } from "./errors.ts";
 
 export const RPC_LIMITS = {
@@ -63,6 +64,8 @@ export interface FacetStep {
     readonly conversationId: ConversationId;
     /** The tool call, or the turn's task with no call id for a section or hook. */
     readonly request: ToolCallRef;
+    /** The facet's tool that runs, by its own name (without `<module>__`); none for a load, a section or a hook. */
+    readonly tool?: string;
     readonly signal: AbortSignal;
     readonly timeoutMs: number;
 }
@@ -77,6 +80,8 @@ export interface FacetRpcDeps {
     service(name: string): unknown;
     /** `host.knots`, or undefined while knots are off. */
     knots(): KnotsApi | undefined;
+    /** The app's data engine (`app.data`): `ctx.data` reads through its `agentRead`. */
+    data?(): DataService | undefined;
     /** `text` without the session's hidden values (`host.redactHidden`), as JSON. */
     redact(text: string, id: ConversationId): string;
 }
@@ -84,6 +89,9 @@ export interface FacetRpcDeps {
 type Rpc = Extract<FacetSay, { kind: "rpc" }>;
 
 const refuse = (status: number, message: string) => new HttpError(status, message);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The size of a value as it crosses, or more than the limit when it cannot. */
 function bytes(value: unknown): number {
@@ -189,6 +197,17 @@ export class FacetRpc {
         }
     }
 
+    /** Throws unless step `ask` still runs as `step`, the call is not stopped, and `requesterId` may still steer. */
+    #live(ask: number, step: FacetStep, stopped: AbortSignal, requesterId: string): void {
+        if (this.#steps.get(ask) !== step || step.signal.aborted || stopped.aborted) {
+            throw refuse(403, "The tool call ended, so ctx.data does not read for it.");
+        }
+
+        if (agentRole(this.#deps.people, step.conversationId)?.requesterId !== requesterId) {
+            throw refuse(403, "The person who asked may no longer steer this session.");
+        }
+    }
+
     async #run(process: AgentProcess, said: Rpc, stopped: AbortSignal): Promise<unknown> {
         const step = this.#steps.get(said.ask);
 
@@ -243,10 +262,15 @@ export class FacetRpc {
             }
 
             case "service": {
-                if (!this.#deps.services(step.module).includes(target.service)) {
+                // `agent.uses` can name a version (`name@2`): the call names the service.
+                if (
+                    !this.#deps
+                        .services(step.module)
+                        .some((each) => each.replace(/@\d+$/, "") === target.service)
+                ) {
                     throw refuse(
                         403,
-                        `The facet of ${step.module} may not call ${target.service}: add it to the services of web.agentFacet.`,
+                        `The facet of ${step.module} may not call ${target.service}: add it to agent.uses in its manifest, or to the services of web.agentFacet.`,
                     );
                 }
 
@@ -306,8 +330,54 @@ export class FacetRpc {
                 break;
             }
 
+            case "data": {
+                const data = this.#deps.data?.();
+                const request = step.request;
+                const given = (isRecord(payload) ? payload : {}) as {
+                    key?: unknown;
+                    query?: unknown;
+                };
+
+                // Only a tool call has a caller that a read can be checked against (contract 1).
+                if (request.callId === "" || step.tool === undefined) {
+                    throw refuse(
+                        403,
+                        "ctx.data reads only in one of the facet's own tool calls: sections and hooks use ctx.serverCall.",
+                    );
+                }
+
+                if (data === undefined) {
+                    throw refuse(404, "web.data is off on this server.");
+                }
+
+                if (target.op !== "get" && target.op !== "query") {
+                    throw refuse(400, "ctx.data can get a row or query a table.");
+                }
+
+                if (target.op === "query" && given.query !== undefined && !isRecord(given.query)) {
+                    throw refuse(400, "A query of ctx.data is an object.");
+                }
+
+                const read: AgentDataRead = {
+                    module: step.module,
+                    request,
+                    tool: step.tool,
+                    table: String(target.table),
+                    op:
+                        target.op === "get"
+                            ? { kind: "get", key: given.key as string }
+                            : { kind: "query", query: given.query as never },
+                    // Before the read and again before the answer: the step and this call still run, and the person
+                    // who asked may still steer, as at the start.
+                    live: () => this.#live(said.ask, step, stopped, agent.requesterId),
+                };
+
+                work = () => data.agentRead(read);
+                break;
+            }
+
             default:
-                throw refuse(400, "A facet calls the server, a service, or knots.");
+                throw refuse(400, "A facet calls the server, a service, knots, or ctx.data.");
         }
 
         const value = await new Promise<unknown>((resolve, reject) => {

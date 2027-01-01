@@ -652,7 +652,7 @@ export class ExtensionWebs {
             api: POCKET_API,
             module: part.module,
             // Beta 5 seams (`beta5-contracts.md`): stubs until their tracks land them.
-            data: webData(seam, this.data),
+            data: webData(seam, this.data, () => web),
             native: (addonName) => {
                 if (this.native === undefined) {
                     throw new FeatureUnavailable("web.native", "machine builds are off");

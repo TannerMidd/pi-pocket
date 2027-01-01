@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "quick-pick",
+        "api": 2,
+        "server": "quick-pick.ts",
+        "browser": {
+            "entry": "quick-pick.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}
