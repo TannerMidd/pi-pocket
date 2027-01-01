@@ -204,6 +204,32 @@ test("a command sent while a navigation swaps the page waits for it", real, asyn
 });
 
 test(
+    "a script whose document a navigation replaces says so, and does not run again",
+    real,
+    async () => {
+        const page = await browsers.open(5, { restore: false });
+
+        await page.navigate(`${base}/`);
+        await page.evaluate("sessionStorage.setItem('runs', '0'); 1");
+
+        // The script starts the navigation itself, and waits for ever: only the new document ends it.
+        await assert.rejects(
+            page.evaluate(`
+                sessionStorage.setItem('runs', String(Number(sessionStorage.getItem('runs')) + 1));
+                location.href = '/two';
+                await new Promise(() => {});
+            `),
+            {
+                message:
+                    "The page loaded a new document, or closed, before the script finished: its result is lost. It did not run again.",
+            },
+        );
+        await until(() => page.url === `${base}/two` && !browsers.state(5).loading, "the new page");
+        assert.equal(await page.evaluate("sessionStorage.getItem('runs')"), "1");
+    },
+);
+
+test(
     "a click waits for a moving target to stand still, and not for an endless animation",
     real,
     async () => {
