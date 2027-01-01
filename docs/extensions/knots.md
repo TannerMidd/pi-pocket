@@ -87,6 +87,10 @@ await documents.updateWithStore(request, id, store, "save-text", async (tx) => t
 
 `removeWithStore` deletes the rows and the knot the same way. Without a store, `lifecycle.onDelete` cleans up after a delete; the host runs it again until it succeeds.
 
+## Limits
+
+One server keeps at most 10,000 knots and 20,000 links, and one knot has at most 256 links. A query scans the catalog in memory, so keep large sets of rows in your own store and make a knot for the things people share.
+
 ## Live knots
 
 With `liveHub: true`, people can open `/api/knots/:id/stream`: they get `ready`, everyone's `presence`, the knot again when it changes (`knot`), and your events. Send one with `documents.publish(id, "moved", { card: 3 })`. A person who loses the knot gets `closed` at once.
