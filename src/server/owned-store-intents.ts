@@ -12,7 +12,8 @@
  *    database file after a complete checkpoint.
  * 3. One Chord transaction: the intent row goes, and `_pocket_applied_ops` records the op (it travels in snapshots).
  * 4. At open and after a restore, before anything else reaches the store: each intent left is decided by the 4-case
- *    rule (`reconcile`) and never applied twice.
+ *    rule (`reconcile`) and never applied twice. An intent goes only after the barrier of step 2.5, also when Durable
+ *    had its op already (Case 1): that commit can still be only in the WAL.
  *
  * An op whose step 2 the executor refuses for good (`RefusedForGood`, as a row that is gone) is quarantined, at once
  * or at the next open, and the store stays open. One whose step 2 fails otherwise keeps its intent, and holds the ops
@@ -809,6 +810,10 @@ export class IntentJournal {
         const applied = (await this.#access.reserved().applied.get({ op }, context)) !== undefined;
 
         if (entry !== undefined) {
+            if (!(await this.#onDisk())) {
+                throw new HttpError(503, `Pi Pocket is stopping: op ${op} waits.`);
+            }
+
             await this.#finish(intent, entry.durableSeq);
         } else {
             await this.#access.reservedTx(async (tx, tables) => {
@@ -879,6 +884,12 @@ export class IntentJournal {
             });
 
             if (decided === 1) {
+                // Step 2.5 here too: the ledger entry can still be only in Durable's WAL (a crash after step 2).
+                if (!(await this.#onDisk())) {
+                    report.waiting = `${intent.op}: Pi Pocket is stopping before a checkpoint proved it`;
+                    break;
+                }
+
                 await this.#finish(intent, entry!.durableSeq);
                 report.alreadyAppliedOps.push(intent.op);
                 continue;
@@ -920,7 +931,11 @@ export class IntentJournal {
                     break;
                 }
 
-                await this.#barrier.wait(this.#barrier.ticket(), true);
+                if (!(await this.#onDisk())) {
+                    report.waiting = `${intent.op}: Pi Pocket is stopping before a checkpoint proved it`;
+                    break;
+                }
+
                 await this.#finish(intent, step2.durableSeq);
                 (step2.applied ? report.rolledForwardOps : report.alreadyAppliedOps).push(
                     intent.op,
@@ -1078,6 +1093,14 @@ export class IntentJournal {
 
             this.#settleStep3();
         }
+    }
+
+    /**
+     * Step 2.5 for an op that Durable has now, from this process or an earlier one: a checkpoint that starts now proves
+     * every Durable commit so far on disk. False when the barrier closed first: the intent stays for the next open.
+     */
+    #onDisk(): Promise<boolean> {
+        return this.#barrier.wait(this.#barrier.ticket(), true);
     }
 
     /** Step 3: the intent goes (if it is still this op's) and the store records the op as applied. */

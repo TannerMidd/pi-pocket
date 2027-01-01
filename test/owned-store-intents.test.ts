@@ -393,3 +393,48 @@ test("step 3 never runs beside an exclusive turn of the store (a migration, a re
         await f.close();
     }
 });
+
+test("a Case 1 intent goes only after a checkpoint proves its ledger entry on disk", async () => {
+    const f = await openFixture();
+
+    try {
+        let entry = await f.bind(checked);
+        const seq = (await ledger(f))?.lastOpSeq ?? 0;
+
+        // A crash after step 2: the store has the intent, and Durable has the op, in its WAL only.
+        await leaveIntent(entry, "op-wal", seq + 1);
+        await f.harness.commit(async (tx) => {
+            (await tx.doc(storeOpLedgerDoc("ledger"))).lastOpSeq = seq;
+        }, context);
+
+        // A reader holds the Durable WAL: no checkpoint can prove a commit made after it began.
+        const reader = new DatabaseSync(join(f.dataDir, "pocket.sqlite"), { readOnly: true });
+
+        reader.exec("BEGIN");
+        reader.prepare("SELECT count(*) FROM documents").get();
+        await f.harness.commit(async (tx) => {
+            const doc = await tx.doc(storeOpLedgerDoc("ledger"));
+
+            doc.lastDurableSeq += 1;
+            doc.recent.push({ op: "op-wal", opSeq: seq + 1, durableSeq: doc.lastDurableSeq });
+            doc.lastOpSeq = seq + 1;
+        }, context);
+        await f.restart();
+        entry = f.registry.entry("ledger");
+
+        // Case 1 at open: Durable has the op. A power cut now would lose the ledger entry: the intent must stay.
+        let opened = false;
+        const open = entry.gate.exclusive(() => entry.openFiles()).then(() => (opened = true));
+
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(opened, false, "the open waits for the checkpoint before the intent goes");
+        reader.exec("COMMIT");
+        reader.close();
+        await open;
+        assert.deepEqual(entry.lastReconcile?.alreadyAppliedOps, ["op-wal"]);
+        assert.deepEqual(await intents(entry), []);
+        assert.ok(f.barrier.checkpointed > 0);
+    } finally {
+        await f.close();
+    }
+});
