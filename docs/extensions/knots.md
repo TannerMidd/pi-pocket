@@ -46,7 +46,7 @@ const documents = web.defineKnotType({
 });
 ```
 
-A module declares only its own types, `<module>.<name>`; `pocket.*` is the app's. Declare each type once, while the module loads. When the module goes off, its knots stay, with `available: false`: they show in a generic card, and their actions answer 503 until the module comes back.
+A module declares only its own types, `<module>.<name>`; `pocket.*` is the app's. Declare each type once, while the module loads. When the module goes off, its knots stay, with `available: false`: queries still list them, and their actions answer 503 until the module comes back.
 
 The host runs an action only when the caller's role gives its capability. Your handler never decides who may call it. `ctx.principal` says whether a person or an agent acts, and `ctx.request` is the request or tool call, when there is one. A `GET` route runs only an action with `replay: "safe"`: a browser can send a `GET` again. `ctx.updateSummary` reads the role again through the same `throughPlaceId` as the action.
 
@@ -97,7 +97,7 @@ With `liveHub: true`, people can open `/api/knots/:id/stream`: they get `ready`,
 
 ## Show knots
 
-The app's Mesh points are `pocket.knot.view`, `pocket.knot.card`, `pocket.knot.make`, `pocket.knot.actions`, and `pocket.place.view`. Contribute with the knot type or an interface as the `key`. When no module draws a knot, or a view fails, the app shows its generic inspector.
+The app's Mesh points are `pocket.knot.view`, `pocket.knot.card`, `pocket.knot.make`, `pocket.knot.actions`, and `pocket.place.view`. Contribute with the knot type or an interface as the `key`. In this release, the app has no knot screen of its own: a module's page draws knots, and reads these points with [`pocket.usePoint`](reference/pocket.md#usepoint). When no contribution fits a knot, or one fails, draw your own fallback: the app shows no generic inspector yet.
 
 ## Widgets
 
