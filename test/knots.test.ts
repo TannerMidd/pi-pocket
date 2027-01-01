@@ -934,3 +934,54 @@ test("an override knot comes back from the archive only where no other one of it
     assert.equal((await archived(light.json.id, true)).status, 200);
     assert.equal((await archived(dark, false)).status, 200);
 });
+
+test("a knot of a type that is not declared since the start stays archived beside a live one", async () => {
+    const me = app.config.ownerToken;
+    const { newKnotId } = await import("../src/server/knot-catalog.ts");
+
+    load("acme-plain.ts", (web) =>
+        web.defineKnotType!({
+            name: "note",
+            schemaVersion: 1,
+            title: "Note",
+            description: "A plain note.",
+            category: "configuration",
+            capabilities: { read: { label: "Read", atLeast: "viewer" } },
+            actions: {},
+            storage: { mode: "envelope" },
+        }),
+    );
+
+    const view = await share(me, { create: "workspace", name: "Attic" });
+    const attic = view.places.find((each: { name: string }) => each.name === "Attic").id;
+    const made = await call(me, "POST", "/api/knots", {
+        type: "acme-plain.note",
+        name: "Model",
+        placeId: attic,
+    });
+
+    assert.equal(made.status, 201, made.text);
+
+    // After a restart with its module off, nothing declared acme-gone.theme: whether it overrides is not known.
+    const { catalog } = app.depth.knots!.service;
+    const live = newKnotId();
+    const old = newKnotId();
+
+    await catalog.commit(async (_tx, items) => {
+        const row = items[made.json.id]!;
+
+        items[live] = { ...row, id: live, type: "acme-gone.theme", name: "Dark" };
+        items[old] = {
+            ...row,
+            id: old,
+            type: "acme-gone.theme",
+            name: "Light",
+            archivedAt: row.createdAt,
+        };
+    });
+
+    const back = await call(me, "PUT", `/api/knots/${old}/archived`, { archived: false });
+
+    assert.equal(back.status, 409, back.text);
+    assert.notEqual((await call(me, "GET", `/api/knots/${old}`)).json.archivedAt, undefined);
+});
