@@ -1543,6 +1543,8 @@ export class PocketApp {
         // Before any work goes on: an old process could still write.
         await this.agentProcesses.sweep();
         await this.#recoverWorktrees();
+        // Knots move to their host tables (by verified backup only) before owned-store intents resume (beta 5 §2.2).
+        await this.depth.knots?.store.ready().catch(() => {});
         this.harness.resume();
         this.#resumed = true;
         this.#armWake(this.#wakeAt);
