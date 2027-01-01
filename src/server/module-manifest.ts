@@ -777,6 +777,24 @@ export function readManifest(source: ManifestSource): ModuleManifest | undefined
 }
 
 /**
+ * The inspector and danger settings that the manifest gives the actions of knot type `type` (`knots.<type>.actions`,
+ * design §2.2). `staged`: a staged version's files, else the module's folder. None with no manifest. Runs no code.
+ */
+export function manifestKnotActions(
+    module: string,
+    directory: string,
+    staged: ReadonlyMap<string, Buffer> | undefined,
+    type: string,
+): Readonly<Record<string, { readonly inspector?: boolean; readonly danger?: string }>> {
+    const manifest = declaredIn(
+        module,
+        staged === undefined ? folderOf(directory) : filesOf(staged),
+    );
+
+    return manifest?.knots?.[type]?.actions ?? {};
+}
+
+/**
  * The agent entry's tools that the manifest lists (`agent.tools`), as `<module>__<name>` (design §2.5). The loader
  * adds them to the version's tools before the staged trial and before it publishes the browser part, with no agent
  * entry code run. No manifest: none, as in beta 4.
