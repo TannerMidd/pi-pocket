@@ -95,8 +95,8 @@ Give each operation its own `op` id, such as a new UUID for each save. The host 
 
 Since beta 5, knots are indexed records. One server keeps at most 100,000 knots, 100,000 links and 100,000 grant rows, and one knot has at most 256 links and 256 grants. A knot's name, description, summary (at most 8 fields) and storage reference each hold at most 4,096 bytes; a write over a limit is refused with the limit's name. A query uses an index for each way that a caller can see a knot, and then checks the caller's role again for each knot.
 
-- **Writes near the cap are slower.** At 100,000 knots, a write takes about 60 to 170 ms, because the host keeps the tables in memory as Durable documents.
-- **The owner's full list reads every knot.** The owner can see all knots, so a list with no filter reads them all. Filter by type, place or summary.
+- **Writes near the cap are slower.** Each table is 1 Durable document in memory, and a commit costs time in proportion to its size: at 100,000 knots, a write takes about 60 to 170 ms. Reads stay fast (a query's p95 was 1.2 to 5.1 ms at the cap), because the indexes narrow each query. A typical knot takes about 291 bytes, so 100,000 knots take about 29 MB of the 32 MiB of a table.
+- **The owner's full list reads every knot.** The server owner is an admin of every knot, so the owner's query with no type and no place reads them all. A query by type or place, and every query of another person or of an agent, reads only the knots that its indexes reach. As the owner, filter by type or place.
 
 Keep large sets of rows in your own tables, and make a knot for the things that people share.
 

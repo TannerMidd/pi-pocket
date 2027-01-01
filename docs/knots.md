@@ -22,7 +22,7 @@ Knots are on by default. To turn them off, set `experimental.depth.universalKnot
 
 A `participate` grant writes `read` in `pocket.sharing` and the overlay in the same commit. The overlay counts only while that exact edge (its stamp), its group, and its place are live: a revoke or a new grant makes it inert at once, and the next sharing change prunes it.
 
-`pocket.knot-roles` and `pocket.knot-retire` stay live documents in beta 5, in their beta 4 shape: each item has 1 authority.
+`pocket.knot-roles` and `pocket.knot-retire` stay live documents in beta 5, in their beta 4 shape: each item has 1 authority. They change as beta 5 runs: a sharing change prunes stale overlays, and a deleted knot adds a cleanup job. Only the catalog stays as it was after the move.
 
 ## The move from beta 4
 
@@ -32,7 +32,7 @@ Beta 4 kept all knots in 1 document, the catalog (`pocket.knot-catalog`). Beta 5
 2. At the next start, the first knot call moves the knots in pages, then switches to the tables in 1 commit (`pocket.knot-store`). A crash before the switch starts the copy again.
 
 - **With no verified backup, knots stay read-only** on the catalog, and the owner sees a notice that asks for the backup. An empty catalog needs no backup: it moves at once.
-- **A catalog that does not fit the new limits stays where it is.** It stays readable and writable, as in beta 4, and the owner sees each knot that does not fit, with what is over and by how much. After you fix them, make a new backup: the marker must match the catalog as it is now. Then **Try again**, or restart.
+- **A catalog that does not fit the new limits stays where it is.** It stays readable and writable, as in beta 4, and the owner sees each knot that does not fit (Tools → Extensions → Knots), with what is over and by how much. Fix them, then tap **Try again** before the next restart: that server process checked the backup before the fix, so the move goes on. After a restart, the fixed catalog no longer matches the backup's marker, and knots stay read-only until you make a new backup (quit, `pi-pocket backup --verify`, start).
 - After the switch, the catalog keeps its last content and is never written again.
 
 ## Going back
