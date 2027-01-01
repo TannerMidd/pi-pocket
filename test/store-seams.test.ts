@@ -10,6 +10,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import {
     cleanUp,
     lastText,
+    modelTexts,
     newSession,
     openApp,
     owner,
@@ -387,4 +388,40 @@ test("withdrawing a first activation that migrated puts the store back", async (
     assert.equal(app.loader.enabled(file), false);
     assert.deepEqual((await app.depth.ownedStores!.state("gamma")).tableVersions, { events: 1 });
     assert.deepEqual(rows(app, "gamma"), ids);
+});
+
+test("the answers of a change that migrated a store say that its Undo loses the store writes since", async (t) => {
+    const app = await openApp(model, join(root, "store-undo-text"));
+    const dropIns = join(app.dataDir, "extensions");
+    const file = "zeta.ts";
+
+    t.after(() => app.close());
+    write(dropIns, { [file]: storeModule("zeta", 1) });
+    await until(() => app.loader.list().some((each) => each.file === file), file);
+    await app.setExtensionEnabled(owner(app), file, true);
+    await fill(app, "zeta", 1, ["a"]);
+
+    const id = await newSession(app);
+
+    // The tool's answer, as the model reads it: the entry that names the change.
+    const answer = async (action: "apply" | "undo", marker: string) => {
+        await say(
+            app,
+            id,
+            `apply ${JSON.stringify({ kind: "extension_staged", file, action, summary: "zeta" })}`,
+        );
+
+        return (await modelTexts(app, id)).filter((text) => text.includes(marker)).at(-1) ?? "";
+    };
+
+    write(beginStage(dropIns, file).folder, { [file]: storeModule("zeta", 2) });
+    assert.match(
+        await answer("apply", "The staged version of zeta.ts is live"),
+        /Staged undo restores files, and puts the owned store back to its snapshot from before this change: store writes saved since then are lost\./,
+    );
+    assert.match(
+        await answer("undo", "The version from before the last staged change of zeta.ts is live"),
+        /Undo puts the owned store of zeta back to its snapshot from before this change: store writes saved since then are lost\./,
+    );
+    assert.equal(served(app, "zeta"), 1);
 });

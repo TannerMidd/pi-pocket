@@ -59,6 +59,7 @@ import {
     prepareNpm,
     turnOn,
 } from "./npm-extensions.ts";
+import { undoRestoresStore } from "./owned-store-disclosure.ts";
 import type { StagedClient } from "./reload.ts";
 import {
     beginStage,
@@ -1279,8 +1280,14 @@ export class Customizations {
         try {
             let release: Staged | undefined;
 
-            if (action === "apply" && !this.#app.loaderHooks.empty) {
-                lines = this.#reviewLines(readStage(realpathSync.native(this.#folder), file));
+            // An Undo that puts an owned store back to its snapshot says so too.
+            if (!this.#app.loaderHooks.empty) {
+                lines = this.#reviewLines(
+                    (action === "apply" ? readStage : readUndo)(
+                        realpathSync.native(this.#folder),
+                        file,
+                    ),
+                );
             }
 
             if (from?.appTab) {
@@ -1323,7 +1330,7 @@ export class Customizations {
         ].join("\n");
 
         if (client === undefined) {
-            return `${live}\nIts server part loaded. It has no browser part.${action === "undo" ? "" : " Staged undo restores files, not data."}`;
+            return `${live}\nIts server part loaded. It has no browser part.${action === "undo" ? "" : ` ${this.#undoSays(file)}`}`;
         }
 
         const said = await (starting ?? this.#started(file, id, by, client, from, signal));
@@ -1338,7 +1345,7 @@ export class Customizations {
                 said === "started"
                     ? "Its browser part started in the tab that asked. Whether it looks or works right is not known here."
                     : "The tab that asked did not say whether its browser part started. That is not a failure: ask the owner what they see."
-            }\nIts server part loaded and the asking tab prepared setup privately before publication. Other open tabs update separately. View choices did not change.${action === "undo" ? "" : " Staged undo restores files, not data."}`;
+            }\nIts server part loaded and the asking tab prepared setup privately before publication. Other open tabs update separately. View choices did not change.${action === "undo" ? "" : ` ${this.#undoSays(file)}`}`;
         }
 
         if (action === "undo") {
@@ -1346,6 +1353,8 @@ export class Customizations {
         }
 
         // Only that tab's own word, for the very version it tried, brings the files back, and only when nobody saved since.
+        const data = this.#undoData(file, "the new one");
+
         try {
             await this.#app.loader.applyStaged(file, {
                 undo: true,
@@ -1365,8 +1374,49 @@ export class Customizations {
         }
 
         throw new Error(
-            `Applied, and taken back: its browser part threw as it started in the tab that asked. The version before is live again, both parts of it. Data that the new one wrote stays. Begin again to mend it: the refused files are in ${join(this.#folder, ".staged", file.replace(/\.ts$/, ""), "applied", "files")}/.`,
+            `Applied, and taken back: its browser part threw as it started in the tab that asked. The version before is live again, both parts of it. ${data} Begin again to mend it: the refused files are in ${join(this.#folder, ".staged", file.replace(/\.ts$/, ""), "applied", "files")}/.`,
         );
+    }
+
+    /** What a staged Undo of the last change of `file` does: its files, and an owned store that the change migrated. */
+    #undoSays(file: string, does = "restores files"): string {
+        return this.#restoredStores([file]).length > 0
+            ? `Staged undo ${does}, and puts the owned store back to its snapshot from before this change: store writes saved since then are lost.`
+            : `Staged undo ${does}, not data.`;
+    }
+
+    /**
+     * The sentence on data once the last staged change of `files` was taken back (read it before the Undo): an owned
+     * store that the change migrated is back at its snapshot, and what `who` saved there since is gone. `stages`: the
+     * changes of a group's Undo.
+     */
+    #undoData(files: string | readonly string[], who: string, stages?: readonly Staged[]): string {
+        const restored = this.#restoredStores(typeof files === "string" ? [files] : files, stages);
+
+        if (restored.length === 0) {
+            return `Data that ${who} wrote stays.`;
+        }
+
+        return `The owned store of ${restored.join(", ")} is back at its snapshot from before the change: what ${who} saved there since is gone. Other data that ${who} wrote stays.`;
+    }
+
+    /** The modules of `files` whose Undo (in `stages`, else the last staged change) puts an owned store back. */
+    #restoredStores(files: readonly string[], stages?: readonly Staged[]): string[] {
+        const directory = realpathSync.native(this.#folder);
+
+        return files
+            .filter((file) => {
+                try {
+                    return undoRestoresStore(
+                        stages === undefined
+                            ? readUndo(directory, file)
+                            : (stages.find((each) => each.file === file) ?? {}),
+                    );
+                } catch {
+                    return false;
+                }
+            })
+            .map((file) => file.replace(/\.ts$/, ""));
     }
 
     /** Throw once whoever asked may not have a staged version any more: Stop, another person's message, another role. */
@@ -1666,6 +1716,7 @@ export class Customizations {
 
             if (said === "failed") {
                 const { url } = client!;
+                const data = this.#undoData(file, "it");
 
                 await this.#withdraw(file, user, digest, () => {
                     this.#still(conversationId, user.id);
@@ -1689,7 +1740,7 @@ export class Customizations {
 
                 throw end(
                     `${file} was turned on, and is off again: its browser part threw as it started in the tab that asked.`,
-                    ` Its files from before are back. Data that it wrote stays. The refused files are in ${this.#appliedFiles(file)}/. Another version needs a new yes of the owner.`,
+                    ` Its files from before are back. ${data} The refused files are in ${this.#appliedFiles(file)}/. Another version needs a new yes of the owner.`,
                 );
             }
 
@@ -1734,7 +1785,7 @@ export class Customizations {
                         ? []
                         : [`Other people load it too (access: ${access}).`]),
                     "The tab where the owner tapped was told to choose its views, with an Undo that turns it off.",
-                    "Direct saves go live separately. Staged undo turns it off and restores the previous files, not data.",
+                    `Direct saves go live separately. ${this.#undoSays(file, "turns it off and restores the previous files")}`,
                 ].join("\n"),
             });
 
@@ -2003,7 +2054,7 @@ export class Customizations {
                           : `The tab that asked did not say whether the browser part of ${silent.join(", ")} started. That is not a failure: ask the owner what they see.`;
 
                 live.resolve({
-                    said: `The owner allowed it: ${undo ? `the version before of ${helper}` : helper} is live with ${done.group.members.join(", ")}, in one step.\n${started}\nOther open tabs change a moment later, each by itself. Data that they wrote is not part of it.`,
+                    said: `The owner allowed it: ${undo ? `the version before of ${helper}` : helper} is live with ${done.group.members.join(", ")}, in one step.\n${started}\nOther open tabs change a moment later, each by itself. ${undo && this.#restoredStores(done.group.members, done.group.stages).length > 0 ? this.#undoData(done.group.members, "they", done.group.stages) : "Data that they wrote is not part of it."}`,
                 });
 
                 return;
@@ -2017,6 +2068,18 @@ export class Customizations {
                 );
             }
 
+            const data = this.#undoData(
+                done.group.members,
+                "the new code",
+                (() => {
+                    try {
+                        return app.loader.readGroup(done.group.helper, true).stages;
+                    } catch {
+                        return [];
+                    }
+                })(),
+            );
+
             await this.#revertGroup(done, conversationId, user.id, from, signal).catch(
                 (error: unknown) => {
                     throw end(
@@ -2028,7 +2091,7 @@ export class Customizations {
 
             throw end(
                 `${helper} changed, and is back as before with all that uses it: the browser part of ${failed.join(", ")} threw as it started in the tab that asked.`,
-                " Data that the new code wrote stays. Another apply needs a new yes from the owner.",
+                ` ${data} Another apply needs a new yes from the owner.`,
             );
         } catch (error) {
             throw error instanceof HttpError
@@ -2197,6 +2260,7 @@ export class Customizations {
         signal?: AbortSignal,
     ): Promise<string> {
         const user = this.#app.steeringUser(id, by);
+        const data = this.#undoData(file, "it");
 
         try {
             if (user === undefined) {
@@ -2210,7 +2274,7 @@ export class Customizations {
             );
         }
 
-        return `${file} is off, as before the staged version, and ${this.#dropIn(file) === undefined ? "its files are gone from the drop-in folder" : "its files from before are back"}. Data that it wrote stays. That version is in ${this.#appliedFiles(file)}/. To turn it on again needs a new yes of the owner.`;
+        return `${file} is off, as before the staged version, and ${this.#dropIn(file) === undefined ? "its files are gone from the drop-in folder" : "its files from before are back"}. ${data} That version is in ${this.#appliedFiles(file)}/. To turn it on again needs a new yes of the owner.`;
     }
 
     #candidate(
@@ -2625,6 +2689,8 @@ export class Customizations {
                 }
             };
 
+            const data = this.#undoData(file, "it");
+
             if (change.first) {
                 await this.#withdraw(file, user, versionOf(change), current);
             } else {
@@ -2632,9 +2698,7 @@ export class Customizations {
                 await app.moduleChanged();
             }
 
-            throw new Error(
-                "Browser startup failed. The previous files are back. Stored data stays.",
-            );
+            throw new Error(`Browser startup failed. The previous files are back. ${data}`);
         }
 
         const tab = from && this.#asker(from, signal);

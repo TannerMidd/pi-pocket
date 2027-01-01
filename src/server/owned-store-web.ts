@@ -42,7 +42,7 @@ import type { LoaderHook, StageEvent } from "./loader-hooks.ts";
 import { npmHooks } from "./npm-hooks.ts";
 import { STORE_PART_KEY, storeReviewHook } from "./npm-store-review.ts";
 import { checkStoreSpec, ownedStoreHandle, type StoreBindingLike } from "./owned-store.ts";
-import { storedVersions } from "./owned-store-disclosure.ts";
+import { STORE_HOOK, storedVersions, undoStoreLines } from "./owned-store-disclosure.ts";
 import { storeMirrorDoc, storeOpLedgerDoc } from "./owned-store-docs.ts";
 import {
     DurableBarrier,
@@ -62,7 +62,7 @@ import {
 import { OwnedStoreSnapshots, sealKey } from "./owned-store-snapshot.ts";
 
 /** The name of this track's loader and npm hooks. */
-const HOOK = "owned-stores";
+const HOOK = STORE_HOOK;
 
 /** One module version's store. */
 export class StoreBinding implements StoreBindingLike {
@@ -558,7 +558,11 @@ class OwnedStoresService implements OwnedStores {
             },
             onAfterStagePublish: (stage) => this.#release(stage.module),
             onStageWithdraw: (stage) => this.#release(stage.module),
-            reviewLines: (stage) => dropInStoreLines(this.#app.dataDir, stage),
+            // An Undo card says what the Undo does to the store; a new version's, what it declares.
+            reviewLines: (stage) =>
+                stage.change.undo
+                    ? undoStoreLines(stage.module, stage.change)
+                    : dropInStoreLines(this.#app.dataDir, stage),
             extraDigests: (stage) => {
                 const binding = this.#activating.get(stage.module);
 
