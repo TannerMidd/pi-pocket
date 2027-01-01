@@ -67,6 +67,10 @@ The server entry runs once, in the server, with the owner's rights. Notes has 2 
 export default function setup(_host: Host, web: Web) {
     const notes = web.data.table<Note>("notes");
 
+    // In this beta, the server entry still starts its browser and agent entries; the manifest says the same.
+    web.client("notes", { access: "view" });
+    web.agentFacet!("./notes/agent.ts");
+
     web.route("GET", "notes", (request) => notes.query(request, { orderBy: ["-at"], limit: 50 }), {
         access: "view",
     });
@@ -254,8 +258,8 @@ Beta 4 modules keep working. To move one to this model:
 | ----------------------------------------------- | ---------------------------------------------------------------- |
 | `web.records(name, …)`, `web.store({ tables })` | `web.data.table(name)`, with the schema in the manifest          |
 | `withDurable(op, …)`, `updateWithStore`         | `web.data.transaction` or `web.data.job`: the host makes the ids |
-| `web.client(file, { access, editor, screens })` | the manifest's `browser` block                                   |
-| `web.agentFacet(entry)`, `ctx.serviceCall`      | the manifest's `agent` block, `ctx.use`                          |
+| `web.client(file, { access, editor, screens })` | the same call, and the manifest's `browser` block says the same  |
+| `web.agentFacet(entry)`, `ctx.serviceCall`      | the same call with the manifest's `agent` block, and `ctx.use`   |
 | A facet's read through `ctx.serverCall`         | `ctx.data`, with `agent.reads`                                   |
 | `typeof web.store === "function"`               | nothing: every member is there                                   |
 | 2 turn-on cards and Layout choices              | 1 card, with the look                                            |

@@ -756,6 +756,7 @@ export function testWeb(options: TestWebOptions): TestWeb {
         },
         use: (name: string) => services.get(name),
         client: () => {},
+        agentFacet: () => {},
         settings: () => {},
         onDispose: () => {},
         native: (name: string) => {
