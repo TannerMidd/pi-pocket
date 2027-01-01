@@ -4783,6 +4783,13 @@ const flushWaiters = new Set();
 /** The next redraw, or the end of `signal`, whichever comes first. */
 function nextFlush(signal) {
     return new Promise((resolve) => {
+        // An abort before this wait began fires no event: it ends the wait at once.
+        if (signal.aborted) {
+            resolve();
+
+            return;
+        }
+
         const done = () => {
             flushWaiters.delete(done);
             signal.removeEventListener("abort", done);
@@ -4827,6 +4834,11 @@ const REPLACED = Symbol("replaced");
 
 /** 1 source's answer to 1 search: its items, or `REPLACED` when its module loaded again meanwhile. */
 async function askMention({ record, spec }, query, signal) {
+    // Stopped while `liveMention` answered: the abort event has fired already, and no wait below would hear it.
+    if (signal.aborted) {
+        return [];
+    }
+
     const replaced = () => !liveRecord(record) || record.adds.mention.get(spec.id) !== spec;
     let stop;
     const aborted = new Promise((resolve) => {

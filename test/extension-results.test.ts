@@ -525,7 +525,8 @@ test(
             ],
             failed: [],
             stopped: [],
-            old: [],
+            // A source from before an update asks the version that is there now (F bug 6).
+            old: [{ label: "late", hint: "", text: "late" }],
             id: "ext:probe:issue",
             left: 0,
         });
