@@ -6,7 +6,9 @@ import { layoutScope } from "./layout-profiles.js";
 import { prefs, setPrefs } from "./theme.js";
 import {
     chooseViews,
+    chosenLooks,
     conflicts,
+    keepLook,
     refreshViewChoices,
     rivals,
     setViewChoices,
@@ -206,4 +208,143 @@ export function undoLayout() {
     }
 
     last = null;
+}
+
+// ─── App looks ────────────────────────────────────────────────────────────────────
+
+/**
+ * The apps whose modules run in this tab, each with its members: an app's key where the server names it (`entry.app`),
+ * else a module is an app of 1. In the server's order.
+ */
+function appsHere() {
+    const apps = new Map();
+
+    for (const entry of store.state.server?.ui ?? []) {
+        // What ships with the app is the app's own look, not another one to choose.
+        if (entry.shipped === true) {
+            continue;
+        }
+
+        const key = typeof entry.app?.key === "string" ? entry.app.key : entry.module;
+        const title = typeof entry.app?.title === "string" ? entry.app.title : entry.title;
+        const app = apps.get(key) ?? { key, title, modules: [] };
+
+        app.modules.push(entry.module);
+        apps.set(key, app);
+    }
+
+    return apps;
+}
+
+/** What an app's look chooses: the first usable view of each place that its members give, and their names. */
+function lookViews(modules) {
+    const views = {};
+    const parts = [];
+
+    for (const module of modules) {
+        const layout = moduleLayouts(module).get(module);
+
+        for (const [slot, id] of Object.entries(layout?.views ?? {})) {
+            if (views[slot] === undefined && !conflicts(slot, id, views)) {
+                views[slot] = id;
+            }
+        }
+
+        parts.push(...(layout?.parts ?? []));
+    }
+
+    return { views, parts: [...new Set(parts)] };
+}
+
+/**
+ * The looks that this tab can choose (Appearance): each app with views, the parts its look takes, whether it is this
+ * person's choice in this browser now (`chosen`), and its views' disclosures (`reviews`).
+ */
+export function appLooks() {
+    const kept = chosenLooks();
+
+    return [...appsHere().values()]
+        .map((app) => {
+            const { views, parts } = lookViews(app.modules);
+            const reviews = Object.entries(views).flatMap(
+                ([slot, id]) => viewOptions(slot).find((option) => option.id === id)?.review ?? [],
+            );
+
+            return { ...app, views, parts, reviews, chosen: Object.hasOwn(kept, app.key) };
+        })
+        .filter(({ parts, chosen }) => parts.length > 0 || chosen);
+}
+
+/**
+ * Choose an app's look in this tab (the card's Turn on, after its trial passed, or Appearance): the views of all its
+ * members. Choices that the look does not touch stay. Gives its Undo, or null when nothing changed. Undo and
+ * `resetAppLook` put back the earlier choices of the slots that are still as the look left them.
+ */
+export function chooseAppLook(app) {
+    const key = typeof app === "string" ? app : app.key;
+    const found = appsHere().get(key);
+    const modules = found?.modules ?? (typeof app === "object" ? app.modules : []);
+
+    refreshViewChoices();
+    const { views } = lookViews(modules ?? []);
+    const choices = viewChoices();
+    const slots = [
+        ...new Set(Object.keys(views).flatMap((slot) => [slot, ...rivals(slot, choices)])),
+    ];
+
+    if (slots.length === 0) {
+        return null;
+    }
+
+    const choice = changeLayout(() => chooseViews(views), slots);
+
+    if (!choice) {
+        return null;
+    }
+
+    const earlier = chosenLooks()[key];
+
+    // A look chosen again keeps the choices from before the first time: Reset goes back there.
+    keepLook(key, {
+        title: found?.title ?? app.title ?? key,
+        before: { ...choice.before.views, ...earlier?.before },
+        after: { ...earlier?.after, ...choice.after.views },
+    });
+
+    return () => {
+        if (choice.after.person !== store.state.me?.id || choice.after.scope !== layoutScope()) {
+            return false;
+        }
+
+        refreshViewChoices();
+
+        if (last === choice) {
+            last = null;
+        }
+
+        const fresh = restoreViews(choice);
+
+        keepLook(key, earlier ?? null);
+
+        return fresh;
+    };
+}
+
+/**
+ * Put back this person's choices from before the look of `key`, in the slots that are still as the look left them: a
+ * view chosen since stays. Gives whether every slot went back.
+ */
+export function resetAppLook(key) {
+    const look = chosenLooks()[key];
+
+    if (!look) {
+        return false;
+    }
+
+    refreshViewChoices();
+    const fresh = restoreViews({ before: { views: look.before }, after: { views: look.after } });
+
+    keepLook(key, null);
+
+    return fresh;
 }

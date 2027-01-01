@@ -230,3 +230,75 @@ addEventListener("storage", ({ key }) => {
         changed();
     }
 });
+
+// ─── App looks ────────────────────────────────────────────────────────────────────
+
+// An app's look (beta 5 design §2.4 rule 5): the views that its modules give, chosen at once. This person's choices
+// from before it, and those it made, are kept in this browser by app, so that Undo and Reset put the earlier choices
+// back, also after a reload: `{ [personId]: { [appKey]: { title, before: { [slot]: id|null }, after: {...} } } }`.
+const LOOKS = "pocket.looks";
+
+function savedLooks() {
+    try {
+        const value = JSON.parse(localStorage.getItem(LOOKS) ?? "null");
+
+        return isRecord(value) ? value : {};
+    } catch {
+        return {};
+    }
+}
+
+/** A slot's choice in a look record: a view, or null for the app's own. */
+const choiceIn = (value) => (isView(value) ? value : null);
+
+function lookOf(value) {
+    if (!isRecord(value) || !isRecord(value.before) || !isRecord(value.after)) {
+        return null;
+    }
+
+    const slots = Object.keys(value.after);
+
+    return {
+        title: typeof value.title === "string" ? value.title : "",
+        before: Object.fromEntries(slots.map((slot) => [slot, choiceIn(value.before[slot])])),
+        after: Object.fromEntries(slots.map((slot) => [slot, choiceIn(value.after[slot])])),
+    };
+}
+
+/** The looks this person chose in this browser, by app key: each with the choices from before it. */
+export function chosenLooks() {
+    const id = person();
+    const mine = id !== undefined ? savedLooks()[id] : undefined;
+
+    return isRecord(mine)
+        ? Object.fromEntries(
+              Object.entries(mine)
+                  .map(([key, value]) => [key, lookOf(value)])
+                  .filter(([, look]) => look !== null),
+          )
+        : {};
+}
+
+/** Keep the look of `app` (null drops it): what it chose, and what was chosen before. */
+export function keepLook(app, look) {
+    const id = person();
+
+    if (id === undefined) {
+        return;
+    }
+
+    const all = savedLooks();
+    const mine = { ...(isRecord(all[id]) ? all[id] : {}) };
+
+    if (look === null) {
+        delete mine[app];
+    } else {
+        mine[app] = look;
+    }
+
+    try {
+        localStorage.setItem(LOOKS, JSON.stringify({ ...all, [id]: mine }));
+    } catch {
+        // Storage is full or blocked: the look holds, and Reset can only undo it until the page loads again.
+    }
+}
