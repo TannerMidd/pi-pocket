@@ -5,7 +5,7 @@
 // Where it draws:
 // - nowhere, while the host's own transcript and message box show them on screen (the look of beta 4);
 // - at `parts.DecisionsAnchor`, where a whole-window view asks for it;
-// - else in the app's shell, at the bottom of the window.
+// - else in the app's shell, at the top of the window.
 // When something waits, the host checks that the surface is really visible: in the viewport, not hidden, not clipped and
 // not covered at its center. If the check fails, the host draws it again in the browser's top layer, over everything,
 // and a notice says so. An enabled module's browser code runs in this page with the person's rights: the surface holds
@@ -360,14 +360,15 @@ function surfaceElement() {
     return element;
 }
 
-// The shell's place: at the bottom of the window, over the view, as wide as a card.
+// The shell's place: at the top of the window, over the view, as wide as a card. Not at the bottom, where a view's
+// message box usually is.
 const SHELL_STYLE = [
     "position:fixed",
     "left:50%",
     "transform:translateX(-50%)",
-    "bottom:calc(12px + env(safe-area-inset-bottom, 0px))",
+    "top:calc(8px + env(safe-area-inset-top, 0px))",
     "width:min(640px, calc(100vw - 24px))",
-    "max-height:60vh",
+    "max-height:50vh",
     "overflow:auto",
     "z-index:60",
     "padding:8px",
@@ -591,9 +592,9 @@ export function Decisions({ view = "" }) {
 }
 
 /**
- * The other sessions open in panes of this window (`app.js` marks each with `data-open-session`) whose pane does not
- * show them: a read-only pane never shows what waits, and an interactive pane's frame, which has its own surface inside,
- * must be visible on this page. Sorted ids.
+ * The other sessions open in interactive panes of this window (`app.js` marks each with `data-open-session`) whose pane
+ * does not show them: a pane's frame has its own surface inside, and must be visible on this page. Sorted ids. A
+ * read-only reader (`pane:<id>`) is no open session: the person acts in no pane of it.
  */
 function panesNotShown() {
     const ids = new Set();

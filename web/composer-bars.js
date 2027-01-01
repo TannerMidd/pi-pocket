@@ -439,8 +439,46 @@ export function PlanBar({ blocked }) {
     }));
 }
 
-/** Done when: the check Pi works toward, how many checks it took, and a way to drop it. A view draws it. */
+/** The account roles, lowest first: Pi acts with the lowest of the person who asks and everyone who sees the session. */
+const ROLES = ["viewer", "guest", "owner"];
+const ROLE_WORDS = { viewer: "a viewer", guest: "a guest" };
+
+/**
+ * The role Pi acts with when this person sends (beta 5 design §3): only when it is lower than their own, because someone
+ * with a lower role can see the session. Then a block of Pi's is no surprise. The server says the role
+ * (`view.agentRole`); with none, nothing shows.
+ */
+export function PiRole() {
+    const { view, me } = store.state;
+    const role = view.agentRole?.role;
+
+    if (
+        !me ||
+        !ROLE_WORDS[role] ||
+        ROLES.indexOf(role) < 0 ||
+        ROLES.indexOf(role) >= ROLES.indexOf(me.role)
+    ) {
+        return null;
+    }
+
+    return html`<div
+        class="pi-role muted small"
+        data-part="pi-role"
+        title=${`Someone who can see this session is ${ROLE_WORDS[role]}, so Pi acts as ${ROLE_WORDS[role]}: it reads and changes only what ${ROLE_WORDS[role]} may.`}
+    >
+        Pi acts as ${ROLE_WORDS[role]}
+    </div>`;
+}
+
+/**
+ * Done when: the check Pi works toward, how many checks it took, and a way to drop it. A view draws it. The role Pi
+ * acts with shows above it (`PiRole`).
+ */
 export function GoalBar() {
+    return html`<${PiRole} /><${Goal} />`;
+}
+
+function Goal() {
     const { view, conversationId } = store.state;
     const { goal } = view;
 

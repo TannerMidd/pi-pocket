@@ -976,7 +976,8 @@ function App() {
 
         for (const item of model.panes) {
             if (item.id !== conversationId) {
-                // Each pane says which session it holds: the Decisions surface shows what waits there, unless the pane does.
+                // Each interactive pane says which session it holds: the Decisions surface shows what waits there, unless the
+                // pane does.
                 if (interactive) {
                     mounts[`session:${item.id}`] = () => html`<div
                         data-open-session=${item.id}
@@ -992,16 +993,11 @@ function App() {
                 }
 
                 if (listed) {
-                    mounts[`pane:${item.id}`] = () => html`<div
-                        data-open-session=${item.id}
-                        style="display:contents"
-                    >
-                        <${WorkspacePane}
-                            key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
-                            session=${item}
-                            open=${actions.open}
-                        />
-                    </div>`;
+                    mounts[`pane:${item.id}`] = () => html`<${WorkspacePane}
+                        key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
+                        session=${item}
+                        open=${actions.open}
+                    />`;
                 }
             }
         }
