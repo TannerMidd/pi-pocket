@@ -2416,7 +2416,7 @@ buildExtension?(spec: string, action: "install" | "update" | undefined, call: To
 
 Since 1.0.0 · Experimental
 
-Asks the owner to build one extension on this machine: `spec` is `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`. The owner approves the lockfile, then the built files (one card when an approved lockfile builds the same bytes again). Without `action`, it follows what is installed. Feature `depBuilder`.
+Asks the owner to build one extension on this machine: `spec` is `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`. Where an OS network sandbox exists, 1 card shows the lockfile and the built files together. Elsewhere, the owner approves the lockfile, then the built files (one card when an approved lockfile builds the same bytes again). Without `action`, it follows what is installed. After a build update, the notice shows **Undo**. It works offline. Feature `depBuilder`.
 
 The build bundles the package's own dependencies. Server code keeps `pi-pocket/store`, `pi-pocket/api/*`, and a library that Pi Pocket supplies and the package does not have, as imports: they resolve from Pi Pocket when the module loads. Another `pi-pocket` path is refused. As for an npm release, the card of the built files shows the owned store that the server code declares, and the store must match it when the module loads. The receipt and the card hash every file that ships, the package's own files too. A build that does not go live is not approved: the same lockfile asks for both cards again.
 
