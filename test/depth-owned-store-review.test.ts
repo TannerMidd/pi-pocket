@@ -13,6 +13,7 @@ import {
     storeSeam,
 } from "./fixtures/depth-store.ts";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -157,5 +158,115 @@ test("a refused staged change that did not migrate gives the version before its 
         assert.deepEqual(await rowIds(world), ["a", "b"]);
     } finally {
         await world.close();
+    }
+});
+
+test("an intent that Durable refuses is quarantined, and one that fails for now goes before the next op", async (t) => {
+    const world = await openWorld(["ownedStores", "recordsV2"]);
+    const data = world.data;
+    let open = true;
+
+    try {
+        // `patch` writes one kv.patch value; `durable` with a record removes a row that was never there.
+        await startEvents(
+            t,
+            world,
+            eventsModule()
+                .replace(
+                    "[{ add: { op } }]",
+                    '[{ remove: "11111111-1111-4111-8111-111111111111" }]',
+                )
+                .replace(
+                    /\};\n$/,
+                    `    web.route("POST", "patch", async (r: any) => {
+        await store.withDurable(r.body.op, async (tx: any) => tx.put(Events, row(r.body.op)), {
+            kind: "kv.patch", namespace: "keys", patch: { k: r.body.value },
+        });
+
+        return { ok: true };
+    });
+};\n`,
+                ),
+        );
+
+        const seam = storeSeam(t, world);
+        const stores = world.app.depth.ownedStores!;
+        const kvPatch = stores.ops.get("kv.patch")!;
+        let hiccups = 1;
+
+        // Step 2 of the first op fails for now (storage trouble), as the next one begins.
+        stores.ops.register("kv.patch", {
+            ...kvPatch,
+            async apply(tx, module, op) {
+                if (hiccups-- > 0) {
+                    throw new Error("the disk hiccupped");
+                }
+
+                await kvPatch.apply(tx, module, op);
+            },
+        });
+
+        const first = await world.call(`x/${STORE_MODULE}/patch`, {
+            body: { op: "op-old", value: "old" },
+        });
+
+        assert.equal(first.status, 503, first.text);
+        await ok(world.call(`x/${STORE_MODULE}/patch`, { body: { op: "op-new", value: "new" } }));
+
+        let state = await seam.state(STORE_MODULE);
+
+        // Durable took the old op before the new one, so the newer value is the one that stays.
+        assert.deepEqual(
+            state.ledger.recent.map(({ op }) => op).filter((op) => op.startsWith("op-")),
+            ["op-old", "op-new"],
+        );
+        assert.equal(state.mirror.namespaces.keys?.k, "new");
+
+        // An op whose Durable change is refused for good, left in the store by a crash after Step 1.
+        await world.close();
+        open = false;
+
+        const child = spawn(
+            process.execPath,
+            [
+                join(import.meta.dirname, "fixtures", "depth-store-child.ts"),
+                data,
+                "after-step-1",
+                "op-gone",
+                "record",
+            ],
+            {
+                env: { ...process.env, PI_POCKET_DEPTH_RECORDS_V2: "1" },
+                stdio: ["ignore", "pipe", "inherit"],
+            },
+        );
+        const exited = new Promise((done) => child.once("exit", done));
+
+        await new Promise<void>((paused, failed) => {
+            child.stdout.on("data", (chunk) => String(chunk).includes("paused") && paused());
+            void exited.then(() => failed(new Error("the child ended before Step 1")));
+        });
+        child.kill("SIGKILL");
+        await exited;
+
+        // Each start opens the store: the refused intent is quarantined, never applied, and the rows are there.
+        for (const round of [1, 2]) {
+            await world.restart(["ownedStores", "recordsV2"]);
+            open = true;
+            state = await storeSeam(t, world).state(STORE_MODULE);
+
+            assert.deepEqual(state.pendingIntents, [], `start ${round}`);
+            assert.deepEqual(
+                state.quarantinedIntents.map(({ op, reason }) => [op, /^refused/.test(reason)]),
+                [["op-gone", true]],
+                `start ${round}`,
+            );
+            assert.equal(state.mirror.namespaces.keys?.k, "new", `start ${round}`);
+            assert.ok((await rowIds(world)).includes("d-op-gone"), `start ${round}`);
+        }
+    } finally {
+        if (open) {
+            await world.close();
+        }
     }
 });
