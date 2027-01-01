@@ -2150,7 +2150,9 @@ export class ExtensionLoader {
             }
 
             const withdrawing = options.expected !== undefined;
-            const change = options.removal ?? readUndo(directory, file, withdrawing);
+            // The Undo that was checked is the one taken back: it is not read again.
+            const change =
+                options.removal ?? options.approved ?? readUndo(directory, file, withdrawing);
 
             if (options.removal) {
                 checkStage(directory, change);

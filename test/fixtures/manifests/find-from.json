@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "find-from",
+        "api": 2,
+        "server": "find-from.ts",
+        "browser": {
+            "entry": "find-from.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

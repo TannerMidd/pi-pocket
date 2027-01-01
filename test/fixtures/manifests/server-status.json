@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "server-status",
+        "api": 1,
+        "server": "server-status.ts",
+        "browser": {
+            "entry": "server-status.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

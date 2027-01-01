@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "table-viewer",
+        "api": 2,
+        "server": "table-viewer.ts",
+        "browser": {
+            "entry": "table-viewer.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

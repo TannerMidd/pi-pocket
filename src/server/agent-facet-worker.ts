@@ -322,7 +322,7 @@ export class FacetRuntime {
     readonly #end: () => void;
     readonly #modules = new Map<string, ModuleState>();
     /** The step that runs now, for the calls that a facet makes of the server. */
-    readonly #steps = new AsyncLocalStorage<{ ask: number; module: string }>();
+    readonly #steps = new AsyncLocalStorage<{ ask: number; module: string; op: FacetAsk["op"] }>();
     readonly #rpcs = new Map<number, (sent: Sent) => void>();
     /** The folder of each loaded revision, by module: a fault's stack names its facet. */
     readonly #folders = new Map<string, string>();
@@ -358,7 +358,7 @@ export class FacetRuntime {
         active.inFlight++;
 
         try {
-            return await this.#steps.run({ ask: id, module: ask.module }, () =>
+            return await this.#steps.run({ ask: id, module: ask.module, op: ask.op }, () =>
                 this.#step(state, active, ask, signal),
             );
         } finally {
@@ -470,8 +470,14 @@ export class FacetRuntime {
 
             state.settings = ask.settings;
 
-            const context = this.#context(ask.module, ask.revision, ask.session, state);
-            const facet = await this.#steps.run({ ask: id, module: ask.module }, () =>
+            const context = this.#context(
+                ask.module,
+                ask.revision,
+                ask.session,
+                state,
+                ask.data === true,
+            );
+            const facet = await this.#steps.run({ ask: id, module: ask.module, op: "load" }, () =>
                 within(
                     Promise.resolve((loaded.default as (context: unknown) => unknown)(context)),
                     FACET_LIMITS.setupMs,
@@ -551,9 +557,36 @@ export class FacetRuntime {
         revision: string,
         session: FacetSession,
         state: ModuleState,
+        data: boolean,
     ): AgentFacetContext {
         const call = (target: FacetTarget, payload?: unknown, signal?: AbortSignal) =>
             this.#rpc(module, target, payload, signal);
+        // `ctx.use(service)`: each method of the service as an async call. Not a thenable, so it can be awaited.
+        const use = (service: string) =>
+            new Proxy(Object.freeze({}), {
+                get: (_target, method) =>
+                    typeof method !== "string" || method === "then"
+                        ? undefined
+                        : (payload?: unknown, signal?: AbortSignal) =>
+                              call(
+                                  { kind: "service", service: String(service), method },
+                                  payload,
+                                  signal,
+                              ),
+            });
+        // `ctx.data`, only with `agent.reads`: declared reads, in the facet's own tool calls (`data-web.ts`).
+        const tables = Object.freeze({
+            table: (name: string) => {
+                const table = String(name);
+
+                return Object.freeze({
+                    get: (key: unknown, signal?: AbortSignal) =>
+                        call({ kind: "data", op: "get", table }, { key }, signal),
+                    query: (query?: unknown, signal?: AbortSignal) =>
+                        call({ kind: "data", op: "query", table }, { query }, signal),
+                });
+            },
+        });
 
         return Object.freeze({
             module,
@@ -578,6 +611,8 @@ export class FacetRuntime {
                 get: (...args: unknown[]) => call({ kind: "knots", op: "get" }, args),
                 invoke: (...args: unknown[]) => call({ kind: "knots", op: "invoke" }, args),
             }) as never,
+            use: use as never,
+            ...(data ? { data: tables as never } : {}),
             env: this.#envIn(session.cwd),
             log: (text: string) =>
                 this.#say({
@@ -600,6 +635,15 @@ export class FacetRuntime {
             return Promise.reject(
                 new Error(
                     "A facet calls the server only while the host waits for one of its steps: a tool call, a section, or a hook.",
+                ),
+            );
+        }
+
+        // The host refuses it too: a section, a hook or a load has no tool call to read for.
+        if (target.kind === "data" && step.op !== "call") {
+            return Promise.reject(
+                new Error(
+                    "ctx.data reads only in one of the facet's own tool calls: sections and hooks use ctx.serverCall.",
                 ),
             );
         }

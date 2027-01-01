@@ -1,0 +1,13 @@
+{
+    "manifest": {
+        "name": "trace",
+        "api": 1,
+        "server": "trace.ts",
+        "browser": {
+            "entry": "trace.js",
+            "access": "owner",
+            "transcript": true
+        }
+    },
+    "origin": "derived"
+}

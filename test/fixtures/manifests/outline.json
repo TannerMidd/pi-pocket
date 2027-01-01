@@ -1,0 +1,13 @@
+{
+    "manifest": {
+        "name": "outline",
+        "api": 2,
+        "server": "outline.ts",
+        "browser": {
+            "entry": "outline/index.js",
+            "access": "owner",
+            "editor": true
+        }
+    },
+    "origin": "derived"
+}

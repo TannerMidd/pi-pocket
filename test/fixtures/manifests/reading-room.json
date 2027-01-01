@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "reading-room",
+        "api": 2,
+        "server": "reading-room.ts",
+        "browser": {
+            "entry": "reading-room.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

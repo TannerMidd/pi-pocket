@@ -190,6 +190,10 @@ function builder(t: TestContext, world: DepthWorld): DepBuilderSeam | undefined 
         return undefined;
     }
 
+    // These tests follow the 2 cards of `env-only-fallback` on every machine (beta 5 §2.4 rule 3). With an OS network
+    // sandbox, 1 card shows both (`dep-builder.test.ts`).
+    world.app.depth.depBuilder!.noSandbox = true;
+
     return seam;
 }
 
@@ -231,14 +235,7 @@ test("a prebuilt native addon is locked, built offline, checked, loaded, and und
             assert.equal(npm.fetched.includes(tarball), platform === HOST, platform);
         }
 
-        assert.ok(
-            process.platform === "darwin"
-                ? locked.sandboxMode === "macos-seatbelt"
-                : process.platform === "linux"
-                  ? ["linux-unshare", "env-only-fallback"].includes(locked.sandboxMode)
-                  : locked.sandboxMode === "env-only-fallback",
-            locked.sandboxMode,
-        );
+        assert.equal(locked.sandboxMode, "env-only-fallback");
         assert.deepEqual(codeRan(), [], "no code before approval");
 
         // Stage B offline, then Phase 2: every built byte has its hash, and no install script ran.
@@ -281,14 +278,31 @@ test("a prebuilt native addon is locked, built offline, checked, loaded, and und
             type: "object",
         });
 
-        // The same lockfile again: one combined card.
-        const again = await build<BuildCombinedPreview>(world, "preview-lockfile", {
-            spec: `${NAME}@1.0.0`,
-        });
+        // The same lockfile again: without an OS network sandbox, the lockfile card first (nothing is built before the
+        // tap). With one, 1 combined card that says it is the build approved before.
+        const again = await build<BuildCombinedPreview | BuildLockfilePreview>(
+            world,
+            "preview-lockfile",
+            { spec: `${NAME}@1.0.0` },
+        );
 
-        assert.equal(again.phase, "combined");
-        assert.equal(again.deterministicMatch, true);
-        assert.equal(again.artifacts.receipt.buildDigest, built.receipt.buildDigest);
+        assert.equal(again.phase, "lockfile");
+
+        const sandbox = world.app.depth.depBuilder!;
+
+        sandbox.noSandbox = false;
+
+        if (sandbox.status().sandboxMode !== "env-only-fallback") {
+            const one = await build<BuildCombinedPreview>(world, "preview-lockfile", {
+                spec: `${NAME}@1.0.0`,
+            });
+
+            assert.equal(one.phase, "combined");
+            assert.equal(one.deterministicMatch, true);
+            assert.equal(one.artifacts.receipt.buildDigest, built.receipt.buildDigest);
+        }
+
+        sandbox.noSandbox = true;
 
         // v2, then Undo: v1 again, offline, from the kept artifacts.
         publishDemo(npm, "1.1.0");

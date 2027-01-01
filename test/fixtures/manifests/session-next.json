@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "session-next",
+        "api": 2,
+        "server": "session-next.ts",
+        "browser": {
+            "entry": "session-next.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

@@ -85,6 +85,43 @@ export function nameAt(path: string): string {
     return rest;
 }
 
+/** Sidecar libraries of one native addon, at most. */
+export const MAX_LIBRARIES = 16;
+
+const LIBRARY = /^(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*\/){0,5}[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
+
+/**
+ * Where a sidecar library stays beside its addon: its path relative to the folder of `binaryPath` in the package, so a
+ * link by `@loader_path`, `$ORIGIN` or the same folder on Windows finds it. Throws when it is not in that folder or
+ * below it, or when it takes the addon's own name.
+ */
+export function besideAddon(addon: string, binaryPath: string, library: unknown): string {
+    const folder = binaryPath.includes("/")
+        ? binaryPath.slice(0, binaryPath.lastIndexOf("/") + 1)
+        : "";
+    const refuse = () =>
+        bad(
+            `The native addon ${addon}: each library must be a file in the folder of ${binaryPath} or below it, not ${JSON.stringify(library)}.`,
+        );
+
+    if (
+        typeof library !== "string" ||
+        library.length > 200 ||
+        library.split("/").includes("..") ||
+        !library.startsWith(folder)
+    ) {
+        throw refuse();
+    }
+
+    const beside = library.slice(folder.length);
+
+    if (!LIBRARY.test(beside) || beside === `${addon}.node` || library === binaryPath) {
+        throw refuse();
+    }
+
+    return beside;
+}
+
 /** Check a lockfile read back from disk or memory, seal included. Throws in words for the owner. */
 export function checkLockfile(value: unknown, module?: string): PocketDepsLockfile {
     const lock = value as PocketDepsLockfile;
@@ -139,9 +176,21 @@ export function checkLockfile(value: unknown, module?: string): PocketDepsLockfi
             owner[1].integrity !== binary.tarballIntegrity ||
             binary.platform !== lock.platform ||
             typeof binary.addon !== "string" ||
-            typeof binary.binaryPath !== "string"
+            typeof binary.binaryPath !== "string" ||
+            (binary.libraries !== undefined &&
+                (!Array.isArray(binary.libraries) ||
+                    binary.libraries.length === 0 ||
+                    binary.libraries.length > MAX_LIBRARIES))
         ) {
             throw invalid(`native binary ${binary.addon}`);
+        }
+
+        for (const library of binary.libraries ?? []) {
+            try {
+                besideAddon(binary.addon, binary.binaryPath, library);
+            } catch {
+                throw invalid(`library ${String(library)} of native binary ${binary.addon}`);
+            }
         }
     }
 

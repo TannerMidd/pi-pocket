@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "review-links",
+        "api": 1,
+        "server": "review-links.ts",
+        "browser": {
+            "entry": "review-links.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

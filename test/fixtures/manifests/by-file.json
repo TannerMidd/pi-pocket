@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "by-file",
+        "api": 1,
+        "server": "by-file.ts",
+        "browser": {
+            "entry": "by-file.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}

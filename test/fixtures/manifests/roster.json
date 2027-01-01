@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "roster",
+        "api": 2,
+        "server": "roster.ts",
+        "browser": {
+            "entry": "roster.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}
