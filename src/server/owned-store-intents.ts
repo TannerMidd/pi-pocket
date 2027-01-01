@@ -108,6 +108,10 @@ export interface JournalAccess {
     reservedTx<T>(work: (tx: Tx, tables: ReservedTables) => Promise<T>): Promise<T>;
     /** The reserved tables of the current object, for reads. */
     reserved(): ReservedTables;
+    /** A shared turn of the store's gate (`StoreGate`): no migration, restore or reopen runs beside `work`. */
+    shared<T>(work: () => Promise<T>): Promise<T>;
+    /** Whether an exclusive turn of the gate runs now (a migration's snapshot): step 3 waits for its end. */
+    exclusive(): boolean;
 }
 
 /** What the journal needs of Pi Durable. */
@@ -502,6 +506,8 @@ export class IntentJournal {
      * that Durable takes the ops in their order and an old value never lands over a newer one.
      */
     #stalled = false;
+    /** Goes up at each open: a step 3 from before it leaves its intent to that open's reconcile. */
+    #opened = 0;
     /** Snapshots between their `VACUUM INTO` and their pins' registration: the ledger keeps its whole window. */
     inFlightSnapshots = 0;
 
@@ -536,6 +542,7 @@ export class IntentJournal {
     reset(): void {
         this.#nextOpSeq = undefined;
         this.#stalled = false;
+        this.#opened++;
         this.#awaitingStep3.clear();
         this.#settleStep3();
     }
@@ -619,7 +626,8 @@ export class IntentJournal {
 
     /** Resolves once no op of this process waits for step 3, or after `ms`. */
     async drain(ms: number): Promise<void> {
-        if (this.#awaitingStep3.size === 0) {
+        // Step 3 takes a shared turn: in an exclusive one (a migration's snapshot), it cannot run before the end.
+        if (this.#awaitingStep3.size === 0 || this.#access.exclusive()) {
             return;
         }
 
@@ -924,6 +932,8 @@ export class IntentJournal {
 
     /** Steps 2.5 and 3, after the caller has its answer. A failure leaves the intent for the next open. */
     async #step3Later(intent: IntentRow, durableSeq: number, ticket: number): Promise<void> {
+        const opened = this.#opened;
+
         try {
             if (!(await this.#barrier.wait(ticket))) {
                 return;
@@ -936,7 +946,13 @@ export class IntentJournal {
                 durableSeq: ticket,
                 checkpointedSeq: this.#barrier.checkpointed,
             });
-            await this.#finish(intent, durableSeq);
+            // In a shared turn of the gate: never beside a migration, a restore or a reopen. After a reopen, that
+            // open's reconcile has decided the intent.
+            await this.#access.shared(async () => {
+                if (this.#opened === opened) {
+                    await this.#finish(intent, durableSeq);
+                }
+            });
         } catch (error) {
             this.#log(`${this.module}: op ${intent.op} keeps its intent: ${describe(error)}`);
         } finally {

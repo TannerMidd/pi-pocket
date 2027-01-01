@@ -92,6 +92,11 @@ export class StoreGate {
     #exclusive = false;
     readonly #waiting: { exclusive: boolean; start: () => void }[] = [];
 
+    /** Whether an exclusive turn runs now. */
+    get exclusiveNow(): boolean {
+        return this.#exclusive;
+    }
+
     async shared<T>(work: () => Promise<T>): Promise<T> {
         await this.#enter(false);
 
@@ -191,6 +196,8 @@ export class StoreEntry {
                 module,
                 reservedTx: (work) => this.#reservedTx(work),
                 reserved: () => this.live().reserved,
+                shared: (work) => this.gate.shared(work),
+                exclusive: () => this.gate.exclusiveNow,
             },
             options.durable,
             options.barrier,

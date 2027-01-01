@@ -357,3 +357,39 @@ test("an open whose reconcile fails closes the store again, and the next open de
         await f.close();
     }
 });
+
+test("step 3 never runs beside an exclusive turn of the store (a migration, a restore)", async () => {
+    const held = gate("before-step-3", "op-1");
+    const f = await openFixture({ pause: held.pause });
+
+    try {
+        const entry = await f.bind(checked);
+        const store = f.handle(checked);
+
+        await store.withDurable(
+            "op-1",
+            async (tx) => tx.put(Items, { id: "a", amount: 1 }),
+            patch("op-1"),
+        );
+        await held.arrived;
+
+        // Step 3 may go on now, but the store is in an exclusive turn: it waits for its end.
+        const during = await entry.gate.exclusive(async () => {
+            held.release();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            return intents(entry);
+        });
+
+        assert.deepEqual(during, ["op-1"]);
+
+        for (let wait = 0; wait < 100 && (await intents(entry)).length > 0; wait++) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+
+        assert.deepEqual(await intents(entry), []);
+        assert.ok(await entry.live().reserved.applied.get({ op: "op-1" }, context));
+    } finally {
+        await f.close();
+    }
+});
