@@ -2636,6 +2636,12 @@ export class PocketApp {
         return true;
     }
 
+    /**
+     * The owner notices of the start that no tab received (the knots' read-only or held notice, for one): the owner's
+     * first tab gets them when it connects. Undefined once an owner tab connected.
+     */
+    #startNotices: { level: "info" | "warning" | "error"; message: string }[] | undefined = [];
+
     /** A notice for the owner's tabs alone: about what only they may change. */
     ownerNotice(level: "info" | "warning" | "error", message: string): void {
         this.#log(`[${level}] ${message}`);
@@ -2644,6 +2650,10 @@ export class PocketApp {
             if (client.user.role === "owner") {
                 client.send("notice", { level, message, global: true });
             }
+        }
+
+        if (this.#startNotices !== undefined && this.#startNotices.length < 20) {
+            this.#startNotices.push({ level, message });
         }
     }
 
@@ -2742,6 +2752,14 @@ export class PocketApp {
 
         if (client.user.role === "owner" && this.themes.failure !== undefined) {
             client.send("notice", { level: "warning", message: this.themes.failure, global: true });
+        }
+
+        if (client.user.role === "owner" && this.#startNotices !== undefined) {
+            for (const notice of this.#startNotices) {
+                client.send("notice", { ...notice, global: true });
+            }
+
+            this.#startNotices = undefined;
         }
 
         if (arriving) {
