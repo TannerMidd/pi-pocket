@@ -1,5 +1,5 @@
-// The look of an app, Track E (beta 5 design §2.4 rule 5): chosen in the tab at once, taken back by Undo, and put back later by
-// Reset in Appearance, with a choice made since left as it is.
+// The look of an app (beta 5 design §2.4 rule 5, `chooseAppLook`): chosen in the tab at once, taken back by Undo, and
+// put back later by Reset in Appearance, with a choice made since left as it is.
 import {
     cleanUp,
     loopback,
