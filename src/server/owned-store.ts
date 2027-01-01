@@ -19,6 +19,9 @@ import type {
 import { HttpError } from "./errors.ts";
 import {
     IntentsTable,
+    type JournalItem,
+    type JournalOutcome,
+    type JournalRows,
     QuarantinedIntentsTable,
     RESERVED_TABLE_PREFIX,
 } from "./owned-store-intents.ts";
@@ -161,7 +164,7 @@ function argsValidator(def: OwnedQueryDef): Validator {
 }
 
 /** The live handle of `def`, if the store serves the same version of it. */
-function tableOf(live: LiveObject, def: OwnedTable): Table<never, never> {
+export function tableOf(live: LiveObject, def: OwnedTable): Table<never, never> {
     const served = live.tables.get(def?.name);
 
     if (served === undefined) {
@@ -225,13 +228,64 @@ function wrapTx(
     } satisfies OwnedStoreTx) as OwnedStoreTx;
 }
 
-/** The `OwnedStore` a module version gets from `web.store`. */
-export function ownedStoreHandle<Q extends Record<string, OwnedQueryDef>>(
+/** A store's gated turns for one module version: what `ownedStoreHandle` and `web.data` (`data-web.ts`) use. */
+export interface StoreAccess {
+    /** One turn of the store's gate for this version; a stopped store opens again after it. */
+    use<T>(work: (entry: StoreEntry, live: LiveObject) => Promise<T>): Promise<T>;
+    /** One quota-checked transaction of `fn`, plus `extra` writes of the host. */
+    transaction<T>(
+        entry: StoreEntry,
+        fn: (tx: OwnedStoreTx) => Promise<T>,
+        ctx: Context,
+        extra?: (tx: Tx, live: LiveObject) => number,
+    ): Promise<T>;
+    /**
+     * 1 operation through the intent journal: `write`'s rows and the item's intents commit together, or none do. The
+     * operations of 1 turn of the event loop share 1 store transaction, 1 Durable commit and 1 checkpoint (group
+     * commit); each has its own outcome.
+     */
+    journal<T>(
+        item: JournalItem,
+        write: (tx: OwnedStoreTx) => Promise<T>,
+        ctx?: Context,
+    ): Promise<JournalOutcome<T>>;
+}
+
+/**
+ * For tests: how long each store commit holds the thread after it, as a synchronous `fsync` of a `synchronous = FULL`
+ * commit does on Windows (about 20 ms, F bug 5). 0 here.
+ */
+export const storeTesting = { syncMs: 0 };
+
+function holdSync(): void {
+    const until = performance.now() + storeTesting.syncMs;
+
+    while (performance.now() < until) {
+        // Held, as a blocking sync is.
+    }
+}
+
+/** The most operations of 1 group commit. */
+const MAX_GROUP = 256;
+
+const accesses = new WeakMap<StoreBindingLike, StoreAccess>();
+
+/** The gated turns of `binding` (`StoreAccess`), 1 for each binding. */
+export function storeAccess(
     binding: StoreBindingLike,
     log: (line: string) => void = () => {},
-): OwnedStore<Q> {
-    const { spec } = binding;
+): StoreAccess {
+    let access = accesses.get(binding);
 
+    if (access === undefined) {
+        access = newStoreAccess(binding, log);
+        accesses.set(binding, access);
+    }
+
+    return access;
+}
+
+function newStoreAccess(binding: StoreBindingLike, log: (line: string) => void): StoreAccess {
     /** One turn of the store's gate for this version; a stopped store opens again after it. */
     const use = async <T>(
         work: (entry: StoreEntry, live: LiveObject) => Promise<T>,
@@ -307,23 +361,156 @@ export function ownedStoreHandle<Q extends Record<string, OwnedQueryDef>>(
     ): Promise<T> => {
         let bytes = 0;
 
-        return entry.transaction(
-            async (tx, live) => {
-                const checks: (() => void | Promise<void>)[] = [];
-                const result = await fn(wrapTx(tx, live, (more) => (bytes += more), checks));
+        return entry
+            .transaction(
+                async (tx, live) => {
+                    const checks: (() => void | Promise<void>)[] = [];
+                    const result = await fn(wrapTx(tx, live, (more) => (bytes += more), checks));
 
-                for (const check of checks) {
-                    await check();
-                }
+                    for (const check of checks) {
+                        await check();
+                    }
 
-                bytes += extra?.(tx, live) ?? 0;
+                    bytes += extra?.(tx, live) ?? 0;
+
+                    return result;
+                },
+                () => bytes,
+                ctx,
+            )
+            .then((result) => {
+                holdSync();
 
                 return result;
-            },
-            () => bytes,
-            ctx,
+            });
+    };
+
+    type Pending = {
+        item: JournalItem;
+        write: (tx: OwnedStoreTx) => Promise<unknown>;
+        ctx: Context;
+        resolve: (outcome: JournalOutcome<unknown>) => void;
+    };
+
+    const pending: Pending[] = [];
+    let scheduled = false;
+
+    /** Host rows of 1 item: its intents, or its op as applied. */
+    const hostRows = (tx: Tx, live: LiveObject, rows: JournalRows) => {
+        let bytes = 0;
+
+        for (const intent of rows.intents) {
+            tx.put(live.reserved.intents, intent as never);
+            bytes += estimateWrite(intent);
+        }
+
+        if (rows.applied !== undefined) {
+            tx.put(live.reserved.applied, rows.applied as never);
+            bytes += estimateWrite(rows.applied);
+        }
+
+        return bytes;
+    };
+
+    const flush = () => {
+        scheduled = false;
+
+        const batch = pending.splice(0, MAX_GROUP);
+
+        if (pending.length > 0) {
+            scheduled = true;
+            setImmediate(flush);
+        }
+
+        const step1 = async (
+            entry: StoreEntry,
+            rows: readonly JournalRows[],
+        ): Promise<PromiseSettledResult<unknown>[]> => {
+            const items = rows.map((each) => batch[each.item]!);
+
+            if (items.length > 1) {
+                try {
+                    const values = await transaction(
+                        entry,
+                        async (tx) => {
+                            const out: unknown[] = [];
+
+                            for (const each of items) {
+                                out.push(await each.write(tx));
+                            }
+
+                            return out;
+                        },
+                        BACKGROUND_CONTEXT,
+                        (tx, object) =>
+                            rows.reduce((sum, each) => sum + hostRows(tx, object, each), 0),
+                    );
+
+                    return values.map((value) => ({ status: "fulfilled", value }));
+                } catch {
+                    // Each one alone, so that one bad item does not refuse the others.
+                }
+            }
+
+            const settled: PromiseSettledResult<unknown>[] = [];
+
+            for (const [at, each] of items.entries()) {
+                try {
+                    settled.push({
+                        status: "fulfilled",
+                        value: await transaction(entry, each.write, each.ctx, (tx, object) =>
+                            hostRows(tx, object, rows[at]!),
+                        ),
+                    });
+                } catch (reason) {
+                    settled.push({ status: "rejected", reason });
+                }
+            }
+
+            return settled;
+        };
+
+        use((entry) =>
+            entry.journal.runGroup(
+                batch.map(({ item }) => item),
+                (rows) => step1(entry, rows),
+            ),
+        ).then(
+            (outcomes) => batch.forEach((each, at) => each.resolve(outcomes[at]!)),
+            (error: unknown) =>
+                batch.forEach((each) => each.resolve({ outcome: "refused", error })),
         );
     };
+
+    const journal = <T>(
+        item: JournalItem,
+        write: (tx: OwnedStoreTx) => Promise<T>,
+        ctx: Context = BACKGROUND_CONTEXT,
+    ): Promise<JournalOutcome<T>> =>
+        new Promise((resolve) => {
+            pending.push({
+                item,
+                write,
+                ctx,
+                resolve: resolve as (outcome: JournalOutcome<unknown>) => void,
+            });
+
+            if (!scheduled) {
+                scheduled = true;
+                setImmediate(flush);
+            }
+        });
+
+    return { use, transaction, journal };
+}
+
+/** The `OwnedStore` a module version gets from `web.store`. */
+export function ownedStoreHandle<Q extends Record<string, OwnedQueryDef>>(
+    binding: StoreBindingLike,
+    log: (line: string) => void = () => {},
+): OwnedStore<Q> {
+    const { spec } = binding;
+    const { use, transaction, journal } = storeAccess(binding, log);
 
     const queries: Record<string, unknown> = {};
 
@@ -452,15 +639,13 @@ export function ownedStoreHandle<Q extends Record<string, OwnedQueryDef>>(
                 throw bad("withDurable takes a function that writes the rows.");
             }
 
-            return use((entry) =>
-                entry.journal.run(op, durableOp, (intent) =>
-                    transaction(entry, writeRows, ctx, (tx, live) => {
-                        tx.put(live.reserved.intents, intent as never);
+            const outcome = await journal({ op, intents: [durableOp] }, writeRows, ctx);
 
-                        return estimateWrite(intent);
-                    }),
-                ),
-            );
+            if (outcome.outcome === "applied") {
+                return outcome.value;
+            }
+
+            throw outcome.error;
         },
         stats: () =>
             use(async (entry, live) => ({

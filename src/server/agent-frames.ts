@@ -29,6 +29,8 @@ export type FacetAsk =
           entry: string;
           session: FacetSession;
           settings: Record<string, unknown>;
+          /** The manifest declares `agent.reads`: the facet gets `ctx.data`. */
+          data?: boolean;
       }
     | {
           op: "call";
@@ -48,7 +50,9 @@ export type FacetAsk =
 export type FacetTarget =
     | { kind: "server"; method: string }
     | { kind: "service"; service: string; method: string }
-    | { kind: "knots"; op: "query" | "get" | "invoke" };
+    | { kind: "knots"; op: "query" | "get" | "invoke" }
+    /** `ctx.data`: a declared read, only in a tool call (`data-web.ts` `agentRead`). */
+    | { kind: "data"; op: "get" | "query"; table: string };
 
 export type Ask =
     /** First of all: what its commands get besides the process's own environment. */

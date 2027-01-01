@@ -8,6 +8,9 @@
  * - The host stays in charge: Lancet Guard, approvals, and steering run in the server as for any tool. A facet only
  *   narrows: it hides tools for a turn, and can block a call, never change one.
  * - A facet that hangs or crashes its process twice in 5 minutes is quarantined for that session, and the owner hears.
+ * - Beta 5 (design §2.5): with a manifest, the facet's tools are the ones that `agent.tools` lists. A served tool that is
+ *   not listed fails the version's load check; a listed one that is not served answers `feature_unavailable`, and the
+ *   owner hears once. `agent.reads` gives the facet `ctx.data`, which reads through `app.data.agentRead`.
  * - Facet code is the owner's trusted code. Its process contains faults, hangs, and memory: it is not a sandbox.
  */
 import type { Context } from "@earendil-works/chord/context";
@@ -39,9 +42,13 @@ import {
 } from "./agent-process.ts";
 import type { AgentFacetOptions, AgentRpcHandler } from "./api/agent-facet.ts";
 import type { KnotsApi } from "./api/knots.ts";
+import type { ModuleManifest } from "./api/manifest.ts";
 import { clip, defang } from "./api/fence.ts";
-import { describe } from "./errors.ts";
+import type { DataService } from "./data-web.ts";
+import { describe, FeatureUnavailable } from "./errors.ts";
 import type { WebPart } from "./extension-web.ts";
+import { readManifest } from "./module-manifest.ts";
+import type { Staged } from "./staged-dropins.ts";
 
 /** Times and counts; tests make them small. */
 export const FACET_HOST_LIMITS = {
@@ -134,6 +141,47 @@ interface FacetVersion {
     /** The entry of its copy (`agent-facet-loader.ts`). */
     readonly path: string;
     readonly manifest: FacetManifest;
+    /** What the module's manifest (`pocket.json`) says of its agent entry; none for a beta 4 module. */
+    readonly declared: Declared | undefined;
+}
+
+/** The module manifest's `agent` block, as the facet host uses it (beta 5 design §2.5). */
+interface Declared {
+    /** `agent.tools`: the tools that are the module's own. A served tool not listed here fails the load check. */
+    readonly tools: readonly string[];
+    /** Listed tools that the facet does not serve: a call answers `feature_unavailable`. */
+    readonly unserved: readonly string[];
+    /** `agent.uses`: services that `ctx.use` may call, besides the options' `services`. */
+    readonly uses: readonly string[];
+    /** `agent.reads` names a table: the facet gets `ctx.data`. */
+    readonly reads: boolean;
+}
+
+/** The manifest of the version that `reg` registered: its staged files while it is tried, else its folder. */
+function manifestOf(reg: FacetRegistration): ModuleManifest | undefined {
+    const { module, directory, file, part } = reg;
+    const staged =
+        part.staged === undefined ? undefined : ({ file, files: part.staged } as unknown as Staged);
+
+    return readManifest({ module, directory, file, ...(staged && { staged }) });
+}
+
+/** What the manifest declares of the agent entry, or undefined with no manifest (the beta 4 path). */
+function declaredOf(manifest: ModuleManifest | undefined): Omit<Declared, "unserved"> | undefined {
+    if (manifest === undefined) {
+        return undefined;
+    }
+
+    return {
+        tools: [...(manifest.agent?.tools ?? [])],
+        uses: [...(manifest.agent?.uses ?? [])],
+        reads: Object.keys(manifest.agent?.reads ?? {}).length > 0,
+    };
+}
+
+/** The services that a facet may call: its options' `services`, and the manifest's `agent.uses`. */
+function servicesOf(options: FacetOptions, declared: Declared | undefined): readonly string[] {
+    return [...new Set([...options.services, ...(declared?.uses ?? [])])];
 }
 
 /** A session as the facets see it. */
@@ -158,6 +206,8 @@ export interface FacetHostDeps {
     readonly people: FacetPeople;
     /** `host.knots`, while knots are on: a facet's `ctx.knots` calls it as the agent of its tool call. */
     knots?(): KnotsApi | undefined;
+    /** The app's data engine (`app.data`): a facet's `ctx.data` reads through it. */
+    data?(): DataService | undefined;
     session(id: ConversationId): FacetSessionFacts;
     redact(text: string, id: ConversationId): string;
     log(line: string): void;
@@ -270,7 +320,13 @@ export class AgentFacetHost {
     /** The version of each module that runs now. */
     readonly #live = new Map<string, FacetVersion>();
     /** The installed extension of each module, and what it was made from. */
-    readonly #installed = new Map<string, { extension: Extension; manifest: FacetManifest }>();
+    readonly #installed = new Map<
+        string,
+        {
+            extension: Extension;
+            offered: { manifest: FacetManifest; unserved: readonly string[] };
+        }
+    >();
     /** A version made ready before it went live (a staged change). */
     readonly #prepared = new WeakMap<FacetRegistration, FacetVersion>();
     /** The newest trial of each module (a staged change), by module. */
@@ -290,6 +346,8 @@ export class AgentFacetHost {
     readonly #hidden = new Map<ConversationId, Map<string, ReadonlySet<string>>>();
     /** Model requests prepared for each session, by module: `turnIndex`. */
     readonly #turns = new Map<string, number>();
+    /** Listed tools that no facet served, by module: the owner hears of each once. */
+    readonly #told = new Set<string>();
     #probes = 0;
     #closed = false;
     #unregistered = false;
@@ -299,9 +357,14 @@ export class AgentFacetHost {
         this.rpc = new FacetRpc({
             people: deps.people,
             handlers: (module) => this.#live.get(module)?.reg.rpc,
-            services: (module) => this.#live.get(module)?.options.services ?? [],
+            services: (module) => {
+                const version = this.#live.get(module);
+
+                return version === undefined ? [] : servicesOf(version.options, version.declared);
+            },
             service: (name) => deps.webs.serviceOf(name),
             knots: () => deps.knots?.(),
+            data: () => deps.data?.(),
             redact: (text, id) => deps.redact(text, id),
         });
     }
@@ -372,7 +435,8 @@ export class AgentFacetHost {
 
         this.#trials.delete(module);
         this.#live.set(module, version);
-        this.#install(module, version.manifest);
+        this.#install(module, version.manifest, version.declared?.unserved ?? []);
+        this.#tell(module, version.declared?.unserved ?? []);
         this.#deps.log(
             `The agent facet of ${module} runs, revision ${version.digest.slice(0, 12)} (generation ${version.generation}).`,
         );
@@ -391,10 +455,17 @@ export class AgentFacetHost {
         const files = facetFiles(module, facet.entry, read);
         const digest = facetDigest(files);
         const current = this.#live.get(module);
+        const declared = declaredOf(manifestOf(reg));
 
-        if (current?.digest === digest) {
-            // The same bytes: the same generation, with this version's handlers and settings.
-            const same = { ...current, reg, options: facet.options };
+        // `ctx.data` is there from the load on: a change of `agent.reads` loads a new generation.
+        if (current?.digest === digest && current.declared?.reads === declared?.reads) {
+            // The same bytes: the same generation and tools, with this version's handlers, settings and manifest.
+            const same = {
+                ...current,
+                reg,
+                options: facet.options,
+                declared: checkServed(module, current.manifest, declared),
+            };
 
             this.#prepared.set(reg, same);
 
@@ -423,6 +494,7 @@ export class AgentFacetHost {
                         model: NO_MODEL,
                     },
                     settings: reg.settings(),
+                    data: declared?.reads === true,
                 },
                 AbortSignal.timeout(FACET_HOST_LIMITS.stepMs),
             )) as FacetManifest;
@@ -444,6 +516,9 @@ export class AgentFacetHost {
             }
         }
 
+        // The load check of beta 5: with a manifest, the tools that the facet serves are the listed ones.
+        const checked = checkServed(module, manifest, declared);
+
         this.#generations.set(module, generation);
 
         const version: FacetVersion = {
@@ -454,6 +529,7 @@ export class AgentFacetHost {
             digest,
             path,
             manifest,
+            declared: checked,
         };
 
         this.#prepared.set(reg, version);
@@ -535,23 +611,46 @@ export class AgentFacetHost {
     }
 
     /** The module's extension in Durable, made again only when what it offers changed. */
-    #install(module: string, manifest: FacetManifest): void {
+    #install(module: string, manifest: FacetManifest, unserved: readonly string[]): void {
         const before = this.#installed.get(module);
+        const offered = { manifest, unserved };
 
-        if (before !== undefined && JSON.stringify(before.manifest) === JSON.stringify(manifest)) {
+        if (before !== undefined && JSON.stringify(before.offered) === JSON.stringify(offered)) {
             return;
         }
 
-        const extension = this.extension(module, manifest);
+        const extension = this.extension(module, manifest, unserved);
 
-        this.#installed.set(module, { extension, manifest });
+        this.#installed.set(module, { extension, offered });
         this.#registry((registry) => registry.install(extension));
+    }
+
+    /** The owner hears once of each listed tool that the facet does not serve. */
+    #tell(module: string, unserved: readonly string[]): void {
+        const fresh = unserved.filter((name) => !this.#told.has(`${module}\0${name}`));
+
+        if (fresh.length === 0) {
+            return;
+        }
+
+        fresh.forEach((name) => this.#told.add(`${module}\0${name}`));
+        this.#deps.notice(
+            `The agent entry of ${module} does not serve ${fresh.map((name) => `${module}__${name}`).join(", ")}, which its manifest lists in agent.tools: a call to it answers feature_unavailable.`,
+        );
     }
 
     // ─── The extension ──────────────────────────────────────────────────────
 
-    /** The extension that stands for a facet in Durable: its calls go to the session's process. */
-    extension(module: string, manifest: FacetManifest): Extension {
+    /**
+     * The extension that stands for a facet in Durable: its calls go to the session's process. `unserved`: tools that
+     * the manifest lists and the facet does not serve. They stay the module's, hidden from the model, and a call
+     * answers `feature_unavailable`.
+     */
+    extension(
+        module: string,
+        manifest: FacetManifest,
+        unserved: readonly string[] = [],
+    ): Extension {
         const sections = manifest.sections.map((key) => ({
             key: `facet-${module.toLowerCase().replace(/[^a-z0-9_-]/g, "-")}-${key}`,
             render: (input: PromptInput, context: Context) =>
@@ -567,10 +666,26 @@ export class AgentFacetHost {
                 : { structuredOutputSchema: tool.structuredOutputSchema }),
             execute: (args, api, context) => this.#callTool(module, tool.name, args, api, context),
         }));
+        const missing = unserved.map((name): ToolRegistration => ({
+            name: `${module}__${name}`,
+            description: `Not available: the agent entry of ${module} does not serve it.`,
+            parameters: { type: "object", properties: {} },
+            replay: "safe",
+            execute: () =>
+                Promise.resolve(
+                    failed(
+                        new FeatureUnavailable(
+                            `${module}__${name}`,
+                            `the agent entry of ${module} does not serve this tool`,
+                        ).message,
+                    ),
+                ),
+        }));
+        const hiddenAlways = new Set(missing.map((tool) => tool.name));
 
         return defineExtension({
             name: `agent-facet:${module}`,
-            tools,
+            tools: [...tools, ...missing],
             sections,
             hooks: [
                 hook(GenerationTask, {
@@ -597,7 +712,11 @@ export class AgentFacetHost {
                               };
                     },
                     beforeProviderRequest: (request, api) => {
-                        const hidden = this.#hidden.get(api.conversationId)?.get(module);
+                        const turn = this.#hidden.get(api.conversationId)?.get(module);
+                        const hidden =
+                            hiddenAlways.size === 0
+                                ? turn
+                                : new Set([...(turn ?? []), ...hiddenAlways]);
                         const payload =
                             hidden === undefined
                                 ? undefined
@@ -734,6 +853,7 @@ export class AgentFacetHost {
                     entry: version.path,
                     session: this.#facts(id, await model().catch(() => NO_MODEL)),
                     settings: version.reg.settings(),
+                    data: version.declared?.reads === true,
                 },
                 signal,
                 { conversationId: id, taskId: NO_TASK, callId: "" },
@@ -790,6 +910,7 @@ export class AgentFacetHost {
                         module,
                         conversationId: id,
                         request,
+                        ...(ask.op === "call" && { tool: ask.tool }),
                         signal: both,
                         timeoutMs: ms,
                     });
@@ -1194,4 +1315,29 @@ async function modelOf(api: ToolExecutionApi, context: Context): Promise<Model> 
     const ref = (await api.agent(context)).model;
 
     return { provider: ref?.provider ?? "", id: ref?.modelId ?? "" };
+}
+
+/**
+ * The load check of beta 5 (design §2.5): with a manifest, a tool that the facet serves but `agent.tools` does not list
+ * fails the version. What the manifest lists and the facet does not serve is returned as `unserved`.
+ */
+function checkServed(
+    module: string,
+    manifest: FacetManifest,
+    declared: Omit<Declared, "unserved"> | undefined,
+): Declared | undefined {
+    if (declared === undefined) {
+        return undefined;
+    }
+
+    const served = manifest.tools.map((tool) => tool.name);
+    const unlisted = served.filter((name) => !declared.tools.includes(name));
+
+    if (unlisted.length > 0) {
+        throw new Error(
+            `The agent entry of ${module} serves ${unlisted.map((name) => `${module}__${name}`).join(", ")}, which its manifest does not list: add ${unlisted.length === 1 ? "it" : "them"} to agent.tools in ${module}/pocket.json.`,
+        );
+    }
+
+    return { ...declared, unserved: declared.tools.filter((name) => !served.includes(name)) };
 }

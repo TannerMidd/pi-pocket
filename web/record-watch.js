@@ -1,5 +1,6 @@
 // Live record queries (`recordsV2`): the host sends each change of a watched query as a delta on this tab's event
 // stream (`records.delta`). Apply it in order; on a gap, a reset, or a new stream, read the query again in full.
+import { receiveDataEvent } from "./data-watch.js";
 import { api, store } from "./store.js";
 
 const MOST = 32;
@@ -159,6 +160,11 @@ async function register(entry) {
 
 /** A `records.delta` event: true when it belongs to a live query of this tab. */
 export function receiveQueryEvent(event) {
+    // A `pocket.data` watch (`data-watch.js`).
+    if (event?.kind === "data" || (event?.kind === "revoked" && /^d/.test(event.watchId ?? ""))) {
+        return receiveDataEvent(event);
+    }
+
     const entry = watches.get(event?.watchId);
 
     if (!entry) {

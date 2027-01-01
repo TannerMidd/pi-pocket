@@ -35,6 +35,7 @@ import {
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
+import { Worker } from "node:worker_threads";
 import type { Harness } from "@earendil-works/pi-durable";
 import type { DurableIntentOp } from "./api/owned-store.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -267,6 +268,15 @@ export function checkIntent(
 
 type Waiter = { readonly ticket: number; readonly resolve: (reached: boolean) => void };
 
+type CheckpointResult =
+    | {
+          readonly busy: number;
+          readonly log: number;
+          readonly checkpointed: number;
+          readonly error?: undefined;
+      }
+    | { readonly error: string };
+
 /**
  * Proves that Durable commits reached the disk: a coalesced `PRAGMA wal_checkpoint(PASSIVE)` on `pocket.sqlite`.
  * `ticket()` right after a Durable commit resolved; `wait(ticket)` resolves once a checkpoint that started after it
@@ -275,6 +285,10 @@ type Waiter = { readonly ticket: number; readonly resolve: (reached: boolean) =>
  */
 export class DurableBarrier {
     readonly #db: () => SqliteExecutor | undefined;
+    readonly #path: (() => string | undefined) | undefined;
+    #worker: Worker | undefined;
+    #asked = 0;
+    readonly #answers = new Map<number, (result: CheckpointResult) => void>();
     readonly #delayMs: number;
     readonly #log: (line: string) => void;
     #committed = 0;
@@ -285,11 +299,20 @@ export class DurableBarrier {
     #closed = false;
     #waiters: Waiter[] = [];
 
+    /**
+     * `options.path`: the file of the Durable database. With it, the checkpoint runs on a thread of its own, with its
+     * own connection, off the event loop (F bug 5); without it, on `db` as in beta 4.
+     */
     constructor(
         db: () => SqliteExecutor | undefined,
-        options: { readonly delayMs?: number; readonly log?: (line: string) => void } = {},
+        options: {
+            readonly delayMs?: number;
+            readonly log?: (line: string) => void;
+            readonly path?: () => string | undefined;
+        } = {},
     ) {
         this.#db = db;
+        this.#path = options.path;
         this.#delayMs = options.delayMs ?? 1000;
         this.#log = options.log ?? (() => {});
     }
@@ -351,6 +374,14 @@ export class DurableBarrier {
         await this.#running;
         this.#closed = true;
         clearTimeout(this.#timer);
+        void this.#worker?.terminate();
+        this.#worker = undefined;
+
+        for (const answer of this.#answers.values()) {
+            answer({ error: "closed" });
+        }
+
+        this.#answers.clear();
 
         for (const waiter of this.#waiters.splice(0)) {
             waiter.resolve(false);
@@ -367,23 +398,69 @@ export class DurableBarrier {
         }
     }
 
+    /** A checkpoint on the barrier's own thread: every commit that resolved before it is in the WAL it copies. */
+    #offThread(path: string): Promise<CheckpointResult> {
+        if (this.#worker === undefined) {
+            const worker = new Worker(
+                new URL("./owned-store-checkpoint-worker.ts", import.meta.url),
+            );
+
+            worker.unref();
+            worker.on("message", (message: CheckpointResult & { id: number }) => {
+                this.#answers.get(message.id)?.(message);
+                this.#answers.delete(message.id);
+            });
+            worker.on("error", (error) => {
+                this.#log(`The Durable checkpoint thread failed: ${describe(error)}`);
+                this.#worker = undefined;
+
+                for (const answer of this.#answers.values()) {
+                    answer({ error: describe(error) });
+                }
+
+                this.#answers.clear();
+            });
+            this.#worker = worker;
+        }
+
+        const id = ++this.#asked;
+        const worker = this.#worker;
+
+        return new Promise((resolve) => {
+            this.#answers.set(id, resolve);
+            worker.postMessage({ id, path });
+        });
+    }
+
     async #checkpoint(): Promise<void> {
         const db = this.#db();
+        const path = this.#path?.();
 
-        if (db === undefined || this.#waiters.length === 0) {
+        if ((db === undefined && path === undefined) || this.#waiters.length === 0) {
             return;
         }
 
-        // Every commit counted before this line resolved before the checkpoint is queued on the same connection.
+        // Every commit counted before this line resolved before the checkpoint is queued (on the same connection, or
+        // on the thread's, which reads the WAL as it is now).
         const target = this.#committed;
         let proved = false;
 
         try {
-            const result = await db.get<{ busy: number; log: number; checkpointed: number }>(
-                "PRAGMA wal_checkpoint(PASSIVE)",
-            );
+            const result =
+                path !== undefined
+                    ? await this.#offThread(path)
+                    : await db!.get<{ busy: number; log: number; checkpointed: number }>(
+                          "PRAGMA wal_checkpoint(PASSIVE)",
+                      );
 
-            proved = result !== undefined && Number(result.log) === Number(result.checkpointed);
+            if (result !== undefined && "error" in result && result.error !== undefined) {
+                throw new Error(result.error);
+            }
+
+            proved =
+                result !== undefined &&
+                Number((result as { log: number }).log) ===
+                    Number((result as { checkpointed: number }).checkpointed);
         } catch (error) {
             this.#log(`The Durable checkpoint failed: ${describe(error)}`);
         }
@@ -474,6 +551,62 @@ export function restoreCase(input: {
     return input.opSeq > input.evictedThroughOpSeq ? 3 : 4;
 }
 
+/** 1 operation of a group (`IntentJournal.runGroup`): its op id, and its host intents (`<op>`, `<op>.1`, ...). */
+export interface JournalItem {
+    readonly op: string;
+    readonly intents: readonly DurableIntentOp[];
+}
+
+/** What step 1 of 1 item writes beside its rows: its intents, or (with none) its op as applied. */
+export interface JournalRows {
+    /** The item's index in the group. */
+    readonly item: number;
+    readonly intents: readonly IntentRow[];
+    readonly applied?: {
+        readonly op: string;
+        readonly opSeq: number;
+        readonly appliedAt: number;
+        readonly durableSeq: number;
+    };
+}
+
+/**
+ * What became of 1 item: `applied`; `waiting` (rows saved, its Durable change waits); `set-aside` (rows saved, its
+ * Durable change refused for good and quarantined); `refused` (nothing saved).
+ */
+export type JournalOutcome<T> =
+    | { readonly outcome: "applied"; readonly value: T }
+    | { readonly outcome: "waiting" | "set-aside"; readonly value: T; readonly error: unknown }
+    | { readonly outcome: "refused"; readonly error: unknown };
+
+type Step2Result =
+    | { readonly status: "applied"; readonly durableSeq: number }
+    | { readonly status: "waiting" }
+    | { readonly status: "set-aside"; readonly error: unknown };
+
+/** The op id of intent `index` of an item: the item's own for the first, then `<op>.<index>`. */
+export const opOf = (op: string, index: number) => (index === 0 ? op : `${op}.${index}`);
+
+function checkOpId(op: string): void {
+    if (typeof op !== "string" || !OP_ID.test(op)) {
+        throw bad("An op id has 1 to 200 letters, digits, '.', '_', ':' or '-'.");
+    }
+}
+
+const usedOp = (op: string, module: string) =>
+    new HttpError(
+        409,
+        `${op} is the id of an earlier op of ${module}: give each operation its own id. Nothing was saved.`,
+    );
+
+async function settle<T>(work: Promise<T>): Promise<PromiseSettledResult<T>> {
+    try {
+        return { status: "fulfilled", value: await work };
+    } catch (reason) {
+        return { status: "rejected", reason };
+    }
+}
+
 /** A FIFO of async turns: each starts after the one before settled. */
 class Queue {
     #tail: Promise<unknown> = Promise.resolve();
@@ -547,80 +680,340 @@ export class IntentJournal {
     }
 
     /**
-     * Steps 1 to 3. `step1(intent)` commits the module's rows and the intent in one Chord transaction. Resolves with its
-     * value once step 2 committed; step 3 follows on its own.
+     * Steps 1 to 3 of 1 op (beta 4 `withDurable`). `step1(intent)` commits the module's rows and the intent in one Chord
+     * transaction. Resolves with its value once step 2 committed; step 3 follows on its own. An op whose step 2 fails
+     * for now rejects with 503 (its rows are saved); one refused for good rejects with the refusal (set aside).
      */
-    run<T>(
+    async run<T>(
         op: string,
         durableOp: DurableIntentOp,
         step1: (intent: IntentRow) => Promise<T>,
     ): Promise<T> {
-        const executor = checkIntent(this.#ops, this.module, op, durableOp);
+        checkIntent(this.#ops, this.module, op, durableOp);
+
+        const [outcome] = await this.runGroup<T>([{ op, intents: [durableOp] }], async ([rows]) => [
+            await settle(step1(rows!.intents[0]!)),
+        ]);
+
+        if (outcome!.outcome === "applied") {
+            return outcome!.value as T;
+        }
+
+        throw outcome!.error;
+    }
+
+    /**
+     * Steps 1 to 3 of a group of ops in 1 turn of the queue: 1 store transaction (`step1`, for all of them), 1 Durable
+     * commit, 1 checkpoint and 1 store transaction for step 3 (group commit, design §4 F bug 5). Each item is its own
+     * operation: its rows and intents commit together, or none do, and its outcome is its own. An item with no intent is
+     * applied by its rows alone: step 1 records its op in `_pocket_applied_ops`, so its id is used for good too.
+     *
+     * `step1(items)` writes each item's rows, with `items[i].intents` (to `_pocket_intents`) and `items[i].applied` (to
+     * `_pocket_applied_ops`), and settles each item apart (a failed item writes nothing).
+     */
+    runGroup<T>(
+        items: readonly JournalItem[],
+        step1: (items: readonly JournalRows[]) => Promise<readonly PromiseSettledResult<T>[]>,
+    ): Promise<JournalOutcome<T>[]> {
+        const outcomes: (JournalOutcome<T> | undefined)[] = items.map(() => undefined);
+
+        const fail = (at: number, error: unknown) => {
+            outcomes[at] ??= { outcome: "refused", error };
+        };
+
+        // The ops alone, before the turn: a bad op id or op is refused with nothing written.
+        items.forEach((item, at) => {
+            try {
+                if (item.intents.length === 0) {
+                    checkOpId(item.op);
+                }
+
+                item.intents.forEach((intent, index) =>
+                    checkIntent(this.#ops, this.module, opOf(item.op, index), intent),
+                );
+            } catch (error) {
+                fail(at, error);
+            }
+        });
 
         return this.#queue.turn(async () => {
-            const harness = await this.#durable.harness();
-
-            if (this.#stalled) {
-                await this.#catchUp(harness);
-            }
-
-            await executor.precheck?.(harness, this.module, durableOp);
-            await this.#refuseUsed(harness, op);
-
-            const opSeq = await this.#mint();
-            const intent: IntentRow = {
-                op,
-                opSeq,
-                at: Date.now(),
-                opKind: durableOp.kind,
-                payload: durableOp,
-            };
-            const result = await step1(intent);
-
-            this.#nextOpSeq = opSeq + 1;
-            this.#awaitingStep3.set(op, opSeq);
-            await this.#pause?.("after-step-1", { module: this.module, op, opSeq });
-
-            let durableSeq: number;
+            let harness: Harness;
 
             try {
-                ({ durableSeq } = await this.#step2(harness, intent));
+                harness = await this.#durable.harness();
+
+                if (this.#stalled) {
+                    await this.#catchUp(harness);
+                }
             } catch (error) {
-                this.#awaitingStep3.delete(op);
+                items.forEach((_, at) => fail(at, error));
+
+                return outcomes as JournalOutcome<T>[];
+            }
+
+            const ledger =
+                (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
+            const taken = new Set<string>();
+
+            for (const [at, item] of items.entries()) {
+                if (outcomes[at] !== undefined) {
+                    continue;
+                }
+
+                try {
+                    for (const intent of item.intents) {
+                        await this.#ops
+                            .require(intent.kind)
+                            .precheck?.(harness, this.module, intent);
+                    }
+
+                    const ops =
+                        item.intents.length === 0
+                            ? [item.op]
+                            : item.intents.map((_, index) => opOf(item.op, index));
+
+                    for (const op of ops) {
+                        if (taken.has(op)) {
+                            throw usedOp(op, this.module);
+                        }
+
+                        await this.#refuseUsed(ledger, op);
+                        taken.add(op);
+                    }
+                } catch (error) {
+                    fail(at, error);
+                }
+            }
+
+            // Step 1: each item gets its op numbers in order, then 1 store transaction writes them all.
+            let next = await this.#mint();
+            const rows: JournalRows[] = [];
+            const live: number[] = [];
+
+            for (const [at, item] of items.entries()) {
+                if (outcomes[at] !== undefined) {
+                    continue;
+                }
+
+                const now = Date.now();
+                const intents = item.intents.map((payload, index) => ({
+                    op: opOf(item.op, index),
+                    opSeq: next++,
+                    at: now,
+                    opKind: payload.kind,
+                    payload,
+                }));
+                const applied =
+                    item.intents.length === 0
+                        ? { op: item.op, opSeq: next++, appliedAt: now, durableSeq: 0 }
+                        : undefined;
+
+                rows.push({ item: at, intents, ...(applied && { applied }) });
+                live.push(at);
+            }
+
+            if (live.length === 0) {
+                return outcomes as JournalOutcome<T>[];
+            }
+
+            let settled: readonly PromiseSettledResult<T>[];
+
+            try {
+                settled = await step1(rows);
+            } catch (error) {
+                settled = rows.map(() => ({ status: "rejected", reason: error }));
+            }
+
+            this.#nextOpSeq = next;
+
+            const written: { at: number; rows: JournalRows; value: T }[] = [];
+
+            live.forEach((at, index) => {
+                const result = settled[index];
+
+                if (result?.status === "fulfilled") {
+                    written.push({ at, rows: rows[index]!, value: result.value });
+                } else {
+                    fail(at, result?.reason ?? new Error("The rows were not saved."));
+                }
+            });
+
+            const intents = written.flatMap(({ rows: each }) => each.intents);
+
+            for (const intent of intents) {
+                this.#awaitingStep3.set(intent.op, intent.opSeq);
+            }
+
+            for (const intent of intents) {
+                await this.#pause?.("after-step-1", {
+                    module: this.module,
+                    op: intent.op,
+                    opSeq: intent.opSeq,
+                });
+            }
+
+            // Step 2: 1 Durable commit for every intent of the group, in op order.
+            const decided =
+                intents.length === 0 ? new Map() : await this.#step2Group(harness, intents);
+            const ticket = this.#barrier.ticket();
+            const done: { intent: IntentRow; durableSeq: number }[] = [];
+
+            for (const intent of intents) {
+                const result = decided.get(intent.op);
+
+                if (result?.status === "applied") {
+                    await this.#pause?.("after-step-2", {
+                        module: this.module,
+                        op: intent.op,
+                        opSeq: intent.opSeq,
+                        durableSeq: ticket,
+                    });
+                    done.push({ intent, durableSeq: result.durableSeq });
+                }
+            }
+
+            for (const { at, rows: each, value } of written) {
+                const results = each.intents.map((intent) => decided.get(intent.op));
+                const refusal = results.find((result) => result?.status === "set-aside");
+
+                if (refusal !== undefined) {
+                    outcomes[at] = {
+                        outcome: "set-aside",
+                        error: new HttpError(
+                            refusal.error instanceof HttpError ? refusal.error.status : 409,
+                            `The rows of ${items[at]!.op} are saved, but its Durable change was refused: ${describe(refusal.error)}`,
+                        ),
+                        value,
+                    };
+                } else if (results.some((result) => result?.status !== "applied")) {
+                    outcomes[at] = {
+                        outcome: "waiting",
+                        error: new HttpError(
+                            503,
+                            `The rows of ${items[at]!.op} are saved; Pi Pocket applies its Durable change before the next op, or at the next start.`,
+                        ),
+                        value,
+                    };
+                } else {
+                    outcomes[at] = { outcome: "applied", value };
+                }
+            }
+
+            if (done.length > 0) {
+                void this.#step3Later(done, ticket);
+            }
+
+            return outcomes as JournalOutcome<T>[];
+        });
+    }
+
+    /**
+     * Step 2 of a group: every intent in 1 Durable commit. When that commit fails, each intent again in its own commit,
+     * in op order, so that one refused for good goes to quarantine alone, and one that fails for now holds the ones
+     * after it (they wait, as beta 4's did).
+     */
+    async #step2Group(
+        harness: Harness,
+        intents: readonly IntentRow[],
+    ): Promise<Map<string, Step2Result>> {
+        const decided = new Map<string, Step2Result>();
+
+        if (intents.length > 1) {
+            try {
+                const results = await this.#step2(harness, intents);
+
+                intents.forEach((intent, index) =>
+                    decided.set(intent.op, {
+                        status: "applied",
+                        durableSeq: results[index]!.durableSeq,
+                    }),
+                );
+
+                return decided;
+            } catch {
+                // Each one alone, below.
+            }
+        }
+
+        for (const intent of intents) {
+            if (this.#stalled) {
+                this.#awaitingStep3.delete(intent.op);
+                decided.set(intent.op, { status: "waiting" });
+                continue;
+            }
+
+            try {
+                const [result] = await this.#step2(harness, [intent]);
+
+                decided.set(intent.op, { status: "applied", durableSeq: result!.durableSeq });
+            } catch (error) {
+                this.#awaitingStep3.delete(intent.op);
 
                 // Refused for good: the rows stay, the intent goes to quarantine for the owner, and later ops go on.
                 if (refusedForGood(error)) {
                     await this.#quarantine(intent, error);
-
-                    throw new HttpError(
-                        (error as HttpError).status,
-                        `The rows of ${op} are saved, but its Durable change was refused: ${describe(error)}`,
-                    );
+                    decided.set(intent.op, { status: "set-aside", error });
+                    continue;
                 }
 
                 // The rows are saved and the intent stays: the next op or open finishes the Durable part first.
                 this.#stalled = true;
                 this.#log(
-                    `${this.module}: op ${op} waits for the next op or start: ${describe(error)}`,
+                    `${this.module}: op ${intent.op} waits for the next op or start: ${describe(error)}`,
                 );
+                decided.set(intent.op, { status: "waiting" });
+            }
+        }
 
-                throw new HttpError(
-                    503,
-                    `The rows of ${op} are saved; Pi Pocket applies its Durable change before the next op, or at the next start.`,
-                );
+        return decided;
+    }
+
+    /**
+     * What became of op `op` and the ops of its group (`<op>.<n>`), from what the store and Durable keep: for a used
+     * idempotency key (`web.data.job`). Undefined when neither has it.
+     */
+    async outcome(op: string): Promise<"applied" | "waiting" | "set-aside" | undefined> {
+        return this.#queue.turn(async () => {
+            const harness = await this.#durable.harness();
+            const ledger = await harness.snapshot(storeOpLedgerDoc(this.module), context);
+            const { intents, applied, quarantined } = this.#access.reserved();
+            const mine = (name: string) => name === op || name.startsWith(`${op}.`);
+
+            const names = async (rows: AsyncIterable<unknown>) => {
+                const found: string[] = [];
+
+                for await (const row of rows) {
+                    const name = (row as { op: string }).op;
+
+                    if (mine(name)) {
+                        found.push(name);
+                    }
+                }
+
+                return found;
+            };
+
+            if (
+                (await names(quarantined.rows(query(QuarantinedIntentsTable), context))).length > 0
+            ) {
+                return "set-aside";
             }
 
-            const ticket = this.#barrier.ticket();
+            const pending = await names(intents.rows(query(IntentsTable), context));
 
-            await this.#pause?.("after-step-2", {
-                module: this.module,
-                op,
-                opSeq,
-                durableSeq: ticket,
-            });
-            void this.#step3Later(intent, durableSeq, ticket);
+            // An intent whose Durable change is in waits only for step 3: its op is applied.
+            if (pending.length > 0) {
+                return pending.every(
+                    (name) => ledger !== undefined && ledgerEntry(ledger, name) !== undefined,
+                )
+                    ? "applied"
+                    : "waiting";
+            }
 
-            return result;
+            return (ledger !== undefined && ledgerEntry(ledger, op) !== undefined) ||
+                (await applied.get({ op }, context)) !== undefined
+                ? "applied"
+                : undefined;
         });
     }
 
@@ -628,10 +1021,8 @@ export class IntentJournal {
      * An op id names one operation for good: one that waits, was applied, or is quarantined is refused before step 1.
      * Its rows would be saved, and Durable would skip it as applied already (the ledger is idempotent by op).
      */
-    async #refuseUsed(harness: Harness, op: string): Promise<void> {
+    async #refuseUsed(ledger: Readonly<StoreOpLedgerState> | undefined, op: string): Promise<void> {
         const { intents, applied, quarantined } = this.#access.reserved();
-        const ledger =
-            (await harness.snapshot(storeOpLedgerDoc(this.module), context)) ?? undefined;
 
         if (
             this.#awaitingStep3.has(op) ||
@@ -640,10 +1031,7 @@ export class IntentJournal {
             (await applied.get({ op }, context)) !== undefined ||
             (await quarantined.get({ op }, context)) !== undefined
         ) {
-            throw new HttpError(
-                409,
-                `${op} is the id of an earlier op of ${this.module}: give each operation its own id. Nothing was saved.`,
-            );
+            throw usedOp(op, this.module);
         }
     }
 
@@ -938,7 +1326,7 @@ export class IntentJournal {
                 let step2: { applied: boolean; durableSeq: number };
 
                 try {
-                    step2 = await this.#step2(harness, intent);
+                    [step2] = (await this.#step2(harness, [intent])) as [typeof step2];
                 } catch (error) {
                     this.#awaitingStep3.delete(intent.op);
 
@@ -1052,41 +1440,54 @@ export class IntentJournal {
     /** Step 2: the op and its ledger entry in one Durable commit; a repeat changes nothing. */
     async #step2(
         harness: Harness,
-        intent: IntentRow,
-    ): Promise<{ applied: boolean; durableSeq: number }> {
-        const executor = this.#ops.require(intent.opKind);
+        intents: readonly IntentRow[],
+    ): Promise<{ applied: boolean; durableSeq: number }[]> {
+        const executors = intents.map((intent) => this.#ops.require(intent.opKind));
 
-        const result = await harness.commit(async (tx) => {
+        const results = await harness.commit(async (tx) => {
             const ledger = await tx.doc(storeOpLedgerDoc(this.module));
-            const found = ledgerEntry(ledger, intent.op);
+            const keep = new Set(this.#awaitingStep3.keys());
+            const each: { applied: boolean; durableSeq: number }[] = [];
 
-            if (found !== undefined) {
-                return { applied: false, durableSeq: found.durableSeq };
+            for (const [index, intent] of intents.entries()) {
+                const found = ledgerEntry(ledger, intent.op);
+
+                if (found !== undefined) {
+                    each.push({ applied: false, durableSeq: found.durableSeq });
+                    continue;
+                }
+
+                await executors[index]!.apply(tx, this.module, intent.payload);
+
+                const entry = recordLedgerOp(ledger, intent, {
+                    deferTrim: this.inFlightSnapshots > 0,
+                    keep,
+                });
+
+                each.push({ applied: true, durableSeq: entry.durableSeq });
             }
 
-            await executor.apply(tx, this.module, intent.payload);
-
-            const entry = recordLedgerOp(ledger, intent, {
-                deferTrim: this.inFlightSnapshots > 0,
-                keep: new Set(this.#awaitingStep3.keys()),
-            });
-
-            return { applied: true, durableSeq: entry.durableSeq };
+            return each;
         }, context);
 
-        if (result.applied) {
-            try {
-                executor.committed?.(this.module, intent.payload);
-            } catch (error) {
-                this.#log(`${this.module}: after op ${intent.op}: ${describe(error)}`);
+        for (const [index, intent] of intents.entries()) {
+            if (results[index]!.applied) {
+                try {
+                    executors[index]!.committed?.(this.module, intent.payload);
+                } catch (error) {
+                    this.#log(`${this.module}: after op ${intent.op}: ${describe(error)}`);
+                }
             }
         }
 
-        return result;
+        return results;
     }
 
-    /** Steps 2.5 and 3, after the caller has its answer. A failure leaves the intent for the next open. */
-    async #step3Later(intent: IntentRow, durableSeq: number, ticket: number): Promise<void> {
+    /** Steps 2.5 and 3 of a group, after the callers have their answers. A failure leaves the intents for the next open. */
+    async #step3Later(
+        done: readonly { readonly intent: IntentRow; readonly durableSeq: number }[],
+        ticket: number,
+    ): Promise<void> {
         const opened = this.#opened;
 
         try {
@@ -1094,25 +1495,32 @@ export class IntentJournal {
                 return;
             }
 
-            await this.#pause?.("before-step-3", {
-                module: this.module,
-                op: intent.op,
-                opSeq: intent.opSeq,
-                durableSeq: ticket,
-                checkpointedSeq: this.#barrier.checkpointed,
-            });
+            for (const { intent } of done) {
+                await this.#pause?.("before-step-3", {
+                    module: this.module,
+                    op: intent.op,
+                    opSeq: intent.opSeq,
+                    durableSeq: ticket,
+                    checkpointedSeq: this.#barrier.checkpointed,
+                });
+            }
+
             // In a shared turn of the gate: never beside a migration, a restore or a reopen. After a reopen, that
-            // open's reconcile has decided the intent.
+            // open's reconcile has decided the intents.
             await this.#access.shared(async () => {
                 if (this.#opened === opened) {
-                    await this.#finish(intent, durableSeq);
+                    await this.#finishAll(done);
                 }
             });
         } catch (error) {
-            this.#log(`${this.module}: op ${intent.op} keeps its intent: ${describe(error)}`);
+            this.#log(
+                `${this.module}: ops ${done.map(({ intent }) => intent.op).join(", ")} keep their intents: ${describe(error)}`,
+            );
         } finally {
-            if (this.#awaitingStep3.get(intent.op) === intent.opSeq) {
-                this.#awaitingStep3.delete(intent.op);
+            for (const { intent } of done) {
+                if (this.#awaitingStep3.get(intent.op) === intent.opSeq) {
+                    this.#awaitingStep3.delete(intent.op);
+                }
             }
 
             this.#settleStep3();
@@ -1128,24 +1536,35 @@ export class IntentJournal {
     }
 
     /** Step 3: the intent goes (if it is still this op's) and the store records the op as applied. */
-    async #finish(intent: IntentRow, durableSeq: number): Promise<void> {
+    #finish(intent: IntentRow, durableSeq: number): Promise<void> {
+        return this.#finishAll([{ intent, durableSeq }]);
+    }
+
+    /** Step 3 of several ops in 1 store transaction. */
+    async #finishAll(
+        done: readonly { readonly intent: IntentRow; readonly durableSeq: number }[],
+    ): Promise<void> {
         await this.#access.reservedTx(async (tx, tables) => {
-            const row = await tx.get(tables.intents, { op: intent.op });
+            for (const { intent, durableSeq } of done) {
+                const row = await tx.get(tables.intents, { op: intent.op });
 
-            if (row !== undefined && row.opSeq === intent.opSeq) {
-                tx.delete(tables.intents, { op: intent.op });
+                if (row !== undefined && row.opSeq === intent.opSeq) {
+                    tx.delete(tables.intents, { op: intent.op });
+                }
+
+                tx.put(tables.applied, {
+                    op: intent.op,
+                    opSeq: intent.opSeq,
+                    appliedAt: Date.now(),
+                    durableSeq,
+                });
             }
-
-            tx.put(tables.applied, {
-                op: intent.op,
-                opSeq: intent.opSeq,
-                appliedAt: Date.now(),
-                durableSeq,
-            });
         });
 
-        if (this.#awaitingStep3.get(intent.op) === intent.opSeq) {
-            this.#awaitingStep3.delete(intent.op);
+        for (const { intent } of done) {
+            if (this.#awaitingStep3.get(intent.op) === intent.opSeq) {
+                this.#awaitingStep3.delete(intent.op);
+            }
         }
     }
 

@@ -1924,7 +1924,7 @@ export function checkManifestPart(
             refuse(["browser"], `it adds the browser module ${client.name}; declare browser`);
         }
 
-        const access = browser.access ?? "view";
+        const access = browser.access ?? "owner";
 
         if (AUDIENCE[client.access]! > AUDIENCE[access]!) {
             refuse(
@@ -2135,7 +2135,7 @@ export function manifestLines(
 
     if (browser !== undefined) {
         lines.push(
-            `Browser: ${browser.entry ?? manifest.name} loads in ${WHO[browser.access ?? "view"]}, with the rights of each person.`,
+            `Browser: ${browser.entry ?? manifest.name} loads in ${WHO[browser.access ?? "owner"]}, with the rights of each person.`,
         );
         lines.push(`Editor access: ${browser.editor === true ? "yes" : "no"}.`);
         lines.push(
