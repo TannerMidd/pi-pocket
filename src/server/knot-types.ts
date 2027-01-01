@@ -184,6 +184,16 @@ export function checkTypeSpec(module: string, spec: unknown): KnotTypeSpec {
                 `action ${name} needs a kebab-case name, a handler, and a capability of its type`,
             );
         }
+
+        if (
+            (action.inspector !== undefined && typeof action.inspector !== "boolean") ||
+            (action.danger !== undefined && !text(action.danger, 300))
+        ) {
+            refuse(
+                what,
+                `action ${name}: inspector is true or false, danger a text of 300 characters at most`,
+            );
+        }
     }
 
     const fields = given.summaryFields ?? {};
