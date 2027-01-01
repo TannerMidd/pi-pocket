@@ -7,6 +7,7 @@ import {
     eventsModule,
     ok,
     rowIds,
+    snapshot,
     startEvents,
     STORE_FILE,
     STORE_MODULE,
@@ -268,5 +269,54 @@ test("an intent that Durable refuses is quarantined, and one that fails for now 
         if (open) {
             await world.close();
         }
+    }
+});
+
+test("an Undo across a migration that is refused keeps the snapshot that a later Undo needs", async (t) => {
+    const world = await openWorld(["ownedStores"]);
+
+    try {
+        await startEvents(t, world);
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["a"] } }));
+        await world.applyStaged(STORE_FILE, { [STORE_FILE]: eventsModule({ version: 2 }) });
+
+        const seam = storeSeam(t, world);
+
+        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 2);
+
+        // The Undo puts the snapshot back, then its request ends before its files go live: it is taken back.
+        let ended = false;
+        const unpause = seam.pauseAt(STORE_MODULE, "snapshot-captured", () => {
+            ended = true;
+        });
+
+        await assert.rejects(
+            world.app.loader.applyStaged(STORE_FILE, {
+                undo: true,
+                still: () => {
+                    if (ended) {
+                        throw new Error("the request ended first");
+                    }
+                },
+            }),
+            /the request ended first/,
+        );
+        unpause();
+        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 2);
+
+        // The owner's snapshots since then make the retention drop old ones: not the one that the Undo needs.
+        for (let count = 0; count < 4; count++) {
+            await snapshot(world);
+        }
+
+        await world.undo(STORE_FILE);
+        assert.equal(
+            (await ok(world.call<{ version: number }>(`x/${STORE_MODULE}/version`))).version,
+            1,
+        );
+        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 1);
+        assert.deepEqual(await rowIds(world), ["a"]);
+    } finally {
+        await world.close();
     }
 });

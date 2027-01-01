@@ -42,7 +42,12 @@ import type { LoaderHook, StageEvent } from "./loader-hooks.ts";
 import { npmHooks } from "./npm-hooks.ts";
 import { STORE_PART_KEY, storeReviewHook } from "./npm-store-review.ts";
 import { checkStoreSpec, ownedStoreHandle, type StoreBindingLike } from "./owned-store.ts";
-import { STORE_HOOK, storedVersions, undoStoreLines } from "./owned-store-disclosure.ts";
+import {
+    STORE_HOOK,
+    storedVersions,
+    undoRestoresStore,
+    undoStoreLines,
+} from "./owned-store-disclosure.ts";
 import { storeMirrorDoc, storeOpLedgerDoc } from "./owned-store-docs.ts";
 import {
     DurableBarrier,
@@ -438,6 +443,18 @@ class OwnedStoresService implements OwnedStores {
         };
     }
 
+    /**
+     * A staged change went live: its fence goes. An Undo that put a snapshot back no longer needs it kept, but only
+     * now: an Undo that is taken back leaves the change it would undo, and that one's Undo needs the snapshot.
+     */
+    #published(stage: StageEvent): void {
+        this.#release(stage.module);
+
+        if (stage.change.undo && undoRestoresStore(stage.change)) {
+            this.snapshots.protect(stage.module, undefined);
+        }
+    }
+
     #release(module: string): void {
         const fence = this.#fences.get(module);
 
@@ -561,8 +578,8 @@ class OwnedStoresService implements OwnedStores {
                     void binding.start().catch(() => {});
                 }
             },
-            onAfterStagePublish: (stage) => this.#release(stage.module),
-            onStageWithdraw: (stage) => this.#release(stage.module),
+            onAfterStagePublish: (stage) => this.#published(stage),
+            onStageWithdraw: (stage) => this.#published(stage),
             // An Undo card says what the Undo does to the store; a new version's, what it declares.
             reviewLines: (stage) =>
                 stage.change.undo
@@ -643,7 +660,6 @@ class OwnedStoresService implements OwnedStores {
                     return entry;
                 }),
             );
-            this.snapshots.protect(stage.module, undefined);
 
             return async () => {
                 if (previous !== undefined) {
@@ -693,7 +709,6 @@ class OwnedStoresService implements OwnedStores {
             await entry.swapIn(file, undefined);
             await entry.close();
         });
-        this.snapshots.protect(module, undefined);
 
         return () =>
             entry.gate.exclusive(async () => {
