@@ -53,6 +53,13 @@ export interface ManifestAgent {
     readonly entry?: string;
     /** Load in subagent sessions too. Default false. */
     readonly subagents?: boolean;
+    /**
+     * The names of the agent entry's tools (without the `<module>__` prefix). They are the module's own tools: in the
+     * browser's `pocket.toolCall` from the staged trial on, before any agent entry code runs. A tool that the entry
+     * serves but does not list here fails its load check; a listed name that it does not serve answers
+     * `feature_unavailable`. With no manifest, the beta 4 behavior stays.
+     */
+    readonly tools?: readonly string[];
     /** Services (a module name or `cap:<name>`) that `ctx.use` may call. */
     readonly uses?: readonly string[];
     /** The tables, fields, knot rules and tools of `ctx.data` reads. None by default. */

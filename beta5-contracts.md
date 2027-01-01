@@ -4,7 +4,7 @@ Track 0 lands every shared seam of beta 5 ("elegant simplicity") once. After Day
 that it owns (the table at the end). The seam files and the 3 contracts below are frozen. A change to them goes through
 the lead as a seam change.
 
-Design: `pocket-malleable/beta5-simplicity.md`, revision 3. Naming: the typed shared object layer is **Knots** ("knot",
+Design: `pocket-malleable/beta5-simplicity.md`, revision 4 (Neon, Astra and Opus: sound). Naming: the typed shared object layer is **Knots** ("knot",
 "knot type"). `things.ts`, `ThingsDoc` and `thg_` ids stay as they are.
 
 **Beta 4 stays exact.** With no beta 5 code, the app behaves as 1.0.0-beta.4. Each new member is a stub that refuses
@@ -51,10 +51,24 @@ Source: design §2.1 "Agent and browser reads", §2.2 (visibility, inspector), �
 
 **Writes.** `web.data.transaction(caller, writes)` needs a live route request or a running tool call
 (`DataCaller`). The host checks access with it before any write, as a direct save does. `web.data.job` has no caller:
-it can write only tables with no row grants and no `ref`, and no knot envelope or grant.
+it can write only tables with no row grants and no `ref`. For knots, a job can make **summary-only** updates
+(`tx.knot(type).summary(id, fields)`, the `knot.upsertSummary` intent) of a knot of a type of this module. The host
+checks, at the call and again before a replay, that the knot exists, is of such a type, and that the summary fits the
+type. A summary gives no access, so it needs no person's authority. A job never changes grants, places, owners, links
+or a knot's life (create, archive, delete).
 
-**Knots.** The host checks `knotRole` again for each row before it returns it. An index narrows the work; it never
-grants access. The lowest-role audience rule holds for `ctx.data`, for transactions from tools, and for the knot
+**Knots.** A knot query takes the union of these index paths:
+
+- `ownerId` = the caller;
+- rows of `@pocket:knot-subjects` for the caller and for the caller's groups;
+- `placeId` in the places where the caller has a role, and in the places below them (a place passes its roles down);
+- for a query `through` a place with `includeAncestors`, `placeId` in the **ancestors** of that place, at most
+  `participant` (`knot-mesh.ts`:427-432);
+- `conversationId` in the sessions that the caller sees, for knots in no place. A person limited to some sessions gets
+  only this path.
+
+The `participate` overlay comes from `pocket.knot-roles`. The host checks `knotRole` again for each row before it
+returns it. An index narrows the work; it never grants access. The lowest-role audience rule holds for `ctx.data`, for transactions from tools, and for the knot
 inspector. The inspector shows:
 
 - the envelope, the summary and the links, to each caller who can read the knot;
@@ -75,12 +89,26 @@ Source: design §2.1 "Transactions". Types: `DataOutcome`, `DataResult` in `src/
 | A grant or `ref` table and a store table                                           | Refused (400) before any write.                                                                                 |
 | Store tables, plain records tables (no grants, no `ref`), knot summaries           | Store rows and host intents (`record.applyChanges`, `knot.upsertSummary`) in 1 store transaction, as in beta 4. |
 
+**The order of a journaled write** (`DATA_WRITE_ORDER`, as beta 4 `owned-store-intents.ts`:6-16). It never changes:
+
+1. `store`: 1 store transaction writes the module's rows and the intent row (`_pocket_intents`).
+2. `durable`: 1 Durable commit applies the intent, once by its op, and records it in
+   `pocket.store-op-ledger.<module>`.
+3. `checkpoint`: the host waits for a Durable checkpoint that started after that commit, so the commit is on disk.
+4. `settle`: only then, 1 store transaction removes the intent row and records the op in `_pocket_applied_ops`.
+
+The host never removes a store intent before step 3. After a crash, each intent left is decided by the 4-case rule at
+the next open, before anything else reaches the store. The intents are only `DATA_INTENTS`: `record.applyChanges` and
+`knot.upsertSummary`.
+
 **Outcomes** (`DataOutcome`):
 
 - `applied`: every write is in, the host intents too.
-- `waiting`: the store rows are in. The host intents wait for the Durable barrier. Recovery finishes them.
-- `set-aside`: an intent was refused for good. The store rows stay. The promise rejects with `set-aside` and the key.
-  The owner sees it in the app's Data tab with **Retry** (the same key) and **Discard**.
+- `waiting`: the store rows are in. Step 2 failed for a reason that can pass: the intent waits and holds the later ops
+  of that store, so Durable takes them in order. Recovery finishes them.
+- `set-aside`: step 2 was refused for good. The host sets the intent aside (`_pocket_quarantined_intents`). The store
+  rows stay. The promise rejects with `set-aside` and the key. The owner sees it in the app's Data tab with **Retry**
+  (the same key and the same 4-case rule, so it never applies twice) and **Discard**.
 
 **Retry identity.** `job(key, …)` takes an optional idempotency key, unique in the module. With no key, the host
 makes a UUID. The host records each key once. A second call with a used key never applies again: it answers with the
@@ -100,14 +128,24 @@ Source: design §2.2 (owner's decision 2: by backup only, no dual writes). Names
 
 **Tables** (host, app scope, records tier, `large`):
 
-| Table                   | Indexes                                                     | Authority                                                                                         |
-| ----------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `@pocket:knots`         | `type`, `placeId`, `ownerId`, `conversationId`, `updatedAt` | Envelopes, after the switch                                                                       |
-| `@pocket:knot-links`    | `from`, `to`, `rel`                                         | Links, after the switch                                                                           |
-| `@pocket:knot-subjects` | (`kind`, `subject`), `knot`                                 | None: an index. The envelope's `grants` and `groupGrants` are the truth; the host can rebuild it. |
+| Table                   | Indexes                                                     | Authority                   |
+| ----------------------- | ----------------------------------------------------------- | --------------------------- |
+| `@pocket:knots`         | `type`, `placeId`, `ownerId`, `conversationId`, `updatedAt` | Envelopes, after the switch |
+| `@pocket:knot-subjects` | (`kind`, `subject`), `knot`                                 | Grants, after the switch    |
+| `@pocket:knot-links`    | `from`, `to`, `rel`                                         | Links, after the switch     |
 
-A row of `@pocket:knot-subjects` (`KnotSubjectRow`): `knot`, `kind` (`person` or `group`), `subject`, `role`. The host
-writes it in the same Durable transaction as the envelope.
+A records field is a scalar, and a string field holds at most 4,096 bytes (`SIZE`, `record-fields.ts`:4). So the 2
+grant maps (`grants`, `groupGrants`) leave the envelope row. A row of `@pocket:knot-subjects` (`KnotSubjectRow`):
+`knot`, `kind` (`person` or `group`), `subject`, `role`. It is the only authority for grants after the switch. The host
+writes it in the same Durable transaction as the envelope (1 `saveRecords` batch over both tables).
+
+The envelope row keeps the scalar fields of `KnotRow` (`docs.ts`:1528-1545) as fields. `summary` (at most 8 fields)
+and `storageRef` are JSON strings. Each of them, and `name` and `description`, holds at most 4,096 bytes
+(`KNOT_STORE.maxFieldBytes`). A write over a limit is refused with the limit's name.
+
+**Limits** (`KNOT_STORE`): each of the 3 tables holds at most 100,000 rows (`maxRows`) and 32 MiB (`maxBytes`). A2
+measures the row size and can set the knot count lower. For each knot: 256 links (`maxLinks`, as beta 4) and 256
+grant rows (`maxGrants`, new). A save holds at most 10,000 changes.
 
 **Steps.**
 
@@ -115,20 +153,31 @@ writes it in the same Durable transaction as the envelope.
    read-only and checks it. It writes `KNOT_STORE.backupMarker` (`backup-verified.json`, `BackupMarker`) into the live
    data folder: the knot, link and grant counts, and a SHA-256 of each Durable document. The desktop updater runs the
    same step. With no verified marker, knots stay **read-only** on the old catalog, and a notice asks for the backup.
-2. **Limits.** Check envelopes, subject rows and links against 32 MiB and 10,000 changes for each save.
+2. **Limits.** Check the envelopes, the grant rows and the links against the limits above. **If the beta 4 catalog
+   does not fit** (for example a knot with more than 256 grants, or a summary over 4,096 bytes), the move does not
+   start. `pocket.knot-catalog` stays the readable and writable authority, with the beta 4 code path and limits, and
+   knots work as in beta 4. The owner sees 1 notice and a line in Tools → Extensions → Knots: "Knots stay in the beta 4
+   catalog: 3 knots do not fit the new limits." It lists each knot (name, type, what is over, by how much:
+   `KnotMoveHeld`) with **Open**. After the owner fixes them, **Try again** (or the next start) runs the check again.
+   Nobody else sees the notice.
 3. **Copy in pages** of at most `KNOT_STORE.pageChanges` (10,000) changes. Until step 4, the old catalog is the only
    authority, and the new tables are ignored. A crash before step 4 drops the new tables; the next start copies again.
 4. **Switch.** 1 Durable transaction writes the marker document `pocket.knot-store` (new, additive;
-   `KnotStoreMarker`: `version: 2` and the counts). From this commit, `@pocket:knots` and `@pocket:knot-links` are the
-   only authority for envelopes and links.
+   `KnotStoreMarker`: `version: 2` and the counts). From this commit, `@pocket:knots`, `@pocket:knot-subjects` and
+   `@pocket:knot-links` are the only authority for envelopes, grants and links.
 5. **Old catalog.** `pocket.knot-catalog` keeps its shape and its last content. Beta 5 never writes it again.
 
-| Item                | Authority before the switch | After the switch                      |
-| ------------------- | --------------------------- | ------------------------------------- |
-| Envelopes, links    | `pocket.knot-catalog`       | `@pocket:knots`, `@pocket:knot-links` |
-| `participate` roles | `pocket.knot-roles`         | `pocket.knot-roles`                   |
-| Cleanup jobs        | `pocket.knot-retire`        | `pocket.knot-retire`                  |
-| Grant subjects      | none (index only)           | none (index only)                     |
+| Item                | Authority before the switch | After the switch        |
+| ------------------- | --------------------------- | ----------------------- |
+| Envelopes           | `pocket.knot-catalog`       | `@pocket:knots`         |
+| Grants              | `pocket.knot-catalog`       | `@pocket:knot-subjects` |
+| Links               | `pocket.knot-catalog`       | `@pocket:knot-links`    |
+| `participate` roles | `pocket.knot-roles`         | `pocket.knot-roles`     |
+| Cleanup jobs        | `pocket.knot-retire`        | `pocket.knot-retire`    |
+
+**Names that never change** (design §6): `@pocket:knots`, `@pocket:knot-subjects`, `@pocket:knot-links`, the
+`pocket.knot-store` marker and the backup marker are new and additive. `pocket.knot-catalog`, `pocket.knot-roles`,
+`pocket.knot-retire`, `knt_` and `kln_` keep their shape.
 
 `knt_` and `kln_` ids stay. Widgets stay `pocket.html-widget` knots over `ThingsDoc`. The release notes and the notice
 warn: do not start beta 4 on migrated data. To go back, restore the backup.
@@ -153,14 +202,28 @@ native<T = unknown>(addonName: string): T; // every web; webs.native(web, name),
 ```ts
 webs.data: DataService | undefined;     // set by the app (createDataService in data-web.ts); none on Day 0
 webs.native: ((web, addonName) => unknown) | undefined; // set by the app from host.loadNativeAddon
-webs.addTools(part: WebPart, names: readonly string[]): void;  // design §2.5
-webs.dropTools(part: WebPart, names: readonly string[]): void;
 ```
 
-`addTools` adds the agent entry's tool names to `part.tools` of the live version, and the tabs hear the new list
-(`clientKey` has the tools). `dropTools` takes them out, when the agent entry fails or goes. Both do nothing for a
-version that is not the live one. Track D calls them from the facet host each time a facet version loads (`host.sync`,
-the start, and after a direct save).
+### Agent entry tools (`reload.ts`, `module-manifest.ts`; design §2.5, Neon final b1)
+
+The agent entry's tools are the module's own tools. Their names come from the manifest (`agent.tools`), not from the
+agent entry: the staged trial builds and runs the browser client before the agent entry loads.
+
+```ts
+// src/server/module-manifest.ts (B1 owns it after Day 0)
+readManifest(source: ManifestSource): ModuleManifest | undefined; // Day 0: always undefined (the beta 4 path)
+manifestAgentTools(source: ManifestSource): string[]; // `<module>__<name>` for each name of `agent.tools`
+```
+
+- `ExtensionLoader` (`reload.ts`) adds `manifestAgentTools(...)` to the version's tools in 3 places: the tools that
+  `#client` gets for the staged trial (`staged.ready`), the tools that a group member holds, and the tools of
+  `webs.commit` when the version goes live (at start, and after each load). It runs no agent entry code for this. A
+  staged change reads the manifest from its staged files.
+- When the agent entry loads (Track D), the host compares. A tool that the entry serves but the manifest does not list
+  is not offered, and the entry version fails its load check. A listed name that the entry does not serve stays in the
+  list: a call to it answers `feature_unavailable`, and the owner hears it once.
+- A module with no manifest cannot list its agent entry's tools. It keeps the beta 4 behavior: those tools are not its
+  own in the browser, and their tool cards use the tool card point.
 
 ### App (`app.ts`)
 
@@ -217,7 +280,7 @@ Both are optional: absent until Track D lands them, and `data` is absent with no
 ### Manifest (`api/manifest.ts`)
 
 `ModuleManifest`: `name`, `app`, `api` (`MANIFEST_API` = 3), `server`, `browser` (`entry`, `access`, `transcript`,
-`editor`, `screens`, `reads`), `agent` (`entry`, `subagents`, `uses`, `reads`, `timeoutMs`), `data` (`DataSpec`:
+`editor`, `screens`, `reads`), `agent` (`entry`, `subagents`, `tools`, `uses`, `reads`, `timeoutMs`), `data` (`DataSpec`:
 `quotaMiB`, `tables`, `retired`), `knots` (`liveHub`, `actions.<name>.inspector`, `actions.<name>.danger`), `requires`,
 `provides`, `companions` (member name → exact source), `build` (`native.<addon>.platforms.<platform>.{package, binary,
 libraries}`), `pip`. `MANIFEST_FILE` is `pocket.json`; `MANIFEST_KEYS` lists the top-level keys.
@@ -230,6 +293,18 @@ deltas, a `ref` field, or the target of a `ref`; else store.
 Pi's tool input (`CustomizationToolInput`): `{ kind: "change", action: begin | apply | undo | off | list, app | file |
 package }` and `{ kind: "look", action: show | hide | earlier | later, theme | slot and id }`. The old kinds stay
 accepted, not advertised. Track B2 wires them in `extensions/customization.ts`.
+
+### Build cards (design §2.4 rule 3, Neon final b2)
+
+- **On every platform, as in beta 4:** before the first card, Pocket fetches the source, resolves the tree and
+  downloads the tarballs, with the count, size and time caps of beta 4. It verifies every input (the pinned commit,
+  the lockfile integrity hashes). Beta 4 does this in `#plan()` before card 1 (`dep-builder.ts`:649, 719, 731). No
+  package code runs.
+- **Where an OS network sandbox exists** (macOS, and Linux with user namespaces): Pocket also unpacks and bundles with
+  its pinned esbuild in the sandbox, offline, before the card. No install script runs, and no package code runs in the
+  bundler. Then 1 card shows the lockfile and the built bytes together.
+- **In `env-only-fallback`** (Windows, and Linux without user namespaces): the unpacking and the bundling wait for the
+  owner's tap on the first card (the lockfile). The second card shows the built bytes, as in beta 4.
 
 ### Package (`package.json`)
 
@@ -251,16 +326,43 @@ Track 0 made these files on Day 0 as stubs. The track named owns them after Day 
 | `src/server/data-web.ts`          | A1                |
 | `src/server/http/data-routes.ts`  | A1                |
 | `src/server/api/testing-entry.ts` | F                 |
+| `src/server/module-manifest.ts`   | B1                |
 | `test/beta5-seams.test.ts`        | F                 |
+
+Owners that revision 4 adds (design §5):
+
+| File                                                                                                                                         | Owner |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `bin/pi-pocket.js` (the new `backup` command), new `src/server/backup.ts` (copy, verify, marker)                                             | A2    |
+| The updater's backup check: `src/server/extensions/updates.ts` and `updates/`, `src/server/updates.ts`, `src/launcher/main.ts`, `packaging/` | C     |
+| `src/server/staged-group-paths.ts`, `src/server/staged-group-sources.ts`                                                                     | B2    |
+| `web/view-choices.js` (the look choice and its Undo)                                                                                         | E     |
 
 Frozen after Day 0 (seam changes through the lead): `beta5-contracts.md`, `types/pocket.d.ts`, `package.json`,
 `src/server/api/data.ts`, `src/server/api/manifest.ts`, `src/server/extension-web.ts`, `src/server/host.ts`,
 `src/server/app.ts`, `src/server/app/host-factory.ts`, `src/server/http/api.ts`, `src/server/http.ts`,
 `src/server/errors.ts`, and the props of `web/transcript-approvals.js`.
 
-Track 0 also changed, on Day 0 only: `src/server/api/agent-facet.ts` (D), `src/server/api/knots.ts` (A2),
-`web/extension-ui.js` (E), `web/transcript-approvals.js` (B2), `docs/extensions/reference/*.md` (F) and
-`test/extension-ui.test.ts`. The tracks of design §5 own them from now on.
+Track 0 also changed, on Day 0 only: `src/server/reload.ts` (B2; the merge of the manifest's agent entry tools, as
+§5 gives to Track 0), `src/server/api/agent-facet.ts` (D), `src/server/api/knots.ts` (A2), `web/extension-ui.js` (E),
+`web/transcript-approvals.js` (B2), `docs/extensions/reference/*.md` (F) and `test/extension-ui.test.ts`. The tracks
+of design §5 own them from now on.
+
+## Critical tests that the contracts require
+
+Each track keeps these green (design §5). The ones that come from the final reviews:
+
+- **B2 (Astra detail 5):** an update of Wickshade's shell alone does not reload or dispose its unchanged core module,
+  and a render that runs in the core goes on to its end.
+- **A1:** a kill at each of the 4 steps of a journaled write: recovery finishes or sets aside each intent, with no
+  module code, never twice, and no store intent goes before its checkpoint. A job can update a knot summary of its own
+  module's type, and is refused for grants, places, owners, links and another module's knot.
+- **A2:** a catalog over the new limits stays the authority, with the owner's notice, and knots work as in beta 4.
+- **D:** the staged trial of a module whose manifest lists its agent entry's tools can call them with
+  `pocket.toolCall`. A served tool that is not listed fails the load check. A listed tool that is not served answers
+  `feature_unavailable`.
+- **C:** the fetch before card 1 stays in its caps and verifies every input, on every platform. In `env-only-fallback`,
+  nothing is unpacked or bundled before the first tap.
 
 ## Open points (decided on Day 0)
 
@@ -272,8 +374,4 @@ Track 0 also changed, on Day 0 only: `src/server/api/agent-facet.ts` (D), `src/s
 3. **`parts.DecisionsAnchor` is optional in the types** until Track E wires it in `web/workspace-parts.js` and
    `web/views.js`. E must exempt it from the rule "Render BuiltIn or individual parts, not both" in `views.js`: a view
    that draws `BuiltIn` can still ask for the anchor.
-4. **Knot summaries from a job.** `DataJobWrites` is `DataWrites`: a job can change a knot summary through a host
-   intent, as `withDurable` does in beta 4. It never reaches a knot envelope or a grant.
-5. **`pi-pocket backup --verify`** needs a command in `bin/`, which no track owns in §5. Proposal: A2 owns a new
-   `bin/backup.js` and its line in `bin/pi-pocket.js`.
-6. **The beta 4 fixture** (`test/fixtures/beta4-folder/`) is not in Day 0. See the Track 0 report.
+4. **The beta 4 fixture** (`test/fixtures/beta4-folder/`) is not in Day 0. See the Track 0 report.

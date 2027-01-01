@@ -1582,36 +1582,6 @@ export class ExtensionWebs {
         this.#options.log?.(`${part.file}: ${message}`);
     }
 
-    /**
-     * Beta 5 seam (design §2.5): tools that the module's agent entry gives, added to the live version's own tools.
-     * The agent entry loads after the loader commits the module's tools, so its host calls this each time a version of
-     * it loads. The tabs hear the new list. Nothing for a version that is not the live one.
-     */
-    addTools(part: WebPart, names: readonly string[]): void {
-        this.#setTools(part, [...new Set([...part.tools, ...names])]);
-    }
-
-    /** Beta 5 seam (design §2.5): takes the agent entry's tools out again, when it fails or goes. */
-    dropTools(part: WebPart, names: readonly string[]): void {
-        this.#setTools(
-            part,
-            part.tools.filter((name) => !names.includes(name)),
-        );
-    }
-
-    #setTools(part: WebPart, tools: readonly string[]): void {
-        if (
-            this.#parts.get(part.module) !== part ||
-            part.disposed ||
-            tools.join(",") === part.tools.join(",")
-        ) {
-            return;
-        }
-
-        part.tools = tools;
-        this.#changed(part);
-    }
-
     /** The module installed, with these tools: what it registered replaces what its previous version had. */
     commit(part: WebPart, tools: readonly string[] = []): void {
         this.place([{ part, tools }])((run) => run());

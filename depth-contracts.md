@@ -240,3 +240,22 @@ preview summary, so they are in the approval digest.
    the design. Both need one later coordinated change of `types/pocket.d.ts` and `web/`.
 5. **No `esbuild` yet.** Only Track 4 needs it, and the disk is near full. Track 4 adds it with its builder.
 6. **Flags off by default.** The design says several default on in the beta. Day 0 keeps all off; Track 6 turns them on.
+
+## Beta 5
+
+`beta5-contracts.md` holds the beta 5 seams and contracts (design revision 4). These points touch the contracts above:
+
+1. **Recovery order.** The order of `withDurable` stays as it is, and beta 5 freezes it (`DATA_WRITE_ORDER` in
+   `api/data.ts`): 1 store transaction writes the rows and the intent; 1 Durable commit applies the intent; the host
+   waits for a Durable checkpoint that started after that commit; only then 1 store transaction removes the intent.
+2. **Knot migration.** A beta 4 catalog over the new limits stays the readable and writable authority, with the beta 4
+   code path, until the move succeeds. The owner sees 1 notice. `@pocket:knot-subjects` is a new, additive name that
+   never changes, with `@pocket:knots` and `@pocket:knot-links`.
+3. **Machine builds.** The bounded, verified fetch runs before card 1 on every platform, as in beta 4. Only unpacking
+   and bundling wait for the tap; in `env-only-fallback` they wait for the first tap, and the second card shows the
+   bytes.
+4. **Owners.** `bin/pi-pocket.js` and `src/server/backup.ts`: A2. The updater's backup check (`extensions/updates.ts`,
+   `updates/`, `src/server/updates.ts`, `src/launcher/main.ts`, `packaging/`): C. `staged-group-paths.ts` and
+   `staged-group-sources.ts`: B2.
+5. **Showcase continuity.** A critical test: an update of Wickshade's shell does not stop a render that runs in its
+   unchanged core module.

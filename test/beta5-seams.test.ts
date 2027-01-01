@@ -59,32 +59,6 @@ test("web.data and web.native are stubs that refuse with feature_unavailable", a
     }
 });
 
-test("webs.addTools and webs.dropTools change only the live version's tools", () => {
-    const directory = mkdtempSync(join(tmpdir(), "pocket-beta5-"));
-
-    try {
-        const webs = new ExtensionWebs();
-        const first = webs.stage("facet.ts", directory, "Facet").part;
-
-        webs.commit(first, ["facet_list"]);
-        webs.addTools(first, ["facet__read", "facet_list"]);
-        assert.deepEqual(first.tools, ["facet_list", "facet__read"]);
-        webs.dropTools(first, ["facet__read"]);
-        assert.deepEqual(first.tools, ["facet_list"]);
-
-        // A version that is not live (staged, or replaced) keeps its tools.
-        const staged = webs.stage("facet.ts", directory, "Facet").part;
-
-        webs.addTools(staged, ["facet__read"]);
-        assert.deepEqual(staged.tools, []);
-        webs.commit(staged, ["facet_list"]);
-        webs.addTools(first, ["facet__read"]);
-        assert.deepEqual(first.tools, ["facet_list"]);
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
-});
-
 test("the frozen tier rule and read rule", () => {
     const plain: DataTableSchema = { version: 1, fields: { title: "str", at: "int" } };
 

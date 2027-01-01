@@ -96,6 +96,7 @@ import {
     type Staged,
     versionOf,
 } from "./staged-dropins.ts";
+import { manifestAgentTools } from "./module-manifest.ts";
 
 /**
  * How long a module may take to load (its import, and an async default export) before its load fails. At the server's
@@ -2552,6 +2553,14 @@ export class ExtensionLoader {
                 extensions: extensions.map((extension) => extension.name),
                 tools: extensions.flatMap((extension) => declared(extension).tools),
             };
+            // Beta 5 (design §2.5, `beta5-contracts.md`): the agent entry's tools that the manifest lists are the
+            // module's own, in the staged trial and once it is live, with no agent entry code run. None with no manifest.
+            const agentTools = manifestAgentTools({
+                module: part.module,
+                directory: module.directory,
+                file,
+                staged: change,
+            });
 
             if (part.records && (module.source !== "drop-in" || !this.#recordHistory)) {
                 throw new Error("web.records needs a drop-in and a host with record storage");
@@ -2620,7 +2629,7 @@ export class ExtensionLoader {
                     this.#stillLatest(file, generation);
                 }
 
-                await swap.staged.ready(part, reached.tools);
+                await swap.staged.ready(part, [...reached.tools, ...agentTools]);
                 this.#stillLatest(file, generation);
                 // Another module may have taken a name meanwhile.
                 this.#checkNames(file, extensions, undefined, swap?.group?.members);
@@ -2676,7 +2685,10 @@ export class ExtensionLoader {
                     part,
                     extensions,
                     installed,
-                    tools: installed.flatMap((extension) => declared(extension).tools),
+                    tools: [
+                        ...installed.flatMap((extension) => declared(extension).tools),
+                        ...agentTools,
+                    ],
                     pip: pip === true,
                 });
                 committed = true;
@@ -2745,10 +2757,10 @@ export class ExtensionLoader {
 
             this.#runs(module, installed, sources, staged !== undefined);
 
-            this.#webs.commit(
-                part,
-                installed.flatMap((extension) => declared(extension).tools),
-            );
+            this.#webs.commit(part, [
+                ...installed.flatMap((extension) => declared(extension).tools),
+                ...agentTools,
+            ]);
             committed = true;
 
             // Only now, when it is live: a version that fails a check before never touches what the one before uses.

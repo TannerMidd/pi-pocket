@@ -195,10 +195,31 @@ export interface DataWrites {
 }
 
 /**
- * What `web.data.job` gives: the same writes. The host refuses a grant or `ref` table there, and a job never reaches a
- * knot envelope or a grant (only summaries, through host intents, as in beta 4).
+ * What `web.data.job` gives: the same writes. The host refuses a grant or `ref` table there. For knots, a job makes
+ * summary-only updates (`knot.upsertSummary`) of a knot of a type of this module; the host checks, at the call and again
+ * before a replay, that the knot exists, is of such a type, and that the summary fits the type. A job never changes
+ * grants, places, owners, links or a knot's life (create, archive, delete).
  */
 export type DataJobWrites = DataWrites;
+
+/** The host intents that a transaction or a job may journal (frozen). Nothing else is replayed after a crash. */
+export const DATA_INTENTS = Object.freeze(["record.applyChanges", "knot.upsertSummary"] as const);
+
+/**
+ * The order of a journaled write (frozen; as beta 4, `owned-store-intents.ts`). The host never removes a store intent
+ * before `checkpoint`. After a crash, each intent left is decided by the 4-case rule at the next open, before anything
+ * else reaches the store.
+ */
+export const DATA_WRITE_ORDER = Object.freeze([
+    /** 1 store transaction: the module's rows and the intent row (`_pocket_intents`). */
+    "store",
+    /** 1 Durable commit applies the intent, once by its op, and records it in `pocket.store-op-ledger.<module>`. */
+    "durable",
+    /** The host waits for a Durable checkpoint that started after that commit. */
+    "checkpoint",
+    /** 1 store transaction removes the intent row and records the op in `_pocket_applied_ops`. */
+    "settle",
+] as const);
 
 export interface WebData {
     /**
@@ -263,7 +284,7 @@ export interface PocketData {
 export const KNOT_STORE = Object.freeze({
     knots: "@pocket:knots",
     links: "@pocket:knot-links",
-    /** Derived, an index and never an authority: 1 row per entry of `grants` and `groupGrants`. */
+    /** 1 row per grant: the only authority for grants after the switch (the grant maps leave the envelope row). */
     subjects: "@pocket:knot-subjects",
     indexes: Object.freeze({
         "@pocket:knots": Object.freeze([
@@ -283,7 +304,32 @@ export const KNOT_STORE = Object.freeze({
     backupMarker: "backup-verified.json",
     /** At most this many changes in 1 page of the copy (the records limit of 1 save). */
     pageChanges: 10_000,
+    /** Each of the 3 tables: at most this many rows, and `maxBytes`. A2 can set `knots` lower to stay in `maxBytes`. */
+    maxRows: 100_000,
+    maxBytes: 32 * 1024 * 1024,
+    /** For each knot. */
+    maxLinks: 256,
+    maxGrants: 256,
+    /** `name`, `description`, and the JSON strings `summary` (at most 8 fields) and `storageRef`: at most these bytes. */
+    maxFieldBytes: 4096,
 });
+
+/**
+ * What the owner sees when a beta 4 catalog does not fit the new limits: the move does not start, and
+ * `pocket.knot-catalog` stays the readable and writable authority with the beta 4 code path and limits. 1 notice, and
+ * a line in Tools → Extensions → Knots, for the owner only, with Open for each knot and Try again.
+ */
+export interface KnotMoveHeld {
+    readonly knots: readonly {
+        readonly id: string;
+        readonly name: string;
+        readonly type: string;
+        /** The limit's name, such as `maxGrants` or `maxFieldBytes:summary`. */
+        readonly over: string;
+        /** By how much, in the limit's unit. */
+        readonly by: number;
+    }[];
+}
 
 /** A row of `@pocket:knot-subjects`. */
 export interface KnotSubjectRow {
