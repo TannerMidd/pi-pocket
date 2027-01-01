@@ -649,8 +649,16 @@ class OwnedStoresService implements OwnedStores {
 
         const snapshotId = binding.snapshotId;
 
+        // No migration: the tables of the version before come back as they were (one that v2 left out, too).
         if (snapshotId === undefined) {
-            return undefined;
+            return () =>
+                entry.gate.exclusive(async () => {
+                    if (before === undefined) {
+                        await entry.close();
+                    } else {
+                        await entry.serve(before);
+                    }
+                });
         }
 
         return async () => {

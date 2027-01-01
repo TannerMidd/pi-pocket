@@ -128,3 +128,34 @@ test("a saved version that fails after web.store leaves the store to the version
         await world.close();
     }
 });
+
+test("a refused staged change that did not migrate gives the version before its tables back", async (t) => {
+    const world = await openWorld(["ownedStores", "agentFacets"]);
+
+    try {
+        await startEvents(t, world);
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["a"] } }));
+
+        // v2 declares another table instead of `events`; the hook after the store's refuses its agent facet.
+        const v2 = eventsModule()
+            .replace('table("events", {', 'table("other", {')
+            .replace(/\};\n$/, '    web.agentFacet("./events/agent.ts");\n};\n');
+
+        await assert.rejects(
+            world.applyStaged(STORE_FILE, {
+                [STORE_FILE]: v2,
+                "events/agent.ts": "export default () => { throw new Error('bad facet'); };\n",
+            }),
+            /bad facet/,
+        );
+        assert.equal(
+            (await ok(world.call<{ version: number }>(`x/${STORE_MODULE}/version`))).version,
+            1,
+        );
+        assert.deepEqual(await rowIds(world), ["a"]);
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["b"] } }));
+        assert.deepEqual(await rowIds(world), ["a", "b"]);
+    } finally {
+        await world.close();
+    }
+});

@@ -471,6 +471,12 @@ export class StoreEntry {
         );
     }
 
+    /** Serves `spec`'s tables again (exclusive turn), with no snapshot: a change that did not migrate is taken back. */
+    async serve(spec: CheckedStoreSpec): Promise<void> {
+        await this.openFiles();
+        await this.#serve(spec);
+    }
+
     /** After a failed commit: a store Chord stopped (`storage_failed`, as `SQLITE_FULL` does) opens again. */
     async reopenIfStopped(): Promise<boolean> {
         try {
