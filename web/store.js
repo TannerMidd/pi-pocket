@@ -814,6 +814,10 @@ function eventsQuery(kept) {
 }
 
 let accountCover = null;
+
+/** Whether the app's own account check covers the page. */
+export const accountCovered = () => accountCover !== null;
+
 let accountRequest = null;
 let accountRetry;
 let accountFailures = 0;

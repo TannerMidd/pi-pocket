@@ -8,6 +8,7 @@ import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { useBack } from "./back.js";
 import { boxKey, keyBox } from "./box-keys.js";
 import { useDragToClose } from "./gestures.js";
+import { HostLayer } from "./host-layers.js";
 import { keyHint } from "./keys.js";
 import { Confirm } from "./model-confirm.js";
 import {
@@ -975,11 +976,13 @@ export function PipHost() {
     }
 
     // On phones a scrim dims what is behind the sheet, and a tap on it closes it; wide screens have none.
-    return html`<div
-            class=${`pip-scrim ${leaving ? "leaving" : ""}`}
-            ref=${scrim}
-            aria-hidden="true"
-            onClick=${closePip}
-        ></div>
-        <${PipPanel} leaving=${leaving} scrim=${scrim} />`;
+    return html`<${HostLayer} key="scrim">
+            <div
+                class=${`pip-scrim ${leaving ? "leaving" : ""}`}
+                ref=${scrim}
+                aria-hidden="true"
+                onClick=${closePip}
+            ></div>
+        <//>
+        <${HostLayer} key="panel"><${PipPanel} leaving=${leaving} scrim=${scrim} /><//>`;
 }

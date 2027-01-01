@@ -116,6 +116,7 @@ import { sessionVisit } from "./store-state.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn, useWorkspaceFocus, workspaceView } from "./workspace-parts.js";
 import { Decisions, DecisionsAnchor, waitingModel } from "./decisions.js";
+import { HostLayer } from "./host-layers.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import { APPLE, Boot, BOTTOM_SHEETS, html, Icon, iconPath, usePresence } from "./ui.js";
@@ -879,7 +880,7 @@ function App() {
         Tabs: () => session && html`<${SessionTabs} />`,
         Topbar: () =>
             session && html`<${Topbar} jumpSlot=${jumpSlot} essential=${leftOut.navigation} />`,
-        Notices: () => html`<${Notices} />`,
+        Notices: () => html`<${HostLayer}><${Notices} /><//>`,
         Worktrees: () => !inPane && html`<${OldWorktreesBar} />`,
         Links: () => session && html`<${LinkedSessions} />`,
         PeekStrip: () =>
@@ -909,8 +910,10 @@ function App() {
     // Each side mount knows only its own availability. The workspace decides which share the screen, whether to
     // keep a closing panel, and where to put peeks. Track the requested surface separately for omitted-part recovery.
     const windows = {
-        dock: () => html`<${PanelHost} key=${conversationId} shown=${dock} />`,
-        people: () => html`<${PeopleHost} shown=${people} replaced=${!panelsBeside()} />`,
+        dock: () => html`<${HostLayer} key=${conversationId}><${PanelHost} shown=${dock} /><//>`,
+        people: () => html`<${HostLayer} key="people">
+            <${PeopleHost} shown=${people} replaced=${!panelsBeside()} />
+        <//>`,
         peeks: () => html`<${PeekHost}
             shown=${peeks && model.peekWide}
             tiles=${tiles}
@@ -1024,14 +1027,16 @@ function App() {
         ${target && leftOut[target] && windows[target]()}
         ${!inPane && leftOut.widgets && html`<${WidgetSlot} dock="right" />`}
         ${leftOut.navigation && !session && html`<${EssentialNav} floating=${true} />`}
-        <${Drawer} />
+        <${HostLayer} key="drawer"><${Drawer} /><//>
         <${PipHost} />
         <${Sheets} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
-        <${QuoteReplyButton} />
-        <${LauncherHost} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
+        <${HostLayer} key="quote"><${QuoteReplyButton} /><//>
+        <${HostLayer} key="launcher">
+            <${LauncherHost} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
+        <//>
     </div>
     ${!inPane && html`<${WidgetLayer} />`}
-    <${AssistantHost} />
+    <${HostLayer} key="assistant"><${AssistantHost} /><//>
     <${Decisions} view=${viewKey("workspace")} />`;
 }
 

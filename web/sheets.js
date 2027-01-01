@@ -47,6 +47,7 @@ import { PiSessionSheet, PiSessionsSheet, piSessionsAvailable } from "./sheets/p
 import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
+import { HostLayer } from "./host-layers.js";
 import { actions, api, openSheet, signOut, store } from "./store.js";
 import {
     BOTTOM_SHEETS,
@@ -356,7 +357,9 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     const replaced = !activeSheet && sideOccupied && shown.current?.kind === "nav-beside";
     const [sheet, leaving] = usePresence(activeSheet, docked || replaced ? 0 : sheetExitMs());
     const lastNavSide = useRef(undefined);
-    const auth = html`<${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />`;
+    const auth = html`<${HostLayer} key="auth">
+        <${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />
+    <//>`;
 
     if (!sheet) {
         shown.current = null;
@@ -414,7 +417,7 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
         lastNavSide.current = navigationSide;
     }
 
-    return html`<div
+    const host = html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-swapped=${shown.current.swapped || undefined}
         data-transition=${shown.current.transition}
@@ -438,8 +441,9 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
                 <${Boundary} key=${key} reset=${sheet}>${sheetBody(sheet)}<//>
             <//>
         <//>
-    </div>
-    ${auth}`;
+    </div>`;
+
+    return html`<${HostLayer} key="sheet">${host}<//>${auth}`;
 }
 
 function sheetBody(sheet) {
