@@ -66,6 +66,8 @@ const signedIn = () => person && person === store.state.me?.id;
 
 /** The scope changes on a switch or a new remote revision, even if two layouts look identical. */
 export const layoutScope = () => scope;
+/** The size of layout this window uses: "wide" or "phone". */
+export const layoutSize = sizeOf;
 export const activeLayout = () =>
     signedIn() ? (preview?.values ?? draft ?? base?.values) : undefined;
 

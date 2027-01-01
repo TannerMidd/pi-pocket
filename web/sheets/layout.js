@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canCustomize, startCustomizing } from "../customize.js";
 import {
+    appLooks,
     changeLayout as change,
     moduleLayouts,
+    resetAppLook,
     moreViews,
     setLayoutViews,
     undoable,
@@ -18,7 +20,7 @@ import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../s
 import { attempt, notify } from "../store.js";
 import { prefs, setPrefs } from "../theme.js";
 import { html, Icon, Switch } from "../ui.js";
-import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
+import { chooseAppLook, setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
 import { approveViews } from "../view-access.js";
 import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "../views.js";
 import { ExtensionPreferences } from "./extension-inspector.js";
@@ -119,6 +121,54 @@ function WholeLayouts({ wholes }) {
                 on=${uses(views)}
                 onChoose=${() => change(() => setLayoutViews(views))}
             />`,
+        )}
+    </div>`;
+}
+
+// ─── App looks ───────────────────────────────────────────────────────────────
+
+/**
+ * Each app's look, as 1 choice (beta 5 design §2.4 rule 5): on another device, or for another person, the same views
+ * that the card's Turn on chooses, with the same disclosures. Reset puts back the choices from before it.
+ */
+function AppLooks({ looks }) {
+    const use = (look, event) => {
+        if (!approveViews(event, look.reviews)) {
+            return;
+        }
+
+        const undoLook = chooseAppLook(look.modules);
+
+        if (undoLook) {
+            notify("info", `${look.title} look in use.`, () => undoLook(), "Undo");
+        }
+    };
+
+    return html`<div class="sheet-list" aria-label="App looks">
+        ${looks.map(
+            (look) => html`<div class="setting-row" key=${look.key}>
+                <div class="setting-text">
+                    <span>Use the ${look.title} look</span>
+                    <span>${look.parts.join(", ")}</span>
+                    ${look.reviews.map(({ text }) => html`<span>${text}</span>`)}
+                </div>
+                ${
+                    look.chosen || look.modules.length === 0
+                        ? html`<button
+                              class="button small"
+                              onClick=${() => resetAppLook(look.key)}
+                          >
+                              Reset
+                          </button>`
+                        : html`<button
+                              class="button small"
+                              aria-label=${`Use the ${look.title} look`}
+                              onClick=${(event) => use(look, event)}
+                          >
+                              Use
+                          </button>`
+                }
+            </div>`,
         )}
     </div>`;
 }
@@ -351,6 +401,7 @@ export function LayoutParts({ area }) {
     const [open, setOpen] = useState(() => areaOf(area));
     const parts = useRef(null);
     const wholes = [...moduleLayouts().values()].filter(({ parts }) => parts.length > 1);
+    const looks = appLooks();
     const more = Object.entries(moreViews()).map(([id, label]) => ({
         id,
         label,
@@ -383,6 +434,7 @@ export function LayoutParts({ area }) {
             }
         </div>
         <${SavedLayouts} />
+        ${looks.length > 0 && html`<${AppLooks} looks=${looks} />`}
         ${wholes.length > 0 && html`<${WholeLayouts} wholes=${wholes} />`}
         ${canCustomize() && html`<div class="layout-whole-actions"><${ChangeWithPi} /></div>`}
         ${wholes.length > 0 && html`<div class="label">Parts</div>`}

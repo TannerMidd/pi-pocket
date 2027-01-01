@@ -123,6 +123,7 @@ import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import { withRailPress } from "./assistant-hold.js";
+import { createPocketData } from "./data-watch.js";
 import { setChoiceLookup, setViewChoice, viewChoice, viewChoices } from "./view-choices.js";
 import {
     LAYOUT_VIEWS,
@@ -553,6 +554,10 @@ function flush() {
 
     due = false;
     store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
+
+    for (const waiter of [...flushWaiters]) {
+        waiter();
+    }
 }
 
 /** Each module's recent notices, by name, so that a new version does not start afresh: `{ times, droppedAt }`. */
@@ -2300,29 +2305,26 @@ const portable = (tag, base) => (props) =>
     );
 
 /** What a beta 5 member that is not there yet throws (`FeatureUnavailable` in `src/server/errors.ts`). */
-function featureUnavailable(feature) {
+export function featureUnavailable(feature) {
     return Object.assign(
         new Error(`feature_unavailable: ${feature}: it is not available in this Pi Pocket yet.`),
         { code: "feature_unavailable", feature },
     );
 }
 
-/** `pocket.data` until Track A1 lands it: each read rejects, and a watch throws, with `feature_unavailable`. */
-const dataStub = Object.freeze({
-    get: () => Promise.reject(featureUnavailable("pocket.data.get")),
-    query: () => Promise.reject(featureUnavailable("pocket.data.query")),
-    watch: () => {
-        throw featureUnavailable("pocket.data.watch");
-    },
-});
+/** The host's anchor (`decisions.js`), which `app.js` gives here: no import, so no cycle through the app's modules. */
+let hostAnchor = null;
+
+export function setDecisionsAnchor(component) {
+    hostAnchor = component;
+}
 
 /**
  * Where a whole-window view asks the host to draw its `Decisions` surface (`parts.DecisionsAnchor`, beta 5 design §2.8).
- * A stub until Track E lands `web/decisions.js`: it marks the place and draws nothing, so the decisions stay where
- * they are in beta 4.
+ * The workspace's `parts.DecisionsAnchor` is the same place. Before the app gives it, a hidden mark that draws nothing.
  */
 export function DecisionsAnchor() {
-    return h("i", { "data-part": "decisions-anchor", hidden: true });
+    return hostAnchor ? h(hostAnchor) : h("i", { "data-part": "decisions-anchor", hidden: true });
 }
 
 const ui = Object.freeze({
@@ -2983,8 +2985,16 @@ function pocketFor(record) {
 
             return stop;
         },
-        // Beta 5 (`beta5-contracts.md`): reads of declared tables. A stub until Track A1 lands `web/data-watch.js`.
-        data: dataStub,
+        // Beta 5 (`beta5-contracts.md`): reads of the tables that the manifest's `browser.reads` declares.
+        data: createPocketData(record.module, {
+            later: (member, run) => {
+                tick(record);
+
+                return later(record, member, run);
+            },
+            whenLive: (run) => whenLive(record, run),
+            signal: record.lifetime.signal,
+        }),
         // A live record query, only while the depth flag `recordsV2` is on (`record-watch.js`).
         ...(DEPTH.recordsV2 && {
             watchQuery(target, onChange) {
@@ -4767,9 +4777,102 @@ function mentionItems(found) {
     return items;
 }
 
+/** What waits for the next redraw of what extensions add (`flush`): a search that waits for a module to load again. */
+const flushWaiters = new Set();
+
+/** The next redraw, or the end of `signal`, whichever comes first. */
+function nextFlush(signal) {
+    return new Promise((resolve) => {
+        const done = () => {
+            flushWaiters.delete(done);
+            signal.removeEventListener("abort", done);
+            resolve();
+        };
+
+        flushWaiters.add(done);
+        signal.addEventListener("abort", done, { once: true });
+    });
+}
+
+/**
+ * The source `id` of `module` as it is now: a reload of the module makes a new version of it. While the new version
+ * loads, it waits for it. Undefined when the module or the source is gone.
+ */
+async function liveMention(module, id, signal) {
+    for (;;) {
+        const record = modules.get(module);
+
+        if (signal.aborted || !liveRecord(record)) {
+            return undefined;
+        }
+
+        const spec = record.adds.mention.get(id);
+
+        if (spec !== undefined) {
+            return { record, spec };
+        }
+
+        if (record.status !== "loading") {
+            return undefined;
+        }
+
+        await nextFlush(signal);
+    }
+}
+
+/** How often 1 search follows its module to a new version before it gives up. */
+const MENTION_TRIES = 3;
+
+const REPLACED = Symbol("replaced");
+
+/** 1 source's answer to 1 search: its items, or `REPLACED` when its module loaded again meanwhile. */
+async function askMention({ record, spec }, query, signal) {
+    const replaced = () => !liveRecord(record) || record.adds.mention.get(spec.id) !== spec;
+    let stop;
+    const aborted = new Promise((resolve) => {
+        stop = () => resolve([]);
+        signal.addEventListener("abort", stop, { once: true });
+    });
+    let settled = false;
+    // A new version (a reload) ends the wait for the old one at once.
+    const swapped = new Promise((resolve) => {
+        const look = () =>
+            nextFlush(signal).then(() =>
+                signal.aborted || settled ? undefined : replaced() ? resolve(REPLACED) : look(),
+            );
+
+        look();
+    });
+
+    try {
+        const found = await Promise.race([
+            (async () => spec.search(String(query), Object.freeze({ signal })))(),
+            aborted,
+            swapped,
+        ]);
+
+        if (signal.aborted) {
+            return [];
+        }
+
+        return found === REPLACED || replaced() ? REPLACED : mentionItems(found);
+    } catch (error) {
+        if (!signal.aborted && !told.has(spec)) {
+            told.add(spec);
+            console.error(`${record.title}: mention ${spec.id} failed`, error);
+        }
+
+        return replaced() ? REPLACED : [];
+    } finally {
+        settled = true;
+        signal.removeEventListener("abort", stop);
+    }
+}
+
 /**
  * The sources that extensions add to the @ list: `{ id, title, module, iconPath, search }`. `search(query, signal)` never
- * rejects, and answers `[]` at once when `signal` aborts, even when the module goes on.
+ * rejects, and answers `[]` at once when `signal` aborts, even when the module goes on. A search that a reload of its
+ * module overtakes asks the new version again (F bug 6): its words never come back empty only because of the reload.
  */
 export function mentionSources() {
     return added("mention")
@@ -4780,38 +4883,21 @@ export function mentionSources() {
             module: record.title,
             iconPath: pathOf(spec),
             async search(query, signal) {
-                const over = () =>
-                    signal.aborted ||
-                    !liveRecord(record) ||
-                    record.adds.mention.get(spec.id) !== spec;
+                for (let tries = 0; tries < MENTION_TRIES; tries++) {
+                    const live = await liveMention(record.module, spec.id, signal);
 
-                if (over()) {
-                    return [];
-                }
-
-                let stop;
-                const aborted = new Promise((resolve) => {
-                    stop = () => resolve([]);
-                    signal.addEventListener("abort", stop, { once: true });
-                });
-
-                try {
-                    const found = await Promise.race([
-                        (async () => spec.search(String(query), Object.freeze({ signal })))(),
-                        aborted,
-                    ]);
-
-                    return over() ? [] : mentionItems(found);
-                } catch (error) {
-                    if (!signal.aborted && !told.has(spec)) {
-                        told.add(spec);
-                        console.error(`${record.title}: mention ${spec.id} failed`, error);
+                    if (live === undefined) {
+                        return [];
                     }
 
-                    return [];
-                } finally {
-                    signal.removeEventListener("abort", stop);
+                    const found = await askMention(live, query, signal);
+
+                    if (found !== REPLACED) {
+                        return found;
+                    }
                 }
+
+                return [];
             },
         }));
 }

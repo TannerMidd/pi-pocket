@@ -99,6 +99,8 @@ export function mergeView(current, data) {
         clients: data.clients,
         viewers: data.viewers,
         approvals: data.approvals,
+        // The role Pi acts with when this person sends (`composer-bars.js`).
+        agentRole: data.agentRole ?? base.agentRole,
         // The server sends these again only when they change: a missing one keeps its last value.
         inbox: data.inbox ?? base.inbox,
         artifacts: data.artifacts ?? base.artifacts,

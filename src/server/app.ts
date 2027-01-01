@@ -4257,9 +4257,13 @@ export class PocketApp {
         return this.webs.clients(user).map((each) => {
             const info = infos.get(each.module);
 
+            const activation = info && this.config.extensionActivations[info.file];
+
             return {
                 ...each,
                 tools: info?.extensions.flatMap((extension) => extension.tools) ?? [],
+                // The app it belongs to (beta 5 design §2.7): its key, and its name for the person.
+                ...(activation ? { app: appOf(activation.transformation) } : {}),
                 // The owner's tabs say how the owner's drop-ins do in them (`browserSays`), for the agent that writes one.
                 ...(user.role === "owner" && (info?.source === "drop-in" || each.edit !== undefined)
                     ? { reports: true }
@@ -6059,4 +6063,14 @@ async function codingTools(log: (line: string) => void) {
 
         return inAgentProcess(CodingTools);
     }
+}
+
+/**
+ * An app as the browser names it: its full key (`name#hash`, `extensionActivations`) and its name for the person, the
+ * name part of the key, which is the manifest's `app` name (or the module's) that made it.
+ */
+function appOf(key: string): { key: string; title: string } {
+    const at = key.lastIndexOf("#");
+
+    return { key, title: at > 0 ? key.slice(0, at) : key };
 }

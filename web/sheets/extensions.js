@@ -6,6 +6,7 @@ import { api, attempt, closeSheet, store } from "../store.js";
 import { motionLevel } from "../theme.js";
 import { focusLost, html, Icon, Loader, Sheet, shortPath } from "../ui.js";
 import { ModuleInspector, SafeMode } from "./extension-inspector.js";
+import { KnotStore } from "./knot-store.js";
 import { groupOrder, iconOf, libraryRows, matchesRow } from "./extension-library-model.js";
 
 const GUIDE = "https://tannermidd.github.io/pi-pocket/docs/extensions/first-extension/";
@@ -367,6 +368,7 @@ export function ExtensionsContent({
             </div>
             <div ref=${groups} class="library-groups">
                 <${SafeMode} />
+                <${KnotStore} />
                 ${error && html`<div class="error-box small">${error} <button class="link" onClick=${load}>Retry</button></div>`}
                 ${!data && !error && html`<${Loader} label="Loading extensions" />`}
                 ${listed(

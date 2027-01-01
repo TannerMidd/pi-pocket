@@ -230,3 +230,100 @@ addEventListener("storage", ({ key }) => {
         changed();
     }
 });
+
+// ─── App looks ────────────────────────────────────────────────────────────────────
+
+// An app's look (beta 5 design §2.4 rule 5): the views that its modules give, chosen at once. This person's choices
+// from before it, and those it made, are kept in this browser by app, so that Undo and Reset put the earlier choices
+// back, also after a reload: `{ [personId]: { [appKey]: { title, before: { [slot]: id|null }, after: {...} } } }`.
+const LOOKS = "pocket.looks";
+
+function savedLooks() {
+    try {
+        const value = JSON.parse(localStorage.getItem(LOOKS) ?? "null");
+
+        return isRecord(value) ? value : {};
+    } catch {
+        return {};
+    }
+}
+
+/** A slot's choice in a look record: a view, or null for the app's own. */
+const choiceIn = (value) => (isView(value) ? value : null);
+
+function lookOf(value) {
+    if (!isRecord(value) || !isRecord(value.before) || !isRecord(value.after)) {
+        return null;
+    }
+
+    const slots = Object.keys(value.after);
+    const fields = isRecord(value.prefsAfter) ? Object.keys(value.prefsAfter) : [];
+    const prefsBefore = isRecord(value.prefsBefore) ? value.prefsBefore : {};
+
+    return {
+        title: typeof value.title === "string" ? value.title : "",
+        before: Object.fromEntries(slots.map((slot) => [slot, choiceIn(value.before[slot])])),
+        after: Object.fromEntries(slots.map((slot) => [slot, choiceIn(value.after[slot])])),
+        // The preference fields of its preset (layout, theme, ...), as `theme.js` keeps them.
+        prefsBefore: Object.fromEntries(fields.map((field) => [field, prefsBefore[field] ?? null])),
+        prefsAfter: Object.fromEntries(fields.map((field) => [field, value.prefsAfter[field]])),
+    };
+}
+
+/** The looks this person chose in this browser, by app key: each with the choices from before it. */
+export function chosenLooks() {
+    const id = person();
+    const mine = id !== undefined ? savedLooks()[id] : undefined;
+
+    return isRecord(mine)
+        ? Object.fromEntries(
+              Object.entries(mine)
+                  .map(([key, value]) => [key, lookOf(value)])
+                  .filter(([, look]) => look !== null),
+          )
+        : {};
+}
+
+/** Keep the look of `app` (null drops it): what it chose, and what was chosen before. */
+export function keepLook(app, look) {
+    const id = person();
+
+    if (id === undefined) {
+        return;
+    }
+
+    const all = savedLooks();
+    const mine = { ...(isRecord(all[id]) ? all[id] : {}) };
+
+    if (look === null) {
+        delete mine[app];
+    } else {
+        mine[app] = look;
+    }
+
+    try {
+        localStorage.setItem(LOOKS, JSON.stringify({ ...all, [id]: mine }));
+    } catch {
+        // Storage is full or blocked: the look holds, and Reset can only undo it until the page loads again.
+    }
+}
+
+/** What chooses a look: `layout-choices.js` gives it, as it reads the modules' views (no import: no cycle). */
+let lookChooser = null;
+
+export function setLookChooser(choose) {
+    lookChooser = choose;
+}
+
+/**
+ * Choose, in this tab only, the look that an app's modules offer (beta 5 design §2.4 rule 5): their views, screens,
+ * editor, tool cards, and their `core:layout` preset, with its layout and theme. Choices that the app does not touch
+ * stay. Gives `restore`, which puts back the earlier choices and gives false when some of them changed since (those
+ * stay), or null when the app offers no look. Appearance → Layout lists the look again, with Reset.
+ *
+ * @param {string[]} modules The app's members, by module name.
+ * @returns {(() => boolean) | null}
+ */
+export function chooseAppLook(modules) {
+    return lookChooser ? lookChooser(modules) : null;
+}

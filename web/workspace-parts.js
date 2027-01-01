@@ -74,9 +74,14 @@ const wideConflicts = [...conflicts, ["Sidebar", "Navigation"]];
 export function workspaceView(model, actions, mounts, pages, recoverPanel) {
     const { wide, sidebar, menu, route, ready } = model;
     // One available page, or the protected session controls. An arrangement can pick a page without getting the
-    // underlying session, and cannot omit the editor or draw it again through another window.
+    // underlying session, and cannot omit the editor or draw it again through another window. The transcript is
+    // optional: the host's Decisions surface (`decisions.js`) shows what waits, and Stop, where no transcript does.
     const essentials = pages.length
         ? ["Worktrees", pages, "Notices"]
+        : ["Topbar", "Notices", "Worktrees", ...(ready ? ["Composer"] : [])];
+    // What the recovery screen draws: the essentials, and the transcript on a session.
+    const recovered = pages.length
+        ? essentials
         : ["Topbar", "Notices", "Worktrees", "Transcript", ...(ready ? ["Composer"] : [])];
 
     // This is also the recovery screen. No second implementation of tabs, links, widgets, peeks layout or resize.
@@ -101,7 +106,7 @@ export function workspaceView(model, actions, mounts, pages, recoverPanel) {
             ${
                 (!part || part === "Main") &&
                 html`<div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
-                    ${essentials.map((item) => mounts[Array.isArray(item) ? item[0] : item]())}
+                    ${recovered.map((item) => mounts[Array.isArray(item) ? item[0] : item]())}
                 </div>`
             }
             ${(!part || part === "Panel") && recoverPanel?.()}
