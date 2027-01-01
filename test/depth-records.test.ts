@@ -441,3 +441,74 @@ test("a guest never reads a plain collection through a join, live or one-shot", 
         await world.close();
     }
 });
+
+// Review finding 5: `pocket.onRecords` replaces the tab's list of invalidation watches. That must not end the tab's live
+// queries without a word.
+test("a new onRecords list keeps the tab's live queries", async (t) => {
+    const world = await openWorld(["recordsV2"]);
+
+    try {
+        const { app } = world;
+        const probe = await world.call("extension-records/watch-query", { body: {} });
+
+        if (
+            !landed(
+                t,
+                1,
+                probe.status !== 404,
+                "POST /api/extension-records/watch-query (design §1(a).4)",
+            )
+        ) {
+            return;
+        }
+
+        await world.dropIn({ "crm.ts": CRM, "crm.js": "export default () => {};\n" }, "crm.ts");
+
+        const save = async (name: string, changes: unknown[]) => {
+            const reply = await world.call(`x/crm/save/${name}`, { body: { changes } });
+
+            assert.equal(reply.status, 200, reply.text);
+        };
+
+        await save("notes", [{ add: { text: "First" } }]);
+
+        const mine = await tab(world, owner(app), "owner");
+        const live = await world.call("extension-records/watch-query", {
+            body: {
+                connection: mine.connection,
+                watchId: "notes",
+                consumer: "crm",
+                module: "crm",
+                collection: "notes",
+                query: { limit: 20 },
+            },
+        });
+
+        assert.equal(live.status, 200, live.text);
+
+        const list = await world.call("extension-records/watch", {
+            body: {
+                connection: mine.connection,
+                seq: 1,
+                watches: [{ consumer: "crm", module: "crm", collection: "tasks" }],
+            },
+        });
+
+        assert.equal(list.status, 200, list.text);
+        await save("notes", [{ add: { text: "Second" } }]);
+
+        const started = Date.now();
+
+        while (!deltas(mine, "notes").length) {
+            assert.ok(Date.now() - started < 10_000, "the live query still sends its changes");
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+
+        const [event] = deltas(mine, "notes");
+
+        assert.equal(event?.kind, "delta");
+        assert.equal(event?.seq, 2);
+    } finally {
+        await world.close();
+    }
+});

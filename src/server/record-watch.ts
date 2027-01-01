@@ -399,7 +399,8 @@ export class RecordWatch {
             return;
         }
 
-        this.drop(client);
+        // Only the invalidation list: the tab's live queries stay (`watchQuery`).
+        this.#dropWatches(client);
         const watches: Watch[] = [];
 
         this.#tabs.set(client, { seq, watches });
@@ -430,13 +431,17 @@ export class RecordWatch {
         }
     }
 
+    /** The tab is gone: end its live queries and its invalidation list. */
     drop(client: Client) {
         for (const watch of this.#queries.get(client)?.values() ?? []) {
             watch.closed = true;
         }
 
         this.#queries.delete(client);
+        this.#dropWatches(client);
+    }
 
+    #dropWatches(client: Client) {
         for (const watch of this.#tabs.get(client)?.watches ?? []) {
             const { module, collection, conversationId } = watch.spec;
             const scopes = this.#targets.get(module)!;
