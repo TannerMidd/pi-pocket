@@ -441,6 +441,47 @@ test("a catalog over the new limits stays the authority, with the owner's notice
     }
 });
 
+test("held knots stay held and writable after a write and a restart, and move only with a new backup", async () => {
+    const { world: made, catalog } = await beta4Folder((ownerId) => beta4Catalog(ownerId, 1, 257));
+    const heavy = Object.keys(catalog.items)[0]!;
+
+    await backupDataFolder({ data: made.data, to: `${made.data}-backup`, verify: true });
+
+    const write = async (world: DepthWorld, name: string) => {
+        loadNotes(world.app);
+
+        const reply = await world.call("knots", { body: { type: "acme.note", name } });
+
+        assert.equal(reply.status, 201, reply.text);
+    };
+
+    let world = await reopen(made);
+
+    try {
+        assert.equal(world.app.depth.knots!.store.mode, "held");
+        // The catalog no longer matches the backup's marker.
+        await write(world, "Before the restart");
+        await world.close();
+        world = await reopen(made);
+
+        const { store } = world.app.depth.knots!;
+
+        await store.ready();
+        assert.equal(store.mode, "held");
+        await write(world, "After the restart");
+
+        // The knot fits again, but no backup covers this catalog: nothing moves.
+        await store.commit(async (draft) => {
+            draft.row(heavy)!.grants = {};
+        });
+        await world.call("knots/store/retry", { body: {} });
+        assert.equal(store.mode, "read-only");
+        assert.equal((await world.app.harness.snapshot(KnotStoreDoc, context))?.version, undefined);
+    } finally {
+        await world.close();
+    }
+});
+
 test("every visibility path finds a knot through an index, and a revoked grant hides it on the next read", async () => {
     const world = await openWorld(["universalKnots"]);
 

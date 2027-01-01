@@ -7,6 +7,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+    chmodSync,
     copyFileSync,
     createReadStream,
     existsSync,
@@ -16,6 +17,7 @@ import {
     readFileSync,
     readlinkSync,
     renameSync,
+    rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -219,18 +221,24 @@ async function fileHash(path: string): Promise<string> {
     return hash.digest("hex");
 }
 
-/** The copy: every file of the data folder, links as links, folders made as needed. */
+/**
+ * The copy: every file of the data folder, links as links, folders made as needed. The data folder holds private chats,
+ * so only the owner can read the copy: folders 0700 and files 0600 (0700 for a program, which must run after a restore).
+ */
 function copyFolder(from: string, to: string): void {
     for (const path of files(from)) {
         const source = join(from, path);
         const target = join(to, path);
 
-        mkdirSync(dirname(target), { recursive: true });
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
 
-        if (lstatSync(source).isSymbolicLink()) {
+        const stat = lstatSync(source);
+
+        if (stat.isSymbolicLink()) {
             symlinkSync(readlinkSync(source), target);
         } else {
             copyFileSync(source, target);
+            chmodSync(target, 0o600 | (stat.mode & 0o100));
         }
     }
 }
@@ -327,9 +335,18 @@ export async function backupDataFolder(options: BackupOptions): Promise<BackupMa
     try {
         const partial = `${to}.partial`;
 
-        mkdirSync(partial, { recursive: true });
-        copyFolder(data, partial);
-        renameSync(partial, to);
+        mkdirSync(dirname(partial), { recursive: true, mode: 0o700 });
+        // Not recursive: it fails on a folder that is there already, so a failure removes only this run's copy.
+        mkdirSync(partial, { mode: 0o700 });
+
+        try {
+            copyFolder(data, partial);
+            renameSync(partial, to);
+        } catch (error) {
+            rmSync(partial, { recursive: true, force: true });
+
+            throw error;
+        }
 
         if (!options.verify) {
             return undefined;

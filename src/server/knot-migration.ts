@@ -3,10 +3,10 @@
  * dual writes. At the first knot call after the harness opens:
  *
  * 1. The marker `pocket.knot-store` is there: the host tables are the authority. Done.
- * 2. Else a catalog with knots or links needs a verified backup (`backup-verified.json`, `backup.ts`) whose counts and
- *    catalog hash match the live catalog. With none, knots stay read-only on the catalog, and the owner hears why.
- * 3. The catalog must fit the new limits. If a knot does not, the move does not start: the catalog stays the readable and
+ * 2. The catalog must fit the new limits. If a knot does not, the move does not start: the catalog stays the readable and
  *    writable authority with the beta 4 path (`held`), and the owner sees each knot that does not fit.
+ * 3. Else a catalog with knots or links needs a verified backup (`backup-verified.json`, `backup.ts`) whose counts and
+ *    catalog hash match the live catalog. With none, knots stay read-only on the catalog, and the owner hears why.
  * 4. The new tables are emptied, then filled in pages of at most `KNOT_STORE.pageChanges` changes. Until the switch the
  *    catalog is the only authority and the new tables are ignored: a crash before it copies again from the start.
  * 5. 1 Durable commit checks that the catalog is as the copy read it and that the tables hold what was copied, and
@@ -152,24 +152,28 @@ export async function openKnotStore(app: PocketApp, store: KnotStore): Promise<v
         (Object.keys(catalog.items).length === 0 && Object.keys(catalog.links).length === 0);
 
     // An empty catalog has nothing to lose: it moves with no backup.
-    if (!empty && !store.backupChecked && !backupCovers(app, catalog)) {
-        const notice =
-            "Knots are read-only: stop the server, run pi-pocket backup --verify, and start it again. Beta 5 then moves knots to its new tables. Do not start beta 4 on the moved data: restore the backup to go back.";
+    const backed = empty || store.backupChecked || backupCovers(app, catalog);
 
-        store.settle("read-only", undefined, notice);
-        app.ownerNotice("warning", notice);
+    // Remembered also while held: Try again after a fix then needs no other backup.
+    store.backupChecked = backed;
 
-        return;
-    }
-
-    store.backupChecked = true;
-
+    // The limits come first: a held catalog does not move, so it stays writable, also when no backup matches it.
     const held = catalog === undefined ? { knots: [] } : heldKnots(catalog);
 
     if (held.knots.length > 0) {
         const notice = `${heldLine(held)} See Tools → Extensions → Knots, fix them, and try again.`;
 
         store.settle("held", held, notice);
+        app.ownerNotice("warning", notice);
+
+        return;
+    }
+
+    if (!backed) {
+        const notice =
+            "Knots are read-only: stop the server, run pi-pocket backup --verify, and start it again. Beta 5 then moves knots to its new tables. Do not start beta 4 on the moved data: restore the backup to go back.";
+
+        store.settle("read-only", undefined, notice);
         app.ownerNotice("warning", notice);
 
         return;

@@ -4,8 +4,17 @@ import { cleanUp, context, owner, root } from "./helpers.ts";
 import { openWorld } from "./fixtures/depth-kit.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
 import { KNOT_STORE } from "../src/server/api/data.ts";
@@ -101,3 +110,77 @@ test("a verified backup opens, matches its counts and hashes, and a changed byte
     );
     assert.ok(existsSync(to));
 });
+
+// Windows has no owner, group, and other modes. Root reads a file with no read permission.
+const noModes = process.platform === "win32" && "no POSIX modes";
+
+/** A data folder with an empty database, and modes that let other accounts read. */
+function openModesFolder(name: string): string {
+    const data = join(root, name);
+
+    mkdirSync(join(data, "extension-stores", "notes"), { recursive: true });
+
+    const db = new DatabaseSync(join(data, "pocket.sqlite"));
+
+    db.exec(
+        "CREATE TABLE documents(id INTEGER, record TEXT, retired_at INTEGER);" +
+            "CREATE TABLE document_revisions(document_id INTEGER, seq INTEGER, version INTEGER, kind TEXT, content TEXT)",
+    );
+    db.close();
+    writeFileSync(join(data, "extension-stores", "notes", "rows"), "private");
+    mkdirSync(join(data, "bin"));
+    writeFileSync(join(data, "bin", "cloudflared"), "#!/bin/sh\n");
+    chmodSync(join(data, "bin", "cloudflared"), 0o755);
+
+    for (const path of ["pocket.sqlite", join("extension-stores", "notes", "rows")]) {
+        chmodSync(join(data, path), 0o644);
+    }
+
+    return data;
+}
+
+test("only the owner can read a backup: folders 0700, files 0600", { skip: noModes }, async () => {
+    const data = openModesFolder("modes");
+    const to = join(root, "modes-backup", "copy");
+
+    await backupDataFolder({ data, to, verify: true });
+
+    const modes = Object.fromEntries(
+        ["", ...(readdirSync(to, { recursive: true }) as string[]).sort()].map((path) => [
+            path,
+            (statSync(join(to, path)).mode & 0o777).toString(8),
+        ]),
+    );
+
+    // A restore moves this folder into place, so these are the modes of the restored data folder. A program that the
+    // data folder keeps must still run after it.
+    assert.deepEqual(modes, {
+        "": "700",
+        bin: "700",
+        "bin/cloudflared": "700",
+        "extension-stores": "700",
+        "extension-stores/notes": "700",
+        "extension-stores/notes/rows": "600",
+        "pocket.sqlite": "600",
+    });
+});
+
+test(
+    "a backup that fails leaves no partial copy",
+    { skip: noModes || (process.getuid?.() === 0 && "root reads every file") },
+    async () => {
+        const data = openModesFolder("failing");
+        const to = join(root, "failing-backups", "copy");
+
+        writeFileSync(join(data, "unreadable"), "x");
+        chmodSync(join(data, "unreadable"), 0);
+
+        try {
+            await assert.rejects(backupDataFolder({ data, to, verify: true }), /EACCES|EPERM/);
+        } finally {
+            chmodSync(join(data, "unreadable"), 0o600);
+        }
+
+        assert.deepEqual(readdirSync(join(root, "failing-backups")), []);
+    },
+);
