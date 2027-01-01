@@ -10,19 +10,37 @@ Knots are on by default. To turn them off, set `experimental.depth.universalKnot
 
 ## Where the data lives
 
-| What                     | Where                                                           |
-| ------------------------ | --------------------------------------------------------------- |
-| Places, groups, roles    | `pocket.sharing`, as before: `read`, `edit`, `manage`           |
-| `participate`            | `pocket.knot-roles`: an overlay bound to one live `read` edge   |
-| Knot envelopes and links | The catalog (`knot-catalog.ts`)                                 |
-| Cleanups after a delete  | `pocket.knot-retire`                                            |
-| Saved widgets            | `pocket.things`, unchanged: shown as `pocket.html-widget` knots |
+| What                    | Where                                                                     |
+| ----------------------- | ------------------------------------------------------------------------- |
+| Places, groups, roles   | `pocket.sharing`, as before: `read`, `edit`, `manage`                     |
+| `participate`           | `pocket.knot-roles`: an overlay bound to one live `read` edge             |
+| Knot envelopes          | `@pocket:knots`, a host records table (since beta 5; before, the catalog) |
+| Grants of a knot        | `@pocket:knot-subjects`, 1 row per grant (since beta 5)                   |
+| Links                   | `@pocket:knot-links` (since beta 5)                                       |
+| Cleanups after a delete | `pocket.knot-retire`                                                      |
+| Saved widgets           | `pocket.things`, unchanged: shown as `pocket.html-widget` knots           |
 
 A `participate` grant writes `read` in `pocket.sharing` and the overlay in the same commit. The overlay counts only while that exact edge (its stamp), its group, and its place are live: a revoke or a new grant makes it inert at once, and the next sharing change prunes it.
 
+`pocket.knot-roles` and `pocket.knot-retire` stay live documents in beta 5, in their beta 4 shape: each item has 1 authority.
+
+## The move from beta 4
+
+Beta 4 kept all knots in 1 document, the catalog (`pocket.knot-catalog`). Beta 5 moves them to the 3 tables above, once, by backup only:
+
+1. Quit Pi Pocket and run `pi-pocket backup --verify`. It copies the data folder, checks the copy, and writes a marker (`backup-verified.json`) into the data folder. The desktop updater runs the same step.
+2. At the next start, the first knot call moves the knots in pages, then switches to the tables in 1 commit (`pocket.knot-store`). A crash before the switch starts the copy again.
+
+- **With no verified backup, knots stay read-only** on the catalog, and the owner sees a notice that asks for the backup. An empty catalog needs no backup: it moves at once.
+- **A catalog that does not fit the new limits stays where it is.** It stays readable and writable, as in beta 4, and the owner sees each knot that does not fit, with what is over and by how much. After you fix them, make a new backup: the marker must match the catalog as it is now. Then **Try again**, or restart.
+- After the switch, the catalog keeps its last content and is never written again.
+
 ## Going back
 
-Turn the feature off, or go back to 1.0.0-beta.3: `pocket.sharing` holds only beta 3's roles, and beta 3 never reads the knot documents. People with `participate` keep `read`.
+> [!WARNING]
+> Do not start beta 4 on data that beta 5 moved. Beta 4 reads the old catalog: knots that beta 5 deleted or moved would come back, and old grants with them. To go back, restore the backup, then install beta 4.
+
+Before the move, you can go back by turning the feature off, or to 1.0.0-beta.3: `pocket.sharing` holds only beta 3's roles, and beta 3 never reads the knot documents. People with `participate` keep `read`.
 
 ## Code
 

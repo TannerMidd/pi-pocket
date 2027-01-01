@@ -93,7 +93,12 @@ Give each operation its own `op` id, such as a new UUID for each save. The host 
 
 ## Limits
 
-One server keeps at most 10,000 knots and 20,000 links, and one knot has at most 256 links. A query scans the catalog in memory, so keep large sets of rows in your own store and make a knot for the things people share.
+Since beta 5, knots are indexed records. One server keeps at most 100,000 knots, 100,000 links and 100,000 grant rows, and one knot has at most 256 links and 256 grants. A knot's name, description, summary (at most 8 fields) and storage reference each hold at most 4,096 bytes; a write over a limit is refused with the limit's name. A query uses an index for each way that a caller can see a knot, and then checks the caller's role again for each knot.
+
+- **Writes near the cap are slower.** At 100,000 knots, a write takes about 60 to 170 ms, because the host keeps the tables in memory as Durable documents.
+- **The owner's full list reads every knot.** The owner can see all knots, so a list with no filter reads them all. Filter by type, place or summary.
+
+Keep large sets of rows in your own tables, and make a knot for the things that people share.
 
 ## Live knots
 
@@ -101,7 +106,7 @@ With `liveHub: true`, people can open `/api/knots/:id/stream`: they get `ready`,
 
 ## Show knots
 
-The app's Mesh points are `pocket.knot.view`, `pocket.knot.card`, `pocket.knot.make`, `pocket.knot.actions`, and `pocket.place.view`. Contribute with the knot type or an interface as the `key`. In this release, the app has no knot screen of its own: a module's page draws knots, and reads these points with [`pocket.usePoint`](reference/pocket.md#usepoint). When no contribution fits a knot, or one fails, draw your own fallback: the app shows no generic inspector yet.
+The app's Mesh points are `pocket.knot.view`, `pocket.knot.card`, `pocket.knot.make`, `pocket.knot.actions`, and `pocket.place.view`. Contribute with the knot type or an interface as the `key`. When no contribution fits a knot, or one fails, the host draws its knot inspector: the envelope, the summary and the links, roles and grants only for a manager, and the actions with `inspector: true`. A module's page can read these points with [`pocket.usePoint`](reference/pocket.md#usepoint).
 
 ## Widgets
 
