@@ -54,7 +54,7 @@ export type SnapshotWorker = (
 
 /** How long a copy may take: a 2 GiB store copies in seconds, but a busy disk is slow. */
 const WORKER_LIMIT_MS = 10 * 60_000;
-/** Snapshots kept per module, besides the one a staged change needs for its Undo. */
+/** The host's own snapshots kept per module, besides the owner's and the ones an Undo or a restore needs. */
 const RETAIN = 3;
 /** Free disk room a snapshot leaves, besides the copy. */
 const SPARE_BYTES = 16 * 1024 * 1024;
@@ -178,10 +178,12 @@ export class OwnedStoreSnapshots {
 
     /**
      * Takes a snapshot of an open store. Needs no gate turn: under the migration fence no write runs; without it, the
-     * copy is still one cut, and the pins cover the ops that commit meanwhile.
+     * copy is still one cut, and the pins cover the ops that commit meanwhile. `owner`: the owner asked for it, and
+     * retention keeps it. `keep`: snapshots the caller still needs (an Undo's), which the pruning after it keeps.
      */
     async take(
         entry: StoreEntry,
+        options: { readonly owner?: boolean; readonly keep?: readonly string[] } = {},
     ): Promise<{ id: string; file: string; manifest: OwnedStoreSnapshotManifest }> {
         const path = entry.path;
 
@@ -225,6 +227,7 @@ export class OwnedStoreSnapshots {
                 tableVersionsBefore: facts.tables,
                 bytes: facts.bytes,
                 sha256: facts.sha256,
+                ...(options.owner === true ? { takenBy: "owner" as const } : {}),
             };
             const manifest: OwnedStoreSnapshotManifest = {
                 ...unsealed,
@@ -246,7 +249,7 @@ export class OwnedStoreSnapshots {
             );
         } finally {
             entry.journal.inFlightSnapshots--;
-            await this.prune(entry).catch((error: unknown) =>
+            await this.prune(entry, options.keep).catch((error: unknown) =>
                 this.#log(`Old snapshots of ${entry.module} stay: ${describe(error)}`),
             );
         }
@@ -351,11 +354,14 @@ export class OwnedStoreSnapshots {
         }
     }
 
-    /** Deletes all but the newest snapshots and the protected one, and their pins. */
-    async prune(entry: StoreEntry): Promise<void> {
-        const keep = new Set(this.protectedIds(entry.module));
+    /**
+     * Deletes the host's own snapshots but the newest, and their pins. It keeps the owner's, the protected one (the
+     * Undo of the change that went live), and `needed` (what a running Undo or restore reads).
+     */
+    async prune(entry: StoreEntry, needed: readonly string[] = []): Promise<void> {
+        const keep = new Set([...this.protectedIds(entry.module), ...needed]);
         const old = this.list(entry.module)
-            .filter((manifest) => !keep.has(manifest.id))
+            .filter((manifest) => manifest.takenBy !== "owner" && !keep.has(manifest.id))
             .slice(RETAIN)
             .map((manifest) => manifest.id);
 

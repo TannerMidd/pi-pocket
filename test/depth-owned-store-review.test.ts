@@ -532,3 +532,61 @@ test("an intent that waits for recordsV2 is applied once the feature is on again
         }
     }
 });
+
+test("a saved version whose migration fails keeps its error, and retention keeps the owner's snapshot", async (t) => {
+    const world = await openWorld(["ownedStores"]);
+
+    try {
+        await startEvents(t, world);
+        await ok(
+            world.call(`x/${STORE_MODULE}/put`, {
+                body: { ids: Array.from({ length: 200 }, (_, at) => `r${at}`) },
+            }),
+        );
+
+        const owners = await snapshot(world);
+        const ids = async () =>
+            (
+                await ok(
+                    world.call<{ snapshots: { id: string }[] }>(`extension-stores/${STORE_MODULE}`),
+                )
+            ).snapshots.map(({ id }) => id);
+
+        // A direct save of a v2 whose migration fails each time it runs.
+        writeFileSync(
+            join(world.folder, STORE_FILE),
+            eventsModule({ version: 2, fails: true }).replace("seen === 180", "seen >= 180"),
+        );
+        await world.app.loader.apply(STORE_FILE);
+
+        // Each call gets the migration's error, and no call binds (and snapshots) again.
+        for (let call = 0; call < 5; call++) {
+            const reply = await world.call(`x/${STORE_MODULE}/rows`);
+
+            assert.equal(reply.status, 409, reply.text);
+            assert.match(reply.text, /migration of the store of events failed/);
+        }
+
+        const after = await ids();
+
+        assert.equal(after.length, 2, "the owner's snapshot and the one migration's");
+        assert.ok(after.includes(owners.id));
+
+        // Retention keeps 3 of the host's own snapshots, and the owner's besides.
+        const stores = world.app.depth.ownedStores!;
+        const entry = stores.registry.entry(STORE_MODULE);
+
+        for (let take = 0; take < 4; take++) {
+            await stores.snapshots.take(entry);
+        }
+
+        const kept = await ids();
+
+        assert.equal(kept.length, 4);
+        assert.ok(kept.includes(owners.id));
+        assert.equal(owners.takenBy, "owner");
+        assert.equal((await storeSeam(t, world).state(STORE_MODULE)).tableVersions.events, 1);
+    } finally {
+        await world.close();
+    }
+});

@@ -73,6 +73,13 @@ export interface CheckedStoreSpec {
     readonly durableIntents: boolean;
 }
 
+/**
+ * A bind that failed after it took its pre-migration snapshot: the migration itself failed. A new bind of the same version
+ * would only fail again and take one more snapshot each time, so the version keeps this error until the module loads
+ * again.
+ */
+export class MigrationFailed extends HttpError {}
+
 /** The live attempt of a store's object: its `self` and its table handles. */
 export interface LiveObject {
     readonly self: StoreSelf;
@@ -422,17 +429,27 @@ export class StoreEntry {
 
             this.#options.log?.(`The store of ${this.module} did not take the new version: ${why}`);
 
-            if (taken !== undefined) {
-                await this.swapIn(taken.file, before);
-            } else {
+            if (taken === undefined) {
                 await this.#serve(before).catch(() => {});
+
+                throw new HttpError(
+                    409,
+                    `The store of ${this.module} refused this version: ${why}`,
+                );
             }
 
-            throw new HttpError(
+            try {
+                await this.swapIn(taken.file, before);
+            } catch (back) {
+                throw new MigrationFailed(
+                    500,
+                    `The migration of the store of ${this.module} failed (${why}), and the store did not go back to snapshot ${taken.id}: ${describe(back)}`,
+                );
+            }
+
+            throw new MigrationFailed(
                 409,
-                taken === undefined
-                    ? `The store of ${this.module} refused this version: ${why}`
-                    : `The migration of the store of ${this.module} failed, and the store is back as it was before it: ${why}`,
+                `The migration of the store of ${this.module} failed, and the store is back as it was before it: ${why}`,
             );
         }
 

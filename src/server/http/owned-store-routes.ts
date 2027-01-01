@@ -4,7 +4,7 @@
  *
  * - `GET /` the modules with a store; `GET /<module>` its state and snapshots.
  * - `GET /<module>/export?format=sqlite` a copy of the store file, made off the server's thread.
- * - `POST /<module>/snapshot` a snapshot now.
+ * - `POST /<module>/snapshot` a snapshot now: the owner's, which retention keeps.
  * - `POST /<module>/recover` `{ snapshotId }` previews a restore (with `confirm`); `{ snapshotId, confirm }` restores.
  * - `POST /<module>/quarantined` `{ op, action: "retry" | "discard" }` tries a quarantined intent again, with the
  *   4-case rule (never twice), or drops it. `GET /<module>` lists them (`quarantined`).
@@ -153,7 +153,7 @@ export async function ownedStoreRoutes(
             );
         }
 
-        const { manifest } = await stores.snapshots.take(entry);
+        const { manifest } = await stores.snapshots.take(entry, { owner: true });
         const { seal: _seal, ...shown } = manifest;
 
         return json(response, 200, shown);

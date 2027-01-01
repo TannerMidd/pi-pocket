@@ -60,6 +60,7 @@ import { storeFile, storeFolder, storesFolder } from "./owned-store-paths.ts";
 import { HARD_CAP_MIB, quotaBytesOf } from "./owned-store-quota.ts";
 import { OwnedStoreRecovery } from "./owned-store-recovery.ts";
 import {
+    MigrationFailed,
     OwnedStoreRegistry,
     type CheckedStoreSpec,
     type StoreEntry,
@@ -98,8 +99,10 @@ export class StoreBinding implements StoreBindingLike {
     }
 
     /**
-     * Starts the bind (once): `run` (a staged change's), or the service's own. When the service's own bind fails, the
-     * next call binds again; a staged change's bind that fails refuses its change, and nothing binds it again.
+     * Starts the bind (once): `run` (a staged change's), or the service's own. When the service's own bind fails before
+     * its pre-migration snapshot (an open, the disk), the next call binds again. A failed migration (`MigrationFailed`)
+     * keeps its error until the module loads again: each new bind would take one more snapshot and fail the same way.
+     * A staged change's bind that fails refuses its change, and nothing binds it again.
      */
     start(run?: () => Promise<StoreEntry>): Promise<StoreEntry> {
         if (this.#ready === undefined) {
@@ -111,7 +114,11 @@ export class StoreBinding implements StoreBindingLike {
             ready.catch((error: unknown) => {
                 this.#service.log(`The store of ${this.module} was not opened: ${describe(error)}`);
 
-                if (run === undefined && this.#ready === ready) {
+                if (
+                    run === undefined &&
+                    this.#ready === ready &&
+                    !(error instanceof MigrationFailed)
+                ) {
                     this.#ready = undefined;
                 }
             });
@@ -681,7 +688,8 @@ class OwnedStoresService implements OwnedStores {
                     const { file } = await this.snapshots.verified(stage.module, recorded);
 
                     await entry.openFiles();
-                    previous = await this.snapshots.take(entry);
+                    // The snapshot it puts back stays while it reads it.
+                    previous = await this.snapshots.take(entry, { keep: [recorded] });
 
                     try {
                         await entry.swapIn(file, binding.spec);
@@ -744,7 +752,7 @@ class OwnedStoresService implements OwnedStores {
             const { file } = await this.snapshots.verified(module, snapshotId);
 
             await entry.openFiles();
-            previous = await this.snapshots.take(entry);
+            previous = await this.snapshots.take(entry, { keep: [snapshotId] });
             await entry.swapIn(file, undefined);
             await entry.close();
         });

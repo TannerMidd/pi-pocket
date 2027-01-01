@@ -186,6 +186,8 @@ export interface OwnedStoreSnapshotManifest {
     readonly tableVersionsAfter?: Readonly<Record<string, number>>;
     readonly bytes: number;
     readonly sha256: string;
+    /** `"owner"`: the owner took it. Retention never deletes it; only the owner's removal of the store does. */
+    readonly takenBy?: "owner";
     readonly seal: string;
 }
 
