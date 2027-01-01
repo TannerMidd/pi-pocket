@@ -111,6 +111,22 @@ test("tables reject until live, jobs keep their rules and keys, transactions ref
         /cannot write runs/,
     );
 
+    // A job reads the tables that it may write, with no request; a query only on an index.
+    let read: unknown;
+
+    await kit.web.data.job(undefined, async (tx: any) => {
+        read = [await tx.get(log, "a"), (await tx.query(log, { orderBy: ["id"] })).rows.length];
+    });
+    assert.deepEqual(read, [{ id: "a", n: 1 }, 1]);
+    await assert.rejects(
+        kit.web.data.job(undefined, (tx: any) => tx.query(log, { orderBy: ["n"] })),
+        /only on an index/,
+    );
+    await assert.rejects(
+        kit.web.data.job(undefined, (tx: any) => tx.get(runs, "r")),
+        /cannot write runs/,
+    );
+
     const route = { status: 0 };
 
     kit.web.route("POST", "both", (request: any) =>

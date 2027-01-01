@@ -195,12 +195,24 @@ export interface DataWrites {
 }
 
 /**
- * What `web.data.job` gives: the same writes. The host refuses a grant or `ref` table there. For knots, a job makes
- * summary-only updates (`knot.upsertSummary`) of a knot of a type of this module; the host checks, at the call and again
- * before a replay, that the knot exists, is of such a type, and that the summary fits the type. A job never changes
- * grants, places, owners, links or a knot's life (create, archive, delete).
+ * What `web.data.job` gives: the same writes, and reads. The host refuses a grant or `ref` table there. For knots, a job
+ * makes summary-only updates (`knot.upsertSummary`) of a knot of a type of this module; the host checks, at the call and
+ * again before a replay, that the knot exists, is of such a type, and that the summary fits the type. A job never
+ * changes grants, places, owners, links or a knot's life (create, archive, delete).
+ *
+ * The reads are the module's own server code with no request (a runner after a restart), as beta 4's `web.store`: no
+ * person's role applies. They read the tables that a job may write, as they are committed now (not this job's writes),
+ * while the job's function runs. A job with reads alone and no key writes and records nothing.
  */
-export type DataJobWrites = DataWrites;
+export interface DataJobWrites extends DataWrites {
+    /** 1 row by its key. */
+    get<R extends DataRow>(
+        table: DataTable<R>,
+        key: string | readonly unknown[],
+    ): Promise<R | undefined>;
+    /** 1 page, only on an index: the `where` fields are the first fields of an index, then the `orderBy` fields. */
+    query<R extends DataRow>(table: DataTable<R>, query?: DataQuery<R>): Promise<DataPage<R>>;
+}
 
 /** The host intents that a transaction or a job may journal (frozen). Nothing else is replayed after a crash. */
 export const DATA_INTENTS = Object.freeze(["record.applyChanges", "knot.upsertSummary"] as const);

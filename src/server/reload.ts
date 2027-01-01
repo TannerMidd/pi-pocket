@@ -97,6 +97,7 @@ import {
     versionOf,
 } from "./staged-dropins.ts";
 import { checkManifestPart, readManifest } from "./module-manifest.ts";
+import { bindWebData } from "./data-web.ts";
 
 /**
  * How long a module may take to load (its import, and an async default export) before its load fails. At the server's
@@ -2599,6 +2600,10 @@ export class ExtensionLoader {
             }
 
             this.#stillLatest(file, generation);
+
+            // Beta 5: `web.data` declares its tables now that the module's code has said which names its own
+            // `web.records` and `web.store` take (a mix is allowed in the deprecation period: 1 API for each name).
+            bindWebData(part);
 
             const extensions = (
                 built === undefined || built === null ? [] : Array.isArray(built) ? built : [built]

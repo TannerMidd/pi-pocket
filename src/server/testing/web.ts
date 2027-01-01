@@ -22,6 +22,7 @@ import {
     type DataTableSchema,
     type DataTier,
     type DataWatchEvent,
+    type DataJobWrites,
     type DataWrites,
     dataReadRule,
     dataTier,
@@ -351,7 +352,28 @@ export function testWeb(options: TestWebOptions): TestWeb {
         }
     }
 
-    function collect(job: boolean): { tx: DataWrites; writes: Write[] } {
+    /** A job queries only on an index: its `where` fields first, then its `orderBy` fields (as the server). */
+    function indexed(name: string, query: DataQuery = {}): void {
+        const schema = schemaOf(name);
+        const where = Object.keys(query.where ?? {});
+        const order = (query.orderBy ?? []).map((field) => field.replace(/^-/, ""));
+        const key = tiers.get(name) === "records" ? ["id"] : (schema.key ?? ["id"]);
+        const served = [key, ...Object.values(schema.indexes ?? {})].some((fields) => {
+            const head = fields.slice(0, where.length);
+
+            return (
+                head.length === where.length &&
+                where.every((field) => head.includes(field)) &&
+                order.every((field, at) => fields[where.length + at] === field)
+            );
+        });
+
+        if (!served) {
+            throw new HttpError(400, `A job queries ${name} only on an index.`);
+        }
+    }
+
+    function collect(job: boolean): { tx: DataJobWrites; writes: Write[] } {
         const writes: Write[] = [];
 
         const name = (table: DataTable) => {
@@ -367,7 +389,7 @@ export function testWeb(options: TestWebOptions): TestWeb {
             return table.name;
         };
 
-        const tx: DataWrites = {
+        const tx: DataWrites & Partial<DataJobWrites> = {
             put: (table, row) => {
                 const at = name(table as DataTable);
 
@@ -392,7 +414,22 @@ export function testWeb(options: TestWebOptions): TestWeb {
             }),
         };
 
-        return { tx, writes };
+        // A job reads the tables that it may write, with no caller.
+        if (job) {
+            tx.get = async (table, key) => {
+                const row = tableRows(name(table as DataTable)).get(keyOf(table.name, key));
+
+                return row === undefined ? undefined : (structuredClone(row) as never);
+            };
+
+            tx.query = async (table, query) => {
+                indexed(name(table as DataTable), query as DataQuery);
+
+                return select(table.name, query as DataQuery) as never;
+            };
+        }
+
+        return { tx: tx as DataJobWrites, writes };
     }
 
     function mixed(writes: readonly Write[]): boolean {
@@ -470,7 +507,7 @@ export function testWeb(options: TestWebOptions): TestWeb {
 
             return { outcome: "applied", key: randomUUID() } satisfies DataResult;
         },
-        async job(key: string | undefined, fn: (tx: DataWrites) => unknown) {
+        async job(key: string | undefined, fn: (tx: DataJobWrites) => unknown) {
             opened();
 
             const used = key === undefined ? undefined : keys.get(key);

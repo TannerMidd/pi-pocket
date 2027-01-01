@@ -51,11 +51,13 @@ import type { ExtensionWeb, WebRequest } from "./host.ts";
 import { declaredReads, readManifest, type ManifestSource } from "./module-manifest.ts";
 import { STORE_PART_KEY } from "./npm-store-review.ts";
 import { checkStoreSpec, storeAccess, tableOf, type StoreAccess } from "./owned-store.ts";
+import type { CheckedStoreSpec } from "./owned-store-registry.ts";
 import { ledgerEntry, recordLedgerOp, storeOpLedgerDoc } from "./owned-store-docs.ts";
 import { type DurableIntentExecutor, type JournalOutcome, opOf } from "./owned-store-intents.ts";
 import { knotIntentExecutor } from "./knot-intents.ts";
 import { recordApplyChangesExecutor, recordHistory } from "./record-stores.ts";
 import {
+    orderOf,
     pageLimit,
     storedTables,
     storeKey,
@@ -191,15 +193,52 @@ export interface TableState {
     proof?: Promise<void>;
 }
 
+/** The checked tables of a manifest, before they are declared (`DataEngine.declare`, then `DataEngine.bind`). */
+interface DeclarePlan {
+    readonly tiers: Readonly<Record<string, DataTier>>;
+    readonly unproven: ReadonlySet<string>;
+    readonly defs: readonly (readonly [string, DataTableSchema, OwnedTable])[];
+    readonly options: readonly (readonly [string, DataTableSchema, unknown])[];
+    readonly retired: ReadonlySet<string>;
+    readonly stored: ReadonlyMap<string, unknown>;
+    readonly pins: Readonly<Record<string, DataTier>>;
+    readonly targets: ReadonlySet<string>;
+}
+
+/** The names that the module's own `web.records` and `web.store` took while it loaded (beta 4 APIs), and which. */
+function takenNames(version: VersionData): Map<string, "web.records" | "web.store"> {
+    const taken = new Map<string, "web.records" | "web.store">();
+
+    for (const binding of version.part.records ?? []) {
+        if (binding.retired !== true && !version.tables.has(binding.reader.name)) {
+            taken.set(binding.reader.name, "web.records");
+        }
+    }
+
+    for (const def of version.store()?.spec.tables ?? []) {
+        if (!version.tables.has(def.name)) {
+            taken.set(def.name, "web.store");
+        }
+    }
+
+    return taken;
+}
+
 /** What 1 module version has of `web.data`. */
 export class VersionData {
     readonly seam: DepthWebPart;
     readonly tables = new Map<string, TableState>();
     readonly readies: (() => unknown)[] = [];
-    readonly handles = new WeakMap<object, TableState>();
+    /** Each handle of `web.data.table`, by the table's name: its state comes at the end of the load. */
+    readonly handles = new WeakMap<object, string>();
+    /** The names that the module asked `web.data.table` for. */
+    readonly asked = new Set<string>();
     /** Set once the module's `web` is known (`bindDataWeb`). */
     web: ExtensionWeb | undefined;
     readied = false;
+    /** The manifest's tables, checked at the first `web.data.table` (`DataEngine.declare`). */
+    plan: DeclarePlan | undefined;
+    /** Set once the plan is declared, at the end of the load (`DataEngine.bind`). */
     declared = false;
     #manifest: { value: ModuleManifest | undefined } | undefined;
 
@@ -472,11 +511,13 @@ class DataEngine implements DataService {
     // ─── Declaration ──────────────────────────────────────────────────────────
 
     /**
-     * Declares every table of the manifest of `version`, once, while it loads: the store-tier ones as 1 store, the
-     * records-tier ones as `web.records` collections. Pins the tier of each name that has none yet.
+     * Plans every table of the manifest of `version`, once, at its first `web.data.table` while it loads: the checks of
+     * the whole manifest (tiers, additive steps), with nothing declared yet. `bind` declares the plan at the end of the
+     * load, once the module's code has said which names `web.records` and `web.store` take (design §6: in the
+     * deprecation period a module may mix them with `data.tables`; each name has 1 tier and 1 API).
      */
     declare(version: VersionData): void {
-        if (version.declared) {
+        if (version.plan !== undefined) {
             return;
         }
 
@@ -579,14 +620,52 @@ class DataEngine implements DataService {
             ([name, schema]) => [name, schema, recordOptions(name, schema, history(name))] as const,
         );
 
-        if (records.length > 0 && version.web === undefined) {
+        version.plan = { tiers, unproven, defs, options, retired, stored, pins, targets };
+    }
+
+    /**
+     * The end of the load of `version` (`reload.ts`, `bindWebData`): declares the planned tables that the module's own
+     * `web.records` and `web.store` did not take: the store-tier ones in 1 store (the module's `web.store` one, when it
+     * has one), the records-tier ones as `web.records` collections. Pins the tier of each name that has none yet. A name
+     * that the module asked `web.data.table` for and that a beta 4 API took too is refused: each name has 1 API.
+     */
+    bind(version: VersionData): void {
+        const plan = version.plan;
+
+        if (plan === undefined || version.declared) {
+            return;
+        }
+
+        const manifest = version.manifest()!;
+        const module = version.module;
+        const taken = takenNames(version);
+
+        for (const name of version.asked) {
+            const api = taken.get(name);
+
+            if (api !== undefined) {
+                throw bad(
+                    `web.data: table ${name} is taken by ${api} too: a name has 1 API. Use web.data.table or ${api} for it, not both.`,
+                );
+            }
+        }
+
+        const { unproven, stored, pins, targets } = plan;
+        const tiers = Object.fromEntries(
+            Object.entries(plan.tiers).filter(([name]) => !taken.has(name)),
+        );
+        const defs = plan.defs.filter(([name]) => !taken.has(name));
+        const options = plan.options.filter(([name]) => !taken.has(name));
+        const retired = plan.retired;
+
+        if (options.length > 0 && version.web === undefined) {
             throw new FeatureUnavailable(
                 "web.data.table",
                 "records-tier tables need owned stores on",
             );
         }
 
-        if (store.length > 0) {
+        if (defs.length > 0) {
             this.#declareStore(
                 version,
                 manifest,
@@ -610,7 +689,7 @@ class DataEngine implements DataService {
 
         // A retired records name keeps its stored history and rows, with no declaration (`preflight`).
         for (const name of retired) {
-            if (pins[name] !== "store" && !stored.has(name)) {
+            if (pins[name] !== "store" && !stored.has(name) && !taken.has(name)) {
                 const binding = declaration(name, {
                     versions: [{ version: 1, fields: { retired: "string" } }],
                     scope: "app",
@@ -734,10 +813,27 @@ class DataEngine implements DataService {
             throw new FeatureUnavailable("web.data.table", "owned stores are off here");
         }
 
-        if (version.part.depth.has(STORE_PART_KEY)) {
-            throw bad(
-                "web.data: a module declares its store once: with web.store or with data.tables, not both.",
-            );
+        const own = version.store();
+
+        // Mixed (the deprecation period): the module's `web.store` and its store-tier `web.data` tables are 1 store, with
+        // other names (`bind`). The store binds only after the load, so its tables grow before anything opens.
+        if (own !== undefined) {
+            if (own.started || !own.waiting) {
+                throw bad("web.data: the module's store opened before its tables were declared.");
+            }
+
+            const quota = own.spec.quotaMiB ?? manifest.data?.quotaMiB;
+
+            (own as { spec: CheckedStoreSpec }).spec = checkStoreSpec(version.module, {
+                optIn: true,
+                purpose: own.spec.purpose,
+                tables: [...own.spec.tables, ...defs],
+                queries: own.spec.queries as never,
+                durableIntents: true,
+                ...(quota !== undefined && { quotaMiB: quota }),
+            });
+
+            return;
         }
 
         const spec = checkStoreSpec(version.module, {
@@ -1232,6 +1328,18 @@ export function bindDataWeb(web: ExtensionWeb, seam: DepthWebPart): void {
     }
 }
 
+/**
+ * The end of a module version's load (`reload.ts`): `web.data` declares the tables of its plan that the module's own
+ * `web.records` and `web.store` did not take (`DataEngine.bind`). Nothing with no `web.data.table` call.
+ */
+export function bindWebData(part: WebPart): void {
+    const version = part.depth.get(DATA_PART_KEY);
+
+    if (version instanceof VersionData && version.seam.webs.data instanceof DataEngine) {
+        version.seam.webs.data.bind(version);
+    }
+}
+
 /** `web.data` of 1 module version. `data`: the app's engine. */
 export function webData(
     seam: DepthWebPart,
@@ -1270,15 +1378,26 @@ export function webData(
 
             engine.declare(own);
 
-            const state = own.tables.get(name);
-
-            if (state === undefined) {
+            if (
+                !own.plan!.defs.some(([each]) => each === name) &&
+                !own.plan!.options.some(([each]) => each === name)
+            ) {
                 throw bad(
                     `web.data.table: ${name} is not in the tables of ${seam.module}'s manifest.`,
                 );
             }
 
-            return tableHandle<R>(engine, own, state);
+            const api = takenNames(own).get(name);
+
+            if (api !== undefined) {
+                throw bad(
+                    `web.data.table: ${name} is taken by ${api} already: a name has 1 API. Use web.data.table or ${api} for it, not both.`,
+                );
+            }
+
+            own.asked.add(name);
+
+            return tableHandle<R>(engine, own, name);
         },
         transaction: (caller, writes) => dataWrites(engine, version(), caller, writes),
         job: (key, writes) => dataJob(engine, version(), key, writes),
@@ -1300,22 +1419,37 @@ export function webData(
     return Object.freeze(members);
 }
 
+/** The state of the table `name` of a live version: it is declared at the end of the load (`DataEngine.bind`). */
+function stateOf(version: VersionData, name: string): TableState {
+    const table = version.tables.get(name);
+
+    if (table === undefined) {
+        throw loading();
+    }
+
+    return table;
+}
+
 /** The handle of 1 table of a version (`DataTable`). */
 function tableHandle<R extends DataRow>(
     engine: DataEngine,
     version: VersionData,
-    table: TableState,
+    name: string,
 ): DataTable<R> {
     const handle: DataTable<R> = Object.freeze({
-        name: table.name,
+        name,
         get: async (caller: DataCaller, key: string | readonly unknown[]) => {
             version.requireLive();
+
+            const table = stateOf(version, name);
 
             return (await read(engine, version, table, caller, { kind: "get", key })) as
                 R | undefined;
         },
         query: async (caller: DataCaller, request?: DataQuery<R>) => {
             version.requireLive();
+
+            const table = stateOf(version, name);
 
             return (await read(engine, version, table, caller, {
                 kind: "query",
@@ -1327,10 +1461,10 @@ function tableHandle<R extends DataRow>(
         delete: (caller: DataCaller, key: string | readonly unknown[]) =>
             dataWrites(engine, version, caller, (tx) => tx.delete(handle, key)),
         watch: (request: DataQuery<R>, listener: (event: DataWatchEvent<R>) => void) =>
-            watchTable(engine, version, table, request as DataQuery, listener as never),
+            watchTable(engine, version, name, request as DataQuery, listener as never),
     });
 
-    version.handles.set(handle, table);
+    version.handles.set(handle, name);
 
     return handle;
 }
@@ -1407,8 +1541,9 @@ export class DataSetAside extends HttpError {
 /** Runs the module's `writes` with a `DataWrites` that only records what it asks for. Nothing is written here. */
 async function collect(
     version: VersionData,
-    writes: (tx: import("./api/data.ts").DataWrites) => unknown,
+    writes: (tx: import("./api/data.ts").DataJobWrites) => unknown,
     job: boolean,
+    read?: (table: TableState, op: AgentDataRead["op"]) => Promise<DataRow | DataPage | undefined>,
 ): Promise<Write[]> {
     if (typeof writes !== "function") {
         throw bad("Give a function that writes.");
@@ -1418,8 +1553,9 @@ async function collect(
     let open = true;
 
     const tableOfHandle = (handle: unknown): TableState => {
-        const table =
+        const name =
             typeof handle === "object" && handle !== null ? version.handles.get(handle) : undefined;
+        const table = name === undefined ? undefined : version.tables.get(name);
 
         if (!open) {
             throw bad("This transaction has ended: write in its function, before it returns.");
@@ -1460,6 +1596,22 @@ async function collect(
                     key: structuredClone(key),
                 });
             },
+            // A job's reads (no person's request: the module's own server code, as beta 4's `web.store`). Only the
+            // tables that a job may write, and a query only on an index.
+            ...(read !== undefined && {
+                get: async (handle: unknown, key: string | readonly unknown[]) =>
+                    read(tableOfHandle(handle), { kind: "get", key }),
+                query: async (handle: unknown, query?: DataQuery) => {
+                    const table = tableOfHandle(handle);
+
+                    indexed(table, query);
+
+                    return read(table, {
+                        kind: "query",
+                        ...(query !== undefined && { query }),
+                    });
+                },
+            }),
             knot: (type: unknown) => {
                 const name =
                     typeof type === "string"
@@ -2009,7 +2161,14 @@ async function dataJob(
         }
     }
 
-    const list = await collect(version, writes, true);
+    const list = await collect(version, writes, true, (table, op) =>
+        jobRead(engine, version, table, op),
+    );
+
+    // Reads alone, with no key: nothing to write, and nothing to record.
+    if (list.length === 0 && given === undefined) {
+        return { outcome: "applied", key };
+    }
 
     await proveAll(engine, version, list);
     const records = [
@@ -2035,11 +2194,61 @@ async function dataJob(
     return journaled(engine, version, op, key, intentsOf(list, undefined), list);
 }
 
+/** A read of a job: the module's own table, with no person's request (the host's access to its records). */
+async function jobRead(
+    engine: DataEngine,
+    version: VersionData,
+    table: TableState,
+    op: AgentDataRead["op"],
+): Promise<DataRow | DataPage | undefined> {
+    version.requireLive();
+    await engine.prove(version, table);
+
+    if (table.tier === "store") {
+        return engine.storeRead(version, table, op);
+    }
+
+    const host = hostAccess(engine);
+
+    try {
+        return await engine.recordsRead(version, table, op, host.access);
+    } finally {
+        host.close();
+    }
+}
+
+/**
+ * A job queries only on an index: its `where` fields are the first fields of an index (or of the key), in any order,
+ * and its `orderBy` fields come next in that index, in order.
+ */
+function indexed(table: TableState, query: DataQuery | undefined): void {
+    const schema = table.schema;
+    const where = Object.keys(query?.where ?? {});
+    const order = orderOf(query?.orderBy).fields;
+    const key = schema === undefined || table.tier === "records" ? ["id"] : tableKey(schema);
+    const indexes = [key, ...Object.values(schema?.indexes ?? {})];
+    const served = indexes.some((fields) => {
+        const head = fields.slice(0, where.length);
+
+        return (
+            head.length === where.length &&
+            where.every((field) => head.includes(field)) &&
+            order.every((field, at) => fields[where.length + at] === field)
+        );
+    });
+
+    if (!served) {
+        throw bad(
+            `A job queries ${table.name} only on an index: its where fields first, then its orderBy fields, as an index of the manifest lists them.`,
+        );
+    }
+}
+
 /** `DataTable.watch`: "changed" events for both tiers (row deltas are the browser's `pocket.data.watch`). */
 function watchTable(
     engine: DataEngine,
     version: VersionData,
-    table: TableState,
+    name: string,
     _request: DataQuery,
     listener: (event: DataWatchEvent) => void,
 ): () => void {
@@ -2054,15 +2263,13 @@ function watchTable(
             try {
                 listener({ type: "changed" });
             } catch (error) {
-                engine.app.log(
-                    `${version.module}: a watch of ${table.name} failed: ${describe(error)}`,
-                );
+                engine.app.log(`${version.module}: a watch of ${name} failed: ${describe(error)}`);
             }
         }
     };
 
-    const unlisten = engine.onChanged((module, name) => {
-        if (module === version.module && (name === table.name || name === "")) {
+    const unlisten = engine.onChanged((module, changed) => {
+        if (module === version.module && (changed === name || changed === "")) {
             tell();
         }
     });
