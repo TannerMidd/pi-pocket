@@ -2175,11 +2175,11 @@ export class ExtensionLoader {
             let rollback: (() => Promise<void>) | undefined;
 
             // Before the files from before come back: a store that the withdrawn version migrated goes back to its
-            // snapshot (`recorded` is what the hooks kept with that change). With no hooks, nothing waits here.
+            // snapshot (`recorded` is what the hooks kept with that change). With no hooks, nothing waits here. `still`
+            // is not asked again: it is off for good now, and `still` can check what ran before (its browser part).
             if (this.#hooks !== undefined) {
                 try {
                     rollback = await this.#hooks.beforeStageActivate(stage);
-                    options.still();
                 } catch (error) {
                     await rollback?.();
                     await off;

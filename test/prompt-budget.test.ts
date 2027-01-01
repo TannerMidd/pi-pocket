@@ -13,7 +13,8 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 // waiting tools behind tool_search. Both budgets cover Pi Pocket's own sections and tools.
 // The total has absolute paths in it, so a long checkout or temporary path adds about 100 more.
 const LEAN_LIMIT = 25_700;
-const DEFAULT_LIMIT = 50_000;
+// Beta 4's depth defaults offer 4 knot tools and machine builds in `apply_customization`: about 2,300 more.
+const DEFAULT_LIMIT = 52_500;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);
 

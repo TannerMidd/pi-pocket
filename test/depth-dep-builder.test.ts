@@ -35,6 +35,7 @@ import type {
     BuildLockfilePreview,
     SupportedPlatformArch,
 } from "../src/server/api/dep-builder.ts";
+import { pinnedBundler } from "../src/server/dep-builder.ts";
 import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 
 after(cleanUp);
@@ -423,5 +424,41 @@ test("a git source is pinned to its commit, refuses an escaping symlink, and run
         await world.close();
         // Kept artifacts are read-only: remove them before cleanUp.
         removeFolder(join(world.folder, ".artifacts"));
+    }
+});
+
+const PLAIN = `export default (host: any, web: any) => {
+    web.route("GET", "hi", () => ({ hi: 1 }));
+};
+`;
+
+// esbuild is an optional dependency. An install without it still opens with machine builds on: the build answers a
+// clear error, and the rest of the app works.
+test("without the pinned esbuild, the app opens with machine builds on, and a build answers a clear error", async (t) => {
+    if (pinnedBundler() !== undefined) {
+        t.skip("the pinned esbuild is installed: the other machine-build tests run");
+
+        return;
+    }
+
+    const world = await openWorld(["depBuilder"]);
+
+    try {
+        assert.equal(world.app.depth.flags.depBuilder, true);
+        assert.equal(world.app.depth.depBuilder?.status().bundler, undefined);
+
+        const refused = await world.call<{ error: string }>("extensions/build/preview-lockfile", {
+            body: { spec: `${NAME}@1.0.0` },
+        });
+
+        assert.equal(refused.status, 503);
+        assert.match(refused.body.error, /pinned esbuild/);
+        assert.equal((await world.call("extensions/build/status")).status, 200);
+        await world.dropIn({ "plain.ts": PLAIN }, "plain.ts");
+        assert.equal(world.error("plain.ts"), undefined);
+        assert.deepEqual((await world.call("x/plain/hi")).body, { hi: 1 });
+        assert.equal((await world.call("me")).status, 200);
+    } finally {
+        await world.close();
     }
 });

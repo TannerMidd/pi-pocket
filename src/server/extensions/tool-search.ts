@@ -66,6 +66,10 @@ const DEFERRED: Record<string, { use: string; section?: string; note?: string; g
         note: DESIGN_NOTE,
     },
     ask_someone: { use: "draft a question for someone outside this chat" },
+    knot_list: { use: "list the knots (typed shared objects) you can read" },
+    knot_get: { use: "read one knot's envelope" },
+    knot_invoke: { use: "run an action of a knot's type" },
+    knot_move: { use: "move a knot to another place" },
     ui: {
         use: "when a person should pick, confirm, or fill in something by tap",
         section: "surfaces",

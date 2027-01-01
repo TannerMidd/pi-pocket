@@ -4,9 +4,9 @@ Unreleased · Experimental · Depth feature `universalKnots`
 
 Knots are Pi Pocket's shared, typed objects: a mesh is made of knots where its threads meet. Each **knot** has a **knot type** that a module declares (`<module>.<name>`), an owner, a place in the app's sharing tree, roles, a summary, and links to other knots. For module authors, see [Knots in a drop-in](extensions/knots.md).
 
-## Turn them on
+## Turn them off
 
-Set `experimental.depth.universalKnots` to `true` in `config.json`, or `PI_POCKET_DEPTH_UNIVERSAL_KNOTS=1`, and restart. With the feature off, nothing of knots runs, and no route, tool, or `web` member is there.
+Knots are on by default. To turn them off, set `experimental.depth.universalKnots` to `false` in `config.json`, or `PI_POCKET_DEPTH_UNIVERSAL_KNOTS=0`, and restart. With the feature off, nothing of knots runs, and no route, tool, or `web` member is there.
 
 ## Where the data lives
 

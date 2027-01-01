@@ -2,7 +2,7 @@
     "title": "Widgets",
     "order": 40,
     "default": "on-in-old-profiles",
-    "tools": ["widget"],
+    "tools": ["widget", "knot_list", "knot_get", "knot_invoke", "knot_move"],
     "library": {
         "group": "Creation & display",
         "icon": "widget",
