@@ -755,8 +755,12 @@ export class KnotService {
         });
     }
 
+    /**
+     * Editor for content, admin for configuration. A type that is off could be either: its knots move for admins only
+     * (design §4, a disabled knot type).
+     */
     #moveRole(row: KnotRow): KnotRole {
-        return this.types.live(row.type)?.spec.category === "configuration" ? "admin" : "editor";
+        return this.types.live(row.type)?.spec.category === "content" ? "editor" : "admin";
     }
 
     async move(principal: Principal, id: string, to: string | null): Promise<KnotEnvelope> {
@@ -772,6 +776,15 @@ export class KnotService {
             (each) => (to === null ? "admin" : this.#moveRole(each)),
             (each, graph, items) => {
                 from = each.placeId;
+
+                // A move takes the knot out of its place too: the role there counts, not only a grant on the knot.
+                if (
+                    each.placeId !== undefined &&
+                    Object.hasOwn(graph.tree.places, each.placeId) &&
+                    !atLeast(this.#placeRole(principal, graph, each.placeId), this.#moveRole(each))
+                ) {
+                    throw new HttpError(403, "You cannot move knots out of that place.");
+                }
 
                 if (to !== null) {
                     if (!Object.hasOwn(graph.tree.places, to)) {

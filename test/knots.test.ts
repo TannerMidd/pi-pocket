@@ -675,3 +675,81 @@ test("an action through a place changes the summary, and a GET route runs only r
     assert.equal(look.status, 200, look.text);
     assert.deepEqual(look.json, { did: "look" });
 });
+
+test("a move needs the move role at the source place too, and admin for a configuration type that is off", async () => {
+    const me = app.config.ownerToken;
+    const dave = app.config.addUser("Dave", "guest");
+    const settingType: KnotTypeSpec = {
+        name: "setting",
+        schemaVersion: 1,
+        title: "Setting",
+        description: "A setting of a place.",
+        category: "configuration",
+        capabilities: { read: { label: "Read", atLeast: "viewer" } },
+        actions: { read: { capability: "read", replay: "safe", handler: () => ({ did: "read" }) } },
+        storage: { mode: "envelope" },
+    };
+
+    load("acme-move-docs.ts", (web) => web.defineKnotType!({ ...docType([]), lifecycle: {} }));
+    load("acme-settings.ts", (web) => web.defineKnotType!(settingType));
+
+    const placeId = (view: { places: { id: string; name: string }[] }, name: string) =>
+        view.places.find((place) => place.name === name)!.id;
+    let view = await share(me, { create: "workspace", name: "Archive" });
+    const archive = placeId(view, "Archive");
+
+    view = await share(me, { create: "workspace", name: "Studio" });
+
+    const studio = placeId(view, "Studio");
+
+    view = await share(me, { create: "workspace", name: "Lab" });
+
+    const lab = placeId(view, "Lab");
+
+    // Dave reads Archive, and edits in Studio and Lab.
+    await share(me, { grant: archive, user: dave.user.id, access: "read" });
+    await share(me, { grant: studio, user: dave.user.id, access: "edit" });
+    await share(me, { grant: lab, user: dave.user.id, access: "edit" });
+
+    const make = async (type: string, name: string, place: string) => {
+        const made = await call(me, "POST", "/api/knots", { type, name, placeId: place });
+
+        assert.equal(made.status, 201, made.text);
+
+        return made.json.id as string;
+    };
+
+    const move = async (token: string, id: string, to: string) =>
+        call(token, "PUT", `/api/knots/${id}/place`, { placeId: to });
+    const at = async (id: string) => (await call(me, "GET", `/api/knots/${id}`)).json.placeId;
+
+    // A direct grant makes him an editor of a knot in Archive, where he only reads: he cannot take it out of there.
+    const doc = await make("acme-move-docs.document", "Old notes", archive);
+    const granted = await call(me, "PUT", `/api/knots/${doc}/grants`, {
+        userId: dave.user.id,
+        role: "editor",
+    });
+
+    assert.equal(granted.status, 200, granted.text);
+    assert.equal((await call(dave.token, "GET", `/api/knots/${doc}`)).json.access.role, "editor");
+    assert.equal((await move(dave.token, doc, studio)).status, 403);
+    assert.equal(await at(doc), archive);
+
+    // Content that he edits on both sides moves.
+    const note = await make("acme-move-docs.document", "Note", studio);
+
+    assert.equal((await move(dave.token, note, lab)).status, 200);
+    assert.equal(await at(note), lab);
+
+    // A configuration knot needs admin to move, also while its type's module is off.
+    const setting = await make("acme-settings.setting", "Theme", studio);
+
+    assert.equal((await move(dave.token, setting, lab)).status, 403);
+    load("acme-settings.ts", () => {});
+    assert.equal((await call(me, "GET", `/api/knots/${setting}`)).json.available, false);
+    assert.equal((await move(dave.token, setting, lab)).status, 403);
+    assert.equal(await at(setting), studio);
+    // The owner still moves it (design §4: an unavailable type's knots stay host-movable by admins).
+    assert.equal((await move(me, setting, lab)).status, 200);
+    assert.equal(await at(setting), lab);
+});
