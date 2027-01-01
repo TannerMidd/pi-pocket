@@ -2601,6 +2601,8 @@ export class ExtensionLoader {
                     (path) =>
                         !path.endsWith(".ts") &&
                         path !== file.slice(0, -3) + ".npm.json" &&
+                        // The manifest (design §2.3): the card reads it, and no code imports it.
+                        path !== `${file.slice(0, -3)}/pocket.json` &&
                         !staged!.used.has(path) &&
                         swap.staged!.change.files.has(path) &&
                         !this.#webs.serves(part, path),

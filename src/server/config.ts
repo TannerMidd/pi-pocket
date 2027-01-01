@@ -198,6 +198,11 @@ interface PocketConfig {
     /** Extension modules enabled at profile creation or by the owner; overrides the loader's defaults. */
     enabledExtensions?: string[];
     extensionActivations?: Record<string, ExtensionActivation>;
+    /**
+     * The apps (by key) whose own files Pi may update with no card, after a trial ("Let Pi update this app", design
+     * §2.4 rule 7). Absent: none. Never a new member, new third-party bytes or a wider power. An older Pi Pocket ignores it.
+     */
+    piUpdates?: string[];
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -718,6 +723,30 @@ export class ConfigStore {
 
     get extensionActivations(): Readonly<Record<string, ExtensionActivation>> {
         return this.#config.extensionActivations ?? {};
+    }
+
+    /** Whether the owner lets Pi update the app with this key with no card (off by default). */
+    piUpdates(key: string): boolean {
+        return this.#config.piUpdates?.includes(key) === true;
+    }
+
+    setPiUpdates(key: string, on: boolean): void {
+        const before = { ...this.#config };
+        const keys = new Set(this.#config.piUpdates ?? []);
+
+        if (on) {
+            keys.add(key);
+        } else {
+            keys.delete(key);
+        }
+
+        if (keys.size === 0) {
+            delete this.#config.piUpdates;
+        } else {
+            this.#config.piUpdates = [...keys].sort();
+        }
+
+        this.#saveOrRestore(before);
     }
 
     setExtensionEnabled(file: string, enabled: boolean, activation?: ExtensionActivation): void {

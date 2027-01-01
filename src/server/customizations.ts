@@ -20,8 +20,8 @@
  * `check` changes nothing: it only looks whether a drop-in's sources are those that run, and asks the tab that sent the
  * message whether it started that version.
  */
-import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -38,6 +38,8 @@ import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
 import {
+    activation,
+    appMembers,
     DROP_IN_FILE as FILE,
     joinLine,
     listDropIns,
@@ -53,6 +55,7 @@ import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activa
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
 import type { ModuleEdit } from "./module-edits.ts";
+import { findManifest, manifestLines, readManifest } from "./module-manifest.ts";
 import {
     applyNpm,
     type NpmAction,
@@ -202,6 +205,16 @@ export type CustomizationHint = {
           edit?: { revision: string; first: boolean };
       }
     | { kind: "extension_disabled"; file: string; undo: string }
+    | {
+          /** 1 change of a whole app (design §2.4): its members, and whether this tab takes its look. */
+          kind: "app";
+          /** The member whose route takes the Undo (`npmUndo`). */
+          file: string;
+          look: boolean;
+          turnedOn: boolean;
+          members: { file: string; module: string; url: string | null }[];
+          undo: string;
+      }
     | { kind: "theme"; id: string; rev: string | null }
     | LayoutChange
 );
@@ -298,6 +311,14 @@ type Asked = {
         signal?: AbortSignal;
         live: PromiseWithResolvers<{ said: string } | { error: string }>;
     };
+    /** 1 change of a whole app. `digest` is the plan's. */
+    app?: {
+        plan: AppPlan;
+        /** The tab that asked: it tries each browser part, and only it can tap. */
+        from: Turn | undefined;
+        signal?: AbortSignal;
+        live: PromiseWithResolvers<{ said: string } | { error: string }>;
+    };
     /** A staged version of one that is new or off. `digest` is `versionOf` it. */
     first?: {
         /** The tab that asked: it tries the version, whichever tab has the tap. */
@@ -317,6 +338,52 @@ type Asked = {
         error?: string;
     };
 };
+/** A member of an app, as its 1 card shows it (design §2.4, §2.7). */
+type AppMember = {
+    readonly file: string;
+    /** Its new version: a staged draft. None: it stays as it runs. */
+    readonly change?: Staged;
+    /** It runs now. */
+    readonly on: boolean;
+    /** It is not a member of the app's key yet: only this card adds it. */
+    readonly joins: boolean;
+    /** The card's lines of its new version: its manifest, and what the depth hooks say of its data. */
+    readonly lines: readonly string[];
+    /** The manifest lines of the version that runs, when it changes: a different line needs a card. */
+    readonly before?: readonly string[];
+};
+
+/** 1 change of an app: exactly what its card binds (`digest`). */
+type AppPlan = {
+    readonly name: string;
+    /** An app of 1: a module with no key and no app in its manifest. */
+    readonly only?: string;
+    /** The app's key, or none for a new app: the change makes it. */
+    readonly key: string | undefined;
+    readonly members: readonly AppMember[];
+    readonly digest: string;
+    /** No member came from npm or a build: only such an app can let Pi update it with no card. */
+    readonly own: boolean;
+};
+
+/**
+ * What the card of an app change gets (`ApprovalRequest.customization.app`, a seam change for the lead): the tap says
+ * `{ schema: "app", digest, look, updates }` again, with the owner's 2 choices.
+ */
+type AppCard = {
+    digest: string;
+    name: string;
+    key: string | null;
+    members: { file: string; joins: boolean; on: boolean; changes: readonly string[] }[];
+    /** A member has a browser part: the card offers "Turn on without this look". */
+    look: boolean;
+    /** The card can offer "Let Pi update this app": the app has no npm, gallery or built member. */
+    updates: boolean;
+};
+
+/** What went live: the members in order, and the token of the notice's Undo. */
+type AppDone = { files: string[]; undo: string; said: string };
+
 /** A change of a shared helper that is live, and the browser modules that the tab that asked tried, by file. */
 type SwitchedGroup = { group: StagedGroup; clients: ReadonlyMap<string, StagedClient> };
 /** What a tap turned on, while its Undo may turn it off. `failed`: its first version did not load, so nothing showed. */
@@ -377,6 +444,31 @@ function groupProblem(error: unknown, target?: GroupTarget): GroupRefusal {
 /** One staged Undo: the files it puts back, and the store snapshot it restores. */
 function undoDigest(release: Staged): string {
     return `${versionOf(release)}:${String(release.recorded?.[STORE_HOOK]?.snapshotId)}`;
+}
+
+/** Whether a drop-in has a draft in the staged folder (`staged-dropins.ts`). */
+function hasDraft(directory: string, module: string): boolean {
+    const folder = join(directory, ".staged", module);
+
+    return existsSync(join(folder, "files")) && existsSync(join(folder, "base.json"));
+}
+
+/** The drafts of drop-ins that are not in the folder yet: new modules, by file. */
+function newDrafts(directory: string): string[] {
+    const staged = join(directory, ".staged");
+
+    if (!existsSync(staged)) {
+        return [];
+    }
+
+    return readdirSync(staged)
+        .filter(
+            (module) =>
+                /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(module) &&
+                hasDraft(directory, module) &&
+                !existsSync(join(directory, `${module}.ts`)),
+        )
+        .map((module) => `${module}.ts`);
 }
 
 function summaryLine(summary: string): string {
@@ -472,6 +564,17 @@ export class Customizations {
             digest: string;
             first: boolean;
             dependents?: string[];
+        }
+    >();
+    /** The notice's Undo of an app change, by its token: each step back, in order. */
+    readonly #appUndos = new Map<
+        string,
+        {
+            name: string;
+            by: string;
+            files: string[];
+            revisions: (string | undefined)[];
+            steps: (() => Promise<void>)[];
         }
     >();
     readonly #turns = new Map<string, Turn>();
@@ -1902,6 +2005,628 @@ export class Customizations {
         }
     }
 
+    // ─── Apps: 1 card for a whole app (design §2.4, §2.7) ───────────────────
+
+    /**
+     * `change` with `app` (`stageGroup("app:<name>")`). `begin` copies each member that runs to a draft. `apply` puts
+     * every member with a new version on, or live, with 1 card: the new members, the changed ones, their files, helpers,
+     * powers and data. A member that fails takes the whole app back. `undo` takes back the last change of the app.
+     */
+    async #appChange(
+        target: string,
+        action: "begin" | "apply" | "undo",
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+        summary?: string,
+    ): Promise<string> {
+        const asked: Origin = {};
+        const id = api.conversationId;
+        const by = await this.#requester(id, context, asked);
+        const from = asked.stage ?? asked.from;
+        const signal = context.abortSignal;
+        let name = target;
+        let only: string | undefined;
+
+        // `@<file>`: the app of a file, found by the host. One with no key and no app in its manifest is an app of 1.
+        if (target.startsWith("@")) {
+            ({ name, only } = this.#appOf(target.slice(1)));
+        }
+
+        if (action === "begin") {
+            return this.#appBegin(name, only);
+        }
+
+        if (action === "undo") {
+            const kept = [...this.#appUndos.entries()].find(([, each]) => each.name === name);
+
+            if (kept === undefined) {
+                throw new Error(
+                    `No change of the app ${name} to take back in this server's run. Take back 1 member with change undo and its file.`,
+                );
+            }
+
+            await this.#undoApp(this.#app.steeringUser(id, by)!, kept[0]);
+
+            return `The last change of the app ${name} is taken back: ${kept[1].files.join(", ")}.`;
+        }
+
+        const line = summaryLine(summary ?? "");
+        const plan = this.#appPlan(name, true, only);
+        const changed = plan.members.filter((member) => member.change || member.joins);
+
+        if (changed.length === 0) {
+            return `Nothing in the app ${name} changes: no member has a draft with new files, and none is new. Begin first, then edit the drafts.`;
+        }
+
+        for (const member of changed) {
+            if (member.change !== undefined) {
+                this.#needsTab(member.change, from, signal);
+            }
+        }
+
+        const waits: NonNullable<Asked["app"]> = {
+            plan,
+            from,
+            ...(signal === undefined ? {} : { signal }),
+            live: Promise.withResolvers(),
+        };
+
+        // With the owner's "Let Pi update this app", an edit of its own files within the approved powers has no card.
+        if (!this.#appNeedsCard(plan)) {
+            const user = this.#app.steeringUser(id, by)!;
+            const still = () => this.#still(id, by, signal);
+            const done = await this.#runApp(plan, user, id, by, from, still, signal);
+            const tab = from && this.#asker(from, signal);
+
+            if (tab !== undefined) {
+                this.#send(tab, this.#appHint(plan, done, id, by, false));
+            }
+
+            return `${done.said}\nNo card: the owner lets Pi update this app. The tab that asked shows it, with an Undo.`;
+        }
+
+        const refusal = await this.#askToChange(
+            { file: changed[0]!.file, digest: plan.digest, app: waits },
+            {
+                title: `${plan.members.some((member) => !member.on) ? "Turn on" : "Change"} ${name}`,
+                line,
+                lines: this.#appLines(plan),
+                reason: "Its server parts run in Pi Pocket with your rights. The tab that asked tries each browser part first. When 1 member fails, the whole app goes back.",
+            },
+            api,
+            by,
+            context,
+        );
+
+        if (refusal !== undefined) {
+            return refusal;
+        }
+
+        const live = await waits.live.promise;
+
+        if ("error" in live) {
+            throw new Error(live.error);
+        }
+
+        return live.said;
+    }
+
+    /** The app of a drop-in: the label of its key, else the app that its manifest names, else an app of 1. */
+    #appOf(file: string): { name: string; only?: string } {
+        if (!FILE.test(file)) {
+            throw new Error(`${file} is not a drop-in file name.`);
+        }
+
+        const key = this.#app.config.extensionActivations[file]?.transformation;
+
+        if (key !== undefined) {
+            return { name: key.split("#")[0]! };
+        }
+
+        const directory = realpathSync.native(this.#folder);
+        const module = file.slice(0, -3);
+        const source = hasDraft(directory, module)
+            ? join(directory, ".staged", module, "files")
+            : directory;
+        const claimed = readManifest({ module, directory: source, file })?.app;
+
+        return claimed === undefined ? { name: module, only: file } : { name: claimed };
+    }
+
+    /** A draft of each member that runs and claims the app, to edit before `apply`. Runs nothing. */
+    #appBegin(name: string, only?: string): string {
+        const directory = realpathSync.native(this.#folder);
+
+        if (only !== undefined) {
+            const fresh = !existsSync(join(directory, only));
+
+            return `Copied ${only} to ${beginStage(directory, only, fresh).folder}. Edit only that draft: saves run nothing. Then call change apply with file ${only} and a summary.`;
+        }
+
+        const plan = this.#appPlan(name, false);
+        const folders: string[] = [];
+
+        for (const member of plan.members) {
+            if (member.on && member.change === undefined) {
+                folders.push(beginStage(directory, member.file).folder);
+            }
+        }
+
+        return folders.length === 0
+            ? `The members of ${name} have drafts already, or none runs. A new member: begin it with change begin and its file, and put "app": "${name}" in its pocket.json.`
+            : `Copied the members of ${name} to ${folders.join(", ")}. Edit only those drafts: saves run nothing. Then call change apply with app ${name} and a summary.`;
+    }
+
+    /**
+     * The app's members as 1 card shows them: those of its key, and those whose manifest (the draft's, else the live
+     * one) says `"app": name`. Reads files and manifests only: no module code runs. `begin`: a member that is off and
+     * has no draft gets 1 with its live files, so the loader can try that exact version.
+     */
+    #appPlan(name: string, begin: boolean, only?: string): AppPlan {
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) {
+            throw new Error("Give the app's name, as the manifests of its members say.");
+        }
+
+        const app = this.#app;
+        const directory = realpathSync.native(this.#folder);
+        const keys = [
+            ...new Set(
+                Object.values(app.config.extensionActivations).map((each) => each.transformation),
+            ),
+        ].filter((key) => key.split("#")[0] === name);
+
+        if (keys.length > 1 && only === undefined) {
+            throw new Error(
+                `${keys.length} apps are called ${name}: ${keys.join(", ")}. Change their members by file.`,
+            );
+        }
+
+        const key = only === undefined ? keys[0] : undefined;
+        const keyed = new Set(key === undefined ? [] : appMembers(app, key));
+        const dropIns = new Map(
+            app.loader
+                .list()
+                .filter((each) => each.source === "drop-in")
+                .map((each) => [each.file, each]),
+        );
+        const members: AppMember[] = [];
+
+        const candidates =
+            only === undefined
+                ? [...new Set([...dropIns.keys(), ...newDrafts(directory)])]
+                : [only];
+
+        for (const file of candidates.sort()) {
+            const module = file.slice(0, -3);
+            const draft = hasDraft(directory, module);
+            const on = dropIns.get(file)?.enabled === true;
+            let claims = false;
+
+            try {
+                const source = draft ? join(directory, ".staged", module, "files") : directory;
+
+                claims = readManifest({ module, directory: source, file })?.app === name;
+            } catch (error) {
+                // A manifest that is refused does not load: it is this app's problem only when it is a member.
+                if (keyed.has(file)) {
+                    throw error;
+                }
+            }
+
+            if (!claims && !keyed.has(file) && only === undefined) {
+                continue;
+            }
+
+            const other = app.config.extensionActivations[file]?.transformation;
+
+            if (other !== undefined && other !== key) {
+                throw new Error(
+                    `${file} says it belongs to ${name}, but it is a member of ${other}. It does not move: turn it off first.`,
+                );
+            }
+
+            if (fromGallery(this.#folder, file)) {
+                throw new Error(
+                    `${file} came from the gallery: the owner turns it on in Tools → Extensions.`,
+                );
+            }
+
+            let change: Staged | undefined;
+
+            if (!on && !draft && begin) {
+                beginStage(directory, file);
+            }
+
+            if (on && draft) {
+                try {
+                    change = readStage(directory, file);
+                } catch (error) {
+                    // A draft that is the same as the live files: nothing changes.
+                    if (!/same as the live ones/.test(describe(error))) {
+                        throw error;
+                    }
+                }
+            } else if (!on) {
+                change = readFirst(directory, file);
+            }
+
+            const lines =
+                change === undefined && keyed.has(file)
+                    ? []
+                    : [
+                          ...manifestLines(findManifest(module, change?.files ?? directory)),
+                          ...(change === undefined ? [] : this.#reviewLines(change)),
+                      ];
+
+            members.push({
+                file,
+                on,
+                joins: !keyed.has(file),
+                lines,
+                ...(change === undefined ? {} : { change }),
+                ...(on && change !== undefined
+                    ? { before: manifestLines(findManifest(module, directory)) }
+                    : {}),
+            });
+        }
+
+        if (members.length === 0) {
+            throw new Error(
+                `No drop-in says "app": "${name}" in its pocket.json, and no app has that name. Check the manifests.`,
+            );
+        }
+
+        const own = members.every(
+            ({ file }) => !existsSync(join(directory, `${file.slice(0, -3)}.npm.json`)),
+        );
+        const digest = createHash("sha256")
+            .update(
+                JSON.stringify([
+                    name,
+                    only ?? null,
+                    key ?? null,
+                    members.map((each) => [
+                        each.file,
+                        each.on,
+                        each.joins,
+                        each.change === undefined ? null : versionOf(each.change),
+                        each.lines,
+                    ]),
+                ]),
+            )
+            .digest("hex");
+
+        return { name, key, members, digest, own, ...(only === undefined ? {} : { only }) };
+    }
+
+    /**
+     * A card, unless the owner lets Pi update this app and the change only edits its own files: no new member, nothing
+     * turns on, no npm, gallery or built member, and no power, access, read or data line differs (§2.4 rule 7).
+     */
+    #appNeedsCard(plan: AppPlan): boolean {
+        return (
+            plan.key === undefined ||
+            !plan.own ||
+            !this.#app.config.piUpdates(plan.key) ||
+            plan.members.some(
+                (member) =>
+                    member.joins ||
+                    !member.on ||
+                    (member.change !== undefined &&
+                        !isDeepStrictEqual(member.lines, member.before)),
+            )
+        );
+    }
+
+    #appCard(plan: AppPlan): AppCard {
+        return {
+            digest: plan.digest,
+            name: plan.name,
+            key: plan.key ?? null,
+            members: plan.members.map(({ file, joins, on, change }) => ({
+                file,
+                joins,
+                on,
+                changes: change?.changes ?? [],
+            })),
+            look: plan.members.some(({ change }) => change !== undefined && hasScript(change)),
+            updates: plan.own && !(plan.key !== undefined && this.#app.config.piUpdates(plan.key)),
+        };
+    }
+
+    /** The card's lines: each member and what happens to it, then what its manifest says. */
+    #appLines(plan: AppPlan): string[] {
+        const lines = [`App ${plan.name}${plan.key === undefined ? ", new" : ` (${plan.key})`}.`];
+
+        for (const member of plan.members) {
+            const { file, change } = member;
+            const what = member.joins
+                ? "new member"
+                : !member.on
+                  ? "turns on"
+                  : change === undefined
+                    ? "stays as it runs"
+                    : `changes ${change.changes.join(", ")}`;
+
+            lines.push(`${file}: ${what}.`);
+
+            if (change !== undefined && Object.keys(change.sharedDigests).length > 0) {
+                lines.push(`${file} uses ${Object.keys(change.sharedDigests).sort().join(", ")}.`);
+            }
+
+            for (const each of member.lines) {
+                lines.push(`${file} · ${each}`);
+            }
+        }
+
+        return lines;
+    }
+
+    /** The owner tapped the app's card in the tab that asked: the very plan, or nothing. */
+    async #allowApp(
+        request: ApprovalRequest,
+        asked: Asked,
+        waits: NonNullable<Asked["app"]>,
+        user: User,
+        look: boolean,
+        updates: boolean,
+    ): Promise<CustomizationHint | undefined> {
+        const app = this.#app;
+        const { id, conversationId } = request;
+        const { from, signal, live } = waits;
+
+        const still = () => {
+            this.#still(conversationId, user.id, signal);
+
+            if (!app.approvals.all().includes(request)) {
+                throw new Error("the card was answered or taken away first");
+            }
+        };
+
+        const end = (why: string): HttpError => {
+            asked.ended = why;
+
+            if (app.approvals.all().includes(request)) {
+                app.approvals.answer(id, { allow: false, by: "Pi Pocket", userId: user.id });
+            }
+
+            return new HttpError(409, why);
+        };
+
+        let plan: AppPlan | undefined;
+
+        try {
+            plan = this.#appPlan(waits.plan.name, false, waits.plan.only);
+        } catch {
+            // Changed too.
+        }
+
+        // A changed file, helper, power or member voids the tap.
+        if (plan === undefined || plan.digest !== waits.plan.digest) {
+            throw end(`The app ${waits.plan.name} changed since the card. ${CHANGED}`);
+        }
+
+        let done: AppDone;
+
+        try {
+            done = await this.#runApp(plan, user, conversationId, user.id, from, still, signal);
+        } catch (error) {
+            throw end(describe(error));
+        }
+
+        await app.answerApproval(id, true, user, undefined, true);
+
+        const key = app.config.extensionActivations[done.files[0]!]?.transformation;
+
+        if (updates && plan.own && key !== undefined) {
+            app.config.setPiUpdates(key, true);
+        }
+
+        live.resolve({
+            said: `${done.said}\nThe tab where the owner tapped ${look ? "chose the app's look" : "kept its views: the owner chose to turn it on without this look"}, with an Undo.`,
+        });
+
+        return this.#appHint(plan, done, conversationId, user.id, look);
+    }
+
+    /**
+     * Each member with a new version goes live in turn, with a trial in the tab that asked; a new member joins the key.
+     * When 1 of them fails, each step that went before is taken back, in reverse: the whole app goes back. A member
+     * with no new file is not touched: it is not reloaded, and its work goes on.
+     */
+    async #runApp(
+        plan: AppPlan,
+        user: User,
+        id: ConversationId,
+        by: string,
+        from: Turn | undefined,
+        still: () => void,
+        signal?: AbortSignal,
+    ): Promise<AppDone> {
+        const app = this.#app;
+        const steps = plan.members
+            .filter((member) => member.change !== undefined || member.joins)
+            .sort((a, b) => Number(!a.on) - Number(!b.on));
+        const key = plan.key ?? transformationKey(app, steps[0]!.file, plan.name);
+        const back: (() => Promise<void>)[] = [];
+        const files: string[] = [];
+
+        const join = (file: string) => {
+            const previous = app.config.extensionActivations[file];
+
+            app.config.setExtensionEnabled(file, true, activation(app, file, key));
+            back.push(async () => app.config.setExtensionEnabled(file, true, previous));
+        };
+
+        try {
+            for (const { file, change, joins } of steps) {
+                still();
+
+                if (change === undefined) {
+                    join(file);
+                    files.push(file);
+                    continue;
+                }
+
+                const trial = this.#trial(file, id, by, from, still, signal);
+
+                try {
+                    if (change.first) {
+                        await app.loader.applyStaged(file, {
+                            still: trial.still,
+                            attempt: trial.attempt,
+                            first: {
+                                change,
+                                turnOn: () => turnOn(app, { file }, activation(app, file, key)),
+                            },
+                        });
+                        back.push(() => this.#withdraw(file, user, versionOf(change), () => {}));
+                        this.switched(file);
+                        await app.extensionTurnedOn(user, file);
+                    } else {
+                        await app.loader.applyStaged(file, {
+                            release: change,
+                            still: trial.still,
+                            attempt: trial.attempt,
+                        });
+                        back.push(async () => {
+                            await app.loader.applyStaged(file, { undo: true, still: () => {} });
+                            await app.moduleChanged();
+                        });
+                        this.switched(file);
+
+                        if (joins) {
+                            join(file);
+                        }
+
+                        await app.moduleChanged();
+                    }
+                } catch (error) {
+                    trial.putAway();
+
+                    throw new Error(`${file} did not go live: ${describe(error)}`);
+                }
+
+                files.push(file);
+
+                const { client } = trial;
+
+                if (
+                    client !== undefined &&
+                    (await this.#started(file, id, by, client, from, signal)) === "failed"
+                ) {
+                    throw new Error(
+                        `${file}: its browser part threw as it started in the tab that asked`,
+                    );
+                }
+            }
+        } catch (error) {
+            const failed: string[] = [];
+
+            for (const step of back.reverse()) {
+                try {
+                    await step();
+                } catch (undo) {
+                    failed.push(describe(undo));
+                }
+            }
+
+            throw new Error(
+                `${describe(error)}. The whole app ${plan.name} went back: no member stays on or changed alone.${failed.length > 0 ? ` Not all of it came back: ${failed.join("; ")}. Check Installed.` : ""} Keep the drafts, mend them, and apply again: that needs a new card.`,
+            );
+        }
+
+        const undo = randomUUID();
+
+        this.#appUndos.set(undo, {
+            name: plan.name,
+            by,
+            files,
+            revisions: files.map((file) => app.loader.runningVersion(file)),
+            steps: [...back].reverse(),
+        });
+
+        const changed = steps.filter((step) => step.change !== undefined).map((step) => step.file);
+        const unchanged = plan.members
+            .filter((member) => member.change === undefined && !member.joins)
+            .map((member) => member.file);
+
+        return {
+            files,
+            undo,
+            said: [
+                `The app ${plan.name} (${key}) is live: ${changed.length > 0 ? changed.join(", ") : "no new files"}${files.length > changed.length ? `; joined: ${files.filter((file) => !changed.includes(file)).join(", ")}` : ""}.`,
+                ...(unchanged.length > 0
+                    ? [`Not reloaded, as their files did not change: ${unchanged.join(", ")}.`]
+                    : []),
+                "The notice's Undo takes the whole change back.",
+            ].join("\n"),
+        };
+    }
+
+    /** What the tab with the tap shows: the app's notice, with its look unless the owner chose to keep their views. */
+    #appHint(
+        plan: AppPlan,
+        done: AppDone,
+        id: ConversationId,
+        by: string,
+        look: boolean,
+    ): CustomizationHint {
+        return {
+            personId: by,
+            conversationId: Number(id),
+            title: plan.name,
+            kind: "app",
+            file: done.files[0]!,
+            look,
+            turnedOn: plan.key === undefined,
+            members: done.files.map((file) => ({
+                file,
+                module: file.replace(/\.ts$/, ""),
+                url: this.#url(file),
+            })),
+            undo: done.undo,
+        };
+    }
+
+    /** The notice's Undo of an app change: each step back, in reverse, while every member runs what it left. */
+    async #undoApp(user: User, token: string): Promise<void> {
+        const kept = this.#appUndos.get(token);
+        const app = this.#app;
+
+        if (
+            kept === undefined ||
+            kept.by !== user.id ||
+            user.role !== "owner" ||
+            user.sessions !== undefined ||
+            kept.files.some(
+                (file, index) =>
+                    app.loader.runningVersion(file) !== kept.revisions[index] ||
+                    !app.loader.enabled(file),
+            )
+        ) {
+            throw new HttpError(409, "The app changed since. Keep newer work.");
+        }
+
+        this.#appUndos.delete(token);
+
+        const failed: string[] = [];
+
+        await app.gallery.exclusive(async () => {
+            for (const step of kept.steps) {
+                try {
+                    await step();
+                } catch (error) {
+                    failed.push(describe(error));
+                }
+            }
+        });
+
+        if (failed.length > 0) {
+            throw new HttpError(409, `Undo incomplete: ${failed.join("; ")}. Check Installed.`);
+        }
+    }
+
     // ─── Enabled drop-ins, with or without shared helpers ───────────────────
 
     /**
@@ -1916,6 +2641,15 @@ export class Customizations {
         context: Context,
         summary?: string,
     ): Promise<string> {
+        // `change` with `app` (design §2.9): the host finds the app's members and key.
+        if (typeof target === "string" && target.startsWith("app:")) {
+            if (action !== "begin" && action !== "apply" && action !== "undo") {
+                throw new Error("An app needs begin, apply or undo.");
+            }
+
+            return this.#appChange(target.slice(4), action, api, context, summary);
+        }
+
         const asked: Origin = {};
         const id = api.conversationId;
         const by = await this.#requester(id, context, asked);
@@ -2961,6 +3695,16 @@ export class Customizations {
     ): Promise<string | undefined> {
         const { file } = asked;
         const approval = `${api.taskId}:${api.callId}${suffix}`;
+        const card: ApprovalRequest["customization"] & { app?: AppCard } = {
+            file,
+            title,
+            summary: [line, ...lines].join("\n"),
+            ...(asked.npm ? { npm: { action: asked.npm, digest: asked.digest } } : {}),
+            ...(asked.disable ? { disable: { digest: asked.digest } } : {}),
+            ...(asked.build ? { build: { phase: asked.build, digest: asked.digest } } : {}),
+            ...(asked.storeUndo ? { storeUndo: { digest: asked.digest } } : {}),
+            ...(asked.app ? { app: this.#appCard(asked.app.plan) } : {}),
+        };
 
         this.#asked.set(approval, asked);
 
@@ -2974,22 +3718,12 @@ export class Customizations {
                     tool: CUSTOMIZATION_TOOL,
                     ownerOnly: true,
                     subject:
-                        asked.npm || asked.disable || asked.build || asked.storeUndo
+                        asked.npm || asked.disable || asked.build || asked.storeUndo || asked.app
                             ? title
                             : `Turn on ${file}: ${line}`,
                     reason,
                     createdAt: this.#app.now(),
-                    customization: {
-                        file,
-                        title,
-                        summary: [line, ...lines].join("\n"),
-                        ...(asked.npm ? { npm: { action: asked.npm, digest: asked.digest } } : {}),
-                        ...(asked.disable ? { disable: { digest: asked.digest } } : {}),
-                        ...(asked.build
-                            ? { build: { phase: asked.build, digest: asked.digest } }
-                            : {}),
-                        ...(asked.storeUndo ? { storeUndo: { digest: asked.digest } } : {}),
-                    },
+                    customization: card,
                 },
                 context,
             );
@@ -3009,6 +3743,10 @@ export class Customizations {
 
                 if (asked.build) {
                     return "The owner declined the build. Nothing changed. Do not ask again unless they bring it up.";
+                }
+
+                if (asked.app) {
+                    return `The owner declined the change of the app ${asked.app.plan.name}. Nothing changed. Do not ask again unless they bring it up.`;
                 }
 
                 if (asked.storeUndo) {
@@ -3182,6 +3920,45 @@ export class Customizations {
 
         // The tap says what its card showed. One of an older page shows a single extension, and says nothing: the card
         // stays, for a page that can show it.
+        // An app's card: the tap says its digest again, with the owner's 2 choices, from the tab that asked.
+        if (asked.app !== undefined) {
+            const tap = (group ?? {}) as {
+                schema?: unknown;
+                digest?: unknown;
+                look?: unknown;
+                updates?: unknown;
+            };
+
+            if (
+                tap.schema !== "app" ||
+                tap.digest !== asked.digest ||
+                typeof tap.look !== "boolean" ||
+                (tap.updates !== undefined && typeof tap.updates !== "boolean")
+            ) {
+                throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
+            }
+
+            const { from } = asked.app;
+
+            if (
+                from === undefined ||
+                typeof connection !== "string" ||
+                this.#returned(from)?.connection !== connection
+            ) {
+                throw new HttpError(
+                    409,
+                    "Only the tab that asked for this can allow it. Return to this session in that tab, or decline here.",
+                );
+            }
+
+            this.#asked.delete(id);
+
+            // The look is a choice only for an app with a browser part.
+            const look = tap.look && this.#appCard(asked.app.plan).look;
+
+            return this.#allowApp(request, asked, asked.app, user, look, tap.updates === true);
+        }
+
         if (
             !isDeepStrictEqual(
                 group,
@@ -3933,6 +4710,12 @@ export class Customizations {
     /** Undo the exact npm update the owner saw, not whatever the last staged change happens to be now. */
     async undoNpm(user: User, file: string, token: unknown): Promise<void> {
         const app = this.#app;
+
+        // The notice of an app change takes back the whole change.
+        if (typeof token === "string" && this.#appUndos.has(token)) {
+            return this.#undoApp(user, token);
+        }
+
         const kept = this.#updates.get(file);
         const stale = () =>
             new HttpError(

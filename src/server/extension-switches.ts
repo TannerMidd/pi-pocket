@@ -52,6 +52,25 @@ export function appMembers(app: PocketApp, key: string): string[] {
         .sort();
 }
 
+/** The key of the app with this name (the label of its key). Throws in words for Pi when none or 2 have it. */
+export function appKey(app: PocketApp, name: string): string {
+    const keys = [
+        ...new Set(
+            Object.values(app.config.extensionActivations).map((each) => each.transformation),
+        ),
+    ].filter((key) => key.split("#")[0] === name);
+
+    if (keys.length !== 1) {
+        throw new Error(
+            keys.length === 0
+                ? `No app called ${name} is on. Check change list.`
+                : `${keys.length} apps are called ${name}: ${keys.join(", ")}. Turn off their members by file.`,
+        );
+    }
+
+    return keys[0]!;
+}
+
 /**
  * The card's line when `file` joins an app that has members: a module joins an app only on a card that names it (design
  * §2.7). None for a new app. The tap holds only while the line is the same.
@@ -140,7 +159,11 @@ export function turnOnReview(app: PocketApp, file: string): string[] {
 
 /** Resolve again at the tap. The tool supplies no display text and can never extend a saved set by inference. */
 export function reviewSwitch(app: PocketApp, target: SwitchTarget) {
-    const { members, transformation } = target;
+    const { members } = target;
+    // `app:<name>` (`change off` with `app`): the host finds the key of the app with that name.
+    const transformation = target.transformation?.startsWith("app:")
+        ? appKey(app, target.transformation.slice(4))
+        : target.transformation;
     const files =
         members ??
         Object.entries(app.config.extensionActivations)

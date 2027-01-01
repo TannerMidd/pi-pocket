@@ -1,0 +1,323 @@
+// An app (design §2.4, §2.7): 1 card for a whole change, bound to its exact members and files; the whole app goes
+// back when 1 member fails; "Let Pi update this app" is off by default; an update reloads only what changed.
+import {
+    type App,
+    cleanUp,
+    fakeTab,
+    lastText,
+    modelTexts,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { createHandler } from "../src/server/http.ts";
+
+const data = join(root, "data");
+const dropIns = join(data, "extensions");
+const marks = join(root, "marks");
+
+/** `apply {…}` makes the call; anything else is echoed. */
+const model = scriptedModel((request) => {
+    const { role, text } = lastText(request as never);
+    const args = role === "user" ? /apply (\{.*\})$/.exec(text)?.[1] : undefined;
+
+    return args === undefined
+        ? fauxAssistantMessage([fauxText(`echo: ${text}`)])
+        : fauxAssistantMessage(
+              [fauxToolCall("apply_customization", { kind: "change", ...JSON.parse(args) })],
+              { stopReason: "toolUse" },
+          );
+});
+
+let app: App;
+let server: Server;
+let base = "";
+
+before(async () => {
+    mkdirSync(marks, { recursive: true });
+    app = await openApp(model, data);
+    app.customizations.reportMs = 50;
+    server = createServer(createHandler({ app, listen: {}, restart: () => {} } as never));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/`;
+});
+
+after(async () => {
+    server?.closeAllConnections();
+    server?.close();
+    await app?.close();
+    cleanUp();
+});
+
+async function post(path: string, body: unknown) {
+    const response = await fetch(base + path, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+            authorization: `Bearer ${app.config.ownerToken}`,
+            "x-pocket": "1",
+            "content-type": "application/json",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+/** What each module's code did, in order: its import, its setup, its dispose and its renders. */
+const said = (module: string) => {
+    const path = join(marks, module);
+
+    return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : [];
+};
+
+/** A server-only module that says each import, setup and dispose, with the app that its manifest names. */
+function moduleFiles(module: string, app: string, extra = "", version = "1") {
+    const mark = JSON.stringify(join(marks, module));
+
+    return {
+        [`${module}.ts`]: `import { appendFileSync } from "node:fs";
+appendFileSync(${mark}, "import ${version}\\n");
+export default (_host: any, web: any) => {
+    appendFileSync(${mark}, "setup ${version}\\n");
+    web.onDispose(() => appendFileSync(${mark}, "dispose ${version}\\n"));
+    ${extra}
+};
+`,
+        [`${module}/pocket.json`]: JSON.stringify({ name: module, app, api: 3 }),
+    };
+}
+
+/** Write files into a draft of a module (`.staged/<module>/files/`), as Pi does after begin. */
+function draft(module: string, files: Record<string, string>) {
+    for (const [path, text] of Object.entries(files)) {
+        const at = join(dropIns, ".staged", module, "files", path);
+
+        mkdirSync(dirname(at), { recursive: true });
+        writeFileSync(at, text);
+    }
+}
+
+async function session() {
+    const id = await newSession(app);
+    const tab = fakeTab(id, owner(app));
+
+    await app.attach(tab.client);
+
+    const send = async (args: object) => {
+        const sent = await post(`c/${id}/submit`, {
+            text: `apply ${JSON.stringify(args)}`,
+            requestId: crypto.randomUUID(),
+            tab: tab.client.id,
+            connection: tab.client.connection,
+        });
+
+        assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    };
+
+    const done = async () => {
+        await until(() => !app.isBusy(id), "the reply");
+
+        return (await modelTexts(app, id)).at(-1)!;
+    };
+
+    /** Pi asks; the card that comes, or none when the call ends first. */
+    const ask = async (args: object) => {
+        await send(args);
+        await until(
+            () => app.approvals.forConversation(id).length > 0 || !app.isBusy(id),
+            "a card or the reply",
+        );
+
+        return app.approvals.forConversation(id)[0] as
+            | (ReturnType<typeof app.approvals.all>[number] & {
+                  customization: { summary: string; app: { digest: string; updates: boolean } };
+              })
+            | undefined;
+    };
+
+    const tap = async (
+        card: NonNullable<Awaited<ReturnType<typeof ask>>>,
+        choices: { look?: boolean; updates?: boolean } = {},
+    ) => {
+        const reply = await post(`approvals/${encodeURIComponent(card.id)}`, {
+            source: "app",
+            allow: true,
+            customization: true,
+            connection: tab.client.connection,
+            group: {
+                schema: "app",
+                digest: card.customization.app.digest,
+                look: choices.look ?? true,
+                ...(choices.updates === undefined ? {} : { updates: choices.updates }),
+            },
+        });
+
+        if (process.env.APPS_DEBUG) {
+            console.log("TAP", reply.status, JSON.stringify(reply.body));
+        }
+
+        return reply;
+    };
+
+    return { id, tab, send, done, ask, tap };
+}
+
+const on = (module: string) => app.loader.enabled(`${module}.ts`);
+const key = (module: string) => app.config.extensionActivations[`${module}.ts`]?.transformation;
+
+test("a new 2-module app turns on with 1 tap, runs no code before it, and a changed file voids the tap", async () => {
+    const { ask, tap, done, send } = await session();
+
+    for (const module of ["core", "shell"]) {
+        await send({ action: "begin", file: `${module}.ts` });
+        await done();
+    }
+
+    draft("core", moduleFiles("core", "studio"));
+    draft("shell", moduleFiles("shell", "studio"));
+
+    const first = await ask({ action: "apply", app: "studio", summary: "A studio" });
+
+    assert.ok(first, "1 card");
+    assert.match(first.customization.summary, /core\.ts: new member\./);
+    assert.match(first.customization.summary, /shell\.ts: new member\./);
+    assert.deepEqual([...said("core"), ...said("shell")], [], "no code runs before the tap");
+
+    // A changed file voids the tap: nothing turns on.
+    draft("shell", moduleFiles("shell", "studio", "", "2"));
+    assert.equal((await tap(first)).status, 409);
+    assert.match(await done(), /changed since the card/);
+    assert.ok(!on("core") && !on("shell"));
+    assert.deepEqual([...said("core"), ...said("shell")], []);
+
+    // 1 card, 1 tap: both members, 1 key.
+    const card = await ask({ action: "apply", app: "studio", summary: "A studio" });
+
+    assert.equal((await tap(card!)).status, 200);
+    assert.match(await done(), /The app studio \(studio#\w+\) is live/);
+    assert.ok(on("core") && on("shell"));
+    assert.ok(key("core")?.startsWith("studio#"));
+    assert.equal(key("core"), key("shell"));
+    assert.equal(app.approvals.forConversation(card!.conversationId).length, 0);
+
+    // A module that claims the app's name with no card does not join: not by a manual switch, and the next change of
+    // the app names it as a new member on its card.
+    writeFileSync(join(dropIns, "intruder.ts"), moduleFiles("intruder", "studio")["intruder.ts"]!);
+    mkdirSync(join(dropIns, "intruder"), { recursive: true });
+    writeFileSync(
+        join(dropIns, "intruder", "pocket.json"),
+        moduleFiles("intruder", "studio")["intruder/pocket.json"]!,
+    );
+    await app.setExtensionEnabled(owner(app), "intruder.ts", true);
+    assert.equal(key("intruder"), undefined);
+
+    const joining = await ask({ action: "apply", app: "studio", summary: "Add intruder" });
+
+    assert.match(joining!.customization.summary, /intruder\.ts: new member\./);
+    await post(`approvals/${encodeURIComponent(joining!.id)}`, { source: "app", allow: false });
+    await done();
+    assert.equal(key("intruder"), undefined);
+    await app.setExtensionEnabled(owner(app), "intruder.ts", false);
+});
+
+test("a member that fails takes the whole app back", async () => {
+    const { ask, tap, done, send } = await session();
+
+    for (const module of ["alpha", "omega"]) {
+        await send({ action: "begin", file: `${module}.ts` });
+        await done();
+    }
+
+    draft("alpha", moduleFiles("alpha", "pair"));
+    draft("omega", moduleFiles("omega", "pair", 'throw new Error("omega fails");'));
+
+    const card = await ask({ action: "apply", app: "pair", summary: "A pair" });
+
+    assert.equal((await tap(card!)).status, 409);
+    assert.match(await done(), /The whole app pair went back/);
+    assert.ok(!on("alpha") && !on("omega"));
+    assert.equal(key("alpha"), undefined);
+    assert.equal(key("omega"), undefined);
+});
+
+test("Let Pi update is off by default; an update reloads only the changed member, and a wider power asks", async () => {
+    const { ask, tap, done, send } = await session();
+    const render =
+        "web.route('POST', 'render', () => { setTimeout(() => appendFileSync(" +
+        JSON.stringify(join(marks, "engine")) +
+        ', "render done\\n"), 1500); return { started: true }; });';
+
+    for (const module of ["engine", "face"]) {
+        await send({ action: "begin", file: `${module}.ts` });
+        await done();
+    }
+
+    draft("engine", moduleFiles("engine", "atelier", render));
+    draft("face", moduleFiles("face", "atelier"));
+    assert.equal(
+        (await tap((await ask({ action: "apply", app: "atelier", summary: "On" }))!)).status,
+        200,
+    );
+    await done();
+    assert.equal(app.config.piUpdates(key("face")!), false, "off by default");
+
+    // With it off, an edit of the app's own files asks with a card.
+    await send({ action: "begin", file: "face.ts" });
+    await done();
+    draft("face", moduleFiles("face", "atelier", "", "2"));
+
+    const edit = await ask({ action: "apply", file: "face.ts", summary: "New face" });
+
+    assert.ok(edit, "an edit asks");
+    assert.match(edit.customization.summary, /face\.ts: changes face\.ts\./);
+    assert.match(edit.customization.summary, /engine\.ts: stays as it runs\./);
+    assert.equal(edit.customization.app.updates, true);
+
+    // A render runs in the unchanged core while the shell changes (Astra detail 5).
+    assert.equal((await post("x/engine/render", {})).status, 200);
+    assert.equal((await tap(edit, { updates: true })).status, 200);
+    assert.match(await done(), /Not reloaded, as their files did not change: engine\.ts/);
+    assert.ok(said("face").includes("setup 2") && said("face").includes("dispose 1"));
+    assert.deepEqual(said("engine"), ["import 1", "setup 1"], "the core is not reloaded");
+    await until(() => said("engine").includes("render done"), "the render to end");
+    assert.deepEqual(said("engine"), ["import 1", "setup 1", "render done"]);
+    assert.equal(app.config.piUpdates(key("face")!), true);
+
+    // With it on: an edit within the same powers has no card, and goes live after its trial.
+    await send({ action: "begin", file: "face.ts" });
+    await done();
+    draft("face", moduleFiles("face", "atelier", "", "3"));
+    assert.equal(await ask({ action: "apply", file: "face.ts", summary: "Newer" }), undefined);
+    assert.match(await done(), /No card: the owner lets Pi update this app/);
+    assert.ok(said("face").includes("setup 3"));
+
+    // A wider power always asks, also with it on.
+    await send({ action: "begin", file: "face.ts" });
+    await done();
+    draft("face", {
+        ...moduleFiles("face", "atelier", "", "4"),
+        "face/pocket.json": JSON.stringify({
+            name: "face",
+            app: "atelier",
+            api: 3,
+            provides: ["cap:faces"],
+        }),
+    });
+
+    const wider = await ask({ action: "apply", file: "face.ts", summary: "Provides faces" });
+
+    assert.ok(wider, "a wider power asks");
+    assert.match(wider.customization.summary, /Provides: cap:faces/);
+    await post(`approvals/${encodeURIComponent(wider.id)}`, { source: "app", allow: false });
+    await done();
+    assert.ok(!said("face").includes("setup 4"));
+});

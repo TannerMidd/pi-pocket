@@ -354,7 +354,67 @@ function startedHere({ module, url }, known) {
 }
 
 // A new choice of the same kind retires the earlier notice, even if it chose the very same views again.
-const latest = { extension: null, theme: null, layout: null };
+const latest = { extension: null, theme: null, layout: null, app: null };
+
+/**
+ * 1 change of a whole app (design §2.4): 1 notice, and its look only when the owner chose it on the card, only in this
+ * tab, after the trial. Undo takes the whole change back, and puts the earlier view choices back.
+ */
+async function applyApp(hint) {
+    if (!here(hint) || !Array.isArray(hint.members)) {
+        return;
+    }
+
+    const previous = latest.app;
+    const request = {};
+    const current = () => latest.app === request && ownerHere(hint);
+
+    latest.app = request;
+
+    if (previous?.notice !== undefined) {
+        dismiss(previous.notice);
+    }
+
+    const parts = hint.members.filter((member) => member.url !== null);
+    const targets = await Promise.all(
+        parts.map((member) =>
+            waitForChoice({ ...hint, kind: "extension", file: member.file, ...member }),
+        ),
+    );
+
+    if (!current()) {
+        return;
+    }
+
+    const error = targets.find((target) => !target || target.error)?.error;
+    const restores =
+        hint.look && !error
+            ? parts.map((member) => chooseModuleViews(member.module)).filter(Boolean)
+            : [];
+    const message = `${hint.title} ${hint.turnedOn ? "is on" : "changed"}.${hint.look ? "" : " Your views did not change."} Undo takes the whole change back, not data.`;
+
+    request.notice = notify(
+        error ? "error" : "info",
+        error ? `${hint.title}: ${error}` : message,
+        () => {
+            request.undone = true;
+
+            return (
+                current() &&
+                attempt(async () => {
+                    await api(`extensions/${encodeURIComponent(hint.file)}`, {
+                        npmUndo: hint.undo,
+                    });
+
+                    for (const restore of restores.reverse()) {
+                        restore();
+                    }
+                })
+            );
+        },
+        "Undo",
+    );
+}
 
 /** The approval response and the targeted live event take the same path. Neither opens a sheet nor changes route. */
 export async function applyCustomization(hint) {
@@ -395,6 +455,12 @@ export async function applyCustomization(hint) {
 
     if (hint?.kind === "extension_candidate_end") {
         dropCandidate(hint);
+
+        return;
+    }
+
+    if (hint?.kind === "app") {
+        await applyApp(hint);
 
         return;
     }
