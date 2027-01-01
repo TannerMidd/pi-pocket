@@ -12,6 +12,7 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
+    renameSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -352,11 +353,18 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
     const binary = join(artifacts(), receipt.buildDigest, "native", "answer.node");
     const good = readFileSync(binary);
 
+    // A new file in its place, never a write into it: this process maps the loaded addon. On Linux, a truncation of a
+    // mapped library drops its relocated pages, and at exit the process calls a destructor that is not relocated: a
+    // segmentation fault after every test passed.
+    const replace = (bytes: Buffer) => {
+        writeFileSync(`${binary}.new`, bytes);
+        renameSync(`${binary}.new`, binary);
+    };
+
     chmodSync(join(artifacts(), receipt.buildDigest, "native"), 0o755);
-    chmodSync(binary, 0o644);
-    writeFileSync(binary, Buffer.concat([good.subarray(0, -1), Buffer.from([good.at(-1)! ^ 1])]));
+    replace(Buffer.concat([good.subarray(0, -1), Buffer.from([good.at(-1)! ^ 1])]));
     assert.throws(() => builder.native.load("glyph", "answer"), /changed on disk/);
-    writeFileSync(binary, good);
+    replace(good);
     assert.equal(builder.native.load<{ answer: number }>("glyph", "answer").answer, 42);
 
     // Update: a new lockfile, so two cards again. The server loaded a new addon: restart required.
