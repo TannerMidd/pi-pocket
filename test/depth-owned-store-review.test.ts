@@ -370,3 +370,48 @@ test("the Undo of a later change with no store keeps what was saved after a refu
         await world.close();
     }
 });
+
+test("a store that an open left closed opens again at the next call once the trouble is gone", async (t) => {
+    const world = await openWorld(["ownedStores"]);
+
+    try {
+        // Each open fails while `down` holds (as a reconcile fails while Durable has trouble).
+        const entry = world.app.depth.ownedStores!.registry.entry(STORE_MODULE);
+        const openFiles = entry.openFiles.bind(entry);
+        let down = true;
+
+        entry.openFiles = async () => {
+            if (down) {
+                throw new Error("Durable trouble for now");
+            }
+
+            await openFiles();
+        };
+
+        // The open at start fails: the calls fail, and the next one after the trouble opens the store.
+        await startEvents(t, world);
+        assert.notEqual((await world.call(`x/${STORE_MODULE}/rows`)).status, 200);
+        down = false;
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["a"] } }));
+        assert.deepEqual(await rowIds(world), ["a"]);
+
+        // The store stops, and its reopen fails: it stays closed until the trouble is gone, then opens again.
+        const chord = entry.chord();
+        const assertUsable = chord.assertUsable.bind(chord);
+
+        chord.assertUsable = () => {
+            throw new Error("storage_failed");
+        };
+
+        down = true;
+        await assert.rejects(entry.reopenIfStopped(), /Durable trouble for now/);
+        chord.assertUsable = assertUsable;
+        assert.equal(entry.open, false);
+        assert.notEqual((await world.call(`x/${STORE_MODULE}/rows`)).status, 200);
+        down = false;
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["b"] } }));
+        assert.deepEqual(await rowIds(world), ["a", "b"]);
+    } finally {
+        await world.close();
+    }
+});

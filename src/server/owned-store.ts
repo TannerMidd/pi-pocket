@@ -249,6 +249,15 @@ export function ownedStoreHandle<Q extends Record<string, OwnedQueryDef>>(
 
         const entry = await binding.ready();
 
+        // A store that a failed open left closed opens again first (it reconciles its intents before it serves).
+        if (!entry.open) {
+            await entry.reopenIfStopped().catch((reopen: unknown) => {
+                log(`The store of ${binding.module} did not open again: ${String(reopen)}`);
+
+                throw new HttpError(503, `The store of ${binding.module} is not open.`);
+            });
+        }
+
         try {
             // The migration fence of a change that binds another version: wait until it goes live or is taken back.
             for (;;) {

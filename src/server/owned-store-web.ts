@@ -97,14 +97,24 @@ export class StoreBinding implements StoreBindingLike {
         return this.#ready !== undefined;
     }
 
-    /** Starts the bind (once): `run`, or the service's own. */
+    /**
+     * Starts the bind (once): `run` (a staged change's), or the service's own. When the service's own bind fails, the
+     * next call binds again; a staged change's bind that fails refuses its change, and nothing binds it again.
+     */
     start(run?: () => Promise<StoreEntry>): Promise<StoreEntry> {
         if (this.#ready === undefined) {
             this.waiting = false;
-            this.#ready = run === undefined ? this.#service.bind(this) : run();
-            this.#ready.catch((error: unknown) =>
-                this.#service.log(`The store of ${this.module} was not opened: ${describe(error)}`),
-            );
+
+            const ready = run === undefined ? this.#service.bind(this) : run();
+
+            this.#ready = ready;
+            ready.catch((error: unknown) => {
+                this.#service.log(`The store of ${this.module} was not opened: ${describe(error)}`);
+
+                if (run === undefined && this.#ready === ready) {
+                    this.#ready = undefined;
+                }
+            });
             this.#begun.resolve();
         }
 
@@ -114,7 +124,7 @@ export class StoreBinding implements StoreBindingLike {
     /** The store once this version is bound. A staged version waits for its change (a watch it set up meanwhile). */
     ready(): Promise<StoreEntry> {
         if (this.waiting) {
-            return this.#begun.promise.then(() => this.#ready!);
+            return this.#begun.promise.then(() => this.#ready ?? this.start());
         }
 
         return this.start();
@@ -698,7 +708,8 @@ class OwnedStoresService implements OwnedStores {
             };
         }
 
-        await binding.start();
+        // The change's own bind: when it fails, the change is refused, and no later call binds this version again.
+        await binding.start(() => this.bind(binding));
 
         const snapshotId = binding.snapshotId;
 

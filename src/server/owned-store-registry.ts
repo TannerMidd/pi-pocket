@@ -485,28 +485,28 @@ export class StoreEntry {
         await this.#serve(spec);
     }
 
-    /** After a failed commit: a store Chord stopped (`storage_failed`, as `SQLITE_FULL` does) opens again. */
+    /**
+     * A store Chord stopped (`storage_failed`, as `SQLITE_FULL` does) opens again, and so does one that an open left
+     * closed (a reconcile that failed) while it has a spec to serve. It reconciles its intents before it serves the
+     * spec (`openFiles`); when that fails, it stays closed, and the next call tries again. A store closed on purpose
+     * (`close`) has no spec and stays closed.
+     */
     async reopenIfStopped(): Promise<boolean> {
-        try {
-            this.#store?.assertUsable();
-
+        if (!this.#stopped()) {
             return false;
-        } catch {
-            // Stopped: open again below.
         }
 
         return this.gate.exclusive(async () => {
-            try {
-                this.#store?.assertUsable();
-
+            if (!this.#stopped()) {
                 return false;
-            } catch {
-                const spec = this.#spec;
+            }
 
-                this.#options.log?.(
-                    `The store of ${this.module} stopped; Pi Pocket opens it again.`,
-                );
-                await this.#closeFiles();
+            const spec = this.#spec;
+
+            this.#options.log?.(`The store of ${this.module} stopped; Pi Pocket opens it again.`);
+            await this.#closeFiles();
+
+            try {
                 await this.openFiles();
 
                 const check = await this.#db?.get<{ integrity_check: string }>(
@@ -522,10 +522,31 @@ export class StoreEntry {
                 if (spec !== undefined) {
                     await this.#serve(spec);
                 }
+            } catch (error) {
+                // Closed with its spec kept: the next call opens it again.
+                await this.#closeFiles();
+                this.#spec = spec;
 
-                return true;
+                throw error;
             }
+
+            return true;
         });
+    }
+
+    /** Whether the store must open again: Chord stopped it, or an open failed while it had a spec to serve. */
+    #stopped(): boolean {
+        if (this.#store === undefined) {
+            return this.#spec !== undefined;
+        }
+
+        try {
+            this.#store.assertUsable();
+
+            return false;
+        } catch {
+            return true;
+        }
     }
 
     /** The owner changed the quota. */
