@@ -93,13 +93,15 @@ export interface AgentFacetContext {
      */
     readonly knots: FacetKnots;
     /**
-     * Beta 5: an allowed service (the manifest's `agent.uses`), as in the server and the browser: each method is an
-     * async call `(payload?, signal?)`. Absent until Track D lands it.
+     * Beta 5: an allowed service (the manifest's `agent.uses`, or the `services` of `web.agentFacet`), as in the server
+     * and the browser: each method is an async call `(payload?, signal?)`, only while one of the facet's steps runs.
      */
     use?<T extends object = AgentServiceProxy>(service: string): T;
     /**
      * Beta 5: reads of the tables that the manifest's `agent.reads` declares, only in the module's own tool calls that
-     * the table's `tools` allow, never in a section or a hook (`api/data.ts`). Absent with no `agent.reads`.
+     * the table's `tools` allow, never in a section or a hook (`api/data.ts`). The host checks each read before it
+     * reads and again before it answers: the call still runs, its requester may still steer, and the lowest role of
+     * everyone who sees the session. Absent with no `agent.reads`.
      */
     readonly data?: AgentData;
     /** The session's own execution environment, in its folder. */
