@@ -134,6 +134,8 @@ export class FacetRpc {
 
         const stop = new AbortController();
         const full = running.size >= RPC_LIMITS.running;
+        // Taken now: the step can end before a handler's error comes back, and that error still needs its session.
+        const step = this.#steps.get(said.ask);
 
         running.set(said.id, stop);
 
@@ -149,15 +151,41 @@ export class FacetRpc {
 
             process.answerRpc(said.id, { ok: true, value });
         } catch (error) {
+            // A handler's error can quote what it read: it crosses with the session's hidden values replaced too.
             process.answerRpc(said.id, {
                 ok: false,
                 error: {
                     type: "other",
-                    message: error instanceof Error ? error.message : describe(error),
+                    message: this.#hidden(
+                        process,
+                        step,
+                        error instanceof Error ? error.message : describe(error),
+                    ),
                 },
             });
         } finally {
             running.delete(said.id);
+        }
+    }
+
+    /**
+     * `message` without the hidden values of the session of `step`, the step the call named. A call that names no step of
+     * this process gets a refusal of the host, which quotes nothing; a message that does not survive the replacement is
+     * left out.
+     */
+    #hidden(process: AgentProcess, step: FacetStep | undefined, message: string): string {
+        if (step === undefined || step.process !== process) {
+            return message;
+        }
+
+        try {
+            const text = JSON.parse(
+                this.#deps.redact(JSON.stringify(message), step.conversationId),
+            );
+
+            return typeof text === "string" ? text : "The call failed.";
+        } catch {
+            return "The call failed.";
         }
     }
 
