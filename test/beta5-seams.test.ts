@@ -116,7 +116,10 @@ test("a beta 4 module loads as before; web.data needs its tables in the manifest
             failed = String(error);
         }
 
-        assert.match(`${failed} ${world.error("notes.ts") ?? ""}`, /declare them in its manifest/);
+        assert.match(
+            `${failed} ${world.error("notes.ts") ?? ""}`,
+            /feature_unavailable: web\.data\.table: notes has no manifest \(pocket\.json\)/,
+        );
         assert.equal((await world.call("x/notes/list")).status, 404);
 
         // With the table in its manifest, it loads and its table works.
@@ -141,10 +144,10 @@ test("a beta 4 module loads as before; web.data needs its tables in the manifest
             1,
         );
 
-        // The Data tab's routes are the owner's.
+        // The Data tab's routes are the owner's; an unknown path answers 404.
         world.person("Guest", "guest");
         assert.equal((await world.call("data/notes/snapshots", { who: "Guest" })).status, 403);
-        assert.notEqual((await world.call("data/notes/snapshots")).status, 403);
+        assert.equal((await world.call("data/notes/snapshots")).status, 404, "no such path");
     } finally {
         await world.close();
     }
