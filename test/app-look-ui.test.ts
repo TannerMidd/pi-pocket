@@ -1,150 +1,132 @@
-// The look of an app (beta 5 design §2.4 rule 5): chosen in the tab at once, taken back by Undo, and put back later by
-// Reset in Appearance, with a choice made since left as it is.
-import {
-    cleanUp,
-    loopback,
-    newSession,
-    openApp,
-    owner,
-    root,
-    scriptedModel,
-    until,
-} from "./helpers.ts";
+/** The owner's real card, tap, trial, notice and view choice for an app of 2 modules. Only the model is scripted. */
+import { cleanUp, lastText, root, scriptedModel, until } from "./helpers.ts";
+import { screenBrowser } from "./screen-browser.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { Browsers } from "../src/server/browser.ts";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { findBrowser } from "../src/server/browser/discovery.ts";
-import { VIEWPORTS } from "../src/server/browser/viewport.ts";
-import { createHandler } from "../src/server/http.ts";
 
-const chromium = findBrowser();
-const real = { skip: chromium === undefined ? "no Chromium-based browser" : false } as const;
+const folder = join(root, "data", "extensions");
 
-/** A module with a whole-window view and a message box view. */
-const viewsOf = (name: string) => `export const pocketApi = 2;
-export default function setup(pocket) {
-    const { h } = pocket;
-    pocket.view({ slot: "workspace", id: "${name}-window", title: "${name} window", component: ({ BuiltIn }) => h(BuiltIn) });
-    pocket.view({ slot: "composer", id: "${name}-box", title: "${name} box", component: ({ BuiltIn }) => h(BuiltIn) });
-}`;
+/** A member of the app `looks`: its server part, and a browser part when `view` is given. */
+function member(name: string, view?: string) {
+    mkdirSync(join(folder, name), { recursive: true });
+    writeFileSync(
+        join(folder, `${name}.ts`),
+        `export default (_, web) => { web.route("GET", "hi", () => ({ hi: 1 })); ${view === undefined ? "" : `web.client("${name}");`} };`,
+    );
+    writeFileSync(
+        join(folder, name, "pocket.json"),
+        JSON.stringify({
+            name,
+            app: "looks",
+            api: 3,
+            ...(view === undefined ? {} : { browser: {} }),
+        }),
+    );
+
+    if (view !== undefined) {
+        writeFileSync(
+            join(folder, name, "index.js"),
+            `export default ({ h, contribute }) => { ${view} };`,
+        );
+    }
+}
 
 after(cleanUp);
 
-test(
-    "an app's look: choose, Undo, choose again, then Reset keeps a later choice",
-    real,
-    async (t) => {
-        const app = await openApp(scriptedModel());
-        const id = await newSession(app);
-        const folder = join(root, "data", "extensions");
+test("Turn on without this look keeps the views; with the look, Undo puts the earlier views back", async (t) => {
+    if (!findBrowser()) {
+        t.skip("no Chromium-based browser on this machine");
 
-        mkdirSync(folder, { recursive: true });
+        return;
+    }
 
-        for (const name of ["desk", "other"]) {
-            writeFileSync(
-                join(folder, `${name}.ts`),
-                `/** ${name}. */\nexport default (_, web) => { web.client("${name}.js", { access: "view" }); };`,
+    member("lookcore");
+    member(
+        "lookview",
+        `contribute("topbar", { id: "bar", title: "Look bar", component: ({ parts }) =>
+            [h(parts.Title), h("b", { class: "look-bar" }, "Looks")] });`,
+    );
+
+    const results: string[] = [];
+    const model = scriptedModel((request) => {
+        const { role, text } = lastText(request);
+
+        if (role === "user" && text.endsWith("Turn it on.")) {
+            return fauxAssistantMessage(
+                [
+                    fauxToolCall("apply_customization", {
+                        kind: "change",
+                        action: "apply",
+                        app: "looks",
+                        summary: "The looks app",
+                    }),
+                ],
+                { stopReason: "toolUse" },
             );
-            writeFileSync(join(folder, `${name}.js`), viewsOf(name));
-            await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
         }
 
-        const listen = { host: loopback, port: 0 };
-        const server = createServer(createHandler({ app, listen, restart: () => {} }));
-        const browsers = new Browsers({
-            dataDir: join(root, "app-look"),
-            load: async () => undefined,
-            save: () => {},
-        });
+        if (role === "toolResult") {
+            results.push(text);
+        }
 
-        t.after(async () => {
-            await browsers.closeAll({ final: true });
-            server.closeAllConnections();
-            server.close();
-            await app.close();
-        });
-        await new Promise<void>((resolve) => server.listen(listen, resolve));
-        const base = `http://${loopback}:${(server.address() as { port: number }).port}`;
-        const page = await browsers.open(1);
-        const read = (expression: string) => page.evaluate(`return (${expression})`);
-        const choices = async () =>
-            JSON.parse(
-                await read(`JSON.stringify(await (async () => {
-                const { viewChoice } = await import('/view-choices.js');
-                return { workspace: viewChoice('workspace'), composer: viewChoice('composer') };
-            })())`),
-            ) as { workspace: string | null; composer: string | null };
-        const choose = (slot: string, view: string | null) =>
-            page.evaluate(
-                `(await import('/view-choices.js')).setViewChoice(${JSON.stringify(slot)}, ${JSON.stringify(view)})`,
-            );
+        return fauxAssistantMessage("Done.");
+    });
+    const { app, id, page, base, see, type } = await screenBrowser(t, model);
+    const on = () => app.loader.enabled("lookcore.ts") && app.loader.enabled("lookview.ts");
+    const off = () => !app.loader.enabled("lookcore.ts") && !app.loader.enabled("lookview.ts");
 
-        await page.setViewport({ ...VIEWPORTS.desktop, width: 1360, height: 900 });
-        await page.navigate(
-            `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
-        );
-        await until(
-            async () =>
-                (await read(
-                    `await (async () => { const ui = await import('/extension-ui.js'); return ['desk', 'other'].every((name) => ui.browserModuleState(name)?.status === 'ready'); })()`,
-                ).catch(() => "false")) === "true",
-            "both modules",
-            20_000,
-        );
+    await page.navigate(
+        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${id}`,
+    );
 
-        // The person's own choice from before the look.
-        await choose("composer", "ext:other:other-box");
-        assert.deepEqual(await choices(), { workspace: null, composer: "ext:other:other-box" });
+    const press = async (selector: string) => {
+        await see(`document.querySelector('${selector}:enabled')`);
+        await page.evaluate(`document.querySelector('${selector}').focus()`);
+        await page.press("Enter");
+    };
 
-        // Choose, then Undo: the earlier choices come back.
-        assert.equal(
-            await read(
-                `typeof (window.restore = (await import('/view-choices.js')).chooseAppLook(['desk']))`,
-            ),
-            "function",
-        );
-        assert.deepEqual(await choices(), {
-            workspace: "ext:desk:desk-window",
-            composer: "ext:desk:desk-box",
-        });
-        assert.equal(await read(`window.restore()`), "true");
-        assert.deepEqual(await choices(), { workspace: null, composer: "ext:other:other-box" });
-        assert.equal(
-            await read(`(await import('/view-choices.js')).chooseAppLook(['nothing-here'])`),
-            "null",
-        );
+    const ask = async () => {
+        const count = results.length;
 
-        // Choose again, then the person chooses another window. Reset in Appearance puts back the box only.
-        await read(`(await import('/view-choices.js')).chooseAppLook(['desk'])`);
-        await choose("workspace", "ext:other:other-window");
-        await page.evaluate(
-            `(await import('/store.js')).openSheet({ type: 'appearance', tab: 'layout' })`,
-        );
+        await type(".composer textarea", "Turn it on.");
+        await press(".send-button.ready");
+        await see(`document.querySelector('.approval')?.innerText.includes('Turn on looks?')`);
+        assert.ok(off(), "nothing runs before the tap");
 
-        const reset = '[aria-label="App looks"] .setting-row button';
+        return count;
+    };
 
-        await until(
-            async () =>
-                (await read(
-                    `[...document.querySelectorAll('[aria-label="App looks"] .setting-row')].some((row) => row.textContent.includes('Use the desk look') && row.querySelector('button')?.textContent.trim() === 'Reset')`,
-                )) === "true",
-            "the desk look with Reset",
-        );
-        await page.evaluate(`
-        [...document.querySelectorAll('${reset}')].find((button) =>
-            button.closest('.setting-row').textContent.includes('Use the desk look')).dataset.test = 'reset';
-    `);
-        await page.click({ selector: '[data-test="reset"]' });
-        await until(
-            async () => (await choices()).composer === "ext:other:other-box",
-            "the box from before the look",
-        );
-        assert.deepEqual(await choices(), {
-            workspace: "ext:other:other-window",
-            composer: "ext:other:other-box",
-        });
-    },
-);
+    const undo = async () => {
+        await press(".notice:not([hidden]):not(.leaving):has(.notice-action)");
+        await until(off, "the Undo of the whole app");
+    };
+
+    // 1 card for 2 members. "Turn on without this look": both run, and the view choice stays.
+    let count = await ask();
+
+    await see(
+        `[...document.querySelectorAll('.approval button')].some((each) => each.innerText.includes('without this look'))`,
+    );
+    await page.evaluate(
+        `[...document.querySelectorAll('.approval button')].find((each) => each.innerText.includes('without this look')).click()`,
+    );
+    await until(() => results.length > count && !app.isBusy(id), "the reply", 20_000);
+    assert.ok(on(), results.at(-1) ?? "no reply");
+    assert.match(results.at(-1)!, /kept its views/);
+    await see(`document.querySelector('.notice')?.innerText.includes('Your views did not change')`);
+    assert.equal(await page.evaluate(`Boolean(document.querySelector('.look-bar'))`), "false");
+    await undo();
+
+    // With the look: the tab that tapped chooses the app's view, and Undo puts the earlier views back.
+    count = await ask();
+    await press(".approval .primary");
+    await until(() => results.length > count && !app.isBusy(id), "the reply", 20_000);
+    assert.ok(on());
+    await see(`document.querySelector('.look-bar')`);
+    await undo();
+    await see(`!document.querySelector('.look-bar') && document.querySelector('.topbar')`);
+});
