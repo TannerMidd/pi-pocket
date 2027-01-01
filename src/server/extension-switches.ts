@@ -1,8 +1,11 @@
 /** Activation receipts and owner review for switching drop-ins off. No edits, installs or file restores. */
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import type { DataTier } from "./api/data.ts";
 import type { PocketApp } from "./app.ts";
+import { TIER_PINS_FILE } from "./data-web.ts";
+import { findManifest, manifestLines } from "./module-manifest.ts";
 import type { ExtensionActivation } from "./config.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import { quoted } from "./fence.ts";
@@ -131,30 +134,60 @@ export function switchCode(app: PocketApp, file: string) {
  * store it declares. None while every depth flag is off, and then nothing is read.
  */
 export function turnOnReview(app: PocketApp, file: string): string[] {
-    if (app.loaderHooks.empty) {
-        return [];
-    }
-
     const directory = realpathSync.native(join(app.dataDir, "extensions"));
     const files = read(directory, file);
+    const manifest = cardManifestLines(app, file.slice(0, -3), files);
+
+    if (app.loaderHooks.empty) {
+        return manifest;
+    }
+
     const digests = digestsOf(files);
 
-    return app.loaderHooks.reviewLines({
-        directory,
-        file,
-        module: file.slice(0, -3),
-        change: {
+    return [
+        ...manifest,
+        ...app.loaderHooks.reviewLines({
+            directory,
             file,
-            files,
-            digests,
-            base: digests,
-            shared: new Map(),
-            sharedDigests: {},
-            changes: [],
-            undo: false,
-            first: true,
-        },
-    });
+            module: file.slice(0, -3),
+            change: {
+                file,
+                files,
+                digests,
+                base: digests,
+                shared: new Map(),
+                sharedDigests: {},
+                changes: [],
+                undo: false,
+                first: true,
+            },
+        }),
+    ];
+}
+
+/**
+ * The card's lines from a module version's manifest (design §2.3): the declared one, else the one derived from its
+ * beta 4 code, else 1 line that says it has none. The tier of a table that has stored data is the pinned one. Runs no
+ * module code; a manifest that is refused throws, and the card is not shown.
+ */
+export function cardManifestLines(
+    app: PocketApp,
+    module: string,
+    files: ReadonlyMap<string, Buffer> | string,
+): string[] {
+    let pins: Record<string, DataTier> = {};
+
+    try {
+        const stored = JSON.parse(readFileSync(join(app.dataDir, TIER_PINS_FILE), "utf8")) as {
+            modules?: Record<string, Record<string, DataTier>>;
+        };
+
+        pins = stored.modules?.[module] ?? {};
+    } catch {
+        // No table has a pinned tier yet.
+    }
+
+    return manifestLines(findManifest(module, files), (table) => pins[table]);
 }
 
 /** Resolve again at the tap. The tool supplies no display text and can never extend a saved set by inference. */

@@ -13,7 +13,9 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { tar } from "./npm-tar.ts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -316,4 +318,57 @@ test("Let Pi update is off by default; an update reloads only the changed member
     await post(`approvals/${encodeURIComponent(wider.id)}`, { source: "app", allow: false });
     await done();
     assert.ok(!said("face").includes("setup 4"));
+});
+
+test("a companion that a manifest names is installed from npm on the same card, and joins the app", async () => {
+    const { ask, tap, done, send } = await session();
+    const name = "@garden/seeds";
+    const bytes = tar({
+        "package.json": JSON.stringify({
+            name,
+            version: "1.0.0",
+            piPocket: { module: "seeds", api: 2 },
+        }),
+        "seeds.ts": "export default (_, web) => { web.provide({ count: () => 1 }); };",
+    });
+    const tarball = `https://registry.npmjs.org/${name}/-/seeds-1.0.0.tgz`;
+    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+    const metadata = JSON.stringify({ name, version: "1.0.0", dist: { tarball, integrity } });
+    const registry = new Map<string, Buffer>([
+        [`https://registry.npmjs.org/${name.replace("/", "%2f")}/1.0.0`, Buffer.from(metadata)],
+        [tarball, bytes],
+    ]);
+
+    app.gallery.fetch = async (address: string) =>
+        registry.has(address)
+            ? new Response(new Uint8Array(registry.get(address)!))
+            : new Response("not found", { status: 404 });
+
+    await send({ action: "begin", file: "bed.ts" });
+    await done();
+    draft("bed", {
+        ...moduleFiles("bed", "garden"),
+        "bed/pocket.json": JSON.stringify({
+            name: "bed",
+            app: "garden",
+            api: 3,
+            companions: { seeds: `${name}@1.0.0` },
+        }),
+    });
+
+    const card = await ask({ action: "apply", app: "garden", summary: "A garden" });
+
+    assert.ok(card, "1 card");
+    assert.match(card.customization.summary, /bed\.ts: new member\./);
+    assert.match(
+        card.customization.summary,
+        /seeds\.ts: new member, installed from npm: @garden\/seeds@1\.0\.0\./,
+    );
+    assert.equal(card.customization.app.updates, false, "an npm member: no opt-in");
+    assert.equal((await tap(card)).status, 200);
+    await done();
+    assert.ok(on("bed") && on("seeds"));
+    assert.ok(key("bed")?.startsWith("garden#"));
+    assert.equal(key("seeds"), key("bed"));
+    assert.ok(existsSync(join(dropIns, "seeds.npm.json")));
 });

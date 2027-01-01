@@ -19,7 +19,12 @@ function member(name: string, view?: string) {
     );
     writeFileSync(
         join(folder, name, "pocket.json"),
-        JSON.stringify({ name, app: "looks", api: 3 }),
+        JSON.stringify({
+            name,
+            app: "looks",
+            api: 3,
+            ...(view === undefined ? {} : { browser: {} }),
+        }),
     );
 
     if (view !== undefined) {

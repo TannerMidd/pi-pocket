@@ -276,10 +276,17 @@ test("a drop-in with a store shows the store disclosure on its approval cards", 
     assert.match(turnOn, /Owned SQLite store — epsilon/);
     assert.match(turnOn, /Tables: events v2 \(new\)/);
 
-    // One with no store: no line more.
+    // One with no store: no store line, only what its manifest says (design §2.3).
     write(dropIns, { "plain.ts": "export default () => [];\n" });
     await until(() => app.loader.list().some((each) => each.file === "plain.ts"), "plain");
-    assert.equal(await card({ kind: "extension", file: "plain.ts", summary: "plain" }), "plain");
+    assert.equal(
+        await card({ kind: "extension", file: "plain.ts", summary: "plain" }),
+        [
+            "plain",
+            "Manifest: derived from the beta 4 code.",
+            "Server: plain.ts runs once, with the owner's rights.",
+        ].join("\n"),
+    );
 });
 
 test("a group whose migration fails is refused and every store goes back; its Undo restores the stores", async (t) => {
@@ -743,8 +750,9 @@ test("a group's card shows the store of each member, and its Undo card what the 
         still: () => {},
     });
     assert.equal(served(app, "alpha"), 2);
-    assert.equal(
+    // Then what each member's manifest says (design §2.3), by member.
+    assert.match(
         await card("undo"),
-        "words\nUndo puts the owned store of alpha back to its snapshot from before this change: store writes saved since then are lost.",
+        /^words\nUndo puts the owned store of alpha back to its snapshot from before this change: store writes saved since then are lost\.\nalpha\.ts · Manifest: /,
     );
 });

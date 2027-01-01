@@ -96,7 +96,7 @@ import {
     type Staged,
     versionOf,
 } from "./staged-dropins.ts";
-import { manifestAgentTools } from "./module-manifest.ts";
+import { checkManifestPart, readManifest } from "./module-manifest.ts";
 
 /**
  * How long a module may take to load (its import, and an async default export) before its load fails. At the server's
@@ -2559,14 +2559,24 @@ export class ExtensionLoader {
                 extensions: extensions.map((extension) => extension.name),
                 tools: extensions.flatMap((extension) => declared(extension).tools),
             };
-            // Beta 5 (design §2.5, `beta5-contracts.md`): the agent entry's tools that the manifest lists are the
-            // module's own, in the staged trial and once it is live, with no agent entry code run. None with no manifest.
-            const agentTools = manifestAgentTools({
+            // Beta 5 (design §2.3): a declared manifest binds the code. Code that asks for more does not load, and
+            // the error names the manifest line to change. Read once, for this check and for the agent tools.
+            const manifest = readManifest({
                 module: part.module,
                 directory: module.directory,
                 file,
                 staged: change,
             });
+
+            if (manifest !== undefined) {
+                checkManifestPart(manifest, part, { exports: { pip } });
+            }
+
+            // Beta 5 (design §2.5, `beta5-contracts.md`): the agent entry's tools that the manifest lists are the
+            // module's own, in the staged trial and once it is live, with no agent entry code run. None with no manifest.
+            const agentTools = (manifest?.agent?.tools ?? []).map(
+                (name) => `${part.module}__${name}`,
+            );
 
             if (part.records && (module.source !== "drop-in" || !this.#recordHistory)) {
                 throw new Error("web.records needs a drop-in and a host with record storage");

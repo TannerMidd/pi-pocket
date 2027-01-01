@@ -40,6 +40,7 @@ import { sharedHelper } from "./extension-document-imports.ts";
 import {
     activation,
     appMembers,
+    cardManifestLines,
     DROP_IN_FILE as FILE,
     joinLine,
     listDropIns,
@@ -55,7 +56,7 @@ import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activa
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
 import type { ModuleEdit } from "./module-edits.ts";
-import { findManifest, manifestLines, readManifest } from "./module-manifest.ts";
+import { readManifest } from "./module-manifest.ts";
 import {
     applyNpm,
     type NpmAction,
@@ -364,6 +365,15 @@ type AppPlan = {
     readonly digest: string;
     /** No member came from npm or a build: only such an app can let Pi update it with no card. */
     readonly own: boolean;
+    /** The members that a manifest's `companions` names and that are not installed yet: npm releases, prepared. */
+    readonly companions: readonly AppCompanion[];
+};
+
+/** A companion to install on the app's card: its exact npm release, prepared (fetched and checked), no code run. */
+type AppCompanion = {
+    readonly name: string;
+    readonly source: string;
+    readonly prepared: Awaited<ReturnType<typeof prepareNpm>>;
 };
 
 /**
@@ -1731,7 +1741,7 @@ export class Customizations {
         };
         const key = transformationKey(this.#app, file, transformation);
         const join = joinLine(this.#app, file, key);
-        const lines = this.#reviewLines(change);
+        const lines = this.#cardLines(change);
         const refusal = await this.#askToChange(
             {
                 file,
@@ -1768,7 +1778,22 @@ export class Customizations {
 
     /** The depth hooks' lines of each member of a group, for its card (`LoaderHook.reviewLines`). */
     #groupLines(group: StagedGroup): string[] {
-        return group.stages.flatMap((change) => this.#reviewLines(change));
+        return group.stages.flatMap((change) => [
+            ...this.#reviewLines(change),
+            ...cardManifestLines(this.#app, change.file.replace(/\.ts$/, ""), change.files).map(
+                (line) => `${change.file} · ${line}`,
+            ),
+        ]);
+    }
+
+    /** The card's lines of a version: what the depth hooks say, then its manifest (design §2.3). The tap checks them. */
+    #cardLines(change: Staged): string[] {
+        const module = change.file.replace(/\.ts$/, "");
+
+        return [
+            ...this.#reviewLines(change),
+            ...cardManifestLines(this.#app, module, change.files),
+        ];
     }
 
     /** The depth hooks' lines for the card of a staged version (`LoaderHook.reviewLines`); none with every flag off. */
@@ -1848,7 +1873,7 @@ export class Customizations {
             if (
                 change === undefined ||
                 versionOf(change) !== digest ||
-                (asked.review ?? "") !== this.#reviewLines(change).join("\n")
+                (asked.review ?? "") !== this.#cardLines(change).join("\n")
             ) {
                 throw new Error(CHANGED);
             }
@@ -2051,10 +2076,10 @@ export class Customizations {
         }
 
         const line = summaryLine(summary ?? "");
-        const plan = this.#appPlan(name, true, only);
+        const plan = await this.#appCompanions(this.#appPlan(name, true, only), signal);
         const changed = plan.members.filter((member) => member.change || member.joins);
 
-        if (changed.length === 0) {
+        if (changed.length === 0 && plan.companions.length === 0) {
             return `Nothing in the app ${name} changes: no member has a draft with new files, and none is new. Begin first, then edit the drafts.`;
         }
 
@@ -2062,6 +2087,10 @@ export class Customizations {
             if (member.change !== undefined) {
                 this.#needsTab(member.change, from, signal);
             }
+        }
+
+        for (const { prepared } of plan.companions) {
+            this.#needsTab(prepared.change, from, signal);
         }
 
         const waits: NonNullable<Asked["app"]> = {
@@ -2086,7 +2115,7 @@ export class Customizations {
         }
 
         const refusal = await this.#askToChange(
-            { file: changed[0]!.file, digest: plan.digest, app: waits },
+            { file: (changed[0] ?? plan.members[0]!).file, digest: plan.digest, app: waits },
             {
                 title: `${plan.members.some((member) => !member.on) ? "Turn on" : "Change"} ${name}`,
                 line,
@@ -2253,10 +2282,9 @@ export class Customizations {
             const lines =
                 change === undefined && keyed.has(file)
                     ? []
-                    : [
-                          ...manifestLines(findManifest(module, change?.files ?? directory)),
-                          ...(change === undefined ? [] : this.#reviewLines(change)),
-                      ];
+                    : change === undefined
+                      ? cardManifestLines(app, module, directory)
+                      : this.#cardLines(change);
 
             members.push({
                 file,
@@ -2265,7 +2293,7 @@ export class Customizations {
                 lines,
                 ...(change === undefined ? {} : { change }),
                 ...(on && change !== undefined
-                    ? { before: manifestLines(findManifest(module, directory)) }
+                    ? { before: cardManifestLines(app, module, directory) }
                     : {}),
             });
         }
@@ -2296,7 +2324,84 @@ export class Customizations {
             )
             .digest("hex");
 
-        return { name, key, members, digest, own, ...(only === undefined ? {} : { only }) };
+        return {
+            name,
+            key,
+            members,
+            digest,
+            own,
+            companions: [],
+            ...(only === undefined ? {} : { only }),
+        };
+    }
+
+    /**
+     * The companions that the members' manifests name (`companions`: member → exact source) and that are not in the
+     * folder yet: each npm release is fetched and checked for the card, as an npm install is, and no code of it runs.
+     * Their previews go into the card's digest. A git source is built first, with its own cards.
+     */
+    async #appCompanions(plan: AppPlan, signal?: AbortSignal): Promise<AppPlan> {
+        const directory = realpathSync.native(this.#folder);
+        const named = new Map<string, string>();
+
+        for (const { file, change } of plan.members) {
+            const module = file.slice(0, -3);
+            const source =
+                change === undefined ? directory : join(directory, ".staged", module, "files");
+
+            for (const [name, spec] of Object.entries(
+                readManifest({ module, directory: source, file })?.companions ?? {},
+            )) {
+                if (named.has(name) && named.get(name) !== spec) {
+                    throw new Error(`2 members name other sources for the companion ${name}.`);
+                }
+
+                named.set(name, spec);
+            }
+        }
+
+        const companions: AppCompanion[] = [];
+
+        for (const [name, source] of [...named].sort(([a], [b]) => (a < b ? -1 : 1))) {
+            if (existsSync(join(directory, `${name}.ts`))) {
+                continue;
+            }
+
+            if (source.startsWith("git+")) {
+                throw new Error(
+                    `The companion ${name} is built from ${source}: build it first with change apply and that package, then apply the app again.`,
+                );
+            }
+
+            const prepared = await prepareNpm(this.#app, "install", source, signal);
+
+            if (prepared.change.file !== `${name}.ts`) {
+                throw new Error(
+                    `The companion ${name} names ${source}, which installs ${prepared.change.file}.`,
+                );
+            }
+
+            companions.push({ name, source, prepared });
+        }
+
+        if (companions.length === 0) {
+            return plan;
+        }
+
+        const digest = createHash("sha256")
+            .update(
+                JSON.stringify([
+                    plan.digest,
+                    companions.map(({ name, source, prepared }) => [
+                        name,
+                        source,
+                        prepared.preview.digest,
+                    ]),
+                ]),
+            )
+            .digest("hex");
+
+        return { ...plan, companions, digest };
     }
 
     /**
@@ -2307,6 +2412,7 @@ export class Customizations {
         return (
             plan.key === undefined ||
             !plan.own ||
+            plan.companions.length > 0 ||
             !this.#app.config.piUpdates(plan.key) ||
             plan.members.some(
                 (member) =>
@@ -2329,8 +2435,13 @@ export class Customizations {
                 on,
                 changes: change?.changes ?? [],
             })),
-            look: plan.members.some(({ change }) => change !== undefined && hasScript(change)),
-            updates: plan.own && !(plan.key !== undefined && this.#app.config.piUpdates(plan.key)),
+            look:
+                plan.members.some(({ change }) => change !== undefined && hasScript(change)) ||
+                plan.companions.some(({ prepared }) => hasScript(prepared.change)),
+            updates:
+                plan.own &&
+                plan.companions.length === 0 &&
+                !(plan.key !== undefined && this.#app.config.piUpdates(plan.key)),
         };
     }
 
@@ -2356,6 +2467,14 @@ export class Customizations {
 
             for (const each of member.lines) {
                 lines.push(`${file} · ${each}`);
+            }
+        }
+
+        for (const { name, source, prepared } of plan.companions) {
+            lines.push(`${name}.ts: new member, installed from npm: ${source}.`);
+
+            for (const each of prepared.preview.summary.split("\n")) {
+                lines.push(`${name}.ts · ${each}`);
             }
         }
 
@@ -2396,7 +2515,10 @@ export class Customizations {
         let plan: AppPlan | undefined;
 
         try {
-            plan = this.#appPlan(waits.plan.name, false, waits.plan.only);
+            plan = await this.#appCompanions(
+                this.#appPlan(waits.plan.name, false, waits.plan.only),
+                signal,
+            );
         } catch {
             // Changed too.
         }
@@ -2447,7 +2569,9 @@ export class Customizations {
         const steps = plan.members
             .filter((member) => member.change !== undefined || member.joins)
             .sort((a, b) => Number(!a.on) - Number(!b.on));
-        const key = plan.key ?? transformationKey(app, steps[0]!.file, plan.name);
+        const key =
+            plan.key ??
+            transformationKey(app, steps[0]?.file ?? `${plan.companions[0]!.name}.ts`, plan.name);
         const back: (() => Promise<void>)[] = [];
         const files: string[] = [];
 
@@ -2459,6 +2583,31 @@ export class Customizations {
         };
 
         try {
+            // Companions first: the members can need their services as they load.
+            for (const { prepared } of plan.companions) {
+                const { file } = prepared.change;
+
+                still();
+
+                const trial = this.#trial(file, id, by, from, still, signal);
+
+                try {
+                    await applyNpm(app, user, prepared, prepared.preview.digest, {
+                        ...trial,
+                        activation: () => activation(app, file, key),
+                        published: () => {},
+                    });
+                } catch (error) {
+                    trial.putAway();
+
+                    throw new Error(`${file} did not go live: ${describe(error)}`);
+                }
+
+                back.push(() => this.#withdraw(file, user, versionOf(prepared.change), () => {}));
+                this.switched(file);
+                files.push(file);
+            }
+
             for (const { file, change, joins } of steps) {
                 still();
 
@@ -2548,7 +2697,10 @@ export class Customizations {
             steps: [...back].reverse(),
         });
 
-        const changed = steps.filter((step) => step.change !== undefined).map((step) => step.file);
+        const changed = [
+            ...plan.companions.map(({ prepared }) => prepared.change.file),
+            ...steps.filter((step) => step.change !== undefined).map((step) => step.file),
+        ];
         const unchanged = plan.members
             .filter((member) => member.change === undefined && !member.joins)
             .map((member) => member.file);
