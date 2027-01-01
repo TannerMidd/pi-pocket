@@ -2408,6 +2408,16 @@ Loads a prebuilt native addon of the module that `web` belongs to, after it chec
 
 `addonName` is a key of `piPocket.build.nativeAddons`. The addon must be the exact file of the build the owner approved: a changed byte refuses it. Node cannot unload an addon: after an update or an Undo that changes it, the server still holds the old one, and Pi Pocket says that a restart is required.
 
+### `changeApp`
+
+```ts
+changeApp?(input: { action: "begin" | "apply" | "undo" | "off"; app?: string; file?: string; summary?: string }, call: ToolCallRef, context: Context): Promise<string>;
+```
+
+Since 1.0.0 · Experimental
+
+Changes a whole app with 1 card. `app` names it; `file` stands for its app, which the host finds (a module in no app is an app of 1). The card names the app and its members, and binds the tap to their exact files, helpers, powers and migrations; if the app changes before the tap, the tap is void. An update of several members reloads only the changed members, 1 at a time after each trial; if one fails, every member before it goes back. Absent on a server that cannot keep a change whole.
+
 ### `buildExtension`
 
 ```ts
