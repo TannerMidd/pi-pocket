@@ -35,6 +35,7 @@ import {
 } from "./api/owned-store.ts";
 import type { PocketApp } from "./app.ts";
 import { checkDropInStore, dropInStoreLines } from "./dropin-store-review.ts";
+import { bindDataWeb } from "./data-web.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { DepthWebPart, WebPart } from "./extension-web.ts";
 import type { ExtensionWeb } from "./host.ts";
@@ -796,6 +797,9 @@ export function registerOwnedStoreOnWeb(
     stores: OwnedStores,
 ): void {
     const service = stores as OwnedStoresService;
+
+    // The records tier of `web.data` declares with `web.records` (until `ExtensionWebs.stage` tells it `web` itself).
+    bindDataWeb(web, seam);
 
     web.store = <Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>) => {
         seam.open("store");
