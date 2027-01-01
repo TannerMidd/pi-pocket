@@ -813,7 +813,13 @@ test("at the cap, a query reads an index, not every knot, with a p95 under 20 ms
         ) => {
             const times: number[] = [];
 
-            await run();
+            // Warm up, then settle: the first reads fill the caches of the query path, and what the writes before
+            // started (commit listeners, a checkpoint) ends before the window that counts.
+            for (let round = 0; round < 5; round++) {
+                await run();
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 100));
 
             for (let round = 0; round < 40; round++) {
                 const started = performance.now();
@@ -831,7 +837,7 @@ test("at the cap, a query reads an index, not every knot, with a p95 under 20 ms
                 `${label}: p95 ${value.toFixed(1)} ms, median ${sorted[20]!.toFixed(1)} ms`,
             );
 
-            return value;
+            return { label, value, times };
         };
 
         const results = [
@@ -859,8 +865,11 @@ test("at the cap, a query reads an index, not every knot, with a p95 under 20 ms
             status: 409,
         });
 
-        for (const value of results) {
-            assert.ok(value < 20, `p95 ${value} ms`);
+        for (const { label, value, times } of results) {
+            assert.ok(
+                value < 20,
+                `${label}: p95 ${value} ms; each round: ${times.map((ms) => ms.toFixed(1)).join(" ")}`,
+            );
         }
     } finally {
         await world.close();
