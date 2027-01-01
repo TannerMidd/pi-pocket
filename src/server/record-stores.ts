@@ -19,7 +19,7 @@ import type {
     ToolCallRef,
     WebRequest,
 } from "../../types/pocket.d.ts";
-import { HttpError } from "./errors.ts";
+import { HttpError, RefusedForGood } from "./errors.ts";
 import { type Access, authorizeBatch, prepareBatch } from "./record-batch.ts";
 import { checkpointRecords } from "./record-checkpoint.ts";
 import {
@@ -1232,7 +1232,30 @@ export interface RecordIntentExecutor {
     committed(module: string, op: { readonly kind: string }): void;
 }
 
-const intentRefused = (message: string) => new HttpError(409, `record.applyChanges: ${message}`);
+/** The op does not fit its collection's stored history: no retry can apply it (the intent is quarantined). */
+const intentRefused = (message: string) =>
+    new RefusedForGood(409, `record.applyChanges: ${message}`);
+
+/**
+ * Runs a check of the op's changes against its collection, or their application: a 4xx there (a row that is gone, a
+ * change the history refuses) holds for good. What it cannot verify now (storage, `recordsV2` off) is left as it is.
+ */
+function forGood<T>(check: () => T): T {
+    try {
+        return check();
+    } catch (error) {
+        if (
+            error instanceof HttpError &&
+            !(error instanceof RefusedForGood) &&
+            error.status >= 400 &&
+            error.status < 500
+        ) {
+            throw new RefusedForGood(error.status, error.message);
+        }
+
+        throw error;
+    }
+}
 
 /**
  * The stored history of the op's collection, and refusals of what a host op cannot decide alone: a protected collection
@@ -1268,7 +1291,7 @@ function intentSet(sets: History[], op: RecordIntent) {
 }
 
 function intentEdits(set: History, op: RecordIntent) {
-    const edits = checkedChanges(op.changes, set);
+    const edits = forGood(() => checkedChanges(op.changes, set));
 
     if (edits.some((edit) => !("add" in edit || "replace" in edit || "remove" in edit))) {
         throw intentRefused("only add, replace and remove changes.");
@@ -1287,7 +1310,7 @@ function asIntent(op: { readonly kind: string }): RecordIntent {
             (!Number.isSafeInteger(intent.conversationId) || intent.conversationId <= 0)) ||
         !Array.isArray(intent.changes)
     ) {
-        throw new HttpError(400, "Check the record.applyChanges op.");
+        throw new RefusedForGood(400, "Check the record.applyChanges op.");
     }
 
     return intent;
@@ -1344,7 +1367,7 @@ export function recordApplyChangesExecutor(stores: RecordStores): RecordIntentEx
                       );
             const data = openRows(draft.schema === docs.fresh ? undefined : draft, set, set);
 
-            applyChanges(data, edits, set, set);
+            forGood(() => applyChanges(data, edits, set, set));
             Object.assign(draft, data);
             stores.dropCached(change(module, intent));
         },

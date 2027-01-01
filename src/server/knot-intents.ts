@@ -7,7 +7,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { DurableIntentOp } from "./api/owned-store.ts";
 import { KnotCatalogDoc, type KnotRow } from "./docs.ts";
-import { HttpError } from "./errors.ts";
+import { HttpError, RefusedForGood } from "./errors.ts";
 import { isKnotId } from "./knot-catalog.ts";
 import type { KnotIntentOp, Knots } from "./knot-mesh.ts";
 import { checkSummary } from "./knot-types.ts";
@@ -21,13 +21,14 @@ const scalar = (value: unknown) =>
     (typeof value === "number" && Number.isFinite(value)) ||
     (typeof value === "string" && value.length <= 200);
 
+/** The op's own shape: a refusal holds for good (a journal intent with it is quarantined). */
 function asKnotOp(kind: KnotIntentOp["kind"], op: DurableIntentOp): KnotIntentOp {
     if (op.kind !== kind) {
-        throw new HttpError(400, `Not a ${kind} op.`);
+        throw new RefusedForGood(400, `Not a ${kind} op.`);
     }
 
     if (!isKnotId(op.knotId)) {
-        throw new HttpError(400, `A ${kind} op names a knot by its id (knt_…).`);
+        throw new RefusedForGood(400, `A ${kind} op names a knot by its id (knt_…).`);
     }
 
     if (op.kind === "knot.upsertSummary") {
@@ -40,7 +41,7 @@ function asKnotOp(kind: KnotIntentOp["kind"], op: DurableIntentOp): KnotIntentOp
             Object.keys(summary).length > MAX_FIELDS ||
             !Object.values(summary).every(scalar)
         ) {
-            throw new HttpError(400, "A knot summary is an object of scalar fields.");
+            throw new RefusedForGood(400, "A knot summary is an object of scalar fields.");
         }
     }
 

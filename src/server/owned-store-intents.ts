@@ -14,9 +14,10 @@
  * 4. At open and after a restore, before anything else reaches the store: each intent left is decided by the 4-case
  *    rule (`reconcile`) and never applied twice.
  *
- * An op whose step 2 the executor refuses for good (an `HttpError` 4xx, as a row that is gone) is quarantined, at once
- * or at the next open, and the store stays open. One whose step 2 fails for now keeps its intent, and holds the ops
- * after it: the next op applies it first, so that Durable takes the ops in their order.
+ * An op whose step 2 the executor refuses for good (`RefusedForGood`, as a row that is gone) is quarantined, at once
+ * or at the next open, and the store stays open. One whose step 2 fails otherwise keeps its intent, and holds the ops
+ * after it: the next op applies it first, so that Durable takes the ops in their order. The owner sees the quarantined
+ * intents, and can try one again (through the 4-case rule, so never twice) or discard it (`IntentJournal.retry`).
  */
 import {
     defineTable,
@@ -420,17 +421,12 @@ export interface ReconcileReport {
 }
 
 /**
- * Whether the executor refused an op for good (an `HttpError` 4xx: a row that is gone, a collection that changed), so
- * that a retry cannot apply it. Anything else (storage, a stop) may pass on a retry.
+ * Whether the executor refused an op for good, so that no retry can apply it: only what it marks so (`RefusedForGood`,
+ * or an `HttpError` with `permanent: true`), as a row that is gone. Anything else waits, a 4xx too: a feature that is
+ * off now (`recordsV2`), storage, a stop.
  */
 export function refusedForGood(error: unknown): boolean {
-    return (
-        error instanceof HttpError &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408 &&
-        error.status !== 429
-    );
+    return error instanceof HttpError && (error as { permanent?: unknown }).permanent === true;
 }
 
 /** Points where a test can hold the protocol (`OwnedStores.pauseAt`). */
@@ -715,6 +711,55 @@ export class IntentJournal {
             }
 
             return report;
+        });
+    }
+
+    /**
+     * The owner's choice for a quarantined intent, in a turn of the queue. `retry` puts it back among the intents and
+     * decides them all again with the 4-case rule: an op that Durable has is never applied twice, and one too old to
+     * decide goes back to quarantine. `discard` drops it, and Durable never gets it. Resolves with what the decision
+     * did (none for a discard).
+     */
+    settleQuarantined(
+        op: string,
+        action: "retry" | "discard",
+    ): Promise<ReconcileReport | undefined> {
+        return this.#queue.turn(async () => {
+            await this.#access.reservedTx(async (tx, tables) => {
+                const row = await tx.get(tables.quarantined, { op });
+
+                if (row === undefined) {
+                    throw new HttpError(404, `${this.module} has no quarantined op ${op}.`);
+                }
+
+                if (action === "retry" && (await tx.get(tables.intents, { op })) !== undefined) {
+                    throw new HttpError(409, `Op ${op} of ${this.module} waits already.`);
+                }
+
+                tx.delete(tables.quarantined, { op });
+
+                if (action === "retry") {
+                    const payload = row.payload as DurableIntentOp;
+
+                    tx.put(tables.intents, {
+                        op,
+                        opSeq: row.opSeq,
+                        at: Date.now(),
+                        opKind: String(payload.kind),
+                        payload: payload as never,
+                    });
+                }
+            });
+
+            this.#log(`${this.module}: the owner chose ${action} for quarantined op ${op}`);
+
+            if (action === "discard") {
+                return undefined;
+            }
+
+            this.#stalled = false;
+
+            return this.#decideAll();
         });
     }
 

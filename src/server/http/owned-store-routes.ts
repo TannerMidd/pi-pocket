@@ -6,6 +6,8 @@
  * - `GET /<module>/export?format=sqlite` a copy of the store file, made off the server's thread.
  * - `POST /<module>/snapshot` a snapshot now.
  * - `POST /<module>/recover` `{ snapshotId }` previews a restore (with `confirm`); `{ snapshotId, confirm }` restores.
+ * - `POST /<module>/quarantined` `{ op, action: "retry" | "discard" }` tries a quarantined intent again, with the
+ *   4-case rule (never twice), or drops it. `GET /<module>` lists them (`quarantined`).
  * - `PATCH /<module>/quota` `{ quotaMiB }` (`null`: the module's own) sets the owner's quota.
  * - `DELETE /<module>/data` removes the store and its snapshots, only while the module is off.
  */
@@ -91,6 +93,7 @@ export async function ownedStoreRoutes(
             tables: open ? entry!.tableVersions() : undefined,
             blocked: entry?.blocked,
             lastReconcile: entry?.lastReconcile,
+            quarantined: (await stores.state(module)).quarantinedIntents,
             snapshots: stores.snapshots
                 .list(module)
                 .map(({ seal: _seal, ...manifest }) => manifest),
@@ -181,6 +184,47 @@ export async function ownedStoreRoutes(
         }
 
         return json(response, 200, result);
+    }
+
+    if (action === "quarantined" && method === "POST") {
+        const body = await readJson<{ op?: unknown; action?: unknown }>(request);
+
+        if (
+            typeof body.op !== "string" ||
+            body.op.length === 0 ||
+            body.op.length > 200 ||
+            (body.action !== "retry" && body.action !== "discard")
+        ) {
+            throw new HttpError(400, 'Give the op and the action, "retry" or "discard".');
+        }
+
+        if (!existsSync(storeFolder(app.dataDir, module))) {
+            throw new HttpError(404, `${module} has no store.`);
+        }
+
+        const on = stores.liveBinding(module) !== undefined;
+        const store = stores.registry.entry(module);
+
+        // A store that its module serves opens through the module's calls, with its tables: not here.
+        if (on && !store.open) {
+            throw new HttpError(503, `The store of ${module} is not open: try again later.`);
+        }
+
+        const { op, action: choice } = body;
+        const report = await store.gate.exclusive(async () => {
+            await store.openFiles();
+
+            try {
+                return await store.settleQuarantined(op, choice);
+            } finally {
+                // With its module off, the store does not stay open: the owner can export or delete it.
+                if (stores.liveBinding(module) === undefined) {
+                    await store.close();
+                }
+            }
+        });
+
+        return json(response, 200, { module, op, action: choice, report });
     }
 
     if (action === "quota" && method === "PATCH") {

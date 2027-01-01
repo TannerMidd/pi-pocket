@@ -549,6 +549,21 @@ export class StoreEntry {
         }
     }
 
+    /** The owner retries or discards a quarantined intent (exclusive turn, store open): `IntentJournal.settleQuarantined`. */
+    async settleQuarantined(
+        op: string,
+        action: "retry" | "discard",
+    ): Promise<ReconcileReport | undefined> {
+        const report = await this.journal.settleQuarantined(op, action);
+
+        if (report !== undefined) {
+            this.lastReconcile = report;
+            this.blocked = report.blocked;
+        }
+
+        return report;
+    }
+
     /** The owner changed the quota. */
     async setQuota(): Promise<void> {
         await this.#quota?.backstop(quotaBytesOf(this.#spec?.quotaMiB, this.#ownerQuota()));

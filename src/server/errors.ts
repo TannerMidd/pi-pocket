@@ -10,6 +10,15 @@ export class HttpError extends Error {
     }
 }
 
+/**
+ * A refusal that no retry can change: the host executor of an owned store's Durable op refuses the op itself (a row that
+ * is gone, a knot of another module), so the intent goes to quarantine (`owned-store-intents.ts`). Any other error of an
+ * executor, a 4xx too, keeps the intent waiting in order.
+ */
+export class RefusedForGood extends HttpError {
+    readonly permanent = true;
+}
+
 /** A refusal whose fix is the agent's: choose a model from the owner's list that suits the work. */
 export class ChooseModelError extends HttpError {
     readonly choose = true;

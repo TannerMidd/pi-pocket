@@ -31,7 +31,7 @@ import {
     type KnotRoleOverlay,
     type KnotRow,
 } from "./docs.ts";
-import { HttpError } from "./errors.ts";
+import { HttpError, RefusedForGood } from "./errors.ts";
 import type { ToolCallRef } from "pi-pocket";
 import type { ExtensionWeb, WebRequest } from "./host.ts";
 import {
@@ -1057,7 +1057,11 @@ export class KnotService {
             row.storageRef.mode !== "store" ||
             row.storageRef.module !== module
         ) {
-            throw new HttpError(403, `The store of ${module} cannot change knot ${op.knotId}.`);
+            // Another module's knot, or one whose payload is not in this store: no retry changes that.
+            throw new RefusedForGood(
+                403,
+                `The store of ${module} cannot change knot ${op.knotId}.`,
+            );
         }
 
         if (op.kind === "knot.retire") {

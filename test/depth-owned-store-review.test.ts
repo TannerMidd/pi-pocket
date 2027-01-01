@@ -18,6 +18,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { beginStage } from "../src/server/staged-dropins.ts";
 
 after(cleanUp);
@@ -413,5 +414,121 @@ test("a store that an open left closed opens again at the next call once the tro
         assert.deepEqual(await rowIds(world), ["a", "b"]);
     } finally {
         await world.close();
+    }
+});
+
+test("an intent that waits for recordsV2 is applied once the feature is on again, and the owner settles quarantined ones", async (t) => {
+    const wide =
+        '{ op: "string", ' +
+        Array.from({ length: 40 }, (_, at) => `f${at}: { type: "string", optional: true }`).join(
+            ", ",
+        ) +
+        " }";
+    const world = await openWorld(["ownedStores", "recordsV2"]);
+    const data = world.data;
+    let open = true;
+
+    try {
+        // A records history wider than the limits without recordsV2.
+        await startEvents(t, world, eventsModule().replace('{ op: "string" }', wide));
+        await ok(
+            world.call(`x/${STORE_MODULE}/durable`, { body: { ops: ["op-seed"], record: true } }),
+        );
+        await world.close();
+        open = false;
+
+        // A crash right after Step 1 of a record op.
+        const child = spawn(
+            process.execPath,
+            [
+                join(import.meta.dirname, "fixtures", "depth-store-child.ts"),
+                data,
+                "after-step-1",
+                "op-left",
+                "record",
+            ],
+            {
+                env: { ...process.env, PI_POCKET_DEPTH_RECORDS_V2: "1" },
+                stdio: ["ignore", "pipe", "inherit"],
+            },
+        );
+        const exited = new Promise((done) => child.once("exit", done));
+
+        await new Promise<void>((paused, failed) => {
+            child.stdout.on("data", (chunk) => String(chunk).includes("paused") && paused());
+            void exited.then(() => failed(new Error("the child ended before Step 1")));
+        });
+        child.kill("SIGKILL");
+        await exited;
+
+        // One start with recordsV2 off: Durable refuses the history for now, so the intent waits.
+        await world.restart(["ownedStores"]);
+        open = true;
+
+        let state = await storeSeam(t, world).state(STORE_MODULE);
+
+        assert.deepEqual(
+            state.pendingIntents.map(({ op }) => op),
+            ["op-left"],
+        );
+        assert.deepEqual(state.quarantinedIntents, []);
+        await world.close();
+        open = false;
+
+        // With the feature on again, the start applies it once.
+        await world.restart(["ownedStores", "recordsV2"]);
+        open = true;
+        state = await storeSeam(t, world).state(STORE_MODULE);
+        assert.deepEqual(state.pendingIntents, []);
+        assert.deepEqual(state.quarantinedIntents, []);
+        assert.deepEqual(await ok(world.call(`x/${STORE_MODULE}/log`)), {
+            "op-seed": 1,
+            "op-left": 1,
+        });
+
+        // The owner sees quarantined intents, and retries one (it applies once) or discards one (it never applies).
+        const entry = world.app.depth.ownedStores!.registry.entry(STORE_MODULE);
+
+        await entry.live().self.tx(async (tx) => {
+            for (const [op, opSeq] of [
+                ["op-retry", 90],
+                ["op-drop", 91],
+            ] as const) {
+                tx.put(entry.live().reserved.quarantined, {
+                    op,
+                    opSeq,
+                    reason: "refused: for the test",
+                    quarantinedAt: Date.now(),
+                    payload: { kind: "kv.patch", namespace: "owner", patch: { [op]: true } },
+                });
+            }
+        }, BACKGROUND_CONTEXT);
+
+        const path = `extension-stores/${STORE_MODULE}`;
+        const shown = await ok(world.call<{ quarantined: { op: string }[] }>(path));
+
+        assert.deepEqual(
+            shown.quarantined.map(({ op }) => op),
+            ["op-retry", "op-drop"],
+        );
+        await ok(world.call(`${path}/quarantined`, { body: { op: "op-retry", action: "retry" } }));
+        await ok(world.call(`${path}/quarantined`, { body: { op: "op-drop", action: "discard" } }));
+        // Once only: it is no longer quarantined.
+        assert.equal(
+            (
+                await world.call(`${path}/quarantined`, {
+                    body: { op: "op-retry", action: "retry" },
+                })
+            ).status,
+            404,
+        );
+        state = await storeSeam(t, world).state(STORE_MODULE);
+        assert.deepEqual(state.pendingIntents, []);
+        assert.deepEqual(state.quarantinedIntents, []);
+        assert.deepEqual(state.mirror.namespaces.owner, { "op-retry": true });
+    } finally {
+        if (open) {
+            await world.close();
+        }
     }
 });
