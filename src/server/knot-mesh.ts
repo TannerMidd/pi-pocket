@@ -805,6 +805,29 @@ export class KnotService {
     }
 
     /**
+     * Whether another live knot of `row`'s type is in `placeId`, for a type with `override: true` (the last declaration
+     * while its module is off): `row` cannot be live there too.
+     */
+    #overrides(row: KnotRow, placeId: string | undefined, items: Record<string, KnotRow>): boolean {
+        const spec = (
+            this.types.live(row.type) ??
+            this.types.list().find((each) => each.id === row.type)?.last
+        )?.spec;
+
+        return (
+            spec?.override === true &&
+            placeId !== undefined &&
+            Object.values(items).some(
+                (other) =>
+                    other.id !== row.id &&
+                    other.type === row.type &&
+                    other.placeId === placeId &&
+                    other.archivedAt === undefined,
+            )
+        );
+    }
+
+    /**
      * Editor for content, admin for configuration. A type that is off could be either: its knots move for admins only
      * (design §4, a disabled knot type).
      */
@@ -848,16 +871,7 @@ export class KnotService {
                             : new HttpError(403, "You cannot move knots into that place.");
                     }
 
-                    if (
-                        this.types.live(each.type)?.spec.override === true &&
-                        Object.values(items).some(
-                            (other) =>
-                                other.id !== each.id &&
-                                other.type === each.type &&
-                                other.placeId === to &&
-                                other.archivedAt === undefined,
-                        )
-                    ) {
+                    if (this.#overrides(each, to, items)) {
                         throw new HttpError(409, "That place has a knot of this type already.");
                     }
                 }
@@ -898,9 +912,14 @@ export class KnotService {
             principal,
             id,
             () => "admin",
-            (each) => {
+            (each, _graph, items) => {
                 if ((each.archivedAt !== undefined) === archived) {
                     return;
+                }
+
+                // Back from the archive, as at creation: one live knot of an override type in a place.
+                if (!archived && this.#overrides(each, each.placeId, items)) {
+                    throw new HttpError(409, "That place has a knot of this type already.");
                 }
 
                 if (archived) {

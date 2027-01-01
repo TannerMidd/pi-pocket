@@ -834,3 +834,42 @@ test("an action's result is given only if the audience may still use the action 
     release();
     await assert.rejects(running, { status: 404 });
 });
+
+test("an override knot comes back from the archive only where no other one of its type is live", async () => {
+    const me = app.config.ownerToken;
+
+    load("acme-theme.ts", (web) =>
+        web.defineKnotType!({
+            name: "theme",
+            schemaVersion: 1,
+            title: "Theme",
+            description: "The theme of a place.",
+            category: "configuration",
+            override: true,
+            capabilities: { read: { label: "Read", atLeast: "viewer" } },
+            actions: {},
+            storage: { mode: "envelope" },
+        }),
+    );
+
+    const view = await share(me, { create: "workspace", name: "Gallery" });
+    const gallery = view.places.find((each: { name: string }) => each.name === "Gallery").id;
+    const make = async (name: string) =>
+        call(me, "POST", "/api/knots", { type: "acme-theme.theme", name, placeId: gallery });
+    const archived = (id: string, value: boolean) =>
+        call(me, "PUT", `/api/knots/${id}/archived`, { archived: value });
+
+    const dark = (await make("Dark")).json.id as string;
+
+    assert.equal((await make("Light")).status, 409);
+    assert.equal((await archived(dark, true)).status, 200);
+
+    const light = await make("Light");
+
+    assert.equal(light.status, 201, light.text);
+    // Dark cannot come back beside Light: one live theme in a place.
+    assert.equal((await archived(dark, false)).status, 409);
+    assert.notEqual((await call(me, "GET", `/api/knots/${dark}`)).json.archivedAt, undefined);
+    assert.equal((await archived(light.json.id, true)).status, 200);
+    assert.equal((await archived(dark, false)).status, 200);
+});
