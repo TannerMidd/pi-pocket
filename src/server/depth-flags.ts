@@ -1,9 +1,10 @@
 /**
- * The depth feature flags (`depth-contracts.md`). Every flag is off by default: with all of them off, Pi Pocket behaves as
+ * The depth feature flags (`depth-contracts.md`). With all of them off (`DEPTH_OFF`), Pi Pocket behaves as
  * 1.0.0-beta.3. A flag is read once, when the app opens; a change needs a restart.
  *
- * Sources, last one wins: `config.json` `experimental.depth.<flag>` (a boolean), then the environment
- * `PI_POCKET_DEPTH_<FLAG>` (`1`/`true` on, `0`/`false` off). Frozen after Day 0: tracks read flags, never add them here.
+ * Sources, last one wins: the default of the platform (`depthDefaults`), then `config.json`
+ * `experimental.depth.<flag>` (a boolean), then the environment `PI_POCKET_DEPTH_<FLAG>` (`1`/`true` on, `0`/`false`
+ * off). Frozen after Day 0: tracks read flags, never add them here.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,7 +25,7 @@ export interface DepthFlags {
 
 export type DepthFlag = keyof DepthFlags;
 
-/** All off: the beta 3 behavior. */
+/** All off: the beta 3 behavior, for tests and a rollback. */
 export const DEPTH_OFF: DepthFlags = Object.freeze({
     recordsV2: false,
     ownedStores: false,
@@ -32,6 +33,23 @@ export const DEPTH_OFF: DepthFlags = Object.freeze({
     depBuilder: false,
     universalKnots: false,
 });
+
+/**
+ * The beta 4 defaults (design §5). `recordsV2`, `agentFacets` and `universalKnots` are on. `ownedStores` and
+ * `depBuilder` are on where CI runs their tests (macOS and Linux), and off on Windows until its CI runs them. The owner
+ * can turn each one off or on in `config.json` or with its `PI_POCKET_DEPTH_*` variable.
+ */
+export function depthDefaults(platform: NodeJS.Platform = process.platform): DepthFlags {
+    const tested = platform === "darwin" || platform === "linux";
+
+    return Object.freeze({
+        recordsV2: true,
+        ownedStores: tested,
+        agentFacets: true,
+        depBuilder: tested,
+        universalKnots: true,
+    });
+}
 
 const ENV: Readonly<Record<DepthFlag, string>> = {
     recordsV2: "PI_POCKET_DEPTH_RECORDS_V2",
@@ -51,15 +69,22 @@ function fromEnv(value: string | undefined): boolean | undefined {
           : undefined;
 }
 
-/** The flags from a parsed `config.json` and an environment. Unknown or malformed values stay off. */
-export function depthFlags(config: unknown, env: NodeJS.ProcessEnv = process.env): DepthFlags {
+/**
+ * The flags from a parsed `config.json` and an environment. A flag with no value, or with an unknown or malformed one,
+ * keeps the default of `platform`.
+ */
+export function depthFlags(
+    config: unknown,
+    env: NodeJS.ProcessEnv = process.env,
+    platform: NodeJS.Platform = process.platform,
+): DepthFlags {
     const experimental = (config as { experimental?: { depth?: unknown } } | null | undefined)
         ?.experimental;
     const depth =
         typeof experimental?.depth === "object" && experimental.depth !== null
             ? (experimental.depth as Record<string, unknown>)
             : {};
-    const flags = { ...DEPTH_OFF };
+    const flags = { ...depthDefaults(platform) };
 
     for (const flag of Object.keys(DEPTH_OFF) as DepthFlag[]) {
         if (typeof depth[flag] === "boolean") {
@@ -72,17 +97,21 @@ export function depthFlags(config: unknown, env: NodeJS.ProcessEnv = process.env
     return Object.freeze(flags);
 }
 
-/** The flags of the data folder `dataDir`: its `config.json` (read only) and the environment. */
-export function readDepthFlags(dataDir: string, env: NodeJS.ProcessEnv = process.env): DepthFlags {
+/** The flags of the data folder `dataDir`: its `config.json` (read only), the environment and the platform. */
+export function readDepthFlags(
+    dataDir: string,
+    env: NodeJS.ProcessEnv = process.env,
+    platform: NodeJS.Platform = process.platform,
+): DepthFlags {
     let config: unknown;
 
     try {
         config = JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8"));
     } catch {
-        // No file yet, or damaged: `ConfigStore` reports that. The flags stay off.
+        // No file yet, or damaged: `ConfigStore` reports that. The flags keep their defaults.
     }
 
-    return depthFlags(config, env);
+    return depthFlags(config, env, platform);
 }
 
 /** What a Day 0 stub throws: the depth feature is on, but its track has not landed it yet. */

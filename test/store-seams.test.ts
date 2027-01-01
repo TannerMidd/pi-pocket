@@ -149,7 +149,10 @@ test("a knot op of a store's journal applies once with its module off, and a ref
         doc.items[other] = row(other, "other");
     }, context);
 
-    // No module `notes` exists: the store opens with the host's own object only.
+    // No module `notes` exists: the store opens with the host's own object only. The start's sweep is over first, or it
+    // can close the store of a module that is off under the test.
+    await stores.swept;
+
     const entry = stores.registry.entry("notes");
 
     await entry.gate.exclusive(() => entry.openFiles());

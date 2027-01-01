@@ -4,7 +4,7 @@ Unreleased · Experimental
 
 A **knot** is a typed object that people share: a document, a board, a poll. It has a name, an owner, a place in the app's sharing tree, roles, and a small summary. A **knot type** says what one kind of knot can do. Pi Pocket keeps the knot's envelope and decides who may do what; your module keeps the payload and runs the actions.
 
-Knots are there only while the owner turns on the depth feature `universalKnots`. Check for each member first:
+Knots are there only while the depth feature `universalKnots` is on (the default). Check for each member first:
 
 ```ts
 if (typeof web.defineKnotType !== "function" || web.knots === undefined) {

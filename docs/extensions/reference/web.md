@@ -87,7 +87,7 @@ Save [linked collections together](../records.md#link-collections-and-save-toget
 
 Since 1.0.0 · Experimental
 
-- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`. Unreleased · Experimental: one to eight while the owner turns on the depth feature `recordsV2` ([limits](limits.md#versioned-records)).
+- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`. Unreleased · Experimental: one to eight while the depth feature `recordsV2` is on ([limits](limits.md#versioned-records)).
 - For an [explicit rewrite](../records.md#compute-a-migration), give exactly one change for that collection: `{ rewrite: rows }` with all existing ids and complete new fields, or `{ rewriteStaged: token }` with a complete [paged rewrite](../records.md#stage-a-large-rewrite-in-pages) and its matching `revision`.
 - Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
 
@@ -454,9 +454,9 @@ Since 0.14.0 · Stable
 
 Runs `dispose` when this version of the module goes: an edit replaces it, the owner turns it off, or the server stops. The reason is `"reload"` for a replacement or discarded load, `"off"` when turned off or removed, and `"stop"` when the server stops. Older servers give no reason. Stop timers and close connections there. `dispose` can return a promise. [Cleanups](../cleanups.md) tells you how long a stopping server waits for it.
 
-## Depth features (off by default)
+## Depth features
 
-These members are there only while the owner turns on a depth feature (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable). With the feature off, `web` has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, `web` has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
 
 ### `store`
 

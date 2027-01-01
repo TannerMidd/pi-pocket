@@ -2392,9 +2392,9 @@ How this copy stands against the newest release.
 - `last`: the last update, and whether it worked.
 - `rollback`: the launcher can go back when the new version does not start.
 
-## Depth features (off by default)
+## Depth features
 
-These members are there only while the owner turns on a depth feature (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable). With the feature off, the host has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, the host has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
 
 ### `loadNativeAddon`
 
