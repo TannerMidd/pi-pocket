@@ -37,7 +37,7 @@ export const MANIFEST_KEYS = Object.freeze([
 export interface ManifestBrowser {
     /** The browser entry, relative to the module's folder, such as `notes/index.js`. */
     readonly entry?: string;
-    /** Whose tabs load it. Default `"view"`. */
+    /** Whose tabs load it. Default `"owner"`, as `web.client` in beta 4. */
     readonly access?: "owner" | "steer" | "view";
     readonly transcript?: boolean;
     readonly editor?: boolean;

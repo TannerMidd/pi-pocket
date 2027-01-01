@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "read-page",
+        "api": 2,
+        "server": "read-page.ts"
+    },
+    "origin": "derived"
+}

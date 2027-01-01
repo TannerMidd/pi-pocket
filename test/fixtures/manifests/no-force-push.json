@@ -1,0 +1,8 @@
+{
+    "manifest": {
+        "name": "no-force-push",
+        "api": 1,
+        "server": "no-force-push.ts"
+    },
+    "origin": "derived"
+}

@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "project-dashboard",
+        "api": 2,
+        "server": "project-dashboard.ts",
+        "browser": {
+            "entry": "project-dashboard.js",
+            "access": "view"
+        }
+    },
+    "origin": "derived"
+}

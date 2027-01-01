@@ -1,0 +1,12 @@
+{
+    "manifest": {
+        "name": "find-screen",
+        "api": 2,
+        "server": "find-screen.ts",
+        "browser": {
+            "entry": "find-screen.js",
+            "access": "owner"
+        }
+    },
+    "origin": "derived"
+}
