@@ -433,7 +433,11 @@ export class AgentFacetHost {
             return;
         }
 
-        this.#trials.delete(module);
+        // Only its own trial ends: a newer version's trial that started meanwhile stays, so its facet still loads first.
+        if (this.#trials.get(module) === reg) {
+            this.#trials.delete(module);
+        }
+
         this.#live.set(module, version);
         this.#install(module, version.manifest, version.declared?.unserved ?? []);
         this.#tell(module, version.declared?.unserved ?? []);

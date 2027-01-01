@@ -24,6 +24,10 @@ import { beginStage } from "../src/server/staged-dropins.ts";
 
 after(cleanUp);
 
+/** An agent facet entry that loads. The version before has it, so that a new version's facet is within its reach. */
+const GOOD_FACET = "export default () => ({ tools: [] });\n";
+const FACET = '    web.agentFacet("./events/agent.ts");\n';
+
 /** `events.ts` with a second table, `notes`, that no version migrates; `client` adds a browser part. */
 const withNotes = (version: 1 | 2, more = "") =>
     eventsModule({ version })
@@ -43,7 +47,13 @@ test("a refused staged change keeps every write that the version before saved, i
     const world = await openWorld(["ownedStores", "agentFacets"]);
 
     try {
-        await startEvents(t, world, withNotes(1));
+        // The version before has the same agent facet, with an entry that loads: v2 reaches no further, and only its
+        // facet's entry fails.
+        await world.dropIn(
+            { [STORE_FILE]: withNotes(1, FACET), "events/agent.ts": GOOD_FACET },
+            STORE_FILE,
+        );
+        assert.equal(world.error(STORE_FILE), undefined, "events.ts loads");
         await ok(world.call(`x/${STORE_MODULE}/note`, { body: { id: "before" } }));
 
         const seam = storeSeam(t, world);
@@ -51,10 +61,7 @@ test("a refused staged change keeps every write that the version before saved, i
         const draft = beginStage(realpathSync.native(world.folder), STORE_FILE).folder;
 
         mkdirSync(join(draft, "events"), { recursive: true });
-        writeFileSync(
-            join(draft, STORE_FILE),
-            withNotes(2, '    web.client("events");\n    web.agentFacet("./events/agent.ts");\n'),
-        );
+        writeFileSync(join(draft, STORE_FILE), withNotes(2, `    web.client("events");\n${FACET}`));
         writeFileSync(join(draft, "events/index.js"), "export default () => {};\n");
         writeFileSync(
             join(draft, "events/agent.ts"),
@@ -137,13 +144,21 @@ test("a refused staged change that did not migrate gives the version before its 
     const world = await openWorld(["ownedStores", "agentFacets"]);
 
     try {
-        await startEvents(t, world);
+        // The version before has the same agent facet, with an entry that loads: v2 reaches no further.
+        await world.dropIn(
+            {
+                [STORE_FILE]: eventsModule().replace(/\};\n$/, `${FACET}};\n`),
+                "events/agent.ts": GOOD_FACET,
+            },
+            STORE_FILE,
+        );
+        assert.equal(world.error(STORE_FILE), undefined, "events.ts loads");
         await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["a"] } }));
 
         // v2 declares another table instead of `events`; the hook after the store's refuses its agent facet.
         const v2 = eventsModule()
             .replace('table("events", {', 'table("other", {')
-            .replace(/\};\n$/, '    web.agentFacet("./events/agent.ts");\n};\n');
+            .replace(/\};\n$/, `${FACET}};\n`);
 
         await assert.rejects(
             world.applyStaged(STORE_FILE, {
