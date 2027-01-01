@@ -2,7 +2,7 @@
 // at the eager probe is refused and the store stays as it was, a good one migrates after a fenced snapshot, and its
 // Undo puts the store back before the old version runs again.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
@@ -68,7 +68,8 @@ const probe = (version = 1) =>
 function stage(text: string, again = false): void {
     const draft = again
         ? join(dropIns, ".staged", "events", "files")
-        : beginStage(dropIns, "events.ts").folder;
+        : // The native path, as `customizations.ts` stages it: on Windows the test root can be a short path.
+          beginStage(realpathSync.native(dropIns), "events.ts").folder;
 
     writeFileSync(join(draft, "events.ts"), text);
 }
