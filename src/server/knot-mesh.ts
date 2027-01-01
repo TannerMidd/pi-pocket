@@ -5,6 +5,7 @@
  * role of the person who asked and of everyone else who sees the session. `app.ts` calls `createKnots` once at start,
  * only while the `universalKnots` depth flag is on.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
@@ -199,6 +200,11 @@ export class KnotService {
     readonly types: KnotTypes;
     readonly catalog: KnotCatalog;
     readonly widgets: WidgetKnots;
+    /**
+     * The knots that the running action removed, each as the row that its delete commit read. Only these deletes can
+     * give an action's outcome: a delete by another caller, or one the host cannot trace, refuses it.
+     */
+    readonly #removedBy = new AsyncLocalStorage<Map<string, KnotRow>>();
 
     constructor(app: PocketApp, types: KnotTypes, catalog: KnotCatalog, widgets: WidgetKnots) {
         this.#app = app;
@@ -705,36 +711,46 @@ export class KnotService {
         checkJson(input, "The action's input");
 
         let result: unknown;
+        const removed = new Map<string, KnotRow>();
 
         try {
-            result = await spec.handler(
-                {
-                    ...(principal.request === undefined ? {} : { request: principal.request }),
-                    principal: KnotService.kindOf(principal),
-                    actorId: KnotService.actorOf(principal).id,
-                    role: decision.role,
-                    capabilities,
-                    knot: envelope,
-                    updateSummary: (summary) =>
-                        this.updateSummary(
-                            principal,
-                            entry,
-                            row.id,
-                            summary,
-                            spec.capability,
-                            place,
-                        ),
-                },
-                input,
+            result = await this.#removedBy.run(removed, () =>
+                spec.handler(
+                    {
+                        ...(principal.request === undefined ? {} : { request: principal.request }),
+                        principal: KnotService.kindOf(principal),
+                        actorId: KnotService.actorOf(principal).id,
+                        role: decision.role,
+                        capabilities,
+                        knot: envelope,
+                        updateSummary: (summary) =>
+                            this.updateSummary(
+                                principal,
+                                entry,
+                                row.id,
+                                summary,
+                                spec.capability,
+                                place,
+                            ),
+                    },
+                    input,
+                ),
             );
         } catch (error) {
             // An error can quote the knot as well: it goes only to the same audience as a result.
-            await this.#stillAllowed(principal, entry.spec, row, spec.capability, through);
+            await this.#stillAllowed(
+                principal,
+                entry.spec,
+                row.id,
+                removed,
+                spec.capability,
+                through,
+            );
 
             throw error;
         }
 
-        await this.#stillAllowed(principal, entry.spec, row, spec.capability, through);
+        await this.#stillAllowed(principal, entry.spec, row.id, removed, spec.capability, through);
 
         return result;
     }
@@ -742,16 +758,23 @@ export class KnotService {
     /**
      * Access can change while an action runs: its outcome, a result or an error, goes only to an audience that may still
      * use the action now. Else it throws the refusal of a knot that is not there (or of a role that lost the action).
-     * An action can remove its own knot: then the audience of today counts on `last`, the row as the action began.
+     * An action can remove its own knot: then the audience of now counts on the grants of the row that its delete commit
+     * read (`removed`). A knot that another caller removed gives no outcome.
      */
     async #stillAllowed(
         principal: Principal,
         spec: KnotTypeEntry["spec"],
-        last: KnotRow,
+        id: string,
+        removed: ReadonlyMap<string, KnotRow>,
         capability: string,
         through: unknown,
     ): Promise<void> {
-        const now = (await this.#row(last.id)) ?? last;
+        const now = (await this.#row(id)) ?? removed.get(id);
+
+        if (now === undefined) {
+            throw hidden();
+        }
+
         const graph = await this.graph();
         const again = this.role(this.#now(principal), now, graph, this.#through(graph, through));
 
@@ -992,6 +1015,9 @@ export class KnotService {
                 await KnotCatalog.retire(tx, each.id, each.type, this.#app.now());
             },
         );
+
+        // A remove inside an action marks that action, with the row as the delete commit read it.
+        this.#removedBy.getStore()?.set(row.id, row);
 
         await this.retire(row.type);
     }

@@ -958,6 +958,124 @@ test("an action that removes its own knot gives its outcome to the audience that
     assert.match(failed.text, /the clean-up failed/);
 });
 
+test("an action's outcome goes with a removed knot only when the action removed it, on the grants it removed", async () => {
+    const me = app.config.ownerToken;
+    const hal = app.config.addUser("Hal", "guest");
+    const { service } = app.depth.knots!;
+    const owner = {
+        kind: "person" as const,
+        user: app.config.users.find((user) => user.role === "owner")!,
+    };
+    const person = { kind: "person" as const, user: app.config.userById(hal.user.id)! };
+    const revoke = (id: string) => service.setGrant(owner, id, { userId: hal.user.id }, "none");
+    let entered!: () => void;
+    let release!: () => void;
+    let arrived = Promise.resolve();
+    let gate = Promise.resolve();
+
+    load("acme-gone.ts", (web) =>
+        web.defineKnotType!({
+            name: "note",
+            schemaVersion: 1,
+            title: "Note",
+            description: "A note whose read can be slow, or delete it.",
+            category: "content",
+            capabilities: { read: { label: "Read", atLeast: "viewer" } },
+            actions: {
+                peek: {
+                    capability: "read",
+                    handler: async () => {
+                        entered();
+                        await gate;
+
+                        throw new Error("The key is s3cret.");
+                    },
+                },
+                drop: {
+                    capability: "read",
+                    handler: async ({ knot }) => {
+                        await service.remove(owner, knot.id);
+
+                        return { deleted: true };
+                    },
+                },
+                "revoke-and-drop": {
+                    capability: "read",
+                    handler: async ({ knot }) => {
+                        await revoke(knot.id);
+                        await service.remove(owner, knot.id);
+
+                        return { secret: "s3cret" };
+                    },
+                },
+            },
+            storage: { mode: "envelope" },
+        }),
+    );
+
+    // A knot with no place: Hal has only his direct viewer grant.
+    const make = async () => {
+        const made = await call(me, "POST", "/api/knots", { type: "acme-gone.note", name: "N" });
+
+        assert.equal(made.status, 201, made.text);
+
+        const id = made.json.id as string;
+
+        await service.setGrant(owner, id, { userId: hal.user.id }, "viewer");
+
+        return id;
+    };
+
+    const generic = (error: Error & { status?: number }) => {
+        assert.equal(error.status, 404);
+        assert.equal(error.message, "No such knot.");
+
+        return true;
+    };
+
+    /** Hal's slow read, with `meanwhile` done by another caller while it runs. */
+    const slow = async (meanwhile: (id: string) => Promise<void>) => {
+        const id = await make();
+
+        arrived = new Promise<void>((resolve) => (entered = resolve));
+        gate = new Promise<void>((resolve) => (release = resolve));
+
+        const running = service.invoke(person, id, "peek", undefined);
+
+        await arrived;
+        await meanwhile(id);
+        release();
+
+        return running;
+    };
+
+    // His grant goes, and another caller removes the knot: the grants from before do not come back.
+    await assert.rejects(
+        slow(async (id) => {
+            await revoke(id);
+            await service.remove(owner, id);
+        }),
+        generic,
+    );
+
+    // Another caller removes the knot, grant or not: the action did not remove it.
+    await assert.rejects(
+        slow((id) => service.remove(owner, id)),
+        generic,
+    );
+
+    // The action removes its own knot: Hal still had the grant when it went.
+    assert.deepEqual(await service.invoke(person, await make(), "drop", undefined), {
+        deleted: true,
+    });
+
+    // The action takes his grant and then removes the knot: the grants it removed count.
+    await assert.rejects(
+        service.invoke(person, await make(), "revoke-and-drop", undefined),
+        generic,
+    );
+});
+
 test("an override knot comes back from the archive only where no other one of its type is live", async () => {
     const me = app.config.ownerToken;
 
