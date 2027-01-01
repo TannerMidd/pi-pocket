@@ -257,11 +257,16 @@ function lookOf(value) {
     }
 
     const slots = Object.keys(value.after);
+    const fields = isRecord(value.prefsAfter) ? Object.keys(value.prefsAfter) : [];
+    const prefsBefore = isRecord(value.prefsBefore) ? value.prefsBefore : {};
 
     return {
         title: typeof value.title === "string" ? value.title : "",
         before: Object.fromEntries(slots.map((slot) => [slot, choiceIn(value.before[slot])])),
         after: Object.fromEntries(slots.map((slot) => [slot, choiceIn(value.after[slot])])),
+        // The preference fields of its preset (layout, theme, ...), as `theme.js` keeps them.
+        prefsBefore: Object.fromEntries(fields.map((field) => [field, prefsBefore[field] ?? null])),
+        prefsAfter: Object.fromEntries(fields.map((field) => [field, value.prefsAfter[field]])),
     };
 }
 
@@ -301,4 +306,24 @@ export function keepLook(app, look) {
     } catch {
         // Storage is full or blocked: the look holds, and Reset can only undo it until the page loads again.
     }
+}
+
+/** What chooses a look: `layout-choices.js` gives it, as it reads the modules' views (no import: no cycle). */
+let lookChooser = null;
+
+export function setLookChooser(choose) {
+    lookChooser = choose;
+}
+
+/**
+ * Choose, in this tab only, the look that an app's modules offer (beta 5 design §2.4 rule 5): their views, screens,
+ * editor, tool cards, and their `core:layout` preset, with its layout and theme. Choices that the app does not touch
+ * stay. Gives `restore`, which puts back the earlier choices and gives false when some of them changed since (those
+ * stay), or null when the app offers no look. Appearance → Layout lists the look again, with Reset.
+ *
+ * @param {string[]} modules The app's members, by module name.
+ * @returns {(() => boolean) | null}
+ */
+export function chooseAppLook(modules) {
+    return lookChooser ? lookChooser(modules) : null;
 }

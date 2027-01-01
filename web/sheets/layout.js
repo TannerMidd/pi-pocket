@@ -5,7 +5,6 @@ import { canCustomize, startCustomizing } from "../customize.js";
 import {
     appLooks,
     changeLayout as change,
-    chooseAppLook,
     moduleLayouts,
     resetAppLook,
     moreViews,
@@ -21,7 +20,7 @@ import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../s
 import { attempt, notify } from "../store.js";
 import { prefs, setPrefs } from "../theme.js";
 import { html, Icon, Switch } from "../ui.js";
-import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
+import { chooseAppLook, setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
 import { approveViews } from "../view-access.js";
 import { LAYOUT_VIEWS, VIEW_SLOTS, viewOptions } from "../views.js";
 import { ExtensionPreferences } from "./extension-inspector.js";
@@ -138,7 +137,7 @@ function AppLooks({ looks }) {
             return;
         }
 
-        const undoLook = chooseAppLook(look.key);
+        const undoLook = chooseAppLook(look.modules);
 
         if (undoLook) {
             notify("info", `${look.title} look in use.`, () => undoLook(), "Undo");
@@ -154,7 +153,7 @@ function AppLooks({ looks }) {
                     ${look.reviews.map(({ text }) => html`<span>${text}</span>`)}
                 </div>
                 ${
-                    look.chosen
+                    look.chosen || look.modules.length === 0
                         ? html`<button
                               class="button small"
                               onClick=${() => resetAppLook(look.key)}
