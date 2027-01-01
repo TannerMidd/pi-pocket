@@ -71,6 +71,7 @@ import {
     removeFolder,
     sealFolder,
     verifyArtifacts,
+    writeApprovals,
 } from "./dep-receipt.ts";
 import {
     nodePermissionFlags,
@@ -364,7 +365,10 @@ export class MachineBuilder {
         verifyArtifacts(directory, built.receipt, false);
 
         const before = this.#liveDigest(module);
+        const approvals = approvedBuilds(directory, module);
 
+        // The staged change checks that the build is approved before it goes live (`dep-npm-bridge.ts`). A change that
+        // does not go live takes the approval back (below): the same lockfile then asks for both cards again.
         approveBuild(directory, module, {
             lockfileSha256: built.receipt.lockfileSha256,
             buildDigest: built.receipt.buildDigest,
@@ -412,6 +416,12 @@ export class MachineBuilder {
                     await this.#app.moduleChanged();
                 }
             });
+        } catch (error) {
+            if (this.#liveDigest(module) !== built.receipt.buildDigest) {
+                writeApprovals(directory, module, approvals);
+            }
+
+            throw error;
         } finally {
             done();
         }
@@ -1072,17 +1082,10 @@ export class MachineBuilder {
     #finish(plan: Plan, outputs: Map<string, Buffer>, native: Map<string, Buffer>): Built {
         const { module, source, lockfile } = plan;
         const bundler = pinnedBundler()!;
-        const receipt = makeReceipt({
-            module,
-            lockfile,
-            builderVersion: `pi-pocket-dep-builder/1 esbuild/${bundler.version}`,
-            sandboxMode: sandboxMode(),
-            artifacts: outputs,
-            native,
-        });
-        const files = new Map<string, Buffer>();
+        // Every file that ships: the author's own drop-in files (web assets), as they are, and the built ones. The
+        // receipt, the kept artifacts, and the card's hashes cover them all. The entry is built.
+        const shipped = new Map<string, Buffer>();
 
-        // The author's own drop-in files (web assets) go with the built ones. The entry is built.
         for (const [path, bytes] of source.files) {
             if (
                 fileProblem(path, module) === undefined &&
@@ -1093,13 +1096,23 @@ export class MachineBuilder {
                     throw bad(`The package ships ${path}, which the build makes.`);
                 }
 
-                files.set(path, bytes);
+                shipped.set(path, bytes);
             }
         }
 
         for (const [path, bytes] of outputs) {
-            files.set(path, bytes);
+            shipped.set(path, bytes);
         }
+
+        const receipt = makeReceipt({
+            module,
+            lockfile,
+            builderVersion: `pi-pocket-dep-builder/1 esbuild/${bundler.version}`,
+            sandboxMode: sandboxMode(),
+            artifacts: shipped,
+            native,
+        });
+        const files = new Map(shipped);
 
         files.set(receiptPath(module), receiptModule(receipt));
 
@@ -1145,7 +1158,7 @@ export class MachineBuilder {
         };
 
         files.set(`${module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
-        this.#keepArtifacts(receipt, lockfile, outputs, native);
+        this.#keepArtifacts(receipt, lockfile, shipped, native);
 
         return { receipt, files, browser, records, depth };
     }

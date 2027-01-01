@@ -192,21 +192,28 @@ export function approvedBuilds(directory: string, module: string): ApprovedBuild
 
 /** Record the owner's approval of a build (the tap on its card). */
 export function approveBuild(directory: string, module: string, build: ApprovedBuild): void {
-    const builds = approvedBuilds(directory, module).filter(
-        (each) => each.buildDigest !== build.buildDigest,
-    );
+    writeApprovals(directory, module, [
+        ...approvedBuilds(directory, module).filter(
+            (each) => each.buildDigest !== build.buildDigest,
+        ),
+        build,
+    ]);
+}
+
+/** Write the approved builds of `module`, oldest first: also to put back the list from before a failed activation. */
+export function writeApprovals(
+    directory: string,
+    module: string,
+    builds: readonly ApprovedBuild[],
+): void {
     const folder = join(directory, ARTIFACTS, module);
     const path = join(folder, "approved.json");
     const part = `${path}.${process.pid}.part`;
 
     mkdirSync(folder, { recursive: true, mode: 0o700 });
-    writeFileSync(
-        part,
-        JSON.stringify({ schema: 1, builds: [...builds, build].slice(-16) }) + "\n",
-        {
-            mode: 0o600,
-        },
-    );
+    writeFileSync(part, JSON.stringify({ schema: 1, builds: builds.slice(-16) }) + "\n", {
+        mode: 0o600,
+    });
     renameSync(part, path);
 }
 

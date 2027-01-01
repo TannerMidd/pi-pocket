@@ -36,7 +36,7 @@ import type {
     SupportedPlatformArch,
 } from "../src/server/api/dep-builder.ts";
 import { pinnedBundler } from "../src/server/dep-builder.ts";
-import { liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
+import { approvedBuilds, liveReceipt, removeFolder } from "../src/server/dep-receipt.ts";
 
 after(cleanUp);
 
@@ -427,8 +427,16 @@ test("a git source is pinned to its commit, refuses an escaping symlink, and run
     }
 });
 
-/** Publish a machine-built extension `module` whose server entry is `server`, with no dependencies. */
-function publishPlain(npm: ReturnType<typeof registry>, module: string, server: string) {
+/**
+ * Publish a machine-built extension `module` whose server entry is `server`, with no dependencies. `files` are more
+ * files of the package.
+ */
+function publishPlain(
+    npm: ReturnType<typeof registry>,
+    module: string,
+    server: string,
+    files: Readonly<Record<string, string>> = {},
+) {
     npm.publish(
         `@depth/${module}`,
         "1.0.0",
@@ -439,6 +447,7 @@ function publishPlain(npm: ReturnType<typeof registry>, module: string, server: 
                 piPocket: { module, api: 2, build: { serverEntry: "server.ts" } },
             }),
             "server.ts": server,
+            ...files,
         }),
     );
 }
@@ -557,7 +566,12 @@ test("the card of the built files discloses the owned store, and activation hold
         assert.equal((await world.call("x/builtstore/hi")).status, 200);
 
         // A quota the review cannot read is not disclosed: the store does not open, and the build does not go live.
-        publishPlain(npm, "hiddenquota", storeServer("512 * 2"));
+        // The package's own files ship as they are: the receipt and the card hash them as the built ones.
+        const agent = "export default () => ({ tools: [] });\n";
+
+        publishPlain(npm, "hiddenquota", storeServer("512 * 2"), {
+            "hiddenquota/agent.ts": agent,
+        });
 
         const other = await build<BuildLockfilePreview>(world, "preview-lockfile", {
             spec: "@depth/hiddenquota",
@@ -569,6 +583,16 @@ test("the card of the built files discloses the owned store, and activation hold
 
         assert.match(hidden.summary, /Quota: 256 MiB/);
 
+        const shipped = hidden.receipt.artifacts["hiddenquota/agent.ts"];
+
+        assert.equal(shipped?.sha256, sha("sha256", Buffer.from(agent)));
+        assert.ok(
+            hidden.summary.includes(
+                `hiddenquota/agent.ts: ${shipped.bytes} bytes, SHA-256 ${shipped.sha256}.`,
+            ),
+            hidden.summary,
+        );
+
         const refused = await world.call("extensions/build/activate", {
             body: { module: "hiddenquota", digest: hidden.digest },
         });
@@ -576,6 +600,18 @@ test("the card of the built files discloses the owned store, and activation hold
         assert.notEqual(refused.status, 200, refused.text);
         assert.match(refused.text, /approval did not cover: a quota of 1024 MiB/);
         assert.notEqual((await world.call("x/hiddenquota/hi")).status, 200);
+        // A build that did not go live is not approved: the same lockfile asks for both cards again.
+        assert.deepEqual(approvedBuilds(world.folder, "hiddenquota"), []);
+        assert.equal(
+            (
+                await build<BuildLockfilePreview | BuildCombinedPreview>(
+                    world,
+                    "preview-lockfile",
+                    { spec: "@depth/hiddenquota" },
+                )
+            ).phase,
+            "lockfile",
+        );
     } finally {
         await world.close();
         // Kept artifacts are read-only: remove them before cleanUp.
