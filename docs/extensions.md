@@ -17,6 +17,8 @@ This page is the map. Read all of it, then only the pages that your task needs.
 
 | To                                                              | Read                                                                                                            |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Learn the 8 concepts of an app, on 1 page                       | [The author's model](extensions/model.md)                                                                       |
+| Build a whole app: data, a view, Pi's tool, sharing, tests      | [Build an app](extensions/build-an-app.md)                                                                      |
 | Make a first extension, step by step                            | [Your first extension](extensions/first-extension.md)                                                           |
 | Change the app with Pi, live, in the conversation               | [Changing the app with Pi](extensions/customize.md)                                                             |
 | Know what the file must be, and how it loads and fails          | [Modules, loading, and errors](extensions/modules.md)                                                           |

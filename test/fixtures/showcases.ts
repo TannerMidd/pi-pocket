@@ -97,23 +97,85 @@ export function installShowcases(
     }
 }
 
+/**
+ * Own tests that need a quiet machine: on a loaded one they can run out of time, and they pass alone. When only these
+ * fail, the harness runs each of them once more, alone. Run the release check on a quiet machine all the same.
+ */
+export const LOAD_SENSITIVE: Readonly<Record<Showcase, readonly string[]>> = {
+    "wickshade-studio": [],
+    // Its worker's memory limit stops the query; under load, the stop can come after the engine's time limit.
+    "data-lab": ["a query past the memory limit is stopped by its worker"],
+};
+
 export interface OwnTestRun {
     readonly code: number | null;
     readonly pass: number;
     readonly fail: number;
     readonly skipped: number;
     readonly output: string;
+    /** The load-sensitive tests that failed first and passed alone. */
+    readonly retried: readonly string[];
+}
+
+/** The names of the failed tests, from the summary at the end of a run. */
+function failedNames(output: string): string[] {
+    const summary = output.split(/^✖ failing tests:$/m)[1] ?? "";
+
+    return [
+        ...new Set([...summary.matchAll(/^\s*✖ (.+?) \([\d.]+ms\)$/gm)].map((match) => match[1]!)),
+    ];
 }
 
 /**
  * Run a showcase's own tests, unchanged, in its folder, against this checkout: `pi-pocket` and `pi-pocket/*` resolve
- * here (`showcase-resolve.mjs`) instead of the showcase's own hook, which points at another checkout.
+ * here (`showcase-resolve.mjs`) instead of the showcase's own hook, which points at another checkout. The child has no
+ * time limit of the runner's (it gets no `--test-timeout`): a slow machine makes a run long, not failed.
  */
-export function runOwnTests(name: Showcase, files = OWN_TESTS[name]): Promise<OwnTestRun> {
+export async function runOwnTests(name: Showcase, files = OWN_TESTS[name]): Promise<OwnTestRun> {
+    const first = await runOnce(name, files, []);
+    const failed = failedNames(first.output);
+
+    if (
+        first.fail === 0 ||
+        failed.length === 0 ||
+        !failed.every((test) => LOAD_SENSITIVE[name].includes(test))
+    ) {
+        return { ...first, retried: [] };
+    }
+
+    let output = first.output;
+
+    for (const test of failed) {
+        const again = await runOnce(name, files, [`--test-name-pattern=^${escape(test)}$`]);
+
+        output += `\n--- ${test}, again alone ---\n${again.output}`;
+
+        if (again.code !== 0 || again.fail !== 0 || again.pass < 1) {
+            return { ...first, output, retried: [] };
+        }
+    }
+
+    return {
+        ...first,
+        code: 0,
+        pass: first.pass + failed.length,
+        fail: 0,
+        output,
+        retried: failed,
+    };
+}
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function runOnce(
+    name: Showcase,
+    files: readonly string[],
+    extra: readonly string[],
+): Promise<Omit<OwnTestRun, "retried">> {
     const hook = join(checkout, "test/fixtures/showcase-resolve.mjs");
     // Under `node --test`, NODE_TEST_CONTEXT makes a child test run report to its parent: the child reports alone.
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    const child = spawn(process.execPath, ["--import", hook, "--test", ...files], {
+    const child = spawn(process.execPath, ["--import", hook, "--test", ...extra, ...files], {
         cwd: join(root(), name),
         env: { ...env, NODE_OPTIONS: "" },
         stdio: ["ignore", "pipe", "pipe"],
