@@ -154,6 +154,55 @@ test("the owner's restore of a snapshot needs the preview's revision and keeps t
     }
 });
 
+test("a restore's confirmation goes stale with every later write, and a closed store reports its real discards", async () => {
+    const f = await openFixture();
+
+    try {
+        const v1 = spec("events", { tables: [EventsV1] });
+
+        await f.bind(v1);
+
+        const store = f.handle(v1);
+
+        await store.tx(async (tx) => tx.put(EventsV1, event(1)), context);
+
+        const { id } = await f.snapshots.take(f.registry.entry("events"));
+        const before = await f.recovery.preview("events", id);
+
+        assert.equal(before.discardsCommits, 0);
+
+        for (let at = 2; at < 12; at++) {
+            await store.tx(async (tx) => tx.put(EventsV1, event(at)), context);
+        }
+
+        const after = await f.recovery.preview("events", id);
+
+        assert.equal(after.discardsCommits, 10);
+        assert.notEqual(after.confirm, before.confirm);
+        await assert.rejects(
+            f.recovery.restore("events", id, before.confirm),
+            (error: unknown) => error instanceof HttpError && error.status === 409,
+        );
+        assert.ok(await store.get(EventsV1, { id: "e0011" }, context));
+
+        // A closed store: its file says what the restore discards, never 0 by default.
+        const entry = f.registry.entry("events");
+
+        await entry.gate.exclusive(() => entry.close());
+
+        const closed = await f.recovery.preview("events", id);
+
+        assert.equal(closed.discardsCommits, 10);
+        assert.deepEqual(closed.tablesNow, { events: 1 });
+
+        const result = await f.recovery.restore("events", id, closed.confirm);
+
+        assert.equal(result.restored, true);
+    } finally {
+        await f.close();
+    }
+});
+
 test("the quota refuses a write before its commit, and a store that hit SQLite's cap opens again", async () => {
     const f = await openFixture();
 

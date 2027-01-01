@@ -186,6 +186,8 @@ export class StoreEntry {
     blocked: string | undefined;
     /** What the last open's reconcile did. */
     lastReconcile: ReconcileReport | undefined;
+    /** Goes up at each open of the files: a closed store that opened in between may have new commits. */
+    opens = 0;
     /** The migration fence: calls of every version but `owner` wait until `release` runs. */
     #fence: { owner: object; released: Promise<void>; release: () => void } | undefined;
 
@@ -366,6 +368,7 @@ export class StoreEntry {
 
             this.#db = db;
             this.#store = store;
+            this.opens++;
             this.#unlisten = store.onCommitted(
                 (seq) => this.#announce(seq),
                 (error) =>

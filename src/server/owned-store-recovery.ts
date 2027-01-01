@@ -9,8 +9,12 @@
  * must take a missing row as deleted (a weak reference).
  */
 import { createHmac, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import type { OwnedStoreRestoreResult } from "./api/owned-store.ts";
 import { HttpError } from "./errors.ts";
+import { storedVersions } from "./owned-store-disclosure.ts";
+import { storeFile } from "./owned-store-paths.ts";
 import type { CheckedStoreSpec, OwnedStoreRegistry } from "./owned-store-registry.ts";
 import type { OwnedStoreSnapshots } from "./owned-store-snapshot.ts";
 
@@ -23,8 +27,8 @@ export interface OwnedStoreRestorePreview {
     /** Table versions now, and in the snapshot. */
     readonly tablesNow: Readonly<Record<string, number>>;
     readonly tablesThen: Readonly<Record<string, number>>;
-    /** Commits of the store since the snapshot, which the restore discards. */
-    readonly discardsCommits: number;
+    /** Commits of the store since the snapshot, which the restore discards; null when the file cannot tell. */
+    readonly discardsCommits: number | null;
     readonly pendingIntents: number;
     readonly notice: string;
     /** Send it back to restore (`restore(module, snapshotId, confirm)`). */
@@ -53,11 +57,22 @@ export class OwnedStoreRecovery {
     async preview(module: string, snapshotId: string): Promise<OwnedStoreRestorePreview> {
         const { manifest } = await this.#snapshots.verified(module, snapshotId);
         const entry = this.#registry.get(module);
-        const tablesNow = entry?.open ? entry.tableVersions() : {};
-        const lastSeq = entry?.open ? entry.lastSeq : manifest.storeLastSeq;
+
+        // Ops whose Durable commit is done finish their step 3 first: it commits too, and would make the preview stale.
+        if (entry?.open) {
+            await entry.journal.drain(2000);
+        }
+
+        const now = entry?.open
+            ? { lastSeq: entry.lastSeq, tables: entry.tableVersions() }
+            : this.#offline(module);
+        const tablesNow = now?.tables ?? {};
 
         this.#compatible(module, manifest.tableVersionsBefore);
 
+        const discards =
+            now === undefined ? undefined : Math.max(0, now.lastSeq - manifest.storeLastSeq);
+        const when = new Date(manifest.createdAt).toISOString();
         const body = {
             module,
             snapshotId,
@@ -65,20 +80,25 @@ export class OwnedStoreRecovery {
             bytes: manifest.bytes,
             tablesNow,
             tablesThen: manifest.tableVersionsBefore,
-            discardsCommits: Math.max(0, lastSeq - manifest.storeLastSeq),
+            discardsCommits: discards ?? null,
             pendingIntents: manifest.pendingIntentOps.length,
-            notice: `Restoring puts the store of ${module} back as it was on ${new Date(
-                manifest.createdAt,
-            ).toISOString()}: every store change saved after it is discarded. Conversation history stays as it is.`,
+            notice:
+                discards === undefined
+                    ? `Restoring puts the store of ${module} back as it was on ${when}: every store change saved after it is discarded (Pi Pocket cannot count them now). Conversation history stays as it is.`
+                    : `Restoring puts the store of ${module} back as it was on ${when}: every store change saved after it is discarded. Conversation history stays as it is.`,
         };
 
-        // Not the store's seq: steps 3 of the intent journal move it on their own while the owner reads.
+        // Every commit moves the store's seq, and each open of a closed store counts: a write after the preview makes
+        // its confirmation stale.
         return {
             ...body,
             confirm: this.#revision([
                 module,
                 snapshotId,
                 manifest.sha256,
+                entry?.open ?? false,
+                entry?.opens ?? 0,
+                now?.lastSeq ?? null,
                 tablesNow,
                 body.tablesThen,
             ]),
@@ -134,6 +154,38 @@ export class OwnedStoreRecovery {
                     `The snapshot has version ${then[table.name]} of table ${table.name}, and ${module} runs version ${table.version}. Turn ${module} off first, or take back its staged change.`,
                 );
             }
+        }
+    }
+
+    /**
+     * The last seq and table versions of a closed store, read from its file on a read-only connection: none with no
+     * file (the restore discards nothing), undefined when the file cannot be read.
+     */
+    #offline(module: string): { lastSeq: number; tables: Record<string, number> } | undefined {
+        const { dataDir } = this.#registry.options;
+        let db: DatabaseSync | undefined;
+
+        try {
+            const path = this.#registry.get(module)?.path ?? storeFile(dataDir, module);
+
+            if (!existsSync(path)) {
+                return { lastSeq: 0, tables: {} };
+            }
+
+            db = new DatabaseSync(path, { readOnly: true, timeout: 2000 });
+
+            const meta = db.prepare("SELECT last_seq FROM chord_meta").get() as
+                { last_seq: number | bigint } | undefined;
+
+            if (meta === undefined) {
+                return undefined;
+            }
+
+            return { lastSeq: Number(meta.last_seq), tables: storedVersions(dataDir, module) };
+        } catch {
+            return undefined;
+        } finally {
+            db?.close();
         }
     }
 
