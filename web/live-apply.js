@@ -14,6 +14,7 @@ import { contributionId } from "./points.js";
 import { safeMode } from "./safe-mode.js";
 import { api, attempt, dismiss, notify, onCustomization, store } from "./store.js";
 import { choosePersonalTheme } from "./theme.js";
+import { chooseAppLook } from "./view-choices.js";
 import { checkView } from "./views.js";
 
 const ownerHere = ({ personId }) =>
@@ -357,22 +358,6 @@ function startedHere({ module, url }, known) {
 const latest = { extension: null, theme: null, layout: null, app: null };
 
 /**
- * The app's look in this tab: each member's views. Returns how to put the earlier choices back, or null. The seam for
- * Track E's `chooseAppLook(modules)` (`view-choices.js`), which also chooses the app's preset and theme.
- */
-function appLook(modules) {
-    const restores = modules.map((module) => chooseModuleViews(module)).filter(Boolean);
-
-    return restores.length === 0
-        ? null
-        : () =>
-              restores
-                  .reverse()
-                  .map((restore) => restore())
-                  .every((done) => done !== false);
-}
-
-/**
  * 1 change of a whole app (design §2.4): 1 notice, and its look only when the owner chose it on the card, only in this
  * tab, after the trial. Undo takes the whole change back, and puts the earlier view choices back.
  */
@@ -403,7 +388,9 @@ async function applyApp(hint) {
     }
 
     const error = targets.find((target) => !target || target.error)?.error;
-    const restore = hint.look && !error ? appLook(parts.map((member) => member.module)) : null;
+    // The app's look in this tab (`view-choices.js`): its views, screens, editor, tool cards and preset.
+    const restore =
+        hint.look && !error ? chooseAppLook(parts.map((member) => member.module)) : null;
     const message = `${hint.title} ${hint.turnedOn ? "is on" : "changed"}.${hint.look ? "" : " Your views did not change."} Undo takes the whole change back, not data.`;
 
     request.notice = notify(
