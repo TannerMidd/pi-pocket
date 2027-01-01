@@ -174,6 +174,8 @@ const MAX_OP_BYTES = 256 * 1024;
 const MAX_MIRROR_BYTES = 1024 * 1024;
 
 const bad = (message: string) => new HttpError(400, message);
+/** A turn of the event loop for the I/O, timers and requests that wait. */
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** `kv.patch`: keys in the module's `pocket.store-mirror.<module>` document; `null` deletes a key. */
 const kvPatch: DurableIntentExecutor = {
@@ -785,6 +787,10 @@ export class IntentJournal {
                 }
             }
 
+            // Each step gives the event loop a turn first: a store commit and a Durable commit each hold the thread for
+            // their sync (about 20 ms on Windows), and the checks above take time for a large group (F bug 5).
+            await nextTurn();
+
             // Step 1: each item gets its op numbers in order, then 1 store transaction writes them all.
             let next = await this.#mint();
             const rows: JournalRows[] = [];
@@ -853,6 +859,8 @@ export class IntentJournal {
             }
 
             // Step 2: 1 Durable commit for every intent of the group, in op order.
+            await nextTurn();
+
             const decided =
                 intents.length === 0 ? new Map() : await this.#step2Group(harness, intents);
             const ticket = this.#barrier.ticket();
