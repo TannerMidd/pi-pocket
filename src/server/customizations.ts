@@ -219,7 +219,7 @@ export type CustomizationHint = {
           restoresStore: boolean;
       }
     | {
-          /** The Undo `undo` of an app change ended after the notice's answer: done, or not, and why (`error`). */
+          /** The Undo `undo` of an app change, or of an npm or build update, ended after the notice's answer: done, or not, and why (`error`). */
           kind: "app_undone";
           file: string;
           undo: string;
@@ -400,6 +400,9 @@ type AppStep = {
     /** `approved`: the staged change that the Undo checked, and that a card showed: only that one is taken back. */
     readonly run: (approved?: Staged) => Promise<void>;
 };
+
+/** Whose notice offers an Undo, of what, and the session where it asks when it loses store writes. */
+type NoticeUndo = { name: string; by: string; conversation: ConversationId; files: string[] };
 
 /** What went live: the members in order, and the token of the notice's Undo. */
 type AppDone = { files: string[]; undo: string; said: string };
@@ -2182,6 +2185,11 @@ export class Customizations {
             // The newest: an older change can only go back after it.
             const kept = [...this.#appUndos.entries()].findLast(([, each]) => each.name === name);
 
+            // 1 file with no app change to take back: its last staged change (an npm update, or one before a restart).
+            if (kept === undefined && target.startsWith("@")) {
+                return this.stage(target.slice(1), "undo", api, context, summary);
+            }
+
             if (kept === undefined) {
                 throw new Error(
                     `No change of the app ${name} to take back in this server's run. Take back 1 member with change undo and its file.`,
@@ -3077,22 +3085,27 @@ export class Customizations {
 
             const restoring = [...releases.values()].filter(undoRestoresStore);
 
-            for (const { file, recorded } of restoring) {
-                const stores = app.depth.ownedStores;
-
-                if (stores === undefined) {
-                    throw new Error("owned stores are off here");
-                }
-
-                await stores.snapshots.verified(
-                    file.replace(/\.ts$/, ""),
-                    String(recorded![STORE_HOOK]!.snapshotId),
-                );
-            }
+            await this.#checkSnapshots(restoring);
 
             return { kept, releases, restoring };
         } catch (error) {
             throw new HttpError(409, `Not undone: ${describe(error)} Nothing changed.`);
+        }
+    }
+
+    /** Throws unless each snapshot that these Undos put back is there, as it was taken. */
+    async #checkSnapshots(restoring: readonly Staged[]): Promise<void> {
+        const stores = this.#app.depth.ownedStores;
+
+        for (const { file, recorded } of restoring) {
+            if (stores === undefined) {
+                throw new Error("owned stores are off here.");
+            }
+
+            await stores.snapshots.verified(
+                file.replace(/\.ts$/, ""),
+                String(recorded![STORE_HOOK]!.snapshotId),
+            );
         }
     }
 
@@ -3176,11 +3189,7 @@ export class Customizations {
         });
     }
 
-    /**
-     * The notice's Undo of an app change. One that loses store writes asks with its card in the session of the change:
-     * then the answer is `asks`, at once (a phone does not hold a request for minutes), and the owner's tabs hear how it
-     * ended (`app_undone`).
-     */
+    /** The notice's Undo of an app change. One that loses store writes asks with its card first. */
     async #undoFromNotice(user: User, token: string): Promise<{ asks: true } | undefined> {
         const { kept, restoring } = await this.#checkAppUndo(user, token);
 
@@ -3190,12 +3199,28 @@ export class Customizations {
             return undefined;
         }
 
-        const { conversation, name } = kept;
+        return this.#askFromNotice(kept, token, (asking) => this.#undoApp(user, token, asking));
+    }
 
-        if (!this.#asks(conversation, user.id)) {
+    /**
+     * A notice's Undo that loses store writes (of an app change, or of an npm or build update) asks with its card in the
+     * session of the change. The answer is `asks`, at once (a phone does not hold a request for minutes), and the
+     * owner's tabs hear how it ended (`app_undone`).
+     */
+    #askFromNotice(
+        kept: NoticeUndo,
+        token: string,
+        undo: (asking: {
+            api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">;
+            context: Context;
+        }) => Promise<unknown>,
+    ): { asks: true } {
+        const { conversation, name, by } = kept;
+
+        if (!this.#asks(conversation, by)) {
             throw new HttpError(
                 409,
-                `This Undo loses store writes, so it asks in the session of the change, but someone else wrote there since or it is gone. Ask Pi to undo the change of the app ${name}.`,
+                `This Undo loses store writes, so it asks in the session of the change, but someone else wrote there since or it is gone. Ask Pi to undo the last change of ${name}.`,
             );
         }
 
@@ -3206,19 +3231,15 @@ export class Customizations {
             callId: `app-undo:${token}`,
         };
 
-        void this.#undoApp(user, token, { api, context: BACKGROUND_CONTEXT }).catch(
-            (error: unknown) => this.#sayUndone(kept, token, describe(error)),
+        void undo({ api, context: BACKGROUND_CONTEXT }).catch((error: unknown) =>
+            this.#sayUndone(kept, token, describe(error)),
         );
 
         return { asks: true };
     }
 
-    /** The owner's tabs hear that an app's Undo ended: the one that shows its notice puts the earlier look back. */
-    #sayUndone(
-        kept: { name: string; by: string; conversation: ConversationId; files: string[] },
-        undo: string,
-        error?: string,
-    ): void {
+    /** The owner's tabs hear that such an Undo ended: the one that shows its notice puts the earlier look back. */
+    #sayUndone(kept: NoticeUndo, undo: string, error?: string): void {
         for (const client of this.#app.clients) {
             if (client.user.id === kept.by && client.user.sessions === undefined) {
                 this.#send(client, {
@@ -5567,10 +5588,11 @@ export class Customizations {
             }
         };
 
-        await app.gallery.exclusive(async () => {
+        /** The Undo of this very update, while nothing changed since. */
+        const check = () => {
             current();
-            const directory = realpathSync.native(this.#folder);
-            const release = readUndo(directory, file);
+
+            const release = readUndo(realpathSync.native(this.#folder), file);
 
             if (
                 release.first !== first ||
@@ -5583,7 +5605,68 @@ export class Customizations {
                 throw stale();
             }
 
+            return release;
+        };
+
+        const before = check();
+        const run = () => this.#undoUpdate(user, file, kept, before, current, check);
+
+        if (!undoRestoresStore(before)) {
+            await run();
+
+            return undefined;
+        }
+
+        // It loses the store writes since: the snapshot first, then the owner's tap on the same card as Pi's Undo.
+        try {
+            await this.#checkSnapshots([before]);
+        } catch (error) {
+            throw new HttpError(409, `Not undone: ${describe(error)} Nothing changed.`);
+        }
+
+        const name = file.replace(/\.ts$/, "");
+        const notice = { name, by, conversation: id, files: [file] };
+
+        return this.#askFromNotice(notice, kept.token, async ({ api, context }) => {
+            const refused = await this.#askStoreUndo(
+                name,
+                [before],
+                undefined,
+                `It puts the files from before the last update of ${file} back, and its owned store back to its snapshot.${first ? " It also turns it off." : ""}`,
+                api,
+                by,
+                context,
+            );
+
+            if (refused === undefined) {
+                await run();
+                this.#sayUndone(notice, kept.token);
+            }
+        });
+    }
+
+    /** Takes the update `kept` of `file` back, when its Undo is still `before`, as it was checked and shown. */
+    async #undoUpdate(
+        user: User,
+        file: string,
+        { from, first }: { from: Turn; first: boolean },
+        before: Staged,
+        current: () => void,
+        check: () => Staged,
+    ): Promise<void> {
+        const app = this.#app;
+        const { conversationId: id, by } = from;
+
+        await app.gallery.exclusive(async () => {
+            const release = check();
+
+            if (undoDigest(release) !== undoDigest(before)) {
+                throw new HttpError(409, `The update of ${file} changed. Keep newer work.`);
+            }
+
             if (first) {
+                const directory = realpathSync.native(this.#folder);
+
                 // Check all shared inputs before turning it off. A failed-start withdrawal is less strict.
                 await this.#withdraw(file, user, undefined, () => {
                     current();

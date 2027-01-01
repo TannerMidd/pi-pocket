@@ -406,30 +406,31 @@ async function applyApp(hint) {
         () => {
             request.undone = true;
 
-            return (
-                current() &&
-                attempt(async () => {
-                    const { asks } = await api(`extensions/${encodeURIComponent(hint.file)}`, {
-                        npmUndo: hint.undo,
-                    });
-
-                    if (!asks) {
-                        restore?.();
-                    } else if (store.state.conversationId !== hint.conversationId) {
-                        navigate(hint.conversationId);
-                    }
-                })
-            );
+            return current() && attempt(() => askUndo(hint, hint.undo, restore));
         },
         "Undo",
     );
 }
 
-/** An app's Undo ended after its card, or Pi did it: the notice that offers it goes, and the earlier look comes back. */
-function endApp(hint) {
-    const request = latest.app;
+/**
+ * The notice's Undo of an app change or an update. One that loses store writes only asks here: its card waits in the
+ * session of the change, and `endUndo` hears how it ended.
+ */
+async function askUndo(hint, token, restore) {
+    const { asks } = await api(`extensions/${encodeURIComponent(hint.file)}`, { npmUndo: token });
 
-    if (!ownerHere(hint) || request?.undo !== hint.undo) {
+    if (!asks) {
+        restore?.();
+    } else if (store.state.conversationId !== hint.conversationId) {
+        navigate(hint.conversationId);
+    }
+}
+
+/** Such an Undo ended after its card, or Pi did it: the notice that offers it goes, and the earlier look comes back. */
+function endUndo(hint) {
+    const kind = ["app", "extension"].find((each) => latest[each]?.undo === hint.undo);
+
+    if (!ownerHere(hint) || !kind) {
         return;
     }
 
@@ -439,7 +440,9 @@ function endApp(hint) {
         return;
     }
 
-    latest.app = undefined;
+    const request = latest[kind];
+
+    latest[kind] = null;
     dismiss(request.notice);
     request.restore?.();
 }
@@ -494,7 +497,7 @@ export async function applyCustomization(hint) {
     }
 
     if (hint?.kind === "app_undone") {
-        endApp(hint);
+        endUndo(hint);
 
         return;
     }
@@ -595,7 +598,7 @@ export async function applyCustomization(hint) {
 
         // Only a change that migrated an owned store rewinds data (none while owned stores are off).
         message = hint.restoresStore
-            ? `${hint.title} updated. Undo restores files, and puts its owned store back to its snapshot from before this update: store writes saved since then are lost.`
+            ? `${hint.title} updated. Undo asks first: it restores files, and puts its owned store back to its snapshot from before this update: store writes saved since then are lost.`
             : `${hint.title} updated. Undo restores files, not data.`;
 
         if (hint.turnedOn) {
@@ -606,10 +609,10 @@ export async function applyCustomization(hint) {
             }
         }
 
-        undo = async () => {
-            await api(`extensions/${encodeURIComponent(hint.file)}`, { npmUndo: hint.npmUndo });
-            restore?.();
-        };
+        request.undo = hint.npmUndo;
+        request.restore = restore;
+
+        undo = () => askUndo(hint, hint.npmUndo, restore);
     } else if (hint.kind === "extension" && hint.edit) {
         // The installed module changed in place. Do not enable or select its other views.
         message = `${hint.title} changed.`;

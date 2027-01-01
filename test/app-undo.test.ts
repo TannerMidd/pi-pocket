@@ -13,7 +13,9 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { tar } from "./npm-tar.ts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -23,6 +25,7 @@ import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
 import { snapshotsFolder } from "../src/server/owned-store-paths.ts";
+import { beginGroup } from "../src/server/staged-groups.ts";
 
 process.env.PI_POCKET_DEPTH_OWNED_STORES = "1";
 
@@ -476,6 +479,246 @@ test("Pi's Undo after 2 changes takes back the newest one, with no card when no 
     assert.equal(await pi.ask({ action: "undo", app: "steps" }), undefined);
     assert.match(await pi.done(), /The last change of the app steps is taken back/);
     assert.deepEqual(setups(), ["setup 1", "setup 2", "setup 3", "setup 2"]);
+});
+
+/** The npm registry has version `version` of `@orchard/<module>`, with these files. */
+function publish(module: string, version: string, files: Record<string, string>) {
+    const name = `@orchard/${module}`;
+    const bytes = tar({
+        "package.json": JSON.stringify({ name, version, piPocket: { module, api: 2 } }),
+        ...files,
+    });
+    const tarball = `https://registry.npmjs.org/${name}/-/${module}-${version}.tgz`;
+    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+    const metadata = JSON.stringify({ name, version, dist: { tarball, integrity } });
+    const registry = new Map<string, Buffer>([
+        [
+            `https://registry.npmjs.org/${name.replace("/", "%2f")}/${version}`,
+            Buffer.from(metadata),
+        ],
+        [tarball, bytes],
+    ]);
+
+    app.gallery.fetch = async (address: string) =>
+        registry.has(address)
+            ? new Response(new Uint8Array(registry.get(address)!))
+            : new Response("not found", { status: 404 });
+
+    return `${name}@${version}`;
+}
+
+/** Pi installs or updates the package, and the owner taps its card. Gives the notice's hint. */
+async function npm(pi: Session, action: "install" | "update", spec: string) {
+    const card = await pi.ask({ kind: "npm", action, package: spec });
+
+    assert.ok(card, "a card");
+
+    const reply = await post(`approvals/${encodeURIComponent(card.id)}`, {
+        source: "app",
+        allow: true,
+        customization: true,
+        group: {
+            schema: "npm",
+            digest: (card.customization as unknown as { npm: { digest: string } }).npm.digest,
+        },
+    });
+
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+
+    const text = await pi.done();
+
+    assert.match(text, /is on\. Its server part loaded/);
+
+    return pi.tab.events.findLast((each) => each.event === "customization")!
+        .data as unknown as Hint & { npmUndo: string };
+}
+
+test("the notice's Undo of an npm update that migrated a store waits for the store's card", async () => {
+    const pi = await session();
+
+    await npm(pi, "install", publish("stock", "1.0.0", events("stock", 1)));
+    await put("stock", "old");
+
+    const hint = await npm(pi, "update", publish("stock", "2.0.0", events("stock", 2)));
+    const press = () => undo({ file: hint.file, undo: hint.npmUndo });
+
+    await put("stock", "new");
+    assert.equal(hint.restoresStore, true);
+    assert.equal((await press()).body.asks, true, "a card before store writes are lost");
+
+    const first = await cardOf(pi);
+
+    assert.deepEqual(await rows("stock"), ["new", "old"], "nothing is undone before the tap");
+    await answer(first, "stock", false);
+    await until(() => app.approvals.forConversation(pi.id).length === 0, "the decline");
+    assert.equal(await version("stock"), 2);
+    assert.deepEqual(await rows("stock"), ["new", "old"]);
+
+    assert.equal((await press()).status, 200, "a decline keeps the Undo");
+    await answer(await cardOf(pi), "stock", true);
+    await until(
+        () =>
+            pi.tab.events.some(
+                ({ event, data: said }) =>
+                    event === "customization" &&
+                    said.kind === "app_undone" &&
+                    said.undo === hint.npmUndo &&
+                    said.error === undefined,
+            ),
+        "the tab hears of the Undo",
+    );
+    assert.equal(await version("stock"), 1);
+    assert.deepEqual(await rows("stock"), ["old"]);
+    assert.equal((await press()).status, 409, "the token is used");
+});
+
+for (const args of [
+    { kind: "extension_staged", action: "undo" },
+    { kind: "change", action: "undo" },
+]) {
+    test(`Pi's Undo (${args.kind}) of an npm update that migrated a store waits for the same card`, async () => {
+        const pi = await session();
+        const module = args.kind === "change" ? "barrel" : "crate";
+
+        await npm(pi, "install", publish(module, "1.0.0", events(module, 1)));
+        await put(module, "old");
+        await npm(pi, "update", publish(module, "2.0.0", events(module, 2)));
+        await put(module, "new");
+
+        const card = await pi.ask({ ...args, file: `${module}.ts` });
+
+        assert.ok(card, "a card");
+        assert.deepEqual(await rows(module), ["new", "old"]);
+        await answer(card, module, true);
+        await pi.done();
+        assert.equal(await version(module), 1);
+        assert.deepEqual(await rows(module), ["old"]);
+    });
+}
+
+test("the Undo of a held save that migrated a store waits for the card, and puts the snapshot back", async () => {
+    const pi = await session();
+
+    await change(pi, "cellar", shelf("cellar", 1));
+    await put("cellar", "old");
+    app.config.setPiUpdates(app.config.extensionActivations["cellar.ts"]!.transformation!, false);
+
+    // The owner's own save of both files: it waits, and version 1 runs on.
+    for (const [path, text] of Object.entries(shelf("cellar", 2))) {
+        writeFileSync(join(dropIns, path), text);
+    }
+
+    await until(() => app.loader.held("cellar.ts"), "the save to be held");
+    assert.equal(await version("cellar"), 1);
+
+    const card = await pi.ask({ action: "apply", file: "cellar.ts", summary: "Saved" });
+
+    assert.ok(card, "a held save asks");
+
+    const reply = await pi.tap(card);
+
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    await pi.done();
+    assert.equal(await version("cellar"), 2);
+    await put("cellar", "new");
+
+    const hint = reply.body.customization as Hint;
+
+    assert.equal(hint.restoresStore, true);
+    assert.deepEqual(await undo(hint), { status: 200, body: { asks: true } });
+
+    const store = await cardOf(pi);
+
+    assert.deepEqual(await rows("cellar"), ["new", "old"]);
+    await answer(store, "cellar", true);
+    await until(async () => (await version("cellar")) === 1, "version 1 back", 10_000);
+    assert.deepEqual(await rows("cellar"), ["old"]);
+    assert.equal(
+        readFileSync(join(dropIns, "cellar.ts"), "utf8"),
+        shelf("cellar", 1)["cellar.ts"],
+        "the files from before the save are back",
+    );
+});
+
+test("a group's Undo after a schema step of web.data puts the store and version 1 back", async () => {
+    const pi = await session();
+    const spec = { helper: "_words.ts", members: ["north.ts", "south.ts"] };
+
+    const files = (module: string, step: 1 | 2) => {
+        const made = shelf(module, step);
+
+        return {
+            ...made,
+            [`${module}.ts`]: `import { word } from "./_words.ts";\n\nexport { word };\n${made[`${module}.ts`]}`,
+        };
+    };
+
+    const write = (folder: string, all: Record<string, string>) => {
+        for (const [path, text] of Object.entries(all)) {
+            mkdirSync(dirname(join(folder, path)), { recursive: true });
+            writeFileSync(join(folder, path), text);
+        }
+    };
+
+    write(dropIns, {
+        "_words.ts": "export const word = 1;\n",
+        ...files("north", 1),
+        ...files("south", 1),
+    });
+
+    for (const file of spec.members) {
+        await until(() => app.loader.list().some((each) => each.file === file), file);
+        await app.setExtensionEnabled(owner(app), file, true);
+    }
+
+    await put("north", "old");
+    await put("south", "old");
+    write(beginGroup(dropIns, spec).folder, {
+        "_words.ts": "export const word = 2;\n",
+        ...files("north", 2),
+    });
+
+    const group = async (action: "apply" | "undo") => {
+        const card = await pi.ask({
+            kind: "extension_group",
+            file: spec.helper,
+            action,
+            summary: "Words",
+        });
+
+        assert.ok(card, "a card");
+
+        const reply = await post(`approvals/${encodeURIComponent(card.id)}`, {
+            source: "app",
+            allow: true,
+            customization: true,
+            connection: pi.tab.client.connection,
+            group: {
+                schema: "group-2",
+                digest: (card.customization as unknown as { group: { digest: string } }).group
+                    .digest,
+            },
+        });
+
+        assert.equal(reply.status, 200, JSON.stringify(reply.body));
+
+        return { card: card.customization.summary, said: await pi.done() };
+    };
+
+    await group("apply");
+    assert.deepEqual([await version("north"), await version("south")], [2, 1]);
+    await put("north", "new");
+    await put("south", "new");
+
+    const undone = await group("undo");
+
+    assert.match(
+        undone.card,
+        /Undo puts the owned store of north back to its snapshot from before this change: store writes saved since then are lost\./,
+    );
+    assert.deepEqual([await version("north"), await version("south")], [1, 1], undone.said);
+    assert.deepEqual(await rows("north"), ["old"]);
+    assert.deepEqual(await rows("south"), ["new", "old"], "a store with no step keeps its rows");
 });
 
 test(
