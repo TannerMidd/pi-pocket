@@ -18,7 +18,6 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
-    renameSync,
     rmSync,
     writeFileSync,
 } from "node:fs";
@@ -91,7 +90,7 @@ import {
     receiptModule,
     receiptPath,
     removeFolder,
-    sealFolder,
+    sealInto,
     verifyArtifacts,
     writeApprovals,
 } from "./dep-receipt.ts";
@@ -1321,8 +1320,7 @@ export class MachineBuilder {
                     ]),
                 ]),
             );
-            sealFolder(part);
-            renameSync(part, folder);
+            sealInto(part, folder);
         } catch (error) {
             removeFolder(part);
 
