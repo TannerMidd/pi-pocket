@@ -1143,21 +1143,21 @@ test("a knot of a type that is not declared since the start stays archived besid
     assert.equal(made.status, 201, made.text);
 
     // After a restart with its module off, nothing declared acme-gone.theme: whether it overrides is not known.
-    const { catalog } = app.depth.knots!.service;
+    const { store } = app.depth.knots!;
     const live = newKnotId();
     const old = newKnotId();
 
-    await catalog.commit(async (_tx, items) => {
-        const row = items[made.json.id]!;
+    await store.commit(async (draft) => {
+        const row = draft.row(made.json.id)!;
 
-        items[live] = { ...row, id: live, type: "acme-gone.theme", name: "Dark" };
-        items[old] = {
-            ...row,
+        draft.add({ ...structuredClone(row), id: live, type: "acme-gone.theme", name: "Dark" });
+        draft.add({
+            ...structuredClone(row),
             id: old,
             type: "acme-gone.theme",
             name: "Light",
             archivedAt: row.createdAt,
-        };
+        });
     });
 
     const back = await call(me, "PUT", `/api/knots/${old}/archived`, { archived: false });
