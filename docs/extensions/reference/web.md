@@ -257,7 +257,7 @@ client(entry: string, options?: { access?: WebAccess; transcript?: true; editor?
 
 Since 0.14.0 · Stable
 
-Sets the module's browser module. A module has one browser module at most.
+Sets the module's browser module. A module has one browser module at most. With a manifest (beta 5), the host starts the manifest's `browser.entry` at the end of the load, with its options, when the module did not call `client` itself: no call is needed.
 
 - `entry` is the name of a file or folder immediately beside the module. It must not be a link. [Names](names.md#browser-modules) gives the characters that it can have.
 - A `.js` or `.mjs` file is served alone.
@@ -486,7 +486,7 @@ agentFacet?(entry: string, options?: AgentFacetOptions): void;
 
 Since 1.0.0 · Deprecated: use the manifest's `agent.entry`, which Pi Pocket reads as this.
 
-Declares the module's agent facet, a file in the module's own folder that runs in each session's agent process. Feature `agentFacets`.
+Declares the module's agent facet, a file in the module's own folder that runs in each session's agent process. Feature `agentFacets`. With a manifest, the host starts `agent.entry` at the end of the load, with `subagents` and `timeoutMs` from the manifest, when the module did not call `agentFacet` itself: no call is needed, and the entry loads once.
 
 ### `agentRpc`
 
@@ -541,6 +541,10 @@ readonly data: WebData;
 Unreleased · Experimental
 
 The module's tables, declared in its manifest (`pocket.json`, or `package.json#piPocket`): `table(name)` for rows, queries and watches, `transaction(caller, writes)` for several tables in 1 step, `job(key, writes)` for work with no request, and `onReady(ready)`. The host picks each table's storage tier once, and never moves it.
+
+- **A write needs a route that can write.** A `transaction`, `put` or `delete` with a route request checks that route's access at `steer`, and refuses a `GET`. A route with `access: "view"` reads and never writes: its write answers 403. Give a route that writes the owner's default access or `access: "steer"`. When the module's own rule decides (a knot capability that the host checked before a knot action, or the owner's setting), write with a `job`.
+- **A job reads too.** The `tx` of a `job` has `get(table, key)` and `query(table, query)`: the module's own server code, with no request (a runner, also after a restart), so no person's role applies. It reads only the tables that a job may write (no row grants, no `ref`, no conversation scope), as they are committed now, and it queries only on an index: the `where` fields are the first fields of an index of the manifest (or of the key), and the `orderBy` fields come next in it. A job with reads alone and no key writes and records nothing.
+- **Mixed with `web.store` and `web.records`.** In the deprecation period a module can keep some names on `web.store` or `web.records` and use `web.data.table` for the others. The manifest declares them all in `data.tables`. Each name has 1 API: a name that both sides take does not load. The store tables of both sides are 1 store.
 
 ### `native`
 

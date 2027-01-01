@@ -87,7 +87,8 @@ export default function setup(_host: Host, web: Web) {
 - Each call takes the request (or the running tool call) as its first argument. The host checks access with it before a write.
 - Get the table while the module loads, but do not read it then: the call rejects until the module is live. Put such work in `web.data.onReady(fn)`.
 - To write several tables together, use `web.data.transaction(request, (tx) => { tx.put(a, row); tx.put(b, other); })`. They all go in, or none does.
-- For work with no request (a runner, a timer), use `web.data.job(key, (tx) => …)`. Give a `key` when the work can run twice: a used key answers the first result again.
+- A route with `access: "view"` reads and never writes: a write there answers 403. A route that writes has the owner's default access, or `access: "steer"`.
+- For work with no request (a runner, a timer), use `web.data.job(key, (tx) => …)`. Give a `key` when the work can run twice: a used key answers the first result again. In a job, `await tx.get(table, key)` and `await tx.query(table, { where, orderBy })` read with no request (a query only on an index).
 
 ## 4. The browser entry
 

@@ -54,7 +54,7 @@ The host picks the storage for each table once, at the first sight of its name, 
 
 Agents and browsers read only what the manifest declares (`agent.reads`, `browser.reads`): the tables, the fields, and for an agent the tools that may read. A table with no row grants and no knot rule has no audience check, so the host lets an agent read it only when the owner alone sees the session, and a browser only in the owner's tabs. For reads that other people share, declare `share: "rows"` or a knot rule, or serve the rows from your own route.
 
-`web.data.transaction(request, writes)` writes several tables in 1 step, for a live request or tool call. `web.data.job(key, writes)` is for work with no request: a runner or a timer. A job writes only tables with no row grants and no `ref`, and for knots only their summaries. A used `key` answers its first result and never writes twice.
+`web.data.transaction(request, writes)` writes several tables in 1 step, for a live request or tool call. A route with `access: "view"` reads and never writes: a write there answers 403, so give a route that writes `steer` access or the owner's default. `web.data.job(key, writes)` is for work with no request: a runner or a timer. A job writes only tables with no row grants and no `ref`, and for knots only their summaries; its `tx.get` and `tx.query` read those tables with no request (a query only on an index). A used `key` answers its first result and never writes twice.
 
 No table call waits while the module loads: it rejects at once. Use `web.data.onReady(fn)` for work that must wait until the module is live.
 
