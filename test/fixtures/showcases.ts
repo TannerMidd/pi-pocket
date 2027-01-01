@@ -49,6 +49,30 @@ export const showcaseSkip: string | false =
     showcaseRoot === undefined &&
     "the showcases are not here: set PI_POCKET_SHOWCASES to the folder with wickshade-studio/ and data-lab/";
 
+/** The ported showcases (design §7): `PI_POCKET_SHOWCASE_PORTS`, or `showcase-ports/` beside the showcases. */
+export const portRoot: string | undefined = [
+    process.env.PI_POCKET_SHOWCASE_PORTS,
+    showcaseRoot === undefined ? undefined : join(showcaseRoot, "showcase-ports"),
+].find(
+    (folder) =>
+        folder !== undefined &&
+        folder !== "" &&
+        Object.keys(SHOWCASES).every((name) => existsSync(join(folder, name, "extensions"))),
+);
+
+/** Why a port test cannot run here, or false. */
+export const portSkip: string | false =
+    portRoot === undefined &&
+    "the ported showcases are not here: set PI_POCKET_SHOWCASE_PORTS to the folder with wickshade-studio/ and data-lab/";
+
+function ports(): string {
+    if (portRoot === undefined) {
+        throw new Error(portSkip || "No ports.");
+    }
+
+    return portRoot;
+}
+
 function root(): string {
     if (showcaseRoot === undefined) {
         throw new Error(showcaseSkip || "No showcases.");
@@ -131,8 +155,13 @@ function failedNames(output: string): string[] {
  * here (`showcase-resolve.mjs`) instead of the showcase's own hook, which points at another checkout. The child has no
  * time limit of the runner's (it gets no `--test-timeout`): a slow machine makes a run long, not failed.
  */
-export async function runOwnTests(name: Showcase, files = OWN_TESTS[name]): Promise<OwnTestRun> {
-    const first = await runOnce(name, files, []);
+export async function runOwnTests(
+    name: Showcase,
+    files: readonly string[] = OWN_TESTS[name],
+    port = false,
+): Promise<OwnTestRun> {
+    const runOnce = (extra: readonly string[]) => runIn(name, files, extra, port);
+    const first = await runOnce([]);
     const failed = failedNames(first.output);
 
     if (
@@ -146,7 +175,7 @@ export async function runOwnTests(name: Showcase, files = OWN_TESTS[name]): Prom
     let output = first.output;
 
     for (const test of failed) {
-        const again = await runOnce(name, files, [`--test-name-pattern=^${escape(test)}$`]);
+        const again = await runOnce([`--test-name-pattern=^${escape(test)}$`]);
 
         output += `\n--- ${test}, again alone ---\n${again.output}`;
 
@@ -167,16 +196,21 @@ export async function runOwnTests(name: Showcase, files = OWN_TESTS[name]): Prom
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function runOnce(
+/**
+ * 1 run of a showcase's tests. A port (`port`) runs in its copy with no hook: its `node_modules/pi-pocket` resolves
+ * `pi-pocket/testing` and `pi-pocket/api/*`, as an npm dev dependency would.
+ */
+function runIn(
     name: Showcase,
     files: readonly string[],
     extra: readonly string[],
+    port: boolean,
 ): Promise<Omit<OwnTestRun, "retried">> {
-    const hook = join(checkout, "test/fixtures/showcase-resolve.mjs");
+    const hook = port ? [] : ["--import", join(checkout, "test/fixtures/showcase-resolve.mjs")];
     // Under `node --test`, NODE_TEST_CONTEXT makes a child test run report to its parent: the child reports alone.
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    const child = spawn(process.execPath, ["--import", hook, "--test", ...extra, ...files], {
-        cwd: join(root(), name),
+    const child = spawn(process.execPath, [...hook, "--test", ...extra, ...files], {
+        cwd: join(port ? ports() : root(), name),
         env: { ...env, NODE_OPTIONS: "" },
         stdio: ["ignore", "pipe", "pipe"],
     });

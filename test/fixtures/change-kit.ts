@@ -90,6 +90,27 @@ export async function changeWorld(data: string): Promise<ChangeWorld> {
 
     await app.attach(tab.client);
 
+    // The tab's side of each trial: a browser part's setup is "prepared", then "started" once live (as a tab whose
+    // setup passes answers). No browser code runs in this fake tab.
+    let answered = 0;
+    const answerTrials = setInterval(() => {
+        const hints = tab.events
+            .filter(
+                ({ event, data }) =>
+                    event === "customization" && data.kind === "extension_candidate",
+            )
+            .map(({ data }) => data as { file: string; nonce: string; live?: true });
+
+        for (const hint of hints.slice(answered)) {
+            void post(`extensions/${hint.file}/browser`, {
+                nonce: hint.nonce,
+                outcome: hint.live ? "started" : "prepared",
+            });
+        }
+
+        answered = hints.length;
+    }, 50);
+
     async function call(args: object): Promise<string> {
         const sent = await post(`c/${id}/submit`, {
             text: `apply ${JSON.stringify(args)}`,
@@ -175,6 +196,7 @@ export async function changeWorld(data: string): Promise<ChangeWorld> {
         },
         call,
         async close() {
+            clearInterval(answerTrials);
             server.closeAllConnections();
             server.close();
             await app.close();
