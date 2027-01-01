@@ -5,16 +5,24 @@
  *   window of the newest 1,024 ops, the ops each retained snapshot still holds pending (pinned), and the highest op ever
  *   dropped from the window, so that a restore never applies an op a second time (`owned-store-intents.ts`).
  * - `pocket.store-mirror.<module>`: the keys a module keeps in Durable through `kv.patch` intents.
+ * - `pocket.data-job-key.<module>`: 1 document for each key of a `web.data.job` that Durable applied, by its op, with
+ *   its outcome. It has no window: a used key answers again however many ops came after it.
  *
- * Both are session documents of the server, written only by the host. Beta 3 ignores them.
+ * All are session documents of the server, written only by the host. Beta 3 ignores them.
  */
 import type { JsonValue } from "@earendil-works/chord/json";
-import { type CheckpointInfo, defineDoc } from "@earendil-works/pi-durable";
+import {
+    type CheckpointInfo,
+    defineDoc,
+    defineDocFamily,
+    type Tx,
+} from "@earendil-works/pi-durable";
 
 /** The kind prefixes of owned stores' documents. */
 export const OWNED_STORE_DOC_KINDS = Object.freeze({
     opLedger: "pocket.store-op-ledger.",
     mirror: "pocket.store-mirror.",
+    jobKey: "pocket.data-job-key.",
 });
 
 /** How many applied ops the ledger keeps beside its pins (depth design §1(b)). */
@@ -35,6 +43,9 @@ export type StoreOpLedgerState = {
     pinned: Record<string, StoreOpLedgerItem[]>;
     awaitingPin: Record<string, { op: string; opSeq: number }[]>;
 };
+
+/** What became of a job's key. Only `applied`: the store keeps the keys that wait or are set aside. */
+export type JobKeyState = { outcome: string };
 
 export type StoreMirrorState = {
     namespaces: Record<string, Record<string, JsonValue>>;
@@ -57,6 +68,7 @@ const emptyLedger = (): StoreOpLedgerState => ({
 
 const ledgers = new Map<string, ReturnType<typeof makeLedger>>();
 const mirrors = new Map<string, ReturnType<typeof makeMirror>>();
+const jobKeys = new Map<string, ReturnType<typeof makeJobKey>>();
 
 const makeLedger = (module: string) =>
     defineDoc<StoreOpLedgerState>({
@@ -75,6 +87,48 @@ const makeMirror = (module: string) =>
         initial: () => ({ namespaces: {} }),
         ...rebased,
     });
+
+const makeJobKey = (module: string) =>
+    defineDocFamily<JobKeyState, string>({
+        kind: `${OWNED_STORE_DOC_KINDS.jobKey}${module}`,
+        version: 1,
+        scope: "session",
+        family: true,
+        initial: (outcome) => ({ outcome }),
+        checkpointWhen: () => false,
+    });
+
+/** `pocket.data-job-key.<module>`, by the job's op (`job:<key>`). */
+export function jobKeyDoc(module: string) {
+    let doc = jobKeys.get(module);
+
+    if (doc === undefined) {
+        doc = makeJobKey(module);
+        jobKeys.set(module, doc);
+    }
+
+    return doc;
+}
+
+/**
+ * Keeps the outcome of a job's op for good, in the commit that applies it. False when the key is used already. Only the
+ * op that names the key (`job:<key>`): its later intents (`job:<key>.1`) and other ops have no key to give again.
+ */
+export async function useJobKey(tx: Tx, module: string, op: string): Promise<boolean> {
+    if (!/^job:[^.]+$/.test(op)) {
+        return true;
+    }
+
+    const key = await tx.doc(jobKeyDoc(module), op, "");
+
+    if (key.outcome !== "") {
+        return false;
+    }
+
+    key.outcome = "applied";
+
+    return true;
+}
 
 /** `pocket.store-op-ledger.<module>`. */
 export function storeOpLedgerDoc(module: string) {

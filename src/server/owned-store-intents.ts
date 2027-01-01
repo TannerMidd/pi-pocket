@@ -47,6 +47,7 @@ import {
     storeMirrorDoc,
     storeOpLedgerDoc,
     type StoreOpLedgerState,
+    useJobKey,
 } from "./owned-store-docs.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -1465,6 +1466,7 @@ export class IntentJournal {
                     continue;
                 }
 
+                await useJobKey(tx, this.module, intent.op);
                 await executors[index]!.apply(tx, this.module, intent.payload);
 
                 const entry = recordLedgerOp(ledger, intent, {
