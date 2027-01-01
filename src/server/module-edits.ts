@@ -173,6 +173,10 @@ export function wider(allowed: ModuleReach, next: ModuleReach): string[] {
         more.push("its agent entry runs in subagents too");
     }
 
+    if (next.provides !== undefined && next.provides !== allowed.provides) {
+        more.push(`it provides the service ${next.provides}`);
+    }
+
     if (next.quotaMiB !== undefined && next.quotaMiB > (allowed.quotaMiB ?? 0)) {
         more.push(`its store may hold ${next.quotaMiB} MiB`);
     }

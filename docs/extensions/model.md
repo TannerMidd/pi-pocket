@@ -34,6 +34,8 @@ A change is the only way that new code goes live:
 3. The tab that tapped runs a trial of those exact files.
 4. The change goes live. **Undo** in the notice takes it back. When the change migrated a table, Undo also puts the store back to its snapshot, and rows saved since then are lost: it asks with a card first.
 
+A new version's code can run within the powers that the owner approved: with "Let Pi update this app" on, an edit or a save loads, is tried, and goes live with no card. Wider powers wait for the card. Before the import, the host compares the manifest with the approved one. Before it publishes the loaded version, it compares what the version registered (routes and their access, a public page, tools, commands, services, the agent entry's services and subagents, the browser part's access, the store quota) with the approved version. Until the card, no wider registration has an effect: no new route answers, and no new page, tool or service shows. The version before keeps running.
+
 **Turn on** also applies the app's look in that tab; **Turn on without this look** keeps the person's own choices. If 1 member fails its trial, the whole app goes back. A machine build with no OS network sandbox (Windows, and Linux without user namespaces) needs a second card for the built files.
 
 ### 4. Tools and prompt

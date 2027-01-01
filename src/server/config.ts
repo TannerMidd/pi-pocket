@@ -60,6 +60,8 @@ export interface ModuleReach {
     facet?: { services: string[]; subagents?: true };
     /** Its store's quota in MiB (`web.store`, the manifest's `data.quotaMiB`). */
     quotaMiB?: number;
+    /** The service that it provides (`web.provide`): its capability, else the module's name. */
+    provides?: string;
 }
 
 /** The owner's edit of one of the app's own modules (`module-edits.ts`): having one is their yes to it. */

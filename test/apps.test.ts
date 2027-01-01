@@ -675,3 +675,145 @@ test("a wider power always asks: a direct save, a reload, a restart, a staged ed
     await until(() => app.loader.held("widen.ts"), "the save to be held");
     assert.ok(!said("widen").includes("import 5"));
 });
+
+test("a wider registration has no effect before its card: no route answers and no page, tool or service shows, during import and setup or after", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    const s = await session();
+    const gate = globalThis as { gated?: Promise<void>; entered?: boolean };
+    const viewer = { role: "viewer" as const };
+
+    await s.send({ action: "begin", file: "gated.ts" });
+    await s.done();
+    draft(
+        "gated",
+        moduleFiles("gated", "gates", 'web.route("GET", "data", () => ({ secret: 1 }));'),
+    );
+    assert.equal(
+        (await s.tap((await s.ask({ action: "apply", app: "gates", summary: "On" }))!)).status,
+        200,
+    );
+    await s.done();
+
+    // The save keeps the manifest, and in its setup registers more: a route for viewers, a wider access, a public
+    // page, a service and a tool. Its setup waits, so the checks run while it is in the middle of it.
+    let open!: () => void;
+
+    gate.gated = new Promise<void>((done) => (open = done));
+    gate.entered = false;
+    writeFileSync(
+        join(dropIns, "gated.ts"),
+        `import { appendFileSync } from "node:fs";
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+appendFileSync(${JSON.stringify(join(marks, "gated"))}, "import 2\\n");
+export default async (_host: any, web: any) => {
+    web.route("GET", "data", () => ({ secret: 1 }), { access: "view" });
+    web.route("GET", "extra", () => ({ extra: 1 }), { access: "view" });
+    web.publicPage(() => ({ html: "x" }));
+    web.provide({ count: () => 1 });
+    (globalThis as any).entered = true;
+    await (globalThis as any).gated;
+    return defineExtension({
+        name: "gated",
+        tools: [defineTool({ name: "gated_peek", description: "Peek.", parameters: obj({}), execute: async () => ({ output: [] }) })],
+    });
+};
+`,
+    );
+    await until(() => gate.entered === true, "the setup to start");
+
+    const nothingWider = () => {
+        assert.equal(app.webs.match("gated", "GET", ["extra"], viewer), undefined, "no new route");
+        assert.equal(
+            app.webs.match("gated", "GET", ["data"], viewer),
+            undefined,
+            "no wider access",
+        );
+        assert.equal(app.webs.publicPage("gated"), undefined, "no public page");
+        assert.equal(app.webs.provider("gated"), undefined, "no service");
+        assert.ok(
+            !app.loader.list().some((each) => JSON.stringify(each).includes("gated_peek")),
+            "no tool",
+        );
+    };
+
+    nothingWider();
+    open();
+    await until(
+        () => app.loader.list().find((each) => each.file === "gated.ts")?.error !== undefined,
+        "the wider version to be refused",
+    );
+    nothingWider();
+    assert.ok(
+        app.webs.match("gated", "GET", ["data"], { role: "owner" }),
+        "the approved version runs",
+    );
+    delete gate.gated;
+});
+
+test("held saves of 2 members: when the later one fails after the tap, the earlier one goes back", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    const s = await session();
+
+    for (const module of ["ahead", "behind"]) {
+        await s.send({ action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, moduleFiles(module, "relay"));
+    }
+
+    assert.equal(
+        (await s.tap((await s.ask({ action: "apply", app: "relay", summary: "On" }))!)).status,
+        200,
+    );
+    await s.done();
+    app.config.setPiUpdates(key("ahead")!, false);
+
+    const save = (module: string, extra: string) =>
+        writeFileSync(
+            join(dropIns, `${module}.ts`),
+            moduleFiles(module, "relay", extra, "2")[`${module}.ts`]!,
+        );
+
+    save("ahead", "");
+    save("behind", 'throw new Error("behind fails");');
+    await until(
+        () => app.loader.held("ahead.ts") && app.loader.held("behind.ts"),
+        "both saves held",
+    );
+
+    const card = await s.ask({ action: "apply", app: "relay", summary: "Both saves" });
+
+    assert.match(card!.customization.summary, /ahead\.ts: saved on disk/);
+    assert.match(card!.customization.summary, /behind\.ts: saved on disk/);
+
+    const reply = await s.tap(card!);
+
+    assert.equal(reply.status, 409, JSON.stringify(reply.body));
+    assert.match(await s.done(), /behind fails.*The whole app relay went back/s);
+
+    const setups = said("ahead").filter((line) => line.startsWith("setup"));
+
+    assert.deepEqual(setups, ["setup 1", "setup 2", "setup 1"], "ahead went live, then back");
+    assert.match(readFileSync(join(dropIns, "ahead.ts"), "utf8"), /setup 1/);
+    assert.equal(
+        said("behind")
+            .filter((line) => line.startsWith("setup"))
+            .at(-1),
+        "setup 2",
+    );
+    assert.match(readFileSync(join(dropIns, "behind.ts"), "utf8"), /setup 1/);
+});

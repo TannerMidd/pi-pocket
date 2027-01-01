@@ -1894,6 +1894,7 @@ export class ExtensionWebs {
                 .filter((command) => command.scope === "conversation")
                 .map((command) => `/${command.name}`),
             ...names,
+            ...(part.service !== undefined && { provides: part.capability ?? part.module }),
             ...(facet !== undefined && {
                 facet: {
                     services: [...facet.options.services],
