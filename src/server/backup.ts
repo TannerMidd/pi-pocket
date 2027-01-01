@@ -1,7 +1,7 @@
 /**
  * `pi-pocket backup --verify` (design §2.2 step 1, contract 3): with the server stopped, copy the data folder, open the
- * copy read-only, and check it against the live folder: every file byte for byte, every Durable document by a SHA-256 of
- * its value, and the knot, link and grant counts. Only a copy that passes gets the marker `backup-verified.json` in the
+ * copy read-only, and check it against the live folder: every file byte for byte (the data engine's tier pins
+ * `data-tiers.json` too), every Durable document by a SHA-256 of its value, and the knot, link and grant counts. Only a copy that passes gets the marker `backup-verified.json` in the
  * live folder (`BackupMarker`). Beta 5 moves knots to the host tables only with a marker that still matches the live
  * catalog (`knot-migration.ts`); with none, knots stay read-only. The desktop updater runs the same step.
  */

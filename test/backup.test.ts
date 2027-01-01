@@ -10,6 +10,7 @@ import { after, test } from "node:test";
 import { promisify } from "node:util";
 import { KNOT_STORE } from "../src/server/api/data.ts";
 import { backupDataFolder, inspectData, verifyCopy } from "../src/server/backup.ts";
+import { TIER_PINS_FILE } from "../src/server/data-web.ts";
 import { KnotCatalogDoc } from "../src/server/docs.ts";
 import { newKnotId } from "../src/server/knot-catalog.ts";
 import { migrationHooks } from "../src/server/knot-migration.ts";
@@ -52,6 +53,11 @@ test("a verified backup opens, matches its counts and hashes, and a changed byte
         migrationHooks.paused = false;
     }
 
+    // The data engine's tier pins (`data-tiers.json`, Track A1) are stored data: the copy keeps and checks them.
+    const pins = `${JSON.stringify({ version: 1, modules: { notes: { notes: "store" } } })}\n`;
+
+    writeFileSync(join(world.data, TIER_PINS_FILE), pins);
+
     // The command line, as the owner runs it.
     const to = join(root, "backup-1");
     const cli = await run(
@@ -75,13 +81,21 @@ test("a verified backup opens, matches its counts and hashes, and a changed byte
     assert.ok(Object.keys(marker.documents).length > 3);
     await verifyCopy(world.data, to);
 
-    // 1 changed byte in the copy fails the check.
-    const file = join(to, "config.json");
-    const bytes = readFileSync(file);
+    assert.equal(readFileSync(join(to, TIER_PINS_FILE), "utf8"), pins);
 
-    bytes[bytes.length - 2]! ^= 1;
-    writeFileSync(file, bytes);
-    await assert.rejects(verifyCopy(world.data, to), /config\.json is not the same/);
+    // 1 changed byte in the copy fails the check: in the config, and in the tier pins.
+    for (const name of ["config.json", TIER_PINS_FILE]) {
+        const file = join(to, name);
+        const bytes = readFileSync(file);
+
+        bytes[bytes.length - 2]! ^= 1;
+        writeFileSync(file, bytes);
+        await assert.rejects(verifyCopy(world.data, to), new RegExp(`${name} is not the same`));
+        bytes[bytes.length - 2]! ^= 1;
+        writeFileSync(file, bytes);
+    }
+
+    await verifyCopy(world.data, to);
 
     // An existing folder is never written over.
     await assert.rejects(
