@@ -301,7 +301,8 @@ test("an npm build with a native addon: two cards, the addon's check, update, of
         import("../src/server/npm-package.ts").then(({ npmPackage }) =>
             npmPackage(fetchStandIn as never, { name: "@test/glyph", version: "1.0.0" }),
         ),
-        /must build it on this machine/,
+        // The refusal names the build's real route.
+        /must build it on this machine\. Use the machine build \(POST \/api\/extensions\/build\/preview-lockfile\)\./,
     );
 
     const { lockfile, built } = await twoCards("install", "npm:@test/glyph@1.0.0");

@@ -97,7 +97,7 @@ export function createDepBuilder(app: PocketApp): DepBuilder {
     const refuse = (name: string) =>
         new HttpError(
             400,
-            `${name} declares piPocket.build: Pi Pocket must build it on this machine. Use the machine build (POST /api/extensions/build/preview).`,
+            `${name} declares piPocket.build: Pi Pocket must build it on this machine. Use the machine build (POST /api/extensions/build/preview-lockfile).`,
         );
     const removeNpm = npmHooks.register(HOOK, {
         manifestKeys: ["build"],
