@@ -22,6 +22,8 @@ const named = new WeakMap();
 const words = new WeakMap();
 /** The views being drawn around a component, innermost first: `{ scope, spec, up }`. */
 const Drawing = createContext(null);
+/** The part where a whole-window view asks the host to draw its Decisions surface (`decisions.js`). */
+const DECISIONS_ANCHOR = "DecisionsAnchor";
 /** How deep a view may draw its own place: a tree's rows do, and one that never ends must. */
 const NESTED = 32;
 
@@ -250,7 +252,14 @@ function composition() {
             return `Render ${name} only once`;
         }
 
-        if (names.has("BuiltIn") || (name === "BuiltIn" && names.size)) {
+        // The host's Decisions surface goes where a view asks for it, also beside BuiltIn (beta 5 design §2.8).
+        if (name === DECISIONS_ANCHOR) {
+            return null;
+        }
+
+        const drawn = names.size - (names.has(DECISIONS_ANCHOR) ? 1 : 0);
+
+        if (names.has("BuiltIn") || (name === "BuiltIn" && drawn)) {
             return "Render BuiltIn or individual parts, not both";
         }
 

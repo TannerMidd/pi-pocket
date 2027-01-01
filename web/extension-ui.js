@@ -2320,13 +2320,19 @@ const dataStub = Object.freeze({
     },
 });
 
+/** The host's anchor (`decisions.js`), which `app.js` gives here: no import, so no cycle through the app's modules. */
+let hostAnchor = null;
+
+export function setDecisionsAnchor(component) {
+    hostAnchor = component;
+}
+
 /**
  * Where a whole-window view asks the host to draw its `Decisions` surface (`parts.DecisionsAnchor`, beta 5 design §2.8).
- * A stub until Track E lands `web/decisions.js`: it marks the place and draws nothing, so the decisions stay where
- * they are in beta 4.
+ * The workspace's `parts.DecisionsAnchor` is the same place. Before the app gives it, a hidden mark that draws nothing.
  */
 export function DecisionsAnchor() {
-    return h("i", { "data-part": "decisions-anchor", hidden: true });
+    return hostAnchor ? h(hostAnchor) : h("i", { "data-part": "decisions-anchor", hidden: true });
 }
 
 const ui = Object.freeze({

@@ -33,6 +33,7 @@ import {
     extensionLauncherItems,
     extPanelShown,
     safeMode,
+    setDecisionsAnchor,
 } from "./extension-ui.js";
 import { openFind } from "./find-open.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
@@ -114,11 +115,15 @@ import { announcePane, focusPane, paneRoutes, SessionPane } from "./session-pane
 import { sessionVisit } from "./store-state.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn, useWorkspaceFocus, workspaceView } from "./workspace-parts.js";
+import { Decisions, DecisionsAnchor, waitingModel } from "./decisions.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import { APPLE, Boot, BOTTOM_SHEETS, html, Icon, iconPath, usePresence } from "./ui.js";
 import { Topbar } from "./topbar.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
+
+// `parts.DecisionsAnchor` of a module's own views (`extension-ui.js`) is the host's anchor too.
+setDecisionsAnchor(DecisionsAnchor);
 
 provideCore("media", mediaService({ nextWidget, railWidgets }));
 provideCore(
@@ -898,6 +903,8 @@ function App() {
                   />`),
         RightWidgets: () =>
             !inPane && html`<${Drawn} name="widgets" /><${WidgetSlot} dock="right" />`,
+        // Where a whole-window view asks the host to draw its Decisions surface (`decisions.js`).
+        DecisionsAnchor: () => html`<${DecisionsAnchor} />`,
     };
     // Each side mount knows only its own availability. The workspace decides which share the screen, whether to
     // keep a closing panel, and where to put peeks. Track the requested surface separately for omitted-part recovery.
@@ -969,25 +976,41 @@ function App() {
 
         for (const item of model.panes) {
             if (item.id !== conversationId) {
+                // Each pane says which session it holds: the Decisions surface shows what waits there, unless the pane does.
                 if (interactive) {
-                    mounts[`session:${item.id}`] = () => html`<${SessionPane}
-                        key=${`${me.id}:${me.role}:${item.id}`}
-                        session=${item}
-                        open=${actions.open}
-                        active=${conversationId}
-                    />`;
+                    mounts[`session:${item.id}`] = () => html`<div
+                        data-open-session=${item.id}
+                        style="display:contents"
+                    >
+                        <${SessionPane}
+                            key=${`${me.id}:${me.role}:${item.id}`}
+                            session=${item}
+                            open=${actions.open}
+                            active=${conversationId}
+                        />
+                    </div>`;
                 }
 
                 if (listed) {
-                    mounts[`pane:${item.id}`] = () => html`<${WorkspacePane}
-                        key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
-                        session=${item}
-                        open=${actions.open}
-                    />`;
+                    mounts[`pane:${item.id}`] = () => html`<div
+                        data-open-session=${item.id}
+                        style="display:contents"
+                    >
+                        <${WorkspacePane}
+                            key=${`${me.id}:${me.role}:${state.streamId}:${item.id}`}
+                            session=${item}
+                            open=${actions.open}
+                        />
+                    </div>`;
                 }
             }
         }
     }
+
+    // What waits in the open sessions, for the workspace (`model.waiting`, `model.needsYou`) and the Decisions surface.
+    const paneIds = (model.panes ?? []).map((item) => item.id);
+
+    Object.assign(model, waitingModel(state, paneIds));
 
     const layout = [
         "layout",
@@ -1012,7 +1035,8 @@ function App() {
         <${LauncherHost} sideOccupied=${sideOccupied} sidebarOpen=${listBeside} />
     </div>
     ${!inPane && html`<${WidgetLayer} />`}
-    <${AssistantHost} />`;
+    <${AssistantHost} />
+    <${Decisions} view=${viewKey("workspace")} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
