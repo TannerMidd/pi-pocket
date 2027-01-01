@@ -725,3 +725,76 @@ test("a record op for a conversation that is gone never holds the store, and the
         await world.close();
     }
 });
+
+test("a retry of an op that no executor applies is refused, and the owner discards a quarantined or blocking intent", async (t) => {
+    const world = await openWorld(["ownedStores"]);
+
+    try {
+        await startEvents(t, world);
+        await durable(world, ["op-a"]);
+
+        // A quarantined knot op, while Knots is off: no executor here applies it.
+        let entry = world.app.depth.ownedStores!.registry.entry(STORE_MODULE);
+        const knotOp = (op: string) => ({
+            op,
+            opSeq: 50,
+            payload: { kind: "knot.retire", knotId: "knt_01900000-0000-7000-8000-000000000000" },
+        });
+
+        await entry.live().self.tx(async (tx) => {
+            tx.put(entry.live().reserved.quarantined, {
+                ...knotOp("op-knot"),
+                reason: "refused: for the test",
+                quarantinedAt: Date.now(),
+            });
+        }, BACKGROUND_CONTEXT);
+
+        const path = `extension-stores/${STORE_MODULE}`;
+        const retry = await world.call(`${path}/quarantined`, {
+            body: { op: "op-knot", action: "retry" },
+        });
+
+        assert.equal(retry.status, 409, retry.text);
+        assert.match(retry.text, /cannot apply knot\.retire intents now/);
+        // The store goes on, and the intent stays quarantined for the owner, who can discard it.
+        assert.deepEqual(await rowIds(world), ["d-op-a"]);
+        assert.deepEqual(
+            (await ok(world.call<{ quarantined: { op: string }[] }>(path))).quarantined.map(
+                ({ op }) => op,
+            ),
+            ["op-knot"],
+        );
+        await ok(world.call(`${path}/quarantined`, { body: { op: "op-knot", action: "discard" } }));
+
+        // An intent of that kind left by a crash blocks the store at the next start: the owner can discard it too.
+        await entry.live().self.tx(async (tx) => {
+            const { op, opSeq, payload } = knotOp("op-left");
+
+            tx.put(entry.live().reserved.intents, {
+                op,
+                opSeq,
+                at: Date.now(),
+                opKind: payload.kind,
+                payload,
+            });
+        }, BACKGROUND_CONTEXT);
+        await world.restart();
+        entry = world.app.depth.ownedStores!.registry.entry(STORE_MODULE);
+
+        const blocked = await world.call(`x/${STORE_MODULE}/rows`);
+
+        assert.equal(blocked.status, 503, blocked.text);
+        assert.match(blocked.text, /waits for the owner/);
+        await ok(world.call(`${path}/quarantined`, { body: { op: "op-left", action: "discard" } }));
+        assert.equal(entry.blocked, undefined);
+        assert.deepEqual(await rowIds(world), ["d-op-a"]);
+        await durable(world, ["op-b"]);
+
+        const state = await storeSeam(t, world).state(STORE_MODULE);
+
+        assert.deepEqual(state.quarantinedIntents, []);
+        assert.deepEqual(Object.keys(state.mirror.namespaces.ops ?? {}).sort(), ["op-a", "op-b"]);
+    } finally {
+        await world.close();
+    }
+});

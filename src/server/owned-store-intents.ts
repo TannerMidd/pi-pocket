@@ -719,9 +719,11 @@ export class IntentJournal {
     /**
      * The owner's choice for a quarantined intent, or for one that waits, in a turn of the queue. `retry` puts a
      * quarantined one back among the intents and decides them all again with the 4-case rule: an op that Durable has is
-     * never applied twice, and one too old to decide goes back to quarantine. `discard` drops a quarantined intent,
-     * and Durable never gets it. It also drops a waiting one (one that holds the ops after it), unless Durable already
-     * has its op: then it finishes as applied. Resolves with what the decision did (none for a quarantined discard).
+     * never applied twice, and one too old to decide goes back to quarantine. An op kind with no executor here (its
+     * feature is off) is refused (409), and the intent stays quarantined: as a waiting intent, it would hold every op
+     * of the store. `discard` drops a quarantined intent, and Durable never gets it. It also drops a waiting one (one
+     * that holds the ops after it), unless Durable already has its op: then it finishes as applied. Resolves with what
+     * the decision did (none for a quarantined discard).
      */
     settleQuarantined(
         op: string,
@@ -751,6 +753,13 @@ export class IntentJournal {
 
                 const payload = row.payload as DurableIntentOp;
                 const kind = String((payload as { kind?: unknown }).kind);
+
+                if (action === "retry" && this.#ops.get(kind) === undefined) {
+                    throw new HttpError(
+                        409,
+                        `Pi Pocket cannot apply ${kind} intents now: turn on the feature that applies them, then retry op ${op}.`,
+                    );
+                }
 
                 tx.delete(tables.quarantined, { op });
 
