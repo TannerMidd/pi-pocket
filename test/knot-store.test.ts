@@ -813,10 +813,21 @@ test("at the cap, a query reads an index, not every knot, with a p95 under 20 ms
         ) => {
             const times: number[] = [];
 
-            // Warm up, then settle: the first reads fill the caches of the query path, and what the writes before
-            // started (commit listeners, a checkpoint) ends before the window that counts.
-            for (let round = 0; round < 5; round++) {
+            // Warm up until the reads settle (5 in a row, the slowest at most 2 times their median; 50 at most), then
+            // settle: what the writes before started (commit listeners, a checkpoint) ends before the window counts.
+            const warm: number[] = [];
+
+            for (let round = 0; round < 50; round++) {
+                const started = performance.now();
+
                 await run();
+                warm.push(performance.now() - started);
+
+                const last = warm.slice(-5).toSorted((one, two) => one - two);
+
+                if (last.length === 5 && last[4]! <= 2 * last[2]!) {
+                    break;
+                }
             }
 
             await new Promise((resolve) => setTimeout(resolve, 100));
