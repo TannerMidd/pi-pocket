@@ -65,6 +65,8 @@ export type RecordQueryDeltaEvent<F = RecordValues> =
           readonly kind: "delta";
           readonly baseRevision: string;
           readonly revision: string;
+          /** The joined collection's revision, with one `join`. */
+          readonly linkedRevision?: string;
           readonly linkedRevisions?: Record<string, string>;
           readonly ops: readonly QueryDeltaOp<F>[];
           readonly count?: number;
@@ -75,6 +77,8 @@ export type RecordQueryDeltaEvent<F = RecordValues> =
           readonly seq: number;
           readonly kind: "reset";
           readonly revision: string;
+          /** The joined collection's revision, with one `join`. */
+          readonly linkedRevision?: string;
           readonly linkedRevisions?: Record<string, string>;
       }
     | { readonly watchId: string; readonly seq: number; readonly kind: "revoked" };

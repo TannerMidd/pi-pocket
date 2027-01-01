@@ -130,6 +130,9 @@ export class MaterializedWatch {
             seq,
             kind: "reset",
             revision: result.revision,
+            ...(result.linkedRevision === undefined
+                ? {}
+                : { linkedRevision: result.linkedRevision }),
             ...(result.linkedRevisions ? { linkedRevisions: result.linkedRevisions } : {}),
         };
 
@@ -198,6 +201,9 @@ export class MaterializedWatch {
             kind: "delta",
             baseRevision: this.revision,
             revision: result.revision,
+            ...(result.linkedRevision === undefined
+                ? {}
+                : { linkedRevision: result.linkedRevision }),
             ...(result.linkedRevisions ? { linkedRevisions: result.linkedRevisions } : {}),
             ops,
             ...(result.count === undefined ? {} : { count: result.count }),
