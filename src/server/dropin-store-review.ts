@@ -5,12 +5,12 @@
  * that its files declare so (`checkDropInStore`): the card's promise that a run-time declaration is refused holds.
  */
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { OwnedStoreDisclosure } from "./api/owned-store.ts";
 import { parseCode } from "./dropin-code.ts";
 import type { StageEvent } from "./loader-hooks.ts";
 import { moduleTree } from "./module-edits.ts";
-import { storeDeclarations } from "./npm-store-review.ts";
+import { declarationScope, type DeclarationScope, storeDeclarations } from "./npm-store-review.ts";
 import {
     checkDisclosed,
     disclosureLines,
@@ -33,7 +33,7 @@ export function dropInStoreDisclosure(
     module: string,
     files: ReadonlyMap<string, Buffer>,
 ): OwnedStoreDisclosure | undefined {
-    const found: StaticStoreDeclaration[] = [];
+    const scopes = new Map<string, DeclarationScope>();
 
     for (const [path, bytes] of files) {
         // Server code only: a drop-in's browser modules are JavaScript.
@@ -41,16 +41,29 @@ export function dropInStoreDisclosure(
             continue;
         }
 
-        let program;
-
         try {
-            program = parseCode(path, bytes.toString("utf8"), 400).program;
+            scopes.set(
+                path,
+                declarationScope(parseCode(path, bytes.toString("utf8"), 400).program),
+            );
         } catch {
             // The loader refuses it with the reason.
-            continue;
         }
+    }
 
-        found.push(...storeDeclarations({ program }));
+    const found: StaticStoreDeclaration[] = [];
+
+    for (const [path, scope] of scopes) {
+        found.push(
+            ...storeDeclarations(scope, {
+                webOnly: true,
+                // A relative import of another server file of the module, by its exact name.
+                resolve: (source) =>
+                    source.startsWith("./") || source.startsWith("../")
+                        ? scopes.get(posix.join(posix.dirname(path), source))
+                        : undefined,
+            }),
+        );
     }
 
     const first = found[0];

@@ -10,7 +10,7 @@ import type { OwnedStoreDisclosure } from "./api/owned-store.ts";
 import { parseCode } from "./dropin-code.ts";
 import type { WebPart } from "./extension-web.ts";
 import type { StageEvent } from "./loader-hooks.ts";
-import type { NpmCodeFile, NpmHook, NpmReview } from "./npm-hooks.ts";
+import type { NpmHook, NpmReview } from "./npm-hooks.ts";
 import {
     checkDisclosed,
     disclosureLines,
@@ -87,28 +87,188 @@ function property(object: Node, key: string): Node | undefined {
     return undefined;
 }
 
-/** Reads every literal store declaration of one file. */
-export function storeDeclarations(file: Pick<NpmCodeFile, "program">): StaticStoreDeclaration[] {
-    // Local names of `table`/`defineTable` and `evolveTable`, also when imported under another name.
+/** What the store review reads of one file: its table helpers, top-level names, imports and exports. */
+export interface DeclarationScope {
+    readonly program: unknown;
+    /** Local names of `table`/`defineTable` and `evolveTable`, also when imported under another name. */
+    readonly tableFns: ReadonlySet<string>;
+    readonly evolveFns: ReadonlySet<string>;
+    /** What each `const`/`let` name was set to. */
+    readonly bindings: ReadonlyMap<string, unknown>;
+    /** Imported names: the module specifier and the name it exports. */
+    readonly imports: ReadonlyMap<string, { readonly source: string; readonly name: string }>;
+    /** Exported names: the local name of each. */
+    readonly exports: ReadonlyMap<string, string>;
+}
+
+/** How a drop-in's review reads a file (`dropin-store-review.ts`); an npm release's review gives none. */
+export interface DeclarationOptions {
+    /**
+     * Only `store` calls on the module's `web` count: the second parameter of the file's default export, a name `web`,
+     * and names set to either (`const w = web`), or to `web.store` (`const { store } = web`, `const s = web.store`).
+     */
+    readonly webOnly?: boolean;
+    /** The scope of another file of the module, by the specifier that imports it: tables it exports are read too. */
+    readonly resolve?: (source: string) => DeclarationScope | undefined;
+}
+
+/** Reads the names of one file that the store review needs. */
+export function declarationScope(program: unknown): DeclarationScope {
     const tableFns = new Set(["table", "defineTable"]);
     const evolveFns = new Set(["evolveTable"]);
+    const bindings = new Map<string, unknown>();
+    const imports = new Map<string, { source: string; name: string }>();
+    const exports = new Map<string, string>();
 
-    walk(file.program, (node) => {
-        if (node.type === "ImportSpecifier") {
-            const imported = nameOf(node.imported) ?? literal(node.imported);
+    walk(program, (node) => {
+        if (node.type === "ImportDeclaration") {
+            const source = literal(node.source);
+
+            for (const specifier of node.specifiers as Node[]) {
+                const imported = nameOf(specifier.imported) ?? literal(specifier.imported);
+                const local = nameOf(specifier.local);
+
+                if (local === undefined || typeof imported !== "string") {
+                    continue;
+                }
+
+                if (imported === "table" || imported === "defineTable") {
+                    tableFns.add(local);
+                } else if (imported === "evolveTable") {
+                    evolveFns.add(local);
+                } else if (typeof source === "string") {
+                    imports.set(local, { source, name: imported });
+                }
+            }
+        } else if (node.type === "VariableDeclarator" && nameOf(node.id) !== undefined) {
+            bindings.set(nameOf(node.id)!, node.init);
+        } else if (node.type === "ExportNamedDeclaration" && isNode(node.declaration)) {
+            for (const each of (node.declaration.declarations as Node[] | undefined) ?? []) {
+                const name = nameOf(each.id);
+
+                if (name !== undefined) {
+                    exports.set(name, name);
+                }
+            }
+        } else if (node.type === "ExportSpecifier") {
             const local = nameOf(node.local);
+            const exported = nameOf(node.exported) ?? literal(node.exported);
 
-            if (local !== undefined && (imported === "table" || imported === "defineTable")) {
-                tableFns.add(local);
-            } else if (local !== undefined && imported === "evolveTable") {
-                evolveFns.add(local);
+            if (local !== undefined && typeof exported === "string") {
+                exports.set(exported, local);
             }
         }
     });
 
+    return { program, tableFns, evolveFns, bindings, imports, exports };
+}
+
+/** The names of `web` in a file, and of its `store` method (`DeclarationOptions.webOnly`). */
+function webNames(scope: DeclarationScope): { web: Set<string>; store: Set<string> } {
+    const web = new Set(["web"]);
+    const store = new Set<string>();
+    const functions = new Map<string, Node>();
+
+    walk(scope.program, (node) => {
+        if (node.type === "FunctionDeclaration" && nameOf(node.id) !== undefined) {
+            functions.set(nameOf(node.id)!, node);
+        }
+    });
+
+    const parameter = (pattern: unknown) => {
+        const target =
+            isNode(pattern) && pattern.type === "AssignmentPattern" ? pattern.left : pattern;
+
+        if (nameOf(target) !== undefined) {
+            web.add(nameOf(target)!);
+        } else if (isNode(target) && target.type === "ObjectPattern") {
+            destructured(target);
+        }
+    };
+
+    // `{ store }` or `{ store: s }` taken from `web`.
+    const destructured = (pattern: Node) => {
+        for (const each of pattern.properties as Node[]) {
+            const value =
+                isNode(each.value) && each.value.type === "AssignmentPattern"
+                    ? each.value.left
+                    : each.value;
+
+            if (
+                each.type === "Property" &&
+                keyOf(each) === "store" &&
+                nameOf(value) !== undefined
+            ) {
+                store.add(nameOf(value)!);
+            }
+        }
+    };
+
+    walk(scope.program, (node) => {
+        if (node.type !== "ExportDefaultDeclaration") {
+            return;
+        }
+
+        let setup: unknown = node.declaration;
+        const name = nameOf(setup);
+
+        if (name !== undefined) {
+            setup = functions.get(name) ?? scope.bindings.get(name);
+        }
+
+        if (isNode(setup) && Array.isArray(setup.params)) {
+            parameter(setup.params[1]);
+        }
+    });
+
+    // Names set to `web` or to its `store`, until no new one comes.
+    for (let size = -1; size !== web.size + store.size;) {
+        size = web.size + store.size;
+
+        walk(scope.program, (node) => {
+            if (node.type !== "VariableDeclarator" || !web.has(nameOf(node.init) ?? "")) {
+                if (
+                    node.type === "VariableDeclarator" &&
+                    nameOf(node.id) !== undefined &&
+                    isStoreMember(node.init, web)
+                ) {
+                    store.add(nameOf(node.id)!);
+                }
+
+                return;
+            }
+
+            if (nameOf(node.id) !== undefined) {
+                web.add(nameOf(node.id)!);
+            } else if (isNode(node.id) && node.id.type === "ObjectPattern") {
+                destructured(node.id);
+            }
+        });
+    }
+
+    return { web, store };
+}
+
+/** `web.store`, with `web` one of `names`. */
+function isStoreMember(node: unknown, names: ReadonlySet<string> | undefined): boolean {
+    return (
+        isNode(node) &&
+        node.type === "MemberExpression" &&
+        (nameOf(node.property) ?? literal(node.property)) === "store" &&
+        (names === undefined || names.has(nameOf(node.object) ?? ""))
+    );
+}
+
+/** Reads every literal store declaration of one file. */
+export function storeDeclarations(
+    file: { readonly program: unknown } | DeclarationScope,
+    options: DeclarationOptions = {},
+): StaticStoreDeclaration[] {
+    const own = "bindings" in file ? file : declarationScope(file.program);
+
     const versionOf = (
         node: unknown,
-        bindings: Map<string, unknown>,
+        scope: DeclarationScope,
         depth = 0,
     ): { name: string; version: number } | undefined => {
         if (depth > 64 || !isNode(node)) {
@@ -118,7 +278,18 @@ export function storeDeclarations(file: Pick<NpmCodeFile, "program">): StaticSto
         const bound = nameOf(node);
 
         if (bound !== undefined) {
-            return versionOf(bindings.get(bound), bindings, depth + 1);
+            if (scope.bindings.has(bound)) {
+                return versionOf(scope.bindings.get(bound), scope, depth + 1);
+            }
+
+            // A table that another file of the module exports.
+            const imported = scope.imports.get(bound);
+            const other = imported === undefined ? undefined : options.resolve?.(imported.source);
+            const local = imported === undefined ? undefined : other?.exports.get(imported.name);
+
+            return other === undefined || local === undefined
+                ? undefined
+                : versionOf(other.bindings.get(local), other, depth + 1);
         }
 
         if (node.type !== "CallExpression") {
@@ -128,7 +299,7 @@ export function storeDeclarations(file: Pick<NpmCodeFile, "program">): StaticSto
         const callee = nameOf(node.callee);
         const args = node.arguments as Node[];
 
-        if (callee !== undefined && tableFns.has(callee)) {
+        if (callee !== undefined && scope.tableFns.has(callee)) {
             const name = literal(args[0]);
             const options = args[1];
             const version =
@@ -141,8 +312,8 @@ export function storeDeclarations(file: Pick<NpmCodeFile, "program">): StaticSto
                 : undefined;
         }
 
-        if (callee !== undefined && evolveFns.has(callee)) {
-            const base = versionOf(args[0], bindings, depth + 1);
+        if (callee !== undefined && scope.evolveFns.has(callee)) {
+            const base = versionOf(args[0], scope, depth + 1);
 
             return base === undefined ? undefined : { name: base.name, version: base.version + 1 };
         }
@@ -150,22 +321,13 @@ export function storeDeclarations(file: Pick<NpmCodeFile, "program">): StaticSto
         return undefined;
     };
 
-    const bindings = new Map<string, unknown>();
-
-    walk(file.program, (node) => {
-        if (node.type === "VariableDeclarator" && nameOf(node.id) !== undefined) {
-            bindings.set(nameOf(node.id)!, node.init);
-        }
-    });
-
+    const names = options.webOnly === true ? webNames(own) : undefined;
     const found: StaticStoreDeclaration[] = [];
 
     walk(file.program, (node) => {
         if (
             node.type !== "CallExpression" ||
-            !isNode(node.callee) ||
-            node.callee.type !== "MemberExpression" ||
-            (nameOf(node.callee.property) ?? literal(node.callee.property)) !== "store"
+            !(isStoreMember(node.callee, names?.web) || names?.store.has(nameOf(node.callee) ?? ""))
         ) {
             return;
         }
@@ -193,7 +355,7 @@ export function storeDeclarations(file: Pick<NpmCodeFile, "program">): StaticSto
         const list = property(spec, "tables");
         const tables =
             isNode(list) && list.type === "ArrayExpression"
-                ? (list.elements as unknown[]).map((element) => versionOf(element, bindings))
+                ? (list.elements as unknown[]).map((element) => versionOf(element, own))
                 : undefined;
 
         found.push({

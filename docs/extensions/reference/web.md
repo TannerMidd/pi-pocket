@@ -468,6 +468,14 @@ Unreleased · Experimental
 
 Opens the module's own SQLite store, with tables and queries from `pi-pocket/store`. Feature `ownedStores`.
 
+A drop-in opens only the store that its approval card showed. Before its code runs, Pi Pocket reads the declaration from the module's server files (`.ts`, `.mts`, `.cts`). It accepts a declaration with these parts:
+
+- The call is `web.store({ ... })`, `web.store?.({ ... })`, or a call of a name set to `web.store`: `const { store } = web`, `const s = web.store`, or `{ store }` in the parameters. `web` is the second parameter of the file's default export, any name `web`, or a name set to one of them (`const w = web`). A `store` call on another object does not count.
+- The argument is an object literal with `optIn: true`. `purpose`, `quotaMiB` and `durableIntents` are literals.
+- `tables` is an array literal. Each item is `table("name", { version: n, ... })` (or `defineTable`), `evolveTable(base, ...)` (one version above `base`), or a `const` set to one of them. The `const` can be in another server file of the module, exported by name and imported by a relative path with its extension (`import { Events } from "./notes/tables.ts"`).
+
+A declaration with any other form, or two declarations that differ, count as made at run time: `web.store` refuses it, and nothing opens. A call in a helper that gets `web` under another name is not read. An npm release's review reads its files on its own terms.
+
 ### `agentFacet`
 
 ```ts

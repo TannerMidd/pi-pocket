@@ -475,6 +475,45 @@ export default (_host, web) => {
     assert.equal(existsSync(storeFile(app.dataDir, "eta")), false);
 });
 
+test("a drop-in with its tables in another file, and another object's store call, loads its store", async (t) => {
+    const app = await openApp(model, join(root, "store-two-files"));
+    const dropIns = join(app.dataDir, "extensions");
+
+    t.after(() => app.close());
+
+    // The table comes from the module's second file, `web` has another name, and a cache has a `store` method.
+    write(dropIns, {
+        "zeta/tables.ts": `import { str, table } from "pi-pocket/store";
+
+const Events = table("events", { version: 1, columns: { id: str() }, key: ["id"] });
+
+export { Events as ZetaEvents };
+`,
+        "zeta.ts": `import { ZetaEvents } from "./zeta/tables.ts";
+
+class Cache {
+    store(_key, _value) {}
+}
+
+const cache = new Cache();
+
+export default (_host, w) => {
+    const { store } = w;
+
+    cache.store("k", 1);
+    store({ optIn: true, purpose: "Events of zeta.", tables: [ZetaEvents] });
+
+    return [];
+};
+`,
+    });
+    await until(() => app.loader.list().some((each) => each.file === "zeta.ts"), "zeta");
+    await app.setExtensionEnabled(owner(app), "zeta.ts", true);
+    assert.equal(app.loader.list().find((each) => each.file === "zeta.ts")?.error, undefined);
+    await until(() => served(app, "zeta") === 1, "zeta's store");
+    await until(() => app.depth.ownedStores!.registry.get("zeta")?.open === true, "zeta opens");
+});
+
 test("a group's card shows the store of each member, and its Undo card what the Undo does to it", async (t) => {
     const app = await openApp(model, join(root, "store-group-card"));
     const dropIns = join(app.dataDir, "extensions");
