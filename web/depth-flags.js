@@ -1,5 +1,5 @@
 // The depth feature flags of the server that served this page (`src/server/depth-flags.ts`). The page carries them
-// (`serveApp`) only while one is on, so modules can read them as they load; `hello` says the same in `server.depth`.
+// (`serveApp`) only while one is on, so modules can read them as they load; `hello` says the same in `server.depth`, also only while one is on.
 // A flag changes only when the server restarts. With every flag off, or outside a page (Node tests), all are off.
 
 const NAMES = ["recordsV2", "ownedStores", "agentFacets", "depBuilder", "universalKnots"];

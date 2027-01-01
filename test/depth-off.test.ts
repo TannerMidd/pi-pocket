@@ -193,8 +193,8 @@ test("with every flag off, the app has no depth service, member, route, hook, fi
         const { app } = world;
 
         assert.deepEqual(app.depth, { flags: DEPTH_OFF });
-        // The browser hears the flags in hello, all off, and the page carries none of them, as in beta 3.
-        assert.deepEqual((await app.hello(owner(app))).server.depth, DEPTH_OFF);
+        // Neither hello nor the page carries the flags, as in beta 3 (review finding 8).
+        assert.equal("depth" in (await app.hello(owner(app))).server, false);
         assert.doesNotMatch((await world.call("../")).text, /pocket-depth/);
         // A hook that a track would register is never called: the loader has no hooks at all.
         app.loaderHooks.register("track-6", {

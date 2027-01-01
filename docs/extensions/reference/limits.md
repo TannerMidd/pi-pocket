@@ -134,6 +134,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
     - `web.saveRecords` accepts 1 to 8 named collections in a single scope.
     - A query can give up to 4 named `joins` (inner or left), chained up to 3 deep, instead of one `join`.
     - [`pocket.watchQuery`](pocket.md#watchquery): up to 32 live queries per tab.
+    - A collection that uses the wider limits cannot go back: with `recordsV2` off, and in 1.0.0-beta.3, its module does not load. Its rows stay, and it loads again with `recordsV2` on. Stay within the limits above if the collection must also work without it.
 
 ## Events, services, and settings
 

@@ -51,6 +51,29 @@ export function useRecordsV2(on: boolean): void {
     active = on ? V2_LIMITS : LEGACY_LIMITS;
 }
 
+/**
+ * With `recordsV2` off, the end of an error for a bound that it widens: a history saved while it was on can use more.
+ * Empty while it is on.
+ */
+export function widerLimit(key: "width" | "indexes" | "historyBytes"): string {
+    return active.v2
+        ? ""
+        : `. The depth feature recordsV2 allows ${V2_LIMITS[key]}: turn it on again to use records saved with it`;
+}
+
+/** Run a synchronous check with the `recordsV2` bounds, then go back to the open app's. */
+export function withV2Limits<T>(check: () => T): T {
+    const before = active;
+
+    active = V2_LIMITS;
+
+    try {
+        return check();
+    } finally {
+        active = before;
+    }
+}
+
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const NAME = /^[A-Za-z][a-zA-Z0-9_-]*$/;
 

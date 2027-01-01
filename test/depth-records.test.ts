@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import type { RecordQueryDeltaEvent, RecordQueryResultV2 } from "../src/server/api/records-v2.ts";
 import type { User } from "../src/server/config.ts";
+import { withV2Limits } from "../src/server/record-fields.ts";
+import { history } from "../src/server/record-schema.ts";
+import { decode, encode } from "../src/server/record-stores.ts";
 
 after(cleanUp);
 
@@ -508,6 +511,67 @@ test("a new onRecords list keeps the tab's live queries", async (t) => {
 
         assert.equal(event?.kind, "delta");
         assert.equal(event?.seq, 2);
+    } finally {
+        await world.close();
+    }
+});
+
+// Review finding 8: a collection that uses the wider `recordsV2` limits cannot go back to the beta 3 limits. With the
+// flag off, its module does not load and says why; its rows stay, and come back with the flag on.
+const WIDE = `export default (_host: any, web: any) => {
+    const fields: Record<string, any> = {};
+
+    for (let at = 0; at < 40; at++) {
+        fields[\`f\${at}\`] = { type: "string", optional: true };
+    }
+
+    const wide = web.records("wide", { versions: [{ version: 1, fields }], scope: "app" });
+
+    web.route("GET", "rows", async (request: any) => (await wide.read(request)).rows.length);
+    web.route("POST", "add", async (request: any) => {
+        const { revision } = await wide.read(request);
+
+        return (await wide.save(request, revision, [{ add: { f39: "kept" } }])).rows.length;
+    });
+};
+`;
+
+test("a collection with the wider recordsV2 limits says why it does not load with the flag off", async () => {
+    const world = await openWorld(["recordsV2"]);
+
+    try {
+        await world.dropIn({ "wide.ts": WIDE }, "wide.ts");
+
+        const added = await world.call("x/wide/add", { body: {} });
+
+        assert.equal(added.status, 200, added.text);
+
+        await world.restart([]);
+        assert.match(world.error("wide.ts") ?? "", /recordsV2/);
+
+        // The stored ledger says the same, also for code that no longer declares the wide version.
+        const fields = Object.fromEntries(
+            Array.from({ length: 40 }, (_, at) => [`f${at}`, { type: "string", optional: true }]),
+        );
+        const ledger = {
+            schema: encode([
+                withV2Limits(() =>
+                    history("wide", [{ version: 1, fields }], undefined, {
+                        scope: "app",
+                    }),
+                ),
+            ]),
+        };
+
+        assert.throws(() => decode(ledger, "wide"), /wider limits of the depth feature recordsV2/);
+
+        await world.restart(["recordsV2"]);
+        assert.equal(world.error("wide.ts"), undefined);
+
+        const rows = await world.call("x/wide/rows");
+
+        assert.equal(rows.status, 200, rows.text);
+        assert.equal(rows.body, 1);
     } finally {
         await world.close();
     }
