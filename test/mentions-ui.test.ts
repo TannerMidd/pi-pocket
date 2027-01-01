@@ -22,13 +22,16 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
+// Each version counts itself. Version 1 never answers "rel": only a search asked again of version 2 gets a row.
 const probe = `export default function setup(pocket) {
-    window.asked = [];
+    window.asked ??= [];
+    const version = (window.probeVersion = (window.probeVersion ?? 0) + 1);
     pocket.mention({
         id: "probe", title: "Probe",
         search(query, options) {
-            const request = { query, fields: Object.keys(options), signal: options.signal };
+            const request = { query, version, fields: Object.keys(options), signal: options.signal };
             window.asked.push(request);
+            if (query === "rel") return version === 1 ? new Promise(() => {}) : [{ label: "Reloaded", text: "reloaded" }];
             if (!query.startsWith("iss")) return [];
             return new Promise(resolve => request.finish = () => resolve([{label: "Late issue", text: "issue"}]));
         },
@@ -107,6 +110,20 @@ test("@ sources get only the query; editing a sent mention stays with its messag
     await see(
         `window.asked && document.querySelector('${box}') && (await import('/extension-ui.js')).mentionSources().length === 2`,
     );
+
+    // F bug 6: the module loads again while its source searches. The search goes to the new version.
+    await type("@rel");
+    await see(`window.asked.at(-1)?.query === 'rel' && window.asked.at(-1).version === 1`);
+    await page.evaluate(`
+        const { store } = await import('/store.js');
+        store.set((state) => ({ server: { ...state.server, ui: state.server.ui.map((entry) =>
+            entry.module === 'probe' ? { ...entry, url: entry.url + (entry.url.includes('?') ? '&' : '?') + 'again=1' } : entry) } }));
+    `);
+    await see(
+        `document.querySelector('.file-option[title="Probe"]')?.innerText.includes('Reloaded')`,
+    );
+    assert.equal(await page.evaluate(`window.asked.at(-1).version`), "2");
+    await type("");
 
     await type("@rail");
     await see(`document.querySelector('${source}')?.innerText.includes("Compact rail")`);

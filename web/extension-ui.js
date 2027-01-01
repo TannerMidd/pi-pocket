@@ -553,6 +553,10 @@ function flush() {
 
     due = false;
     store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
+
+    for (const waiter of [...flushWaiters]) {
+        waiter();
+    }
 }
 
 /** Each module's recent notices, by name, so that a new version does not start afresh: `{ times, droppedAt }`. */
@@ -4767,9 +4771,102 @@ function mentionItems(found) {
     return items;
 }
 
+/** What waits for the next redraw of what extensions add (`flush`): a search that waits for a module to load again. */
+const flushWaiters = new Set();
+
+/** The next redraw, or the end of `signal`, whichever comes first. */
+function nextFlush(signal) {
+    return new Promise((resolve) => {
+        const done = () => {
+            flushWaiters.delete(done);
+            signal.removeEventListener("abort", done);
+            resolve();
+        };
+
+        flushWaiters.add(done);
+        signal.addEventListener("abort", done, { once: true });
+    });
+}
+
+/**
+ * The source `id` of `module` as it is now: a reload of the module makes a new version of it. While the new version
+ * loads, it waits for it. Undefined when the module or the source is gone.
+ */
+async function liveMention(module, id, signal) {
+    for (;;) {
+        const record = modules.get(module);
+
+        if (signal.aborted || !liveRecord(record)) {
+            return undefined;
+        }
+
+        const spec = record.adds.mention.get(id);
+
+        if (spec !== undefined) {
+            return { record, spec };
+        }
+
+        if (record.status !== "loading") {
+            return undefined;
+        }
+
+        await nextFlush(signal);
+    }
+}
+
+/** How often 1 search follows its module to a new version before it gives up. */
+const MENTION_TRIES = 3;
+
+const REPLACED = Symbol("replaced");
+
+/** 1 source's answer to 1 search: its items, or `REPLACED` when its module loaded again meanwhile. */
+async function askMention({ record, spec }, query, signal) {
+    const replaced = () => !liveRecord(record) || record.adds.mention.get(spec.id) !== spec;
+    let stop;
+    const aborted = new Promise((resolve) => {
+        stop = () => resolve([]);
+        signal.addEventListener("abort", stop, { once: true });
+    });
+    let settled = false;
+    // A new version (a reload) ends the wait for the old one at once.
+    const swapped = new Promise((resolve) => {
+        const look = () =>
+            nextFlush(signal).then(() =>
+                signal.aborted || settled ? undefined : replaced() ? resolve(REPLACED) : look(),
+            );
+
+        look();
+    });
+
+    try {
+        const found = await Promise.race([
+            (async () => spec.search(String(query), Object.freeze({ signal })))(),
+            aborted,
+            swapped,
+        ]);
+
+        if (signal.aborted) {
+            return [];
+        }
+
+        return found === REPLACED || replaced() ? REPLACED : mentionItems(found);
+    } catch (error) {
+        if (!signal.aborted && !told.has(spec)) {
+            told.add(spec);
+            console.error(`${record.title}: mention ${spec.id} failed`, error);
+        }
+
+        return replaced() ? REPLACED : [];
+    } finally {
+        settled = true;
+        signal.removeEventListener("abort", stop);
+    }
+}
+
 /**
  * The sources that extensions add to the @ list: `{ id, title, module, iconPath, search }`. `search(query, signal)` never
- * rejects, and answers `[]` at once when `signal` aborts, even when the module goes on.
+ * rejects, and answers `[]` at once when `signal` aborts, even when the module goes on. A search that a reload of its
+ * module overtakes asks the new version again (F bug 6): its words never come back empty only because of the reload.
  */
 export function mentionSources() {
     return added("mention")
@@ -4780,38 +4877,21 @@ export function mentionSources() {
             module: record.title,
             iconPath: pathOf(spec),
             async search(query, signal) {
-                const over = () =>
-                    signal.aborted ||
-                    !liveRecord(record) ||
-                    record.adds.mention.get(spec.id) !== spec;
+                for (let tries = 0; tries < MENTION_TRIES; tries++) {
+                    const live = await liveMention(record.module, spec.id, signal);
 
-                if (over()) {
-                    return [];
-                }
-
-                let stop;
-                const aborted = new Promise((resolve) => {
-                    stop = () => resolve([]);
-                    signal.addEventListener("abort", stop, { once: true });
-                });
-
-                try {
-                    const found = await Promise.race([
-                        (async () => spec.search(String(query), Object.freeze({ signal })))(),
-                        aborted,
-                    ]);
-
-                    return over() ? [] : mentionItems(found);
-                } catch (error) {
-                    if (!signal.aborted && !told.has(spec)) {
-                        told.add(spec);
-                        console.error(`${record.title}: mention ${spec.id} failed`, error);
+                    if (live === undefined) {
+                        return [];
                     }
 
-                    return [];
-                } finally {
-                    signal.removeEventListener("abort", stop);
+                    const found = await askMention(live, query, signal);
+
+                    if (found !== REPLACED) {
+                        return found;
+                    }
                 }
+
+                return [];
             },
         }));
 }
