@@ -1,0 +1,89 @@
+# The author's model
+
+An app on Pi Pocket uses 8 core concepts. A first app needs no other. 5 advanced concepts are for special cases. [Build an app](build-an-app.md) uses all 8 in 1 example.
+
+Pi Pocket keeps the safety of each app: the owner approves new code before it runs, **Undo** takes a change back, and the host keeps approvals, Stop, sign-in and recovery. An agent acts with the lowest role of the people who see its session.
+
+## The 8 core concepts
+
+### 1. Module
+
+A module is 1 folder in the drop-in folder, with up to 3 entries and 1 manifest:
+
+| Entry              | Runs                                                    | With the rights of |
+| ------------------ | ------------------------------------------------------- | ------------------ |
+| `name.ts`          | once, in the server                                     | the owner          |
+| `name/index.js`    | in each browser tab that loads it                       | that tab's person  |
+| `name/agent.ts`    | in each session's agent process                         | that session's Pi  |
+| `name/pocket.json` | nothing: the manifest says what the module is and needs | —                  |
+
+A drop-in, an npm package, a git build and a built-in module have this same shape. An npm package keeps the manifest in `package.json` as `piPocket`. `pi-pocket plugin new name` writes a module with a manifest; `pi-pocket plugin check name` prints the manifest of a module, also one that the host derives for a module with none.
+
+### 2. App
+
+An app is 1 or more modules that the owner turns on, updates, turns off and undoes as 1 change. The manifest's `app` name proposes the members on the first card. The host then gives the app a key (`name#hash`), bound to the source of each member. A module that only says the same `app` name does not join: a new member always needs a card.
+
+An app has a **look**: the views, the layout preset and the theme that it offers. The look is a separate choice.
+
+### 3. Change
+
+A change is the only way that new code goes live:
+
+1. Pi writes a draft.
+2. The owner taps 1 card. The card says what runs, where, with which powers and which data.
+3. The tab that tapped runs a trial of those exact files.
+4. The change goes live. **Undo** in the notice takes it back.
+
+**Turn on** also applies the app's look in that tab; **Turn on without this look** keeps the person's own choices. If 1 member fails its trial, the whole app goes back. A machine build with no OS network sandbox (Windows, and Linux without user namespaces) needs a second card for the built files.
+
+### 4. Tools and prompt
+
+Tools, prompt sections and hooks are as in Pi Durable ([Tools](tools.md), [Prompt sections](prompt-sections.md), [Hooks](hooks.md)). Put them in the server entry or in the agent entry; the shape is the same. The manifest lists the agent entry's tools (`agent.tools`): they are the module's own tools, also in the browser's `pocket.toolCall`. A hook in the agent entry can only narrow, never widen.
+
+### 5. Data
+
+`web.data.table(name)` gives a table: rows, indexes, queries, live watches and transactions. The schema is in the manifest:
+
+```json
+"data": { "tables": { "notes": { "version": 1,
+    "fields": { "id": "str", "title": "str", "done": "bool", "at": "int" },
+    "indexes": { "recent": ["at"] } } } }
+```
+
+The host picks the storage for each table once, and keeps it for the table's life. It keeps snapshots, quotas and recovery. You need not know which storage it is, but the choice has 2 effects: a table with `share: "rows"`, a `ref` field or `live: "deltas"` gets row grants, joins and row deltas; every other table is large and fast, and a watch hears only that it changed.
+
+Agents and browsers read only what the manifest declares (`agent.reads`, `browser.reads`): the tables, the fields, and for an agent the tools that may read. A table with no row grants and no knot rule has no audience check, so the host lets an agent read it only when the owner alone sees the session, and a browser only in the owner's tabs. For reads that other people share, declare `share: "rows"` or a knot rule, or serve the rows from your own route.
+
+`web.data.transaction(request, writes)` writes several tables in 1 step, for a live request or tool call. `web.data.job(key, writes)` is for work with no request: a runner or a timer. A job writes only tables with no row grants and no `ref`, and for knots only their summaries. A used `key` answers its first result and never writes twice.
+
+No table call waits while the module loads: it rejects at once. Use `web.data.onReady(fn)` for work that must wait until the module is live.
+
+### 6. Knots
+
+A knot is a shared object with an owner, a place, roles, a summary, links and actions ([Knots](knots.md)). Declare a knot type with `web.defineKnotType`. The host keeps the envelope, checks the caller's role on each read, applies the lowest-role rule to agents, and draws an inspector for a knot that your screens do not show. The module keeps the knot's other data in its own tables.
+
+An action shows in the inspector only with `inspector: true`. An action with `danger: "…"` asks the person with that text before it runs.
+
+### 7. Places
+
+`pocket.contribute(target, spec)` adds, wraps or replaces a named place in the app ([UI extension points](ui-points.md)). Each person chooses what replaces a place. The host's surfaces stay the host's: decisions (approvals, questions, Stop), the account and sign-in.
+
+### 8. Services
+
+`web.provide` and `web.use`: modules call each other by name or by `cap:<name>`, in the server, in the browser (`pocket.provide`, `pocket.use`) and in the agent entry (`ctx.use`). See [Points and services](points.md).
+
+## Advanced
+
+A first app needs none of these. The reference explains each one.
+
+- **Jobs.** Background work with no request, such as a runner or a queue. It writes with `web.data.job`, and uses Durable tasks and memos where it must survive a restart.
+- **Routes and RPC.** `web.route`, `web.agentRpc` and `ctx.serverCall`, for custom access rules and for all writes from an agent ([Routes](routes.md)).
+- **Live hubs.** `liveHub` and `publish` on a knot type, for presence and events.
+- **Native code.** `build.native` in the manifest, with sidecar `libraries`, and `web.native(name)`.
+- **Host controls.** `core:controls` inside protected controls, and where a whole-window view places the decisions surface.
+
+Plumbing, not concepts: `web.send`, `web.settings`, `web.preferences` and `pocket.api`. Commands, `@` sources, file viewers, action keys, turn notes, the inbox, relay connectors, workspace providers and themes are in the reference for special cases.
+
+## What stays from beta 4
+
+Modules with API 1 and 2 load as before, also with no manifest. `web.records`, `web.store`, `withDurable`, `web.agentFacet`, `ctx.serviceCall` and `host.loadNativeAddon` still work, marked deprecated; new code uses `web.data`, the manifest's `agent` block, `ctx.use` and `web.native`. Stored data keeps its shape. [API stability](policies/api-stability.md) says how long each old member stays.
