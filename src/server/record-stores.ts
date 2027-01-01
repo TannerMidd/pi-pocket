@@ -115,6 +115,11 @@ export type RecordBinding = RecordPolicy & {
     targets?: RecordBinding[];
     /** All declarations of this generation share one ordered, preflighted ledger. */
     catalog?: History[];
+    /**
+     * A name that the manifest retires (`data.retired`, `data-web.ts`): its stored history and rows stay, with no
+     * declaration. The load takes the stored history as its reader; nothing reads or writes it.
+     */
+    retired?: true;
     token?: Adoption["token"];
 };
 
@@ -242,6 +247,14 @@ export async function recordHistory(
 }
 
 export function preflight(bindings: RecordBinding[] = [], stored: History[] = []): void {
+    for (const binding of bindings) {
+        const entry = binding.retired && stored.find(({ name }) => name === binding.reader.name);
+
+        if (entry) {
+            binding.reader = entry;
+        }
+    }
+
     for (const entry of stored) {
         compatible(bindings.find(({ reader }) => reader.name === entry.name)?.reader, entry);
     }
@@ -775,6 +788,47 @@ export class RecordStores {
                     return view;
                 }),
         };
+    }
+
+    /**
+     * Stores the history of `names` that has none yet, with no row (`web.data`, `data-web.ts`): a host intent
+     * (`record.applyChanges`) changes only a collection whose history is stored, so that recovery needs no module code.
+     * The same fence, ledger check and access as a save.
+     */
+    commitHistory(
+        module: string,
+        bindings: RecordBinding[],
+        names: readonly string[],
+        access: Access,
+    ): Promise<void> {
+        return this.#run(module, async () => {
+            const targets = bindings.filter(
+                (binding) => names.includes(binding.reader.name) && binding.stored === undefined,
+            );
+
+            if (targets.length === 0) {
+                return;
+            }
+
+            const first = targets[0]!;
+            const { commit } = access(first, true);
+            const before = first.catalog!;
+            const after = [...before, ...targets.map((binding) => binding.reader)];
+            const { fresh, ledger } = ledgerDocument(module);
+
+            await commit(async (tx) => {
+                const meta = await tx.doc(ledger);
+
+                verify(first, meta.schema === fresh ? undefined : meta, module);
+                meta.schema = encode(after);
+            });
+
+            before.splice(0, before.length, ...after);
+
+            for (const binding of targets) {
+                binding.stored = binding.reader;
+            }
+        });
     }
 
     /** Single saves and batches use the same fence, ledger, access checks, transaction and events. */

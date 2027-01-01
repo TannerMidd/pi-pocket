@@ -253,7 +253,11 @@ class OwnedStoresService implements OwnedStores {
         };
 
         this.#durable = durable;
-        this.#barrier = new DurableBarrier(() => app.sqliteDatabase()?.db, { log });
+        this.#barrier = new DurableBarrier(() => app.sqliteDatabase()?.db, {
+            log,
+            // The checkpoint runs on a thread of its own: it never holds the event loop (F bug 5).
+            path: () => app.sqliteDatabase()?.path,
+        });
         this.registry = new OwnedStoreRegistry({
             dataDir: app.dataDir,
             durable,

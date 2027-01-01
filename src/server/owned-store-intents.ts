@@ -35,6 +35,7 @@ import {
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
+import { Worker } from "node:worker_threads";
 import type { Harness } from "@earendil-works/pi-durable";
 import type { DurableIntentOp } from "./api/owned-store.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -267,6 +268,15 @@ export function checkIntent(
 
 type Waiter = { readonly ticket: number; readonly resolve: (reached: boolean) => void };
 
+type CheckpointResult =
+    | {
+          readonly busy: number;
+          readonly log: number;
+          readonly checkpointed: number;
+          readonly error?: undefined;
+      }
+    | { readonly error: string };
+
 /**
  * Proves that Durable commits reached the disk: a coalesced `PRAGMA wal_checkpoint(PASSIVE)` on `pocket.sqlite`.
  * `ticket()` right after a Durable commit resolved; `wait(ticket)` resolves once a checkpoint that started after it
@@ -275,6 +285,10 @@ type Waiter = { readonly ticket: number; readonly resolve: (reached: boolean) =>
  */
 export class DurableBarrier {
     readonly #db: () => SqliteExecutor | undefined;
+    readonly #path: (() => string | undefined) | undefined;
+    #worker: Worker | undefined;
+    #asked = 0;
+    readonly #answers = new Map<number, (result: CheckpointResult) => void>();
     readonly #delayMs: number;
     readonly #log: (line: string) => void;
     #committed = 0;
@@ -285,11 +299,20 @@ export class DurableBarrier {
     #closed = false;
     #waiters: Waiter[] = [];
 
+    /**
+     * `options.path`: the file of the Durable database. With it, the checkpoint runs on a thread of its own, with its
+     * own connection, off the event loop (F bug 5); without it, on `db` as in beta 4.
+     */
     constructor(
         db: () => SqliteExecutor | undefined,
-        options: { readonly delayMs?: number; readonly log?: (line: string) => void } = {},
+        options: {
+            readonly delayMs?: number;
+            readonly log?: (line: string) => void;
+            readonly path?: () => string | undefined;
+        } = {},
     ) {
         this.#db = db;
+        this.#path = options.path;
         this.#delayMs = options.delayMs ?? 1000;
         this.#log = options.log ?? (() => {});
     }
@@ -351,6 +374,14 @@ export class DurableBarrier {
         await this.#running;
         this.#closed = true;
         clearTimeout(this.#timer);
+        void this.#worker?.terminate();
+        this.#worker = undefined;
+
+        for (const answer of this.#answers.values()) {
+            answer({ error: "closed" });
+        }
+
+        this.#answers.clear();
 
         for (const waiter of this.#waiters.splice(0)) {
             waiter.resolve(false);
@@ -367,23 +398,69 @@ export class DurableBarrier {
         }
     }
 
+    /** A checkpoint on the barrier's own thread: every commit that resolved before it is in the WAL it copies. */
+    #offThread(path: string): Promise<CheckpointResult> {
+        if (this.#worker === undefined) {
+            const worker = new Worker(
+                new URL("./owned-store-checkpoint-worker.ts", import.meta.url),
+            );
+
+            worker.unref();
+            worker.on("message", (message: CheckpointResult & { id: number }) => {
+                this.#answers.get(message.id)?.(message);
+                this.#answers.delete(message.id);
+            });
+            worker.on("error", (error) => {
+                this.#log(`The Durable checkpoint thread failed: ${describe(error)}`);
+                this.#worker = undefined;
+
+                for (const answer of this.#answers.values()) {
+                    answer({ error: describe(error) });
+                }
+
+                this.#answers.clear();
+            });
+            this.#worker = worker;
+        }
+
+        const id = ++this.#asked;
+        const worker = this.#worker;
+
+        return new Promise((resolve) => {
+            this.#answers.set(id, resolve);
+            worker.postMessage({ id, path });
+        });
+    }
+
     async #checkpoint(): Promise<void> {
         const db = this.#db();
+        const path = this.#path?.();
 
-        if (db === undefined || this.#waiters.length === 0) {
+        if ((db === undefined && path === undefined) || this.#waiters.length === 0) {
             return;
         }
 
-        // Every commit counted before this line resolved before the checkpoint is queued on the same connection.
+        // Every commit counted before this line resolved before the checkpoint is queued (on the same connection, or
+        // on the thread's, which reads the WAL as it is now).
         const target = this.#committed;
         let proved = false;
 
         try {
-            const result = await db.get<{ busy: number; log: number; checkpointed: number }>(
-                "PRAGMA wal_checkpoint(PASSIVE)",
-            );
+            const result =
+                path !== undefined
+                    ? await this.#offThread(path)
+                    : await db!.get<{ busy: number; log: number; checkpointed: number }>(
+                          "PRAGMA wal_checkpoint(PASSIVE)",
+                      );
 
-            proved = result !== undefined && Number(result.log) === Number(result.checkpointed);
+            if (result !== undefined && "error" in result && result.error !== undefined) {
+                throw new Error(result.error);
+            }
+
+            proved =
+                result !== undefined &&
+                Number((result as { log: number }).log) ===
+                    Number((result as { checkpointed: number }).checkpointed);
         } catch (error) {
             this.#log(`The Durable checkpoint failed: ${describe(error)}`);
         }
