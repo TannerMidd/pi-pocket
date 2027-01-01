@@ -81,6 +81,19 @@ const RETRY_WHILE_SWAPPING = new Set(["Page.reload", "Page.stopLoading"]);
 const SWAP_WAIT_MS = 3000;
 
 /**
+ * A script that had not finished when its document went away (a navigation, a reload, or the page closed) has no
+ * result. Chromium says only "Inspected target navigated or closed". Say what happened instead, and that the script
+ * does not run again: it may have started that navigation or changed something, and the new page is another document.
+ */
+function lostDocument(error: unknown): unknown {
+    return error instanceof BrowserError && error.message === "Inspected target navigated or closed"
+        ? new BrowserError(
+              "The page loaded a new document, or closed, before the script finished: its result is lost. It did not run again.",
+          )
+        : error;
+}
+
+/**
  * The longest side of a screenshot's image, in pixels. Models refuse larger images once a conversation holds many of
  * them, and that refusal breaks every turn after it; they shrink anything past about 1600 pixels themselves anyway.
  */
@@ -1022,13 +1035,15 @@ export class BrowserPage {
     // ─── What Pi does ─────────────────────────────────────────────────────────
 
     async #evaluate(expression: string, timeoutMs = 15_000): Promise<Json> {
-        return evaluated(
-            await this.#send(
-                "Runtime.evaluate",
-                { expression, returnByValue: true, awaitPromise: true, userGesture: true },
-                timeoutMs,
-            ),
-        );
+        const response = await this.#send(
+            "Runtime.evaluate",
+            { expression, returnByValue: true, awaitPromise: true, userGesture: true },
+            timeoutMs,
+        ).catch((error: unknown) => {
+            throw lostDocument(error);
+        });
+
+        return evaluated(response);
     }
 
     /** Where a target is on screen, scrolled into view. */
@@ -1394,6 +1409,8 @@ export class BrowserPage {
             });
 
             return String(described.result?.value ?? result.description ?? "");
+        } catch (error) {
+            throw lostDocument(error);
         } finally {
             void this.#send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
         }

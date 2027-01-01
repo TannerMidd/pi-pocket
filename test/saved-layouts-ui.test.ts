@@ -342,12 +342,22 @@ test(
             `prefs().theme === 'nord' && !status.base && viewChoice('custom.slot/private/path') === 'ext:mine:private'`,
         );
         await b.see(`localStorage.getItem('pocket.person.${owner(app).id}:layout.phone')`);
+        const beforeSignOut = b.page.logSeq;
+
+        // Sign out ends with a new document. An evaluation that runs while it replaces the old one
+        // fails, so read the cache only in the new document, once it has loaded.
         await b.run(`void (await import('/store.js')).signOut()`);
         await until(
-            async () =>
-                (await b.page.evaluate(
-                    `localStorage.getItem('pocket.person.${owner(app).id}:layout.phone')`,
-                )) === "null",
+            () =>
+                b.page.logs(beforeSignOut).some(({ level }) => level === "nav") &&
+                !browsers.state(2).loading,
+            "the new document after sign-out",
+        );
+        assert.equal(
+            await b.page.evaluate(
+                `localStorage.getItem('pocket.person.${owner(app).id}:layout.phone')`,
+            ),
+            "null",
             "sign out clears the private cache",
         );
         await g.see(`!status.items.length && !status.base && !viewChoice('home')`);
