@@ -76,7 +76,7 @@ function refresh() {
 }
 
 /** The sheet can undo the latest change. A notice can undo only the change it announced. */
-export function changeLayout(run, only) {
+export function changeLayout(run, only, tab = false) {
     refresh();
     // The same slots before and after: a chosen view leaves the list with its choice, and Undo must still know it.
     const slots = only ?? allViews();
@@ -89,7 +89,7 @@ export function changeLayout(run, only) {
         return null;
     }
 
-    last = { before, after };
+    last = { before, after, tab };
 
     return last;
 }
@@ -110,7 +110,7 @@ export function setLayoutViews(views, resetMore = false) {
 }
 
 /** Restore only the views this choice changed, never a view chosen since or a file viewer. */
-function restoreViews({ before, after }) {
+function restoreViews({ before, after, tab }) {
     const restored = {};
     let fresh = true;
 
@@ -135,7 +135,7 @@ function restoreViews({ before, after }) {
     }
 
     if (Object.keys(restored).length > 0) {
-        setViewChoices({ ...viewChoices(), ...restored });
+        setViewChoices({ ...viewChoices(), ...restored }, { tab });
     }
 
     return fresh;
@@ -205,7 +205,7 @@ export function undoLayout() {
     if (undoable()) {
         const { layout, railPins, split } = last.before;
 
-        setPrefs({ layout, railPins, split });
+        setPrefs({ layout, railPins, split }, { tab: last.tab });
         restoreViews(last);
     }
 
@@ -336,13 +336,34 @@ const prefsNow = (fields) =>
     Object.fromEntries(fields.map((field) => [field, prefs()[field] ?? null]));
 
 /** Put back the preference fields that are still as `after` left them. Gives whether all of them were. */
-function restorePrefs(before = {}, after = {}) {
+function restorePrefs(before = {}, after = {}, tab = false) {
     const now = prefs();
     const patch = {};
     let fresh = true;
 
     for (const field of Object.keys(after)) {
-        if (same(now[field] ?? null, after[field])) {
+        if (field === "layout") {
+            // By slot: a change of another bar by hand does not keep what the look did to this one.
+            const layout = { ...now.layout };
+
+            for (const slot of Object.keys({ ...before.layout, ...after.layout })) {
+                const [was, then] = [before.layout?.[slot], after.layout?.[slot]];
+
+                if (same(was, then)) {
+                    continue;
+                }
+
+                if (!same(layout[slot], then)) {
+                    fresh = false;
+                } else if (was === undefined) {
+                    delete layout[slot];
+                } else {
+                    layout[slot] = was;
+                }
+            }
+
+            patch.layout = layout;
+        } else if (same(now[field] ?? null, after[field])) {
             patch[field] = before[field] ?? undefined;
         } else {
             fresh = false;
@@ -350,7 +371,7 @@ function restorePrefs(before = {}, after = {}) {
     }
 
     if (Object.keys(patch).length > 0) {
-        setPrefs(patch);
+        setPrefs(patch, { tab });
     }
 
     return fresh;
@@ -386,13 +407,13 @@ export function appLooks() {
 }
 
 /**
- * Choose the look that `modules` (the members of 1 app) offer, in this tab only (the card's Turn on, after its trial
- * passed, or Appearance): their views, screens, editor, tool cards, and their `core:layout` preset (its views, layout
+ * Choose the look that `modules` (the members of 1 app) offer, in this tab only (`tab`: the card's Turn on, after
+ * its trial passed) or in this browser (Appearance): their views, screens, editor, tool cards, and their `core:layout` preset (its views, layout
  * and theme). Choices that the look does not touch stay. Gives `restore`, which puts back the earlier choices and gives
  * false when some of them changed since (those stay), or null when the app offers no look. `resetAppLook` does the same
  * later, also after a reload.
  */
-function chooseLook(modules) {
+function chooseLook(modules, tab) {
     const members = Array.isArray(modules)
         ? modules.filter((each) => typeof each === "string")
         : [];
@@ -412,13 +433,17 @@ function chooseLook(modules) {
     }
 
     const prefsBefore = prefsNow(fields);
-    const choice = changeLayout(() => {
-        chooseViews(look.views);
+    const choice = changeLayout(
+        () => {
+            chooseViews(look.views, { tab });
 
-        if (fields.length > 0) {
-            setPrefs(look.prefs);
-        }
-    }, slots);
+            if (fields.length > 0) {
+                setPrefs(look.prefs, { tab });
+            }
+        },
+        slots,
+        tab,
+    );
 
     if (!choice) {
         // Already this look: nothing to put back.
@@ -426,16 +451,19 @@ function chooseLook(modules) {
     }
 
     const prefsAfter = prefsNow(fields);
-    const earlier = chosenLooks()[app.key];
+    const kept = chosenLooks()[app.key];
+    const earlier = kept?.tab === tab ? kept : undefined;
 
     // A look chosen again keeps the choices from before the first time: Reset goes back there.
-    keepLook(app.key, {
+    const record = {
         title: app.title,
         before: { ...choice.before.views, ...earlier?.before },
         after: { ...earlier?.after, ...choice.after.views },
         prefsBefore: { ...prefsBefore, ...earlier?.prefsBefore },
         prefsAfter: { ...earlier?.prefsAfter, ...prefsAfter },
-    });
+    };
+
+    keepLook(app.key, record, { tab });
 
     return () => {
         if (choice.after.person !== store.state.me?.id || choice.after.scope !== layoutScope()) {
@@ -450,9 +478,9 @@ function chooseLook(modules) {
         }
 
         const views = restoreViews(choice);
-        const rest = restorePrefs(prefsBefore, prefsAfter);
+        const rest = restorePrefs(prefsBefore, prefsAfter, tab);
 
-        keepLook(app.key, earlier ?? null);
+        keepLook(app.key, earlier ?? null, { tab });
 
         return views && rest;
     };
@@ -473,10 +501,15 @@ export function resetAppLook(key) {
 
     refreshViewChoices();
     setPrefs({});
-    const views = restoreViews({ before: { views: look.before }, after: { views: look.after } });
-    const rest = restorePrefs(look.prefsBefore, look.prefsAfter);
+    const { tab } = look;
+    const views = restoreViews({
+        before: { views: look.before },
+        after: { views: look.after },
+        tab,
+    });
+    const rest = restorePrefs(look.prefsBefore, look.prefsAfter, tab);
 
-    keepLook(key, null);
+    keepLook(key, null, { tab });
 
     return views && rest;
 }

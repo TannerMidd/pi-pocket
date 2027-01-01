@@ -137,7 +137,7 @@ function AppLooks({ looks }) {
             return;
         }
 
-        const undoLook = chooseAppLook(look.modules);
+        const undoLook = chooseAppLook(look.modules, { browser: true });
 
         if (undoLook) {
             notify("info", `${look.title} look in use.`, () => undoLook(), "Undo");

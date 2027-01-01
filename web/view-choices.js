@@ -13,6 +13,14 @@ import { store } from "./store-state.js";
 import { activeLayout, editLayout } from "./layout-profiles.js";
 import { portableView } from "./layout-format.js";
 import { knownFromPage } from "./view-cache.js";
+import {
+    keepTabLooks,
+    keepTabViews,
+    settleViews,
+    TAB_LOOK,
+    tabLooks,
+    withTabViews,
+} from "./tab-look.js";
 
 /** Everyone's choices who signed in here, by person: `{ [personId]: { [slot]: id } }`. */
 const KEY = "pocket.views";
@@ -48,12 +56,16 @@ const views = (choices) =>
 /** Who is signed in: as the server says, or before it did, as the page it sent does. */
 const person = () => (store.state.me === undefined ? knownFromPage()?.user.id : store.state.me?.id);
 
-const own = () => {
+/** What this person chose for every tab of this browser. */
+const shared = () => {
     const id = person();
     const mine = id !== undefined && Object.hasOwn(everyone, id) ? everyone[id] : null;
 
     return isRecord(mine) ? mine : {};
 };
+
+/** The same, with the look over it that this tab alone has. */
+const own = () => withTabViews(shared());
 
 const changed = () => store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
 
@@ -165,8 +177,11 @@ export function screenChoicesOf(target) {
     );
 }
 
-/** Put `choices` in the place of all of this person's: a whole layout at once, or `{}` for the app's own. */
-export function setViewChoices(choices) {
+/**
+ * Put `choices` in the place of all of this person's: a whole layout at once, or `{}` for the app's own. With `tab`, what
+ * they change holds in this tab only.
+ */
+export function setViewChoices(choices, { tab = false } = {}) {
     const id = person();
 
     if (id === undefined) {
@@ -188,6 +203,21 @@ export function setViewChoices(choices) {
         local = { ...select(views(own()), true), ...rest };
     }
 
+    if (tab) {
+        refreshViewChoices();
+        const slots = Object.keys({ ...own(), ...local });
+
+        keepTabViews(
+            Object.fromEntries(slots.map((slot) => [slot, local[slot] ?? null])),
+            views(shared()),
+        );
+        changed();
+
+        return;
+    }
+
+    local = settleViews(local, views(shared()));
+
     // As saved now: another tab can have changed someone's since this one started.
     everyone = { ...everyone, ...saved(), [id]: local };
 
@@ -203,7 +233,7 @@ export function setViewChoices(choices) {
 }
 
 /** A new choice wins over another from the same provider only on a screen that requires that separation. */
-export function chooseViews(patch) {
+export function chooseViews(patch, options) {
     const choices = viewChoices();
 
     for (const [slot, id] of Object.entries(patch)) {
@@ -214,7 +244,7 @@ export function chooseViews(patch) {
         choices[slot] = id;
     }
 
-    setViewChoices(choices);
+    setViewChoices(choices, options);
 }
 
 /** Choose a view for `slot`, or null for the app's own. */
@@ -222,9 +252,11 @@ export function setViewChoice(slot, view) {
     chooseViews({ [slot]: view });
 }
 
-// Another tab of this browser chose.
+// Another tab of this browser chose, or another frame of this tab took a look.
 addEventListener("storage", ({ key }) => {
-    if (key === KEY || key === null) {
+    if (key === TAB_LOOK) {
+        changed();
+    } else if (key === KEY || key === null) {
         everyone = saved();
         memoryOnly = false;
         changed();
@@ -235,7 +267,7 @@ addEventListener("storage", ({ key }) => {
 
 // An app's look (beta 5 design §2.4 rule 5): the views that its modules give, chosen at once. This person's choices
 // from before it, and those it made, are kept in this browser by app, so that Undo and Reset put the earlier choices
-// back, also after a reload: `{ [personId]: { [appKey]: { title, before: { [slot]: id|null }, after: {...} } } }`.
+// back, also after a reload. A look that only this tab has is kept with it (`tab-look.js`): `{ [personId]: { [appKey]: { title, before: { [slot]: id|null }, after: {...} } } }`.
 const LOOKS = "pocket.looks";
 
 function savedLooks() {
@@ -270,25 +302,35 @@ function lookOf(value) {
     };
 }
 
-/** The looks this person chose in this browser, by app key: each with the choices from before it. */
+/**
+ * The looks this person chose, by app key: each with the choices from before it. `tab`: in this tab only, which comes
+ * before the same app's look in the whole browser.
+ */
 export function chosenLooks() {
     const id = person();
     const mine = id !== undefined ? savedLooks()[id] : undefined;
+    const read = (looks, tab) =>
+        Object.entries(isRecord(looks) ? looks : {})
+            .map(([key, value]) => [key, lookOf(value)])
+            .filter(([, look]) => look !== null)
+            .map(([key, look]) => [key, { ...look, tab }]);
 
-    return isRecord(mine)
-        ? Object.fromEntries(
-              Object.entries(mine)
-                  .map(([key, value]) => [key, lookOf(value)])
-                  .filter(([, look]) => look !== null),
-          )
-        : {};
+    return Object.fromEntries([...read(mine, false), ...read(tabLooks(), true)]);
 }
 
-/** Keep the look of `app` (null drops it): what it chose, and what was chosen before. */
-export function keepLook(app, look) {
+/** Keep the look of `app` (null drops it), for this tab or the browser: what it chose, and what was chosen before. */
+export function keepLook(app, look, { tab = false } = {}) {
     const id = person();
 
     if (id === undefined) {
+        return;
+    }
+
+    if (tab) {
+        const { [app]: _, ...others } = tabLooks();
+
+        keepTabLooks(look === null ? others : { ...others, [app]: look });
+
         return;
     }
 
@@ -316,14 +358,18 @@ export function setLookChooser(choose) {
 }
 
 /**
- * Choose, in this tab only, the look that an app's modules offer (beta 5 design §2.4 rule 5): their views, screens,
+ * Choose the look that an app's modules offer (beta 5 design §2.4 rule 5): their views, screens,
  * editor, tool cards, and their `core:layout` preset, with its layout and theme. Choices that the app does not touch
  * stay. Gives `restore`, which puts back the earlier choices and gives false when some of them changed since (those
  * stay), or null when the app offers no look. Appearance → Layout lists the look again, with Reset.
  *
+ * It holds in this tab only, as the card's Turn on promises. `browser`: in every tab of this browser, as the other
+ * choices of Appearance.
+ *
  * @param {string[]} modules The app's members, by module name.
+ * @param {{ browser?: boolean }} [options]
  * @returns {(() => boolean) | null}
  */
-export function chooseAppLook(modules) {
-    return lookChooser ? lookChooser(modules) : null;
+export function chooseAppLook(modules, { browser = false } = {}) {
+    return lookChooser ? lookChooser(modules, !browser) : null;
 }

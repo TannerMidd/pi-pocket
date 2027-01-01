@@ -7,6 +7,7 @@ import { THEMES } from "./themes.js";
 import { activeLayout, editLayout, layoutScope, startLayouts } from "./layout-profiles.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, store } from "./store.js";
+import { hasTabPrefs, keepTabPrefs, settlePrefs, withTabPrefs } from "./tab-look.js";
 import { knownFromPage } from "./view-cache.js";
 import { LIST_OVER, WIDE } from "./wide.js";
 
@@ -298,10 +299,16 @@ function tiled(state = store.state) {
  * that person's tiling.
  */
 function inForce() {
-    const fallback = ownerDefault();
     const profile = { ...activeLayout() };
 
     delete profile.views;
+
+    return { ...withTabPrefs(sharedPrefs()), ...profile };
+}
+
+/** The same without what only this tab has: an app's look (`tab-look.js`), or a saved layout. */
+function sharedPrefs() {
+    const fallback = ownerDefault();
 
     return {
         ...own,
@@ -312,7 +319,6 @@ function inForce() {
         // (the desktop's colors, once the default) does not stand.
         ...(chosen.theme ? {} : { theme: fallback ? fallback.colors : DEFAULTS.theme }),
         ...arrangedBy(own.personal, personOf(store.state)),
-        ...profile,
     };
 }
 
@@ -402,27 +408,33 @@ function latestPins() {
     const saved = readJson(KEY, {});
     const { railPins: pins = saved.railPins } = arrangedBy(saved.personal, personOf(store.state));
 
-    return Array.isArray(pins) ? pins : railPins();
+    return Array.isArray(pins) ? (withTabPrefs({ railPins: pins }).railPins ?? pins) : railPins();
 }
 
-export function setPrefs(patch, { personalTheme = false } = {}) {
+/** `tab`: what `patch` changes holds in this tab only (the look of an app, `tab-look.js`). */
+export function setPrefs(patch, { personalTheme = false, tab = false } = {}) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
     const scope = layoutScope();
 
-    if (moved && morph(() => scope === layoutScope() && setPrefs(patch, { personalTheme }))) {
+    if (moved && morph(() => scope === layoutScope() && setPrefs(patch, { personalTheme, tab }))) {
         return;
     }
 
-    const { tiling, ...rest } = editLayout(patch);
+    const given = editLayout(patch);
 
-    if (activeLayout() && tiling === undefined && !Object.keys(rest).length) {
+    if (tab) {
+        keepTabPrefs(given, sharedPrefs());
+    }
+
+    if (tab || (activeLayout() && !Object.keys(given).length)) {
         store.set({ appearance: inForce() });
         apply();
 
         return;
     }
 
+    const { tiling, ...rest } = settlePrefs(given, sharedPrefs());
     const id = personOf(store.state);
     const arrangement = {};
     const saved = readJson(KEY, {});
@@ -1152,6 +1164,11 @@ export function apply() {
         : palette
           ? undefined
           : cached.pair;
+
+    // Every tab starts from this copy: a look that only this tab has does not go in.
+    if (hasTabPrefs()) {
+        return;
+    }
 
     const person = personOf(store.state);
     const mine = arrangedBy(own.personal, person);
