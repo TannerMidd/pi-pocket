@@ -189,8 +189,14 @@ class OwnedStoresService implements OwnedStores {
     readonly #bindings = new Map<string, Set<StoreBinding>>();
     /** Staged versions that wait for `onBeforeStageActivate`, by module. */
     readonly #staged = new Map<string, StoreBinding>();
-    /** The staged version whose change goes live now, by module: `extraDigests` keeps its snapshot. */
-    readonly #activating = new Map<string, StoreBinding>();
+    /**
+     * The staged version whose change goes live now, by module: `extraDigests` keeps its snapshot, for that change
+     * only. Each `onBeforeStageActivate` and each rollback clears it: a change that failed leaves no snapshot behind.
+     */
+    readonly #activating = new Map<
+        string,
+        { binding: StoreBinding; change: StageEvent["change"] }
+    >();
     readonly #pauses = new Map<string, Set<(at: StorePause) => Promise<void> | void>>();
     /** The migration fence of the change that goes live now, by module (`StoreEntry.fence`). */
     readonly #fences = new Map<string, { owner: object; release: () => void }>();
@@ -586,9 +592,13 @@ class OwnedStoresService implements OwnedStores {
                     ? undoStoreLines(stage.module, stage.change)
                     : dropInStoreLines(this.#app.dataDir, stage),
             extraDigests: (stage) => {
-                const binding = this.#activating.get(stage.module);
+                const activating = this.#activating.get(stage.module);
 
                 this.#activating.delete(stage.module);
+
+                // Only the snapshot of the change that goes live: its Undo takes back that change, and no other.
+                const binding =
+                    activating?.change === stage.change ? activating.binding : undefined;
 
                 if (binding?.snapshotId === undefined) {
                     return undefined;
@@ -615,6 +625,24 @@ class OwnedStoresService implements OwnedStores {
     }
 
     async #beforeActivate(stage: StageEvent): Promise<(() => Promise<void>) | undefined> {
+        // What a change before this one left: this change records only its own snapshot.
+        this.#activating.delete(stage.module);
+
+        try {
+            const rollback = await this.#activate(stage);
+
+            return async () => {
+                this.#activating.delete(stage.module);
+                await rollback?.();
+            };
+        } catch (error) {
+            this.#activating.delete(stage.module);
+
+            throw error;
+        }
+    }
+
+    async #activate(stage: StageEvent): Promise<(() => Promise<void>) | undefined> {
         const binding = this.#staged.get(stage.module);
 
         this.#staged.delete(stage.module);
@@ -629,7 +657,7 @@ class OwnedStoresService implements OwnedStores {
             return undefined;
         }
 
-        this.#activating.set(stage.module, binding);
+        this.#activating.set(stage.module, { binding, change: stage.change });
 
         const before = this.liveBinding(stage.module)?.spec;
         const entry = this.registry.entry(stage.module);

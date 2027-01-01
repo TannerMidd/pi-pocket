@@ -320,3 +320,53 @@ test("an Undo across a migration that is refused keeps the snapshot that a later
         await world.close();
     }
 });
+
+test("the Undo of a later change with no store keeps what was saved after a refused migration", async (t) => {
+    const world = await openWorld(["ownedStores"]);
+
+    try {
+        await startEvents(t, world);
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["a"] } }));
+
+        // v2 migrates, then its request ends before its files go live: the change is refused and rolled back.
+        const seam = storeSeam(t, world);
+        let ended = false;
+        const unpause = seam.pauseAt(STORE_MODULE, "snapshot-captured", () => {
+            ended = true;
+        });
+        const draft = beginStage(world.folder, STORE_FILE).folder;
+
+        writeFileSync(join(draft, STORE_FILE), eventsModule({ version: 2 }));
+        await assert.rejects(
+            world.app.loader.applyStaged(STORE_FILE, {
+                still: () => {
+                    if (ended) {
+                        throw new Error("the request ended first");
+                    }
+                },
+            }),
+            /the request ended first/,
+        );
+        unpause();
+        await ok(world.call(`x/${STORE_MODULE}/put`, { body: { ids: ["b-saved-later"] } }));
+
+        // v3 has no store: its change keeps no snapshot, so its Undo puts none back.
+        await world.applyStaged(STORE_FILE, {
+            [STORE_FILE]:
+                'export default (_h: any, web: any) => { web.route("GET", "version", () => ({ version: 3 })); };\n',
+        });
+        assert.equal(
+            (await ok(world.call<{ version: number }>(`x/${STORE_MODULE}/version`))).version,
+            3,
+        );
+        await world.undo(STORE_FILE);
+        assert.equal(
+            (await ok(world.call<{ version: number }>(`x/${STORE_MODULE}/version`))).version,
+            1,
+        );
+        assert.equal((await seam.state(STORE_MODULE)).tableVersions.events, 1);
+        assert.deepEqual(await rowIds(world), ["a", "b-saved-later"]);
+    } finally {
+        await world.close();
+    }
+});
