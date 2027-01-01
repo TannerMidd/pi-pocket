@@ -97,6 +97,14 @@ export async function openWorld(
         setFlags(on);
         app = await openApp(model, data);
         server = createServer(createHandler({ app, listen: {}, restart: () => {} } as never));
+        // Only the client closes an idle connection. A long run of owned-store ops can block the event loop for
+        // seconds (about 3 s for 150 ops on a Windows runner). The server starts its keep-alive timer when it
+        // sends an answer, but the client starts its own (the server's 5 s less 2 s) only when the loop lets it
+        // read the answer. After a block, the server's timer can expire first: the client then sends its next
+        // request on that connection in the same turn, and the server closes it unread, which resets it
+        // (ECONNRESET). With no server timer, the client's timer alone ends an idle connection; `stop` closes
+        // what is left.
+        server.keepAliveTimeout = 0;
         await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
         base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/`;
         tokens.set("owner", app.config.ownerToken);
