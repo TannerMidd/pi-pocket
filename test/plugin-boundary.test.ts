@@ -551,10 +551,16 @@ test("all bundled modules, helpers, public utilities and browser files stay insi
         const own = path.startsWith(api + sep)
             ? api
             : join(directory, relativePath.split(sep)[0]!.replace(/\.[cm]?[jt]s$/, ""));
-        const problems = outside(program.getSourceFile(path)!, program, own, open);
+        const name = relative(server, path).split(sep).join("/");
+        // The test kit, `pi-pocket/testing`, runs the whole app for a module's tests (`src/server/testing/`). It is not
+        // a module-facing API: a shared module cannot import it (the gallery and npm checks allow only
+        // `pi-pocket/api/*` and `pi-pocket/store`).
+        const problems = outside(program.getSourceFile(path)!, program, own, open).filter(
+            (problem) => !(name === "api/testing-entry.ts" && problem.startsWith("../testing/")),
+        );
 
         if (problems.length) {
-            violations[relative(server, path).split(sep).join("/")] = problems;
+            violations[name] = problems;
         }
     }
 
