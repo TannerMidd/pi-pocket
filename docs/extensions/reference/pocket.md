@@ -676,7 +676,7 @@ watchQuery?<F = RecordValues>(
 
 Unreleased · Experimental
 
-Keeps a record query live. `onChange` gets the first result, then each change: the host sends only the rows that entered, changed, or left the query's window. A gap or a reset reads the query again in full. When access ends, `onChange` gets `undefined` and an error with status 403. The handle gives `watchId`, the `current` result, and `stop()`. The host also stops the query when this version of the module goes away. A tab watches up to 32 queries. `target` is as for [`onRecords`](#onrecords). Feature `recordsV2`: check that it is there.
+Keeps a record query live. `onChange` gets the first result, then each change: the host sends only the rows that entered, changed, or left the query's window. A gap or a reset reads the query again in full. When access ends, `onChange` gets `undefined` and an error with status 403. The handle gives `watchId`, the `current` result, and `stop()`. The host also stops the query when this version of the module goes away. A tab watches up to 32 queries. `target` is as for [`onRecords`](#onrecords). The host runs the query, not your route: when it reads a collection without `grants: true`, also as a join target, only the owner can watch it. Feature `recordsV2`: check that it is there.
 
 ### `settings`
 

@@ -319,3 +319,125 @@ test("live joined queries send each audience exact deltas and no hidden data", a
         await world.close();
     }
 });
+
+// Review finding 1: the host runs a live query, so no route rule of the module applies. A guest must never read a
+// plain collection (no `grants: true`) through a join from a protected root: not live, and not through a service.
+const CRM = `export default (_host: any, web: any) => {
+    const notes = web.records("notes", {
+        versions: [{ version: 1, fields: { text: "string" } }],
+        scope: "app",
+        services: "read",
+    });
+    const tasks = web.records("tasks", {
+        versions: [{ version: 1, fields: { title: "string", noteId: { ref: "notes" } } }],
+        scope: "app",
+        grants: true,
+        services: "read",
+    });
+    const all: Record<string, any> = { notes, tasks };
+
+    web.client("crm.js", { access: "view" });
+    web.route("POST", "save/:name", async (request: any) => {
+        const records = all[request.params.name];
+        const { revision } = await records.read(request);
+
+        return records.save(request, revision, request.body.changes);
+    });
+    web.provide({ query: (request: any, query: any) => tasks.query(request, query) });
+};
+`;
+
+const DESK = `export default (_host: any, web: any) => {
+    web.client("desk.js", { access: "view" });
+    web.route(
+        "GET",
+        "ask",
+        (request: any) => web.use("crm").query(request, JSON.parse(request.query.get("q"))),
+        { access: "view" },
+    );
+};
+`;
+
+const SECRET_NOTE = "Note Hidden-Heron";
+
+test("a guest never reads a plain collection through a join, live or one-shot", async (t) => {
+    const world = await openWorld(["recordsV2"]);
+
+    try {
+        const { app } = world;
+        const jay = world.person("Jay", "guest");
+        const probe = await world.call("extension-records/watch-query", { body: {} });
+
+        if (
+            !landed(
+                t,
+                1,
+                probe.status !== 404,
+                "POST /api/extension-records/watch-query (design §1(a).4)",
+            )
+        ) {
+            return;
+        }
+
+        await world.dropIn({ "crm.ts": CRM, "crm.js": "export default () => {};\n" }, "crm.ts");
+        await world.dropIn({ "desk.ts": DESK, "desk.js": "export default () => {};\n" }, "desk.ts");
+
+        const save = async (name: string, changes: unknown[]) => {
+            const reply = await world.call<{
+                rows: { id: string; fields: Record<string, unknown> }[];
+            }>(`x/crm/save/${name}`, { body: { changes } });
+
+            assert.equal(reply.status, 200, reply.text);
+
+            return reply.body.rows;
+        };
+
+        const [note] = await save("notes", [{ add: { text: SECRET_NOTE } }]);
+        const [task] = await save("tasks", [{ add: { title: "Call", noteId: note!.id } }]);
+
+        await save("tasks", [{ grant: task!.id, user: jay, access: "read" }]);
+
+        const query = { limit: 20, joins: { note: { via: "noteId", kind: "left" } } };
+        const jayTab = await tab(world, app.config.userById(jay)!, "Jay");
+        const ownerTab = await tab(world, owner(app), "owner");
+
+        const watch = (who: Tab) =>
+            world.call<{ result: RecordQueryResultV2 }>("extension-records/watch-query", {
+                who: who.who,
+                body: {
+                    connection: who.connection,
+                    watchId: `w-${who.who}`,
+                    consumer: "crm",
+                    module: "crm",
+                    collection: "tasks",
+                    query,
+                },
+            });
+
+        // The owner reads the join; this is what a guest must not get.
+        const mine = await watch(ownerTab);
+
+        assert.equal(mine.status, 200, mine.text);
+        assert.equal(mine.body.result.rows[0]?.joined?.note?.fields.text, SECRET_NOTE);
+
+        // Live: the guest's watch is refused, and a later write sends the guest nothing.
+        const live = await watch(jayTab);
+
+        assert.equal(live.status, 403, live.text);
+        await save("notes", [{ replace: note!.id, fields: { text: `${SECRET_NOTE} 2` } }]);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        // One-shot, through another module's service: refused too.
+        const once = await world.call(`x/desk/ask?q=${encodeURIComponent(JSON.stringify(query))}`, {
+            who: "Jay",
+        });
+
+        assert.equal(once.status, 403, once.text);
+
+        for (const text of [live.text, once.text, JSON.stringify(jayTab.events)]) {
+            assert.equal(text.includes(SECRET_NOTE), false);
+        }
+    } finally {
+        await world.close();
+    }
+});
