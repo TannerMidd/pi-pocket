@@ -1,0 +1,237 @@
+{
+  "about": "Written by Pi Pocket: the last module loads. Not a record of which views show.",
+  "packageVersion": "1.0.0-beta.4",
+  "extensions": {
+    "book-club.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:29:01.491Z"
+    },
+    "data-lab.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:55.325Z"
+    },
+    "sql-engine-stand-in.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.715Z"
+    },
+    "wickshade-studio-shell.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:55.295Z"
+    },
+    "wickshade-studio.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.746Z"
+    }
+  },
+  "builtIns": {
+    "prompt.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.841Z"
+    },
+    "freehand.ts": {
+      "state": "off"
+    },
+    "artifacts.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.867Z"
+    },
+    "things.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.878Z"
+    },
+    "pocket-home.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.883Z"
+    },
+    "pocket-navigation.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.889Z"
+    },
+    "pocket-workspace.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.897Z"
+    },
+    "pocket-topbar.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.902Z"
+    },
+    "pocket-sessions.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.904Z"
+    },
+    "browser.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.911Z"
+    },
+    "pocket-transcript.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.927Z"
+    },
+    "pocket-composer.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.932Z"
+    },
+    "pocket-artifact-views.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.935Z"
+    },
+    "pocket-widget-views.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.937Z"
+    },
+    "pocket-files.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.944Z"
+    },
+    "pocket-session-menu.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.950Z"
+    },
+    "pocket-diff-fences.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.953Z"
+    },
+    "diagrams.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.956Z"
+    },
+    "pocket-running.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.961Z"
+    },
+    "pocket-peeks.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.965Z"
+    },
+    "pocket-progress.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.968Z"
+    },
+    "subagents.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.970Z"
+    },
+    "pocket-automations.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.988Z"
+    },
+    "agent-teams.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:53.996Z"
+    },
+    "agent-board-starter.ts": {
+      "state": "off"
+    },
+    "schedules.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.016Z"
+    },
+    "background.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.079Z"
+    },
+    "antigravity.ts": {
+      "state": "off"
+    },
+    "goals.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.084Z"
+    },
+    "plan.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.096Z"
+    },
+    "anthropic-subscription.ts": {
+      "state": "off"
+    },
+    "claude-code.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.113Z"
+    },
+    "guard.ts": {
+      "state": "off"
+    },
+    "codemode.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.146Z"
+    },
+    "memory.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.182Z"
+    },
+    "transcript-recall.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.188Z"
+    },
+    "pip.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.197Z"
+    },
+    "triggers.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.208Z"
+    },
+    "pocket-relay.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.211Z"
+    },
+    "relay-triage.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.242Z"
+    },
+    "run-outcomes.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.247Z"
+    },
+    "classifier-hub.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.250Z"
+    },
+    "gallery.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.252Z"
+    },
+    "session-cleanup.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.255Z"
+    },
+    "session-tags.ts": {
+      "state": "off"
+    },
+    "ask.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.261Z"
+    },
+    "ask-someone.ts": {
+      "state": "off"
+    },
+    "surfaces.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.264Z"
+    },
+    "customization.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.272Z"
+    },
+    "updates.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.277Z"
+    },
+    "design.ts": {
+      "state": "loaded",
+      "triedAt": "2027-01-01T16:28:54.282Z"
+    },
+    "tool-search.ts": {
+      "state": "off"
+    },
+    "gondolin.ts": {
+      "state": "off"
+    },
+    "hush.ts": {
+      "state": "off"
+    },
+    "pippen-voice.ts": {
+      "state": "off"
+    }
+  }
+}
