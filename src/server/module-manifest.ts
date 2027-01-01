@@ -1977,6 +1977,11 @@ export function checkManifestPart(
     };
 
     for (const binding of part.records ?? []) {
+        // A retired records name that the host keeps with its rows (`data-web.ts`): the code does not declare it.
+        if (binding.retired === true) {
+            continue;
+        }
+
         table(
             binding.reader.name,
             binding.reader.grants === true,
