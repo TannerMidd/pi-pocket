@@ -704,22 +704,53 @@ export class KnotService {
 
         checkJson(input, "The action's input");
 
-        const result = await spec.handler(
-            {
-                ...(principal.request === undefined ? {} : { request: principal.request }),
-                principal: KnotService.kindOf(principal),
-                actorId: KnotService.actorOf(principal).id,
-                role: decision.role,
-                capabilities,
-                knot: envelope,
-                updateSummary: (summary) =>
-                    this.updateSummary(principal, entry, row.id, summary, spec.capability, place),
-            },
-            input,
-        );
+        let result: unknown;
 
-        // Access can change while the action runs: its result goes only to an audience that may still use it now.
-        const now = await this.#row(row.id);
+        try {
+            result = await spec.handler(
+                {
+                    ...(principal.request === undefined ? {} : { request: principal.request }),
+                    principal: KnotService.kindOf(principal),
+                    actorId: KnotService.actorOf(principal).id,
+                    role: decision.role,
+                    capabilities,
+                    knot: envelope,
+                    updateSummary: (summary) =>
+                        this.updateSummary(
+                            principal,
+                            entry,
+                            row.id,
+                            summary,
+                            spec.capability,
+                            place,
+                        ),
+                },
+                input,
+            );
+        } catch (error) {
+            // An error can quote the knot as well: it goes only to the same audience as a result.
+            await this.#stillAllowed(principal, entry.spec, row.id, spec.capability, through);
+
+            throw error;
+        }
+
+        await this.#stillAllowed(principal, entry.spec, row.id, spec.capability, through);
+
+        return result;
+    }
+
+    /**
+     * Access can change while an action runs: its outcome, a result or an error, goes only to an audience that may still
+     * use the action now. Else it throws the refusal of a knot that is not there (or of a role that lost the action).
+     */
+    async #stillAllowed(
+        principal: Principal,
+        spec: KnotTypeEntry["spec"],
+        id: string,
+        capability: string,
+        through: unknown,
+    ): Promise<void> {
+        const now = await this.#row(id);
         const graph = await this.graph();
         const again =
             now === undefined
@@ -730,18 +761,12 @@ export class KnotService {
             throw hidden();
         }
 
-        if (
-            !grantedCapabilities(entry.spec, again.role, KnotService.kindOf(principal)).has(
-                spec.capability,
-            )
-        ) {
+        if (!grantedCapabilities(spec, again.role, KnotService.kindOf(principal)).has(capability)) {
             throw new HttpError(
                 403,
                 "The action ran, but your role on this knot changed meanwhile: its result is not given.",
             );
         }
-
-        return result;
     }
 
     /** The principal as it stands now: an agent's audience is who sees its session now. */

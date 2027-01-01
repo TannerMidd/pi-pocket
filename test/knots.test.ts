@@ -835,6 +835,67 @@ test("an action's result is given only if the audience may still use the action 
     await assert.rejects(running, { status: 404 });
 });
 
+test("an action's error is given only if the audience may still use the action when it ends", async () => {
+    const me = app.config.ownerToken;
+    const fay = app.config.addUser("Fay", "guest");
+    let entered!: () => void;
+    let release!: () => void;
+    const arrived = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+
+    load("acme-loud.ts", (web) =>
+        web.defineKnotType!({
+            name: "note",
+            schemaVersion: 1,
+            title: "Note",
+            description: "A note whose read fails, and says what it read.",
+            category: "content",
+            capabilities: { read: { label: "Read", atLeast: "viewer" } },
+            actions: {
+                peek: {
+                    capability: "read",
+                    handler: async () => {
+                        entered();
+                        await gate;
+
+                        throw new Error("The key is s3cret.");
+                    },
+                },
+            },
+            storage: { mode: "envelope" },
+        }),
+    );
+
+    const view = await share(me, { create: "workspace", name: "Safe" });
+    const safe = view.places.find((each: { name: string }) => each.name === "Safe").id;
+
+    await share(me, { grant: safe, user: fay.user.id, access: "read" });
+
+    const made = await call(me, "POST", "/api/knots", {
+        type: "acme-loud.note",
+        name: "Keys",
+        placeId: safe,
+    });
+
+    assert.equal(made.status, 201, made.text);
+
+    const { service } = app.depth.knots!;
+    const person = { kind: "person" as const, user: app.config.userById(fay.user.id)! };
+
+    // Her read grant goes while the action runs: its error, which quotes the knot, does not reach her.
+    const running = service.invoke(person, made.json.id, "peek", undefined);
+
+    await arrived;
+    await share(me, { grant: safe, user: fay.user.id, access: null });
+    release();
+    await assert.rejects(running, (error: Error & { status?: number }) => {
+        assert.equal(error.status, 404);
+        assert.equal(error.message, "No such knot.");
+
+        return true;
+    });
+});
+
 test("an override knot comes back from the archive only where no other one of its type is live", async () => {
     const me = app.config.ownerToken;
 
