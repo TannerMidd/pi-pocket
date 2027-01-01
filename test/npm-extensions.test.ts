@@ -1020,7 +1020,7 @@ test(
         await approve("update", "Update @orchard/banner@1.1.0?");
         assert.equal(readFileSync(file("banner.js"), "utf8"), js);
         const newer = "export default function setup() {}";
-        const undo = `[...document.querySelectorAll('.notice:not(.leaving)')].find(n => n.innerText.includes('banner updated. Undo restores files, and data only in a store that this change migrated.'))`;
+        const undo = `[...document.querySelectorAll('.notice:not(.leaving)')].find(n => n.innerText.includes('banner updated. Undo restores files, not data.'))`;
 
         const restore = async () => {
             await see(`${undo}?.querySelector('.notice-action')?.innerText === 'Undo'`);

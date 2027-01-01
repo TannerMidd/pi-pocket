@@ -391,7 +391,7 @@ test("withdrawing a first activation that migrated puts the store back", async (
     assert.deepEqual(rows(app, "gamma"), ids);
 });
 
-test("the answers of a change that migrated a store say that its Undo loses the store writes since", async (t) => {
+test("a staged Undo that puts a store back waits for the owner's tap on a card that says so", async (t) => {
     const app = await openApp(model, join(root, "store-undo-text"));
     const dropIns = join(app.dataDir, "extensions");
     const file = "zeta.ts";
@@ -403,28 +403,117 @@ test("the answers of a change that migrated a store say that its Undo loses the 
     await fill(app, "zeta", 1, ["a"]);
 
     const id = await newSession(app);
-
+    const ask = (action: "apply" | "undo") =>
+        app.commands.submit(id, owner(app), {
+            text: `apply ${JSON.stringify({ kind: "extension_staged", file, action, summary: "zeta" })}`,
+            requestId: crypto.randomUUID(),
+        });
     // The tool's answer, as the model reads it: the entry that names the change.
-    const answer = async (action: "apply" | "undo", marker: string) => {
-        await say(
-            app,
-            id,
-            `apply ${JSON.stringify({ kind: "extension_staged", file, action, summary: "zeta" })}`,
-        );
+    const answer = async (marker: string) =>
+        (await modelTexts(app, id)).filter((text) => text.includes(marker)).at(-1) ?? "";
+    const done = async ({ submissionId }: Awaited<ReturnType<typeof ask>>) =>
+        (await app.harness.submission(submissionId, context))!.wait(context);
 
-        return (await modelTexts(app, id)).filter((text) => text.includes(marker)).at(-1) ?? "";
+    const card = async () => {
+        await until(() => app.approvals.forConversation(id).length > 0, "the Undo card");
+
+        return app.approvals.forConversation(id)[0]!;
     };
 
+    // A change that is not an Undo runs with no card: its answer says what its Undo does.
     write(beginStage(dropIns, file).folder, { [file]: storeModule("zeta", 2) });
+    await done(await ask("apply"));
     assert.match(
-        await answer("apply", "The staged version of zeta.ts is live"),
+        await answer("The staged version of zeta.ts is live"),
         /Staged undo restores files, and puts the owned store back to its snapshot from before this change: store writes saved since then are lost\./,
     );
+    assert.equal(served(app, "zeta"), 2);
+    await probe("zeta", 2).store.tx(async (tx) =>
+        tx.put(probe("zeta", 2).Events, { id: "v2-row", at: 1, weight: 2 }),
+    );
+
+    // The Undo shows the owner what it does to the store before anything changes; a decline changes nothing.
+    const declined = await ask("undo");
+    const first = await card();
+
+    assert.equal(first.ownerOnly, true);
+    assert.equal(first.customization?.title, "Undo the last change of zeta");
     assert.match(
-        await answer("undo", "The version from before the last staged change of zeta.ts is live"),
+        first.customization!.summary,
+        /Undo puts the owned store of zeta back to its snapshot from before this change: store writes saved since then are lost\./,
+    );
+    assert.equal(served(app, "zeta"), 2, "nothing is undone before the tap");
+    // A tap that names no Undo (a page that cannot show this card) is refused.
+    await assert.rejects(app.customizations.allow(first.id, owner(app)), { status: 409 });
+    await app.answerApproval(first.id, false, owner(app));
+    await done(declined);
+    assert.match(
+        await answer("The owner declined the Undo"),
+        /zeta\.ts and its owned store stay as they are/,
+    );
+    assert.equal(served(app, "zeta"), 2);
+    assert.deepEqual(rows(app, "zeta"), ["a", "v2-row"]);
+
+    // The owner's tap on the card for this very Undo: the files and the store go back.
+    const allowed = await ask("undo");
+    const second = await card();
+
+    await app.customizations.allow(second.id, owner(app), undefined, {
+        schema: "store-undo",
+        digest: second.customization!.storeUndo!.digest,
+    });
+    await done(allowed);
+    assert.match(
+        await answer("The version from before the last staged change of zeta.ts is live"),
         /Undo puts the owned store of zeta back to its snapshot from before this change: store writes saved since then are lost\./,
     );
     assert.equal(served(app, "zeta"), 1);
+    assert.deepEqual(rows(app, "zeta"), ["a"]);
+});
+
+test("the Undo of a staged change that turned a drop-in on and migrated its store waits for the owner's tap", async (t) => {
+    const app = await openApp(model, join(root, "store-undo-first"));
+    const dropIns = join(app.dataDir, "extensions");
+    const file = "theta.ts";
+
+    t.after(() => app.close());
+    write(dropIns, { [file]: storeModule("theta", 1) });
+    await until(() => app.loader.list().some((each) => each.file === file), file);
+    await app.setExtensionEnabled(owner(app), file, true);
+    await fill(app, "theta", 1, ["a"]);
+    await app.setExtensionEnabled(owner(app), file, false);
+
+    // Off, then a new version turned on in one step: it migrates the store after a snapshot.
+    write(beginStage(dropIns, file).folder, { [file]: storeModule("theta", 2) });
+    await app.loader.applyStaged(file, {
+        first: {
+            change: readFirst(dropIns, file),
+            turnOn: () => {
+                app.config.setExtensionEnabled(file, true);
+
+                return () => app.config.setExtensionEnabled(file, false);
+            },
+        },
+        still: () => {},
+    });
+    assert.equal(served(app, "theta"), 2);
+
+    const id = await newSession(app);
+    const { submissionId } = await app.commands.submit(id, owner(app), {
+        text: `apply ${JSON.stringify({ kind: "extension_staged", file, action: "undo", summary: "theta" })}`,
+        requestId: crypto.randomUUID(),
+    });
+
+    await until(() => app.approvals.forConversation(id).length > 0, "the Undo card");
+
+    const request = app.approvals.forConversation(id)[0]!;
+
+    assert.match(request.customization!.summary, /Undo puts the owned store of theta back/);
+    assert.equal(app.loader.enabled(file), true, "nothing is undone before the tap");
+    await app.answerApproval(request.id, false, owner(app));
+    await (await app.harness.submission(submissionId, context))!.wait(context);
+    assert.equal(app.loader.enabled(file), true);
+    assert.equal(served(app, "theta"), 2);
 });
 
 test("a drop-in opens only the store that its files declare, and its card promises no more", async (t) => {

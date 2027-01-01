@@ -587,7 +587,9 @@ export function ApprovalCard({ approval, section }) {
                             ? { schema: "npm", digest: customization.npm.digest }
                             : customization?.build
                               ? { schema: "build", digest: customization.build.digest }
-                              : undefined,
+                              : customization?.storeUndo
+                                ? { schema: "store-undo", digest: customization.storeUndo.digest }
+                                : undefined,
             });
 
             if (
@@ -623,7 +625,10 @@ export function ApprovalCard({ approval, section }) {
                 : `${group.undo ? "Undo the last change of" : "Change"} ${group.members.length} ${group.members.length === 1 ? "extension" : "extensions"} together?`
             : edit
               ? `Change ${customization.title}?`
-              : customization.npm || customization.disable || customization.build
+              : customization.npm ||
+                  customization.disable ||
+                  customization.build ||
+                  customization.storeUndo
                 ? `${customization.title}?`
                 : `Turn on ${customization.file}?`
         : review
@@ -668,7 +673,7 @@ export function ApprovalCard({ approval, section }) {
                 disabled=${busy || (customization && safeMode())}
                 onClick=${() => answer(true)}
             >
-                ${customization?.disable ? "Turn off" : customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : customization?.build ? (customization.build.phase === "lockfile" ? "Build" : "Install") : group?.undo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
+                ${customization?.disable ? "Turn off" : customization?.npm ? { install: "Install", update: "Update", remove: "Remove" }[customization.npm.action] : customization?.build ? (customization.build.phase === "lockfile" ? "Build" : "Install") : group?.undo || customization?.storeUndo ? "Undo" : edit || group ? "Change" : customization ? "Turn on" : "Allow"}
             </button>`,
     };
     const custom = cardLayout("approval", fields, busy);

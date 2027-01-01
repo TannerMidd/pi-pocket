@@ -59,7 +59,7 @@ import {
     prepareNpm,
     turnOn,
 } from "./npm-extensions.ts";
-import { undoRestoresStore } from "./owned-store-disclosure.ts";
+import { STORE_HOOK, undoRestoresStore, undoStoreLines } from "./owned-store-disclosure.ts";
 import type { StagedClient } from "./reload.ts";
 import {
     beginStage,
@@ -272,6 +272,8 @@ type Asked = {
     npm?: NpmAction;
     /** A machine build's card (`dep-builder.ts`). */
     build?: "lockfile" | "artifacts" | "combined";
+    /** The card of a staged Undo that puts an owned store back to its snapshot. `digest` is `undoDigest` of it. */
+    storeUndo?: true;
     transformation?: string;
     disable?: {
         from: Turn;
@@ -366,6 +368,11 @@ function groupProblem(error: unknown, target?: GroupTarget): GroupRefusal {
         "validate",
         "check-lists-imports-and-source-drift",
     );
+}
+
+/** One staged Undo: the files it puts back, and the store snapshot it restores. */
+function undoDigest(release: Staged): string {
+    return `${versionOf(release)}:${String(release.recorded?.[STORE_HOOK]?.snapshotId)}`;
 }
 
 function summaryLine(summary: string): string {
@@ -1239,6 +1246,14 @@ export class Customizations {
             ].join("\n");
         }
 
+        if (action === "undo") {
+            const refused = await this.#confirmStoreUndo(file, summary, api, by, context);
+
+            if (refused !== undefined) {
+                return refused;
+            }
+        }
+
         if (action === "undo" && readUndo(realpathSync.native(this.#folder), file).first) {
             return this.#undoFirst(file, id, by, signal);
         }
@@ -1376,6 +1391,67 @@ export class Customizations {
         throw new Error(
             `Applied, and taken back: its browser part threw as it started in the tab that asked. The version before is live again, both parts of it. ${data} Begin again to mend it: the refused files are in ${join(this.#folder, ".staged", file.replace(/\.ts$/, ""), "applied", "files")}/.`,
         );
+    }
+
+    /**
+     * A staged Undo that puts an owned store back to its snapshot loses the store writes since: it waits for the owner's
+     * tap on a card that says so, for this very Undo. What Pi hears when the owner declined, else none (also for an Undo
+     * that leaves data alone: it needs no card).
+     */
+    async #confirmStoreUndo(
+        file: string,
+        summary: string | undefined,
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        by: string,
+        context: Context,
+    ): Promise<string | undefined> {
+        const directory = realpathSync.native(this.#folder);
+        const module = file.replace(/\.ts$/, "");
+
+        const current = () => {
+            try {
+                return readUndo(directory, file);
+            } catch {
+                // The Undo itself says why there is none.
+                return undefined;
+            }
+        };
+
+        const release = current();
+
+        if (release === undefined || !undoRestoresStore(release)) {
+            return undefined;
+        }
+
+        const digest = undoDigest(release);
+        const lines = undoStoreLines(module, release);
+        const refused = await this.#askToChange(
+            { file, digest, storeUndo: true, review: lines.join("\n") },
+            {
+                title: `Undo the last change of ${module}`,
+                line: summaryLine(summary ?? "put the version before back"),
+                lines,
+                reason: `It puts the files from before the last staged change of ${file} back, and its owned store back to its snapshot.`,
+            },
+            api,
+            by,
+            context,
+        );
+
+        if (refused !== undefined) {
+            return refused;
+        }
+
+        const now = current();
+
+        // The tap is for the very Undo that the card showed.
+        if (now === undefined || undoDigest(now) !== digest) {
+            throw new Error(
+                `Not taken back: the last staged change of ${file} changed after the card. Nothing changed. Keep newer work.`,
+            );
+        }
+
+        return undefined;
     }
 
     /** What a staged Undo of the last change of `file` does: its files, and an owned store that the change migrated. */
@@ -2745,6 +2821,8 @@ export class Customizations {
                     npmUndo: token,
                     turnedOn: change.first,
                     dependents,
+                    // The notice says before the tap that its Undo puts the owned store back (design §1(b)).
+                    restoresStore: this.#restoredStores([file]).length > 0,
                 });
             } else {
                 this.#send(tab, this.#hint(file, id, by, { undo: this.#keptFirst(file, by) }));
@@ -2798,7 +2876,7 @@ export class Customizations {
                     tool: CUSTOMIZATION_TOOL,
                     ownerOnly: true,
                     subject:
-                        asked.npm || asked.disable || asked.build
+                        asked.npm || asked.disable || asked.build || asked.storeUndo
                             ? title
                             : `Turn on ${file}: ${line}`,
                     reason,
@@ -2812,6 +2890,7 @@ export class Customizations {
                         ...(asked.build
                             ? { build: { phase: asked.build, digest: asked.digest } }
                             : {}),
+                        ...(asked.storeUndo ? { storeUndo: { digest: asked.digest } } : {}),
                     },
                 },
                 context,
@@ -2832,6 +2911,10 @@ export class Customizations {
 
                 if (asked.build) {
                     return "The owner declined the build. Nothing changed. Do not ask again unless they bring it up.";
+                }
+
+                if (asked.storeUndo) {
+                    return `The owner declined the Undo. ${file} and its owned store stay as they are. Do not ask again unless they bring it up.`;
                 }
 
                 return `${file} stays off: the owner declined. Do not ask again unless they bring it up.`;
@@ -3010,9 +3093,11 @@ export class Customizations {
                       ? { schema: "npm", digest: asked.digest }
                       : asked.build
                         ? { schema: "build", digest: asked.digest }
-                        : asked.group === undefined
-                          ? undefined
-                          : { schema: "group-2", digest: asked.digest },
+                        : asked.storeUndo
+                          ? { schema: "store-undo", digest: asked.digest }
+                          : asked.group === undefined
+                            ? undefined
+                            : { schema: "group-2", digest: asked.digest },
             )
         ) {
             throw new HttpError(409, "Reload Pi Pocket to see what this changes.");
@@ -3048,8 +3133,8 @@ export class Customizations {
             app.approvals.preparing(request);
         }
 
-        // The asker does the change, after the tap: an npm release, or a machine build's next step.
-        if (asked.npm || asked.build) {
+        // The asker does the change, after the tap: an npm release, a machine build's next step, or a staged Undo.
+        if (asked.npm || asked.build || asked.storeUndo) {
             await app.answerApproval(id, true, user, undefined, true);
 
             return undefined;

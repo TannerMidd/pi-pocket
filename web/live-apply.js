@@ -493,7 +493,9 @@ export async function applyCustomization(hint) {
         const restore =
             hint.turnedOn && !error && hint.url !== null ? chooseModuleViews(hint.module) : null;
 
-        message = `${hint.title} updated. Undo restores files, and data only in a store that this change migrated.`;
+        message = hint.restoresStore
+            ? `${hint.title} updated. Undo restores files, and puts its owned store back to its snapshot from before this update: store writes saved since then are lost.`
+            : `${hint.title} updated. Undo restores files, not data.`;
 
         if (hint.turnedOn) {
             message += " Undo also turns it off.";
