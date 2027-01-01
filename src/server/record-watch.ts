@@ -159,6 +159,13 @@ export class RecordWatch {
             throw new HttpError(400, "A live query watches its first page: leave out after.");
         }
 
+        // Who asks is checked before the query is read, so a refused tab learns no field or join names.
+        const actor = this.#actor({ client, spec, consumerVersion });
+
+        if (!actor || !this.#allowed(spec, provider, actor)) {
+            throw new HttpError(403, "This tab cannot watch these records.");
+        }
+
         const { target, bindings } = prepareQuery(entry.binding, spec.query);
         const watch: QueryWatch = {
             client,
@@ -175,12 +182,6 @@ export class RecordWatch {
             dirty: false,
             closed: false,
         };
-        const actor = this.#actor(watch);
-
-        if (!actor || !this.#allowed(spec, provider, actor)) {
-            throw new HttpError(403, "This tab cannot watch these records.");
-        }
-
         const old = tab.get(spec.watchId);
 
         if (old) {

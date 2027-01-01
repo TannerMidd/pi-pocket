@@ -94,7 +94,13 @@ export function checkDropInStore(
         dropIns = false;
     }
 
-    if (!dropIns || existsSync(join(seam.directory, `${seam.module}.npm.json`))) {
+    // An npm release or a machine build: its own review covers the store, also on a first install, where the
+    // release file is only staged yet.
+    if (
+        !dropIns ||
+        existsSync(join(seam.directory, `${seam.module}.npm.json`)) ||
+        seam.part.staged?.has(`${seam.module}.npm.json`) === true
+    ) {
         return;
     }
 

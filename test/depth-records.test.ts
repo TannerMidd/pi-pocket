@@ -427,6 +427,22 @@ test("a guest never reads a plain collection through a join, live or one-shot", 
         const live = await watch(jayTab);
 
         assert.equal(live.status, 403, live.text);
+
+        // A refused tab learns no field or join names: it gets 403 before the query is read.
+        const unread = await world.call("extension-records/watch-query", {
+            who: jayTab.who,
+            body: {
+                connection: jayTab.connection,
+                watchId: "w-unread",
+                consumer: "crm",
+                module: "crm",
+                collection: "notes",
+                query: { limit: 5, joins: { probe: { via: "secretField", kind: "left" } } },
+            },
+        });
+
+        assert.equal(unread.status, 403, unread.text);
+        assert.equal(unread.text.includes("secretField"), false);
         await save("notes", [{ replace: note!.id, fields: { text: `${SECRET_NOTE} 2` } }]);
         await new Promise((resolve) => setTimeout(resolve, 100));
 
