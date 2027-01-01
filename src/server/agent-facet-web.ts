@@ -18,6 +18,7 @@ import {
     type FacetRegistration,
 } from "./agent-facet-host.ts";
 import { facetEntry, facetNpmHook } from "./agent-facet-loader.ts";
+import { sessionAudience } from "./agent-facet-rpc.ts";
 import type { PocketApp } from "./app.ts";
 import type { DepthWebPart } from "./extension-web.ts";
 import type { ExtensionWeb } from "./host.ts";
@@ -78,10 +79,7 @@ export function createAgentFacets(app: PocketApp, registry?: Registry): AgentFac
 
                 return user === undefined ? undefined : { id: user.id, role: user.role };
             },
-            audience: (id) =>
-                app.config.users
-                    .filter((user) => app.canSee(user, id))
-                    .map((user) => ({ id: user.id, role: user.role })),
+            audience: (id) => sessionAudience(app, id),
         },
         session: (id: ConversationId) => ({
             cwd: app.cwdOf(id),

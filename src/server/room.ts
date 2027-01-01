@@ -53,7 +53,7 @@ import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
 import { describe } from "./errors.ts";
 import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
 import { agentInfo } from "./models.ts";
-import { agentRole } from "./agent-facet-rpc.ts";
+import { agentRole, sessionAudience } from "./agent-facet-rpc.ts";
 import {
     type ClientBlock,
     type ClientEntry,
@@ -1095,10 +1095,7 @@ export class Room {
         const role = agentRole(
             {
                 requester: () => ({ id: client.user.id, role: client.user.role }),
-                audience: (id) =>
-                    app.config.users
-                        .filter((user) => app.canSee(user, id))
-                        .map((user) => ({ id: user.id, role: user.role })),
+                audience: (id) => sessionAudience(app, id),
             },
             this.id,
         )?.role;

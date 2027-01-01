@@ -33,6 +33,22 @@ export interface FacetPeople {
 }
 
 /**
+ * Everyone who can see session `id` now, the requester too: the audience of the lowest-role rule (design §3). The 1
+ * place of this rule, for agent entries (`agent-facet-web.ts`) and for the role that a tab shows (`room.ts`).
+ */
+export function sessionAudience<U extends { readonly id: string; readonly role: Role }>(
+    app: {
+        readonly config: { readonly users: readonly U[] };
+        canSee(user: U, id: ConversationId): boolean;
+    },
+    id: ConversationId,
+): { id: string; role: Role }[] {
+    return app.config.users
+        .filter((user) => app.canSee(user, id))
+        .map((user) => ({ id: user.id, role: user.role }));
+}
+
+/**
  * The role the agent acts with in session `id`: the lowest of the requester's and every person's who can see it. Undefined
  * when nobody may steer it now.
  */
