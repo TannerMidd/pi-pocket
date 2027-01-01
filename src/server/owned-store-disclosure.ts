@@ -20,6 +20,31 @@ export function undoRestoresStore(applied: Pick<Staged, "recorded">): boolean {
     return typeof applied.recorded?.[STORE_HOOK]?.snapshotId === "string";
 }
 
+/** The snapshot that an Undo restores, by the files it puts back: a version that loads from memory has only its files. */
+const restoring = new WeakMap<ReadonlyMap<string, Buffer>, string>();
+
+/**
+ * Keeps which snapshot the Undo `change` restores, for the checks of the version before while it loads (`restoredSnapshot`). Its
+ * tables are checked against that snapshot, not against the store that the change migrated: the loader puts the
+ * snapshot back before that version goes live. Gives `change`.
+ */
+export function keepRestore<T extends Pick<Staged, "files" | "recorded" | "undo">>(change: T): T {
+    const id = change.recorded?.[STORE_HOOK]?.snapshotId;
+
+    if (change.undo && typeof id === "string") {
+        restoring.set(change.files, id);
+    }
+
+    return change;
+}
+
+/** The id of the snapshot that the version of these staged `files` starts from, when it is an Undo that restores one. */
+export function restoredSnapshot(
+    files: ReadonlyMap<string, Buffer> | undefined,
+): string | undefined {
+    return files === undefined ? undefined : restoring.get(files);
+}
+
 /**
  * The line for an Undo card or answer when the Undo puts an owned store back to its snapshot: store writes saved since
  * the change go. None when it does not.

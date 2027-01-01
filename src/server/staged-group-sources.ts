@@ -6,6 +6,7 @@ import { checkNames, counts } from "./dropin-digest.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
 import { MAX_FILES } from "./extension-web.ts";
 import { MAX_TOTAL_BYTES, moduleTree } from "./module-edits.ts";
+import { keepRestore } from "./owned-store-disclosure.ts";
 import {
     checkFiles,
     checkIndividualStage,
@@ -502,19 +503,21 @@ export function proposed(
         version: version(base, states, undo),
         undo,
         baseShared: live.inputs.shared,
-        stages: base.members.map((file) => ({
-            file,
-            files: next.own.get(file)!,
-            digests: next.inputs.own[file]!,
-            base: live.inputs.own[file]!,
-            changes: differences(live.inputs.own[file]!, next.inputs.own[file]!),
-            undo,
-            first: false,
-            shared: next.shared,
-            sharedDigests: next.inputs.shared,
-            // An Undo gives each member's hooks what they kept when the group went live.
-            ...(applied?.extra?.[file] && { recorded: applied.extra[file] }),
-        })),
+        stages: base.members.map((file) =>
+            keepRestore({
+                file,
+                files: next.own.get(file)!,
+                digests: next.inputs.own[file]!,
+                base: live.inputs.own[file]!,
+                changes: differences(live.inputs.own[file]!, next.inputs.own[file]!),
+                undo,
+                first: false,
+                shared: next.shared,
+                sharedDigests: next.inputs.shared,
+                // An Undo gives each member's hooks what they kept when the group went live.
+                ...(applied?.extra?.[file] && { recorded: applied.extra[file] }),
+            }),
+        ),
     };
 
     return { root, base, group, live, next };

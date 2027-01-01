@@ -3,6 +3,7 @@
  * tables of the module's own store, and a `DataQuery` as a Chord query. The host reads the schema as JSON, with no code.
  */
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
     and,
@@ -21,7 +22,8 @@ import {
 } from "@earendil-works/chord";
 import type { DataField, DataQuery, DataScalar, DataTableSchema } from "./api/data.ts";
 import { type OwnedTable, ownedStoreObject } from "./api/owned-store.ts";
-import { storeFile } from "./owned-store-paths.ts";
+import { restoredSnapshot } from "./owned-store-disclosure.ts";
+import { snapshotsFolder, storeFile } from "./owned-store-paths.ts";
 import { addedFields, addedIndexes, notAdditive } from "./record-data.ts";
 
 type TableEditor = {
@@ -173,14 +175,24 @@ export interface StoredTable {
 
 /**
  * The module's store tables as its store keeps them, by name, read with a read-only connection and no module code. An
- * empty map with no store (or no table yet).
+ * empty map with no store (or no table yet). `staged`: the files of the version that loads, when it is a staged one. An
+ * Undo that restores a snapshot gets that snapshot's tables: its store goes back before that version goes live.
  */
-export function storedTables(dataDir: string, module: string): Map<string, StoredTable> {
+export function storedTables(
+    dataDir: string,
+    module: string,
+    staged?: ReadonlyMap<string, Buffer>,
+): Map<string, StoredTable> {
     const found = new Map<string, StoredTable>();
     let path: string;
 
     try {
-        path = storeFile(dataDir, module);
+        const snapshot = restoredSnapshot(staged);
+
+        path =
+            snapshot === undefined
+                ? storeFile(dataDir, module)
+                : join(snapshotsFolder(dataDir, module), `${snapshot}.sqlite`);
     } catch {
         return found;
     }

@@ -12,7 +12,7 @@ import { pageVisible } from "./host.js";
 import { changeLayoutItem, chooseModuleViews } from "./layout-choices.js";
 import { contributionId } from "./points.js";
 import { safeMode } from "./safe-mode.js";
-import { api, attempt, dismiss, notify, onCustomization, store } from "./store.js";
+import { api, attempt, dismiss, navigate, notify, onCustomization, store } from "./store.js";
 import { choosePersonalTheme } from "./theme.js";
 import { chooseAppLook } from "./view-choices.js";
 import { checkView } from "./views.js";
@@ -359,7 +359,8 @@ const latest = { extension: null, theme: null, layout: null, app: null };
 
 /**
  * 1 change of a whole app (design §2.4): 1 notice, and its look only when the owner chose it on the card, only in this
- * tab, after the trial. Undo takes the whole change back, and puts the earlier view choices back.
+ * tab, after the trial. Undo takes the whole change back, and puts the earlier view choices back. One that loses store
+ * writes (`restoresStore`) asks first, with a card in the session of the change: `app_undone` says how it ended.
  */
 async function applyApp(hint) {
     if (!here(hint) || !Array.isArray(hint.members)) {
@@ -391,7 +392,13 @@ async function applyApp(hint) {
     // The app's look in this tab (`view-choices.js`): its views, screens, editor, tool cards and preset.
     const restore =
         hint.look && !error ? chooseAppLook(parts.map((member) => member.module)) : null;
-    const message = `${hint.title} ${hint.turnedOn ? "is on" : "changed"}.${hint.look ? "" : " Your views did not change."} Undo takes the whole change back, not data.`;
+    const takes = hint.restoresStore
+        ? "Undo asks first: it takes the whole change back, and puts its owned store back to its snapshot from before this change: store writes saved since then are lost."
+        : "Undo takes the whole change back, not data.";
+    const message = `${hint.title} ${hint.turnedOn ? "is on" : "changed"}.${hint.look ? "" : " Your views did not change."} ${takes}`;
+
+    request.undo = hint.undo;
+    request.restore = restore;
 
     request.notice = notify(
         error ? "error" : "info",
@@ -402,16 +409,39 @@ async function applyApp(hint) {
             return (
                 current() &&
                 attempt(async () => {
-                    await api(`extensions/${encodeURIComponent(hint.file)}`, {
+                    const { asks } = await api(`extensions/${encodeURIComponent(hint.file)}`, {
                         npmUndo: hint.undo,
                     });
 
-                    restore?.();
+                    if (!asks) {
+                        restore?.();
+                    } else if (store.state.conversationId !== hint.conversationId) {
+                        navigate(hint.conversationId);
+                    }
                 })
             );
         },
         "Undo",
     );
+}
+
+/** An app's Undo ended after its card, or Pi did it: the notice that offers it goes, and the earlier look comes back. */
+function endApp(hint) {
+    const request = latest.app;
+
+    if (!ownerHere(hint) || request?.undo !== hint.undo) {
+        return;
+    }
+
+    if (hint.error) {
+        notify("error", hint.error);
+
+        return;
+    }
+
+    latest.app = undefined;
+    dismiss(request.notice);
+    request.restore?.();
 }
 
 /** The approval response and the targeted live event take the same path. Neither opens a sheet nor changes route. */
@@ -459,6 +489,12 @@ export async function applyCustomization(hint) {
 
     if (hint?.kind === "app") {
         await applyApp(hint);
+
+        return;
+    }
+
+    if (hint?.kind === "app_undone") {
+        endApp(hint);
 
         return;
     }

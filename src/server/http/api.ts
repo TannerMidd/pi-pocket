@@ -1652,9 +1652,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             if (body.npmUndo !== undefined) {
-                await app.customizations.undoNpm(user, second, body.npmUndo);
+                // `asks`: it loses store writes, so its card waits in the session of the change.
+                const asked = await app.customizations.undoNpm(user, second, body.npmUndo);
 
-                return json(response, 200, await app.extensions(user));
+                return json(response, 200, asked ?? (await app.extensions(user)));
             }
 
             // Back from an edit of a built-in module: only from the very version that the owner saw.

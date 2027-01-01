@@ -433,12 +433,26 @@ test("a staged Undo that puts a store back waits for the owner's tap on a card t
         return app.approvals.forConversation(id)[0]!;
     };
 
-    // A change that is not an Undo runs with no card: its answer says what its Undo does.
+    // A migration asks with the app's card (design §2.4 rule 7): its answer says what its Undo does.
+    const tab = fakeTab(id, owner(app));
+
+    await app.attach(tab.client);
     write(beginStage(dropIns, file).folder, { [file]: storeModule("zeta", 2) });
-    await done(await ask("apply"));
+
+    const applied = await ask("apply");
+    const change = await card();
+
+    assert.match(change.customization!.summary, /events v1 → v2 \(migrated\)/);
+    assert.equal(served(app, "zeta"), 1, "nothing migrates before the tap");
+    await app.customizations.allow(change.id, owner(app), tab.client.connection, {
+        schema: "app",
+        digest: change.customization!.app!.digest,
+        look: false,
+    });
+    await done(applied);
     assert.match(
-        await answer("The staged version of zeta.ts is live"),
-        /Staged undo restores files, and puts the owned store back to its snapshot from before this change: store writes saved since then are lost\./,
+        await answer("The app zeta"),
+        /puts the owned store of zeta back to its snapshot from before this change: store writes saved since then are lost\. It asks with a card first\./,
     );
     assert.equal(served(app, "zeta"), 2);
     await probe("zeta", 2).store.tx(async (tx) =>
