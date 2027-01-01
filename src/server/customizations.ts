@@ -1578,6 +1578,11 @@ export class Customizations {
         return live.said + this.#receipt(file, key);
     }
 
+    /** The depth hooks' lines of each member of a group, for its card (`LoaderHook.reviewLines`). */
+    #groupLines(group: StagedGroup): string[] {
+        return group.stages.flatMap((change) => this.#reviewLines(change));
+    }
+
     /** The depth hooks' lines for the card of a staged version (`LoaderHook.reviewLines`); none with every flag off. */
     #reviewLines(change: Staged): string[] {
         const hooks = this.#app.loaderHooks;
@@ -1904,7 +1909,14 @@ export class Customizations {
         const digest = this.#app.loader.groupConsent(group, waits.binding);
         const helpers = helperOperations(group);
         const title = group.helpers ? [...members, ...group.helpers].join(", ") : helper;
-        const asked: Asked = { file: helper, digest, group: waits };
+        // What each member declares (an owned store), or what its Undo does to it: the tap checks it again.
+        const lines = this.#groupLines(group);
+        const asked: Asked = {
+            file: helper,
+            digest,
+            group: waits,
+            ...(lines.length > 0 && { review: lines.join("\n") }),
+        };
 
         this.#asked.set(approval, asked);
 
@@ -1923,7 +1935,7 @@ export class Customizations {
                     customization: {
                         file: group.helpers ? members[0]! : helper,
                         title,
-                        summary: line,
+                        summary: [line, ...lines].join("\n"),
                         group: {
                             schema: "group-2",
                             helpers,
@@ -2001,7 +2013,10 @@ export class Customizations {
 
             const group = app.loader.readGroup(key, undo);
 
-            if (app.loader.groupConsent(group, binding) !== digest) {
+            if (
+                app.loader.groupConsent(group, binding) !== digest ||
+                (asked.review ?? "") !== this.#groupLines(group).join("\n")
+            ) {
                 if (group.helpers) {
                     throw new GroupRefusal(undefined, "validate", "changed-since-card");
                 }

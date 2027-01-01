@@ -9,6 +9,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
     cleanUp,
+    fakeTab,
     lastText,
     modelTexts,
     newSession,
@@ -472,4 +473,82 @@ export default (_host, web) => {
     );
     assert.equal(app.depth.ownedStores!.liveBinding("eta"), undefined);
     assert.equal(existsSync(storeFile(app.dataDir, "eta")), false);
+});
+
+test("a group's card shows the store of each member, and its Undo card what the Undo does to it", async (t) => {
+    const app = await openApp(model, join(root, "store-group-card"));
+    const dropIns = join(app.dataDir, "extensions");
+    const spec = { helper: "_words.ts", members: ["alpha.ts", "beta.ts"] };
+
+    t.after(() => app.close());
+    write(dropIns, {
+        "_words.ts": "export const w = 1;\n",
+        "alpha.ts": storeModule("alpha", 1, "", true),
+        "beta.ts": storeModule("beta", 1, "", true),
+    });
+
+    for (const file of spec.members) {
+        await until(() => app.loader.list().some((each) => each.file === file), file);
+        await app.setExtensionEnabled(owner(app), file, true);
+    }
+
+    await fill(app, "alpha", 1, ["a"]);
+    await fill(app, "beta", 1, ["a"]);
+
+    const id = await newSession(app);
+    const tab = fakeTab(id, owner(app));
+
+    await app.attach(tab.client);
+
+    // The owner asks from the tab; the card is declined, and the call's answer ends it.
+    const card = async (action: "apply" | "undo") => {
+        const requestId = crypto.randomUUID();
+
+        app.customizations.submitting(
+            id,
+            owner(app),
+            requestId,
+            tab.client.id,
+            tab.client.connection,
+        );
+
+        const { submissionId } = await app.commands.submit(id, owner(app), {
+            text: `apply ${JSON.stringify({ kind: "extension_group", file: spec.helper, action, summary: "words" })}`,
+            requestId,
+        });
+
+        await until(() => app.approvals.forConversation(id)[0] !== undefined, "the card");
+
+        const request = app.approvals.forConversation(id)[0]!;
+
+        app.approvals.answer(request.id, { allow: false, by: "test", userId: owner(app).id });
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+
+        return request.customization!.summary;
+    };
+
+    write(groupStore.beginGroup(dropIns, spec).folder, {
+        "_words.ts": "export const w = 2;\n",
+        "alpha.ts": storeModule("alpha", 2, "", true),
+    });
+
+    const apply = await card("apply");
+
+    assert.match(apply, /^words\nOwned SQLite store — alpha\n/);
+    assert.match(apply, /Tables: events v1 → v2 \(migrated\)/);
+    assert.match(apply, /Owned SQLite store — beta\n[^]*Tables: events v1 \(unchanged\)/);
+
+    // The same change, applied: the card of its Undo says that alpha's store goes back to its snapshot.
+    const group = app.loader.readGroup(spec.helper);
+
+    await app.loader.applyGroup(spec.helper, {
+        consent: app.loader.groupConsent(group, "test"),
+        binding: "test",
+        still: () => {},
+    });
+    assert.equal(served(app, "alpha"), 2);
+    assert.equal(
+        await card("undo"),
+        "words\nUndo puts the owned store of alpha back to its snapshot from before this change: store writes saved since then are lost.",
+    );
 });
