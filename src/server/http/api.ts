@@ -1546,6 +1546,29 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { onboarding: app.config.onboarding });
         }
 
+        // "Let Pi update this app" (design §2.4 rule 7): the owner's switch for each app, in the Extensions sheet.
+        if (first === "apps" && fourth === undefined) {
+            requireOwner(user);
+
+            if (user.sessions !== undefined) {
+                throw new HttpError(403, "You were invited to one session.");
+            }
+
+            if (second !== undefined && third === "pi-updates" && method === "POST") {
+                const body = await readJson<{ on?: unknown }>(request);
+
+                if (typeof body.on !== "boolean") {
+                    throw new HttpError(400, "on must be true or false");
+                }
+
+                app.customizations.choosePiUpdates(user, second, body.on);
+            } else if (second !== undefined || method !== "GET") {
+                throw new HttpError(404, "Not found");
+            }
+
+            return json(response, 200, { apps: app.customizations.apps() });
+        }
+
         if (first === "extensions" && second === undefined && method === "GET") {
             return json(response, 200, await app.extensions(user));
         }

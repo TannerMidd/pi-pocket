@@ -2419,6 +2419,58 @@ export class Customizations {
     }
 
     /**
+     * The apps (keys with members) and their "Let Pi update this app" switch, for the owner's Extensions sheet. `local`:
+     * every member was written in this Pocket (no npm, gallery or built member): the switch is on by default.
+     */
+    apps(): {
+        key: string;
+        name: string;
+        members: string[];
+        local: boolean;
+        on: boolean;
+        chosen: boolean;
+    }[] {
+        const keys = [
+            ...new Set(
+                Object.values(this.#app.config.extensionActivations).map(
+                    (each) => each.transformation,
+                ),
+            ),
+        ].sort();
+
+        return keys.map((key) => {
+            const members = appMembers(this.#app, key);
+            const local = members.every(
+                (file) =>
+                    !fromGallery(this.#folder, file) &&
+                    !existsSync(join(this.#folder, `${file.slice(0, -3)}.npm.json`)),
+            );
+
+            return {
+                key,
+                name: key.split("#")[0]!,
+                members,
+                local,
+                on: this.letsPiUpdate(key),
+                chosen: this.#app.config.piUpdates(key) !== undefined,
+            };
+        });
+    }
+
+    /** The owner's choice of "Let Pi update this app". Only an app that exists; only the owner (`http/api.ts`). */
+    choosePiUpdates(user: User, key: string, on: boolean): void {
+        if (user.role !== "owner" || user.sessions !== undefined) {
+            throw new HttpError(403, "Only the owner can change this.");
+        }
+
+        if (appMembers(this.#app, key).length === 0) {
+            throw new HttpError(404, `There is no app ${key}.`);
+        }
+
+        this.#app.config.setPiUpdates(key, on);
+    }
+
+    /**
      * A card, unless Pi may update this app and the change only edits its own files: no new member, nothing turns on,
      * no new npm or built bytes, and no power, access, read or data line differs (§2.4 rule 7).
      */

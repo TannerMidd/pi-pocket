@@ -234,9 +234,13 @@ On another device, or for another person: Appearance → **Use the Notes look**.
 
 ## 9. Change it later
 
-Ask Pi for the change. Pi writes a draft, and the owner taps 1 card for each edit. The card says what changed. An edit that asks for more (a wider access, a new read, a new table, a new member) always needs a card.
+Ask Pi for the change. Pi writes a draft, and it goes live after its trial. An edit that asks for more (a wider access, a new read, a new table, a new member) always needs a card, and so do new npm, gallery or built bytes.
 
-For an app of your own, the owner can turn on **Let Pi update this app**: then an edit within the approved powers goes live after its trial with no card, and **Undo** always shows. It is off by default, and never on by default for an app from npm, the gallery or a build. The app's server code runs with the owner's rights.
+**Let Pi update this app** is on by default for an app of your own (drop-ins written in this Pocket): Pi's edits within the approved powers go live after their trial with no card, as do your own saves, and **Undo** always shows. It is off by default for an app from npm, the gallery or a build. The owner changes it for each app in Extensions; turning it on for an app from outside asks first. The app's server code runs with the owner's rights.
+
+With the switch off, each edit asks with a card. A direct save of the app's files waits too: the version before keeps running, a notice names the file and the app, and a restart does not load the saved files. Only the card puts them live.
+
+An update reloads only the members whose files changed; the others keep running. The changed members go live 1 at a time, each after its trial. When 1 of them fails, each one before it goes back, so no member stays changed alone.
 
 The host picks each table's storage the first time that it sees the table's name, and pins it for the table's life in `data-tiers.json` in the data folder. Stored data and the pin win over the rule: a later schema that needs the other storage is refused, never moved.
 

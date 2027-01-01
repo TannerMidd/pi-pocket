@@ -505,3 +505,33 @@ test("direct saves: a local app's goes live; with the switch off, or in an npm a
     assert.ok(said("keeper").includes("setup 3"));
     assert.equal(app.loader.held("keeper.ts"), false);
 });
+
+test("only the owner can set Let Pi update this app, through its route", async () => {
+    const studio = key("core")!;
+    const path = `apps/${encodeURIComponent(studio)}/pi-updates`;
+    const guest = app.config.addUser("Guest", "guest");
+    const asGuest = await fetch(base + path, {
+        method: "POST",
+        headers: {
+            authorization: `Bearer ${guest.token}`,
+            "x-pocket": "1",
+            "content-type": "application/json",
+        },
+        body: JSON.stringify({ on: false }),
+    });
+
+    assert.equal(asGuest.status, 403);
+    assert.equal(app.config.piUpdates(studio), undefined);
+
+    const listed = (await post("apps", undefined)).body.apps as { key: string; on: boolean }[];
+
+    assert.equal(listed.find((each) => each.key === studio)?.on, true, "a local app: on");
+    assert.equal((await post(path, { on: false })).status, 200);
+    assert.equal(app.customizations.letsPiUpdate(studio), false);
+    assert.equal((await post(path, { on: true })).status, 200);
+    assert.equal(app.customizations.letsPiUpdate(studio), true);
+    assert.equal(
+        (await post(`apps/${encodeURIComponent("nothing#1")}/pi-updates`, { on: true })).status,
+        404,
+    );
+});

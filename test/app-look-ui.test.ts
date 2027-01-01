@@ -129,4 +129,23 @@ test("Turn on without this look keeps the views; with the look, Undo puts the ea
     await see(`document.querySelector('.look-bar')`);
     await undo();
     await see(`!document.querySelector('.look-bar') && document.querySelector('.topbar')`);
+
+    // The owner's "Let Pi update this app" in Extensions: on by default for a local app, then off and on again.
+    count = await ask();
+    await press(".approval .primary");
+    await until(() => results.length > count && !app.isBusy(id), "the reply", 20_000);
+
+    const key = app.config.extensionActivations["lookview.ts"]!.transformation;
+    const toggle = `document.querySelector('[data-part="app-pi-updates"] [role="switch"]')`;
+
+    await page.evaluate(
+        `(await import('/store.js')).openSheet({ type: "extension-detail", file: "lookview.ts" })`,
+    );
+    await see(`${toggle}?.getAttribute('aria-checked') === 'true'`);
+    await page.evaluate(`${toggle}.click()`);
+    await until(() => app.config.piUpdates(key) === false, "the switch to go off");
+    await see(`${toggle}?.getAttribute('aria-checked') === 'false'`);
+    await page.evaluate(`${toggle}.click()`);
+    await until(() => app.config.piUpdates(key) === true, "the switch to go on");
+    await see(`${toggle}?.getAttribute('aria-checked') === 'true'`);
 });
