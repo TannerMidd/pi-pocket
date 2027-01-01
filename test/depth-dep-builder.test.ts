@@ -515,6 +515,74 @@ export default (_host: any, web: any) => web.route("GET", "hi", () => ({ hi: Str
     }
 });
 
+/** A server entry with an owned store of 1 GiB that uses the intent journal. `quota` is its code for `quotaMiB`. */
+const storeServer = (quota: string) => `import { str, table } from "pi-pocket/store";
+const rows = table("secretrows", { version: 1, columns: { id: str() }, key: ["id"] });
+export default (_host: any, web: any) => {
+    web.store({ optIn: true, purpose: "Rows.", tables: [rows], durableIntents: true, quotaMiB: ${quota} });
+    web.route("GET", "hi", () => ({ hi: 1 }));
+};
+`;
+
+// As for an npm release: the card discloses the store, and activation refuses a store the card did not cover.
+test("the card of the built files discloses the owned store, and activation holds the store to it", async (t) => {
+    const world = await openWorld(["depBuilder", "ownedStores"]);
+
+    try {
+        const seam = builder(t, world);
+
+        if (seam === undefined) {
+            return;
+        }
+
+        const npm = registry();
+
+        seam.fetch = npm.fetch;
+        publishPlain(npm, "builtstore", storeServer("1024"));
+
+        const locked = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: "@depth/builtstore",
+        });
+        const built = await build<BuildArtifactPreview>(world, "run", {
+            module: "builtstore",
+            digest: locked.digest,
+        });
+
+        assert.match(built.summary, /^Owned SQLite store — builtstore$/m);
+        assert.match(built.summary, /Tables: secretrows v1 \(new\) · Quota: 1024 MiB/);
+        assert.match(built.summary, /intent journal/);
+        assert.equal(built.storeDisclosure?.quotaMiB, 1024);
+        assert.equal(built.storeDisclosure?.usesDurableIntents, true);
+        await build(world, "activate", { module: "builtstore", digest: built.digest });
+        assert.equal((await world.call("x/builtstore/hi")).status, 200);
+
+        // A quota the review cannot read is not disclosed: the store does not open, and the build does not go live.
+        publishPlain(npm, "hiddenquota", storeServer("512 * 2"));
+
+        const other = await build<BuildLockfilePreview>(world, "preview-lockfile", {
+            spec: "@depth/hiddenquota",
+        });
+        const hidden = await build<BuildArtifactPreview>(world, "run", {
+            module: "hiddenquota",
+            digest: other.digest,
+        });
+
+        assert.match(hidden.summary, /Quota: 256 MiB/);
+
+        const refused = await world.call("extensions/build/activate", {
+            body: { module: "hiddenquota", digest: hidden.digest },
+        });
+
+        assert.notEqual(refused.status, 200, refused.text);
+        assert.match(refused.text, /approval did not cover: a quota of 1024 MiB/);
+        assert.notEqual((await world.call("x/hiddenquota/hi")).status, 200);
+    } finally {
+        await world.close();
+        // Kept artifacts are read-only: remove them before cleanUp.
+        removeFolder(join(world.folder, ".artifacts"));
+    }
+});
+
 const PLAIN = `export default (host: any, web: any) => {
     web.route("GET", "hi", () => ({ hi: 1 }));
 };

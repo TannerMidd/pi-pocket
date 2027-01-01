@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import type { OwnedStoreDisclosure } from "./api/owned-store.ts";
 import type {
     BuildAction,
     BuildArtifactPreview,
@@ -79,8 +80,10 @@ import {
 } from "./dep-sandbox.ts";
 import { checkNpmCode } from "./npm-code.ts";
 import { turnOn } from "./npm-extensions.ts";
+import { npmHooks, type NpmReviews } from "./npm-hooks.ts";
 import { packageSpec, receipt as npmReceipt, semver, type Receipt } from "./npm-package.ts";
 import { recordReview, type RecordCall } from "./npm-records.ts";
+import { STORE_PART_KEY } from "./npm-store-review.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 import { differences, digestsOf, packageStage, read, recordedNpm } from "./staged-dropins.ts";
 import { hash, load } from "./staged-group-paths.ts";
@@ -167,6 +170,8 @@ interface Built {
     readonly files: Map<string, Buffer>;
     readonly browser: ReturnType<typeof checkNpmCode>;
     readonly records: RecordCall[];
+    /** What the depth hooks said of the built files (`npm-hooks.ts`), as for an npm release: an owned store. */
+    readonly depth: NpmReviews | undefined;
 }
 
 type Pending =
@@ -382,6 +387,9 @@ export class MachineBuilder {
                     `${file} registered access outside its preview. Use explicit web.client and web.route registrations.`,
                 );
             }
+
+            // The store (and any other depth part) must be the one the card disclosed.
+            npmHooks.checkPart(file, part, built.depth);
         };
 
         const done = this.native.staging(module, built.receipt);
@@ -820,10 +828,12 @@ export class MachineBuilder {
         const browser = browserSummary(built.browser, live, plan.action === "update");
         const native = Object.entries(receipt.nativeAddons);
         const restart = native.length > 0;
+        const store = built.depth?.[STORE_PART_KEY]?.facts as OwnedStoreDisclosure | undefined;
         const summary = [
             `${plan.file} · built from ${plan.source.summary}`,
             ...records.lines,
             ...browser,
+            ...npmHooks.lines(built.depth),
             ...Object.entries(receipt.artifacts).map(
                 ([path, item]) => `${path}: ${item.bytes} bytes, SHA-256 ${item.sha256}.`,
             ),
@@ -843,6 +853,7 @@ export class MachineBuilder {
             receipt,
             browserSummary: browser,
             recordLines: records.lines,
+            ...(store && { storeDisclosure: store }),
             restartRequiredOnUpdateOrUndo: restart,
             digest: digestOf({
                 phase: "artifacts",
@@ -1093,13 +1104,36 @@ export class MachineBuilder {
         files.set(receiptPath(module), receiptModule(receipt));
 
         const records: RecordCall[] = [];
-        const browser = checkNpmCode(
-            module,
-            plan.api,
-            files,
-            new Set(Object.keys(pocketPackage.dependencies ?? {})),
-            records,
-        );
+        // What the depth hooks read of the built code (`reviewCode`), as `checkNpmArchive` asks them. The manifest is
+        // the built release's: it needs no build anymore.
+        const review = () =>
+            npmHooks.review({
+                module,
+                manifest: {
+                    name: source.name,
+                    version: source.version,
+                    piPocket: { module, api: plan.api },
+                },
+                files,
+            });
+        let browser: ReturnType<typeof checkNpmCode>;
+
+        try {
+            browser = checkNpmCode(
+                module,
+                plan.api,
+                files,
+                new Set(Object.keys(pocketPackage.dependencies ?? {})),
+                records,
+            );
+        } catch (error) {
+            // A refused build too: the hooks keep what they read until `review` takes it.
+            review();
+
+            throw error;
+        }
+
+        const depth = review();
         const entry: Receipt = {
             name: source.name,
             version: source.version,
@@ -1113,7 +1147,7 @@ export class MachineBuilder {
         files.set(`${module}.npm.json`, Buffer.from(JSON.stringify(entry, null, 2) + "\n"));
         this.#keepArtifacts(receipt, lockfile, outputs, native);
 
-        return { receipt, files, browser, records };
+        return { receipt, files, browser, records, depth };
     }
 
     /** Write the content-addressed artifact folder once; a folder that is there already must verify. */
