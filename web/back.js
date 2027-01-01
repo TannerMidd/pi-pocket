@@ -77,20 +77,36 @@ addEventListener("pageshow", resumeLayers);
 window.navigation?.addEventListener("navigateerror", resumeLayers);
 
 /**
+ * How long a traversal that came late is still taken for this module's, not the person's. A browser can hold a
+ * traversal back while the page is busy (after a reload, say); asked again, it would go back twice (F bug 7).
+ */
+const LATE_MS = 5000;
+/** A traversal that did not arrive in `TRAVERSE_MS`: where it lands (`layers`), its `follow`, and until when. */
+let late = null;
+
+/**
  * Go `delta` entries through history and wait until there. With `follow`, the traversal should stay on the route the
  * app shows, and should it land on another one, the app follows the address, unless a newer route waits its turn.
+ * Resolves true when it arrived, and false when it did not arrive in time: then it is never asked again, and its
+ * popstate, should it come, is still this module's (`late`).
  */
 function traverse(delta, { follow = false } = {}) {
+    const landing = depth() + delta;
+
     return new Promise((resolve) => {
-        const done = () => {
+        const done = (arrived) => {
             clearTimeout(timer);
             expected = null;
-            resolve();
+            resolve(arrived);
         };
 
-        const timer = setTimeout(done, TRAVERSE_MS);
+        const timer = setTimeout(() => {
+            late = { layers: landing, follow, until: performance.now() + LATE_MS };
+            done(false);
+        }, TRAVERSE_MS);
 
-        expected = { done, follow };
+        late = null;
+        expected = { done: () => done(true), follow };
         history.go(delta);
     });
 }
@@ -115,7 +131,10 @@ async function reconcile() {
                 return;
             }
 
-            await traverse(layers.length - at, { follow: true });
+            // One that did not arrive is not asked again: its popstate settles history when it comes.
+            if (!(await traverse(layers.length - at, { follow: true }))) {
+                return;
+            }
         } else {
             if (at < layers.length && !touched()) {
                 if (!waitingForTap) {
@@ -187,18 +206,36 @@ addEventListener("popstate", (event) => {
         removeEventListener("beforeunload", leaving);
     }
 
-    if (expected) {
-        const { done, follow } = expected;
+    // A traversal of this module's that came late: where it was to land, and soon enough. Anything else is the person's.
+    const lateOne =
+        !expected &&
+        late !== null &&
+        performance.now() < late.until &&
+        (event.state?.pocket?.layers ?? 0) === late.layers;
 
-        done();
+    if (expected || lateOne) {
+        const { follow } = expected ?? late;
+
+        if (expected) {
+            expected.done();
+        }
+
+        late = null;
 
         if (follow && routesWaiting === 0 && routeHere() !== shown) {
             shown = routeHere();
             routeListener();
         }
 
+        // History may still stand for more layers than are open: settle it, now that it moves again.
+        if (lateOne) {
+            settle();
+        }
+
         return;
     }
+
+    late = null;
 
     // The browser showed back as it does (Safari's swipe slides the page before): what closes goes at once, not again.
     if (event.hasUAVisualTransition) {
