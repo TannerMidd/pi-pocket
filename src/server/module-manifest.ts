@@ -1995,6 +1995,11 @@ export function checkManifestPart(
     };
 
     for (const binding of part.records ?? []) {
+        // A retired name that the host keeps for its stored rows (`data.retired`, `data-web.ts`): kept, not declared.
+        if (binding.retired === true) {
+            continue;
+        }
+
         table(
             binding.reader.name,
             binding.reader.grants === true,

@@ -300,6 +300,14 @@ test("code that asks for more than its manifest does not load, and the error nam
     refused(tables("tasks") as never, /\(data\.tables\): .*the table tasks/);
     refused(tables("old") as never, /\(data\.retired\): .*old is retired/);
     refused(tables("notes", true) as never, /\(data\.tables\.notes\.share\)/);
+
+    // The host keeps a retired name for its stored rows (`data-web.ts`): kept, not declared, so it loads.
+    const kept = tables("old");
+
+    checkManifestPart(manifest, {
+        ...kept,
+        records: [{ ...kept.records[0]!, retired: true as const }],
+    } as never);
 });
 
 test("the loader reads the declared manifest: agent tools from the staged files, and a wrong manifest does not load", () => {
