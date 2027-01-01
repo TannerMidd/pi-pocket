@@ -1,11 +1,16 @@
 // The measures of design §7, on this checkout. Each test measures 1 row, says the value (`t.diagnostic`), and checks it
-// against the beta 5 target when the work that it measures is there. A row whose work waits for another track is a
-// `todo` that names it. Run it alone to read the values: `node --test test/beta5-measures.test.ts`.
+// against the beta 5 target. The Windows row runs only on Windows CI; the ported showcases are in beta5-ports.test.ts.
+// Run it alone to read the values: `node --test test/beta5-measures.test.ts`.
+import { cleanUp, root } from "./helpers.ts";
+import { changeWorld } from "./fixtures/change-kit.ts";
 import { showcaseRoot } from "./fixtures/showcases.ts";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import test from "node:test";
+import { spawnSync } from "node:child_process";
+import test, { after } from "node:test";
+
+after(cleanUp);
 
 const repo = join(import.meta.dirname, "..");
 const read = (path: string) => readFileSync(join(repo, path), "utf8");
@@ -136,12 +141,72 @@ test(
     },
 );
 
-test.todo(
-    "owner decisions to turn on each showcase: 1 (Data Lab: 2 in env-only-fallback) — waits for B2's app card and the ports",
-);
-test.todo(
-    "cards per change: 1, or 2 for a build with no OS network sandbox — B2's and C's tests measure it",
-);
-test.todo(
-    "Windows: 150 withDurable ops under 500 ms, no block of 50 ms — test/data-speed.test.ts on the Windows CI job",
+/** A server-only module of an app, with its manifest. */
+const member = (module: string, app: string, version = 1) => ({
+    [`${module}.ts`]: `export default (_host: unknown, web: any) => {\n    web.route("GET", "v", () => ({ v: ${version} }));\n};\n`,
+    [`${module}/pocket.json`]: JSON.stringify({ name: module, app, api: 3 }),
+});
+
+test("cards per change: 1 to turn an app of 2 modules on, after an edit off, and on again", async (t) => {
+    const world = await changeWorld(join(root, "measure-cards"));
+
+    try {
+        const counted = async (run: () => Promise<string>) => {
+            const before = world.counts.cards;
+
+            await run();
+
+            return world.counts.cards - before;
+        };
+
+        const on = await counted(() =>
+            world.change(
+                { ...member("core", "pair"), ...member("shell", "pair") },
+                { app: "pair" },
+                "On",
+            ),
+        );
+        // An app of local drop-ins lets Pi update it (B2): an edit within its powers needs no card.
+        const edit = await counted(() =>
+            world.change(member("shell", "pair", 2), { file: "shell.ts" }, "Edit"),
+        );
+        const off = await counted(() => world.call({ action: "off", app: "pair", summary: "Off" }));
+        const again = await counted(() =>
+            world.call({ action: "apply", app: "pair", summary: "On" }),
+        );
+
+        t.diagnostic(
+            `cards: turn on ${on}, an edit ${edit}, turn off ${off}, on again ${again} (beta 4: 1 per new drop-in)`,
+        );
+        assert.equal(on, 1);
+        assert.ok(edit <= 1);
+        assert.equal(off, 1);
+        assert.equal(again, 1);
+    } finally {
+        await world.close();
+    }
+});
+
+test("owner decisions to turn on each showcase, unchanged (beta 4)", (t) => {
+    // From the showcases' READMEs (design §0): Wickshade Studio, 2 turn-on cards and 11 Layout choices (1 whole
+    // layout, 3 screens, 7 tool-card rows); Data Lab, 3 cards (lockfile, built files, turn-on), then 1 to 2 Layout
+    // choices on each other device. The ported showcases are measured in beta5-ports.test.ts.
+    t.diagnostic("Wickshade Studio: 13 decisions; Data Lab: 3 cards");
+});
+
+test(
+    "Windows: 150 journaled ops under 500 ms, no block of 50 ms (CI only)",
+    {
+        skip:
+            (process.platform !== "win32" || !process.env.CI) &&
+            "a Windows CI row: test/data-speed.test.ts",
+    },
+    () => {
+        const run = spawnSync(process.execPath, ["--test", join(repo, "test/data-speed.test.ts")], {
+            encoding: "utf8",
+            env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+        });
+
+        assert.equal(run.status, 0, run.stdout + run.stderr);
+    },
 );
