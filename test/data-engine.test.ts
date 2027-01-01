@@ -511,6 +511,22 @@ test("jobs: plain tables and their own knots' summaries only, once for each key;
 
         assert.equal(mixed.status, 400, mixed.text);
         assert.equal((await it.call<{ row: unknown }>("x/notes/get/notes/m1")).body.row, null);
+
+        // The owner's Data tab: the tables and their tiers, nothing waits or was set aside; no one else reads it.
+        const tab = await it.call<{
+            tables: { name: string; tier: string }[];
+            waiting: unknown[];
+            setAside: unknown[];
+        }>("data/notes");
+
+        assert.equal(tab.status, 200, tab.text);
+        assert.deepEqual(
+            Object.fromEntries(tab.body.tables.map((table) => [table.name, table.tier])),
+            { notes: "store", feed: "records", tags: "records", cards: "store" },
+        );
+        assert.deepEqual([tab.body.waiting, tab.body.setAside], [[], []]);
+        it.person("Gus", "guest");
+        assert.equal((await it.call("data/notes", { who: "Gus" })).status, 403);
     } finally {
         await it.close();
     }

@@ -61,6 +61,7 @@ import { pageLimit, storeKey, storeQuery, storeTable, tableKey } from "./owned-s
 import type { OwnedStores, StoreBinding } from "./owned-store-web.ts";
 import { flatRow, putChange, recordId, recordOptions, recordPage } from "./record-data.ts";
 import type { ManagedAccess, RecordBinding } from "./record-stores.ts";
+import { declaration } from "./record-schema.ts";
 import type { Staged } from "./staged-dropins.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -466,7 +467,15 @@ class DataEngine implements DataService {
         const tables = manifest?.data?.tables ?? {};
         const module = version.module;
 
-        if (manifest === undefined || Object.keys(tables).length === 0) {
+        // With no manifest, the module is on the beta 4 path: `web.data` is not there for it (design §2.3, §2.6).
+        if (manifest === undefined) {
+            throw new FeatureUnavailable(
+                "web.data.table",
+                `${module} has no manifest (pocket.json) that declares its tables`,
+            );
+        }
+
+        if (Object.keys(tables).length === 0) {
             throw bad(
                 `web.data: ${module} has no tables: declare them in its manifest (pocket.json, data.tables).`,
             );
@@ -554,6 +563,18 @@ class DataEngine implements DataService {
                 plain: true,
                 def,
             });
+        }
+
+        // A retired records name keeps its stored history and rows, with no declaration (`preflight`).
+        for (const name of retired) {
+            if (pins[name] !== "store" && stored[name] === undefined) {
+                const binding = declaration(name, {
+                    versions: [{ version: 1, fields: { retired: "string" } }],
+                    scope: "app",
+                });
+
+                (version.part.records ??= []).push({ ...binding, retired: true });
+            }
         }
 
         for (const [name, schema, declared] of options) {
@@ -1439,8 +1460,8 @@ function answer(key: string, outcome: JournalOutcome<unknown>): DataResult {
 }
 
 /**
- * The records history of a collection must be stored before a host intent can change it (`record.applyChanges`): a
- * save with no change commits it, with `access`.
+ * The records history of a collection must be stored before a host intent can change it (`record.applyChanges`): the
+ * host commits it, with `access`, and no row.
  */
 async function storeHistory(
     engine: DataEngine,
@@ -1450,26 +1471,14 @@ async function storeHistory(
 ): Promise<void> {
     const missing = tables.filter((table) => table.records!.binding.stored === undefined);
 
-    if (missing.length === 0) {
-        return;
-    }
-
-    const part = version.part;
-    const batch: Record<string, { revision: string; changes: [] }> = {};
-
-    for (const table of missing) {
-        const handle = engine.webs.stores.handle(
-            part.module,
-            part.records ?? [],
-            table.records!.binding,
-            access,
+    if (missing.length > 0) {
+        await engine.webs.stores.commitHistory(
+            version.module,
+            version.part.records ?? [],
+            missing.map((table) => table.name),
+            () => access(),
         );
-        const { revision } = await handle.query({} as never, { limit: 1 });
-
-        batch[table.name] = { revision, changes: [] };
     }
-
-    await engine.webs.stores.save(part.module, part.records ?? [], batch as never, () => access());
 }
 
 /** The owner's access to the module's records, for a job: the host acts, with no person's request. */
@@ -1607,12 +1616,14 @@ async function dataWrites(
         const source =
             who.call !== undefined ? who.call.access.source : requestSource(engine, who.request!);
 
-        await storeHistory(
-            engine,
-            version,
-            records,
-            () => who.call?.access ?? hostAccess(engine).access,
-        );
+        // The caller's access was checked above; the host stores the records history of a table that has none yet.
+        const host = who.call === undefined ? hostAccess(engine) : undefined;
+
+        try {
+            await storeHistory(engine, version, records, () => who.call?.access ?? host!.access);
+        } finally {
+            host?.close();
+        }
 
         const intents = intentsOf(list, source === undefined ? undefined : Number(source));
 
