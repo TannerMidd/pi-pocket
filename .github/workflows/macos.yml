@@ -505,11 +505,23 @@ jobs:
 
             - run: npm run check
 
+            # The timing gates run alone, 1 file at a time, as on Windows, and before the suite: 4 test files at once,
+            # or what the suite leaves running, slow them past their limits (150 ops under 500 ms with no block of
+            # 50 ms; a p95 under 20 ms).
+            - name: Timing gates
+              id: timing
+              run: >
+                  node --test --test-concurrency=1 --test-timeout=300000
+                  --test-name-pattern="150 journaled ops|at the cap, a query reads an index"
+                  test/data-speed.test.ts test/knot-store.test.ts
+
             # The tests that do not pass on macOS yet are skipped by name (docs/macos.md says why):
             # tests that press Ctrl and Alt where the app takes ⌘ and Option on a Mac, time limits and
             # animations that the slower runner misses, and some browser tests not yet looked into. The last 4 passed in
             # one run and failed in the next: they are flaky on the runner.
             - name: Tests
+              # The suite runs also when a timing gate failed.
+              if: ${{ success() || steps.timing.outcome == 'failure' }}
               timeout-minutes: 30
               # The browser tests time out at random on the macOS runner (a different 4 in each run), so they are left
               # out here, as on Windows: a browser path that does not exist makes each one skip itself.
@@ -551,11 +563,3 @@ jobs:
                   --test-skip-pattern="the scan reports code that can load or run unnamed programs"
                   --test-skip-pattern="the live line explains why Pi waits and has Retry now"
                   test/*.test.ts
-
-            # The timing gates run alone, 1 file at a time, as on Windows: 4 test files at once on the runner's few
-            # cores slow them past their limits (150 ops under 500 ms with no block of 50 ms; a p95 under 20 ms).
-            - name: Timing gates
-              run: >
-                  node --test --test-concurrency=1 --test-timeout=300000
-                  --test-name-pattern="150 journaled ops|at the cap, a query reads an index"
-                  test/data-speed.test.ts test/knot-store.test.ts

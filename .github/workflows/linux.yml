@@ -64,7 +64,19 @@ jobs:
                   "$browser" --version
                   "$browser" --headless=new --disable-gpu --dump-dom about:blank
 
+            # The timing gates run alone, 1 file at a time, as on Windows, and before the suite: 4 test files at once,
+            # or what the suite leaves running, slow them past their limits (150 ops under 500 ms with no block of
+            # 50 ms; a p95 under 20 ms).
+            - name: Timing gates
+              id: timing
+              run: >
+                  node --test --test-concurrency=1 --test-timeout=300000
+                  --test-name-pattern="150 journaled ops|at the cap, a query reads an index"
+                  test/data-speed.test.ts test/knot-store.test.ts
+
             - name: Tests
+              # The suite runs also when a timing gate failed.
+              if: ${{ success() || steps.timing.outcome == 'failure' }}
               env:
                   PI_POCKET_TEST_ESBUILD: ${{ github.workspace }}/test/fixtures/plugin-build/node_modules/esbuild
               timeout-minutes: 50
@@ -74,14 +86,6 @@ jobs:
                       --test-skip-pattern="150 journaled ops" \
                       --test-skip-pattern="at the cap, a query reads an index" \
                       test/*.test.ts 2>&1 | tee "$RUNNER_TEMP/tests.log"
-
-            # The timing gates run alone, 1 file at a time, as on Windows: 4 test files at once on the runner's few
-            # cores slow them past their limits (150 ops under 500 ms with no block of 50 ms; a p95 under 20 ms).
-            - name: Timing gates
-              run: >
-                  node --test --test-concurrency=1 --test-timeout=300000
-                  --test-name-pattern="150 journaled ops|at the cap, a query reads an index"
-                  test/data-speed.test.ts test/knot-store.test.ts
 
             # A skip that names a browser means a test did not run for lack of one.
             - name: No browser test skipped
