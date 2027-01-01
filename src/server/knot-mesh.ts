@@ -1156,7 +1156,7 @@ export class KnotService {
         let summary: KnotSummary;
 
         if (entry === undefined) {
-            // The type is not loaded now: the op waits until it loads, or until the owner discards it.
+            // The type is not loaded now: recovery applies the summary loosely, so it finishes with the module off.
             summary = looseSummary(op.summary);
         } else {
             try {
