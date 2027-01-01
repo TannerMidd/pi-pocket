@@ -2394,7 +2394,7 @@ How this copy stands against the newest release.
 
 ## Depth features
 
-These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, the host has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, the host has no such member: check that it is there before you call it. They are experimental and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
 
 ### `loadNativeAddon`
 
@@ -2402,7 +2402,7 @@ These members are there only while their depth feature is on. The features `reco
 loadNativeAddon?<T = unknown>(web: Web, addonName: string): T;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Loads a prebuilt native addon of the module that `web` belongs to, after it checks the addon against the module's build receipt. Feature `depBuilder`.
 
@@ -2414,7 +2414,7 @@ Loads a prebuilt native addon of the module that `web` belongs to, after it chec
 buildExtension?(spec: string, action: "install" | "update" | undefined, call: ToolCallRef, context: Context): Promise<string>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Asks the owner to build one extension on this machine: `spec` is `<name>[@<version>]` or `git+https://<host>/<path>[#<ref>]`. The owner approves the lockfile, then the built files (one card when an approved lockfile builds the same bytes again). Without `action`, it follows what is installed. Feature `depBuilder`.
 
@@ -2428,7 +2428,7 @@ The build runs offline in an OS sandbox on macOS, and on Linux with user namespa
 readonly knots?: KnotsApi;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Knots, checked against the live role of the request or tool call. Feature `universalKnots`.
 

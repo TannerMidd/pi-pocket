@@ -1,6 +1,6 @@
 # Knots
 
-Unreleased · Experimental · Depth feature `universalKnots`
+Since 1.0.0 · Experimental · Depth feature `universalKnots`
 
 Knots are Pi Pocket's shared, typed objects: a mesh is made of knots where its threads meet. Each **knot** has a **knot type** that a module declares (`<module>.<name>`), an owner, a place in the app's sharing tree, roles, a summary, and links to other knots. For module authors, see [Knots in a drop-in](extensions/knots.md).
 

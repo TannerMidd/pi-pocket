@@ -129,7 +129,7 @@ All the numbers that limit a module, in one place. Each group links to the guide
 - One [recovery point](../records.md#recover-records) per module per scope. Its combined payload across all saves must fit in 16 MiB of compact UTF-8 JSON, or 64 MiB if a large collection is committed in this module and scope.
 - [`pocket.onRecords`](pocket.md#onrecords): up to 64 active targets per tab. Listen once per view, not once per row.
 - `adoptRecords` is one bridge instead of managed collections. It uses the same per-collection limits. The complete history includes mode and primary kind. The original list and the sidecar must each fit the document limit. The fields limit applies to the joined row, excluding its lowercase UUID v4 id.
-- **Unreleased · Experimental: the depth feature `recordsV2`.** While it is on (the default), these limits replace the ones above. Off, the ones above apply as in 1.0.0-beta.3.
+- **Since 1.0.0 · Experimental: the depth feature `recordsV2`.** While it is on (the default), these limits replace the ones above. Off, the ones above apply as in 1.0.0-beta.3.
     - At most 48 versions and 48 fields, up to 24 indexes in each version, and 128 KiB for each complete history.
     - `web.saveRecords` accepts 1 to 8 named collections in a single scope.
     - A query can give up to 4 named `joins` (inner or left), chained up to 3 deep, instead of one `join`.

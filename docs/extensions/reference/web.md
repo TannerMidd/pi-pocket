@@ -87,7 +87,7 @@ Save [linked collections together](../records.md#link-collections-and-save-toget
 
 Since 1.0.0 · Experimental
 
-- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`. Unreleased · Experimental: one to eight while the depth feature `recordsV2` is on ([limits](limits.md#versioned-records)).
+- One to four distinct names declared with `web.records`, each mapped to `{ revision, changes }` as for `save`. Since 1.0.0 · Experimental: one to eight while the depth feature `recordsV2` is on ([limits](limits.md#versioned-records)).
 - For an [explicit rewrite](../records.md#compute-a-migration), give exactly one change for that collection: `{ rewrite: rows }` with all existing ids and complete new fields, or `{ rewriteStaged: token }` with a complete [paged rewrite](../records.md#stage-a-large-rewrite-in-pages) and its matching `revision`.
 - Only here, `{ add: fields, as: "label" }` names a new row for this batch. In a reference field, `"@label"` resolves to its permanent id. The order does not matter. Aliases must be unique across the batch.
 
@@ -456,7 +456,7 @@ Runs `dispose` when this version of the module goes: an edit replaces it, the ow
 
 ## Depth features
 
-These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, `web` has no such member: check that it is there before you call it. They are in development and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
+These members are there only while their depth feature is on. The features `recordsV2`, `agentFacets` and `universalKnots` are on by default. `ownedStores` and `depBuilder` are on by default on macOS and Linux, and off on Windows. The owner can turn each one off or on (`experimental.depth` in `config.json`, or a `PI_POCKET_DEPTH_*` variable), then restart. With the feature off, `web` has no such member: check that it is there before you call it. They are experimental and can change in any release. Their types are in `pi-pocket/api/owned-store`, `pi-pocket/api/agent-facet`, `pi-pocket/api/knots`, and `pi-pocket/api/dep-builder`.
 
 ### `store`
 
@@ -464,7 +464,7 @@ These members are there only while their depth feature is on. The features `reco
 store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Opens the module's own SQLite store, with tables and queries from `pi-pocket/store`. Feature `ownedStores`.
 
@@ -484,7 +484,7 @@ A declaration with any other form, or two declarations that differ, count as mad
 agentFacet?(entry: string, options?: AgentFacetOptions): void;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Declares the module's agent facet, a file in the module's own folder that runs in each session's agent process. Feature `agentFacets`.
 
@@ -494,7 +494,7 @@ Declares the module's agent facet, a file in the module's own folder that runs i
 agentRpc?(handlers: Readonly<Record<string, AgentRpcHandler>>): void;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Answers the agent facet's server calls, by method. Feature `agentFacets`.
 
@@ -504,7 +504,7 @@ Answers the agent facet's server calls, by method. Feature `agentFacets`.
 defineKnotType?<S extends KnotSummary = KnotSummary>(spec: KnotTypeSpec<S>): KnotTypeHandle<S>;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Declares a knot type, `<module>.<name>`. Feature `universalKnots`.
 
@@ -514,7 +514,7 @@ Declares a knot type, `<module>.<name>`. Feature `universalKnots`.
 defineKnotInterface?(spec: KnotInterfaceSpec): void;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Declares a knot interface, `cap:<name>`. Feature `universalKnots`.
 
@@ -524,7 +524,7 @@ Declares a knot interface, `cap:<name>`. Feature `universalKnots`.
 readonly knots?: KnotsApi;
 ```
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 Knots, checked against the live role of the request or tool call. Feature `universalKnots`.
 

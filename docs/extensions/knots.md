@@ -1,6 +1,6 @@
 # Knots in a drop-in
 
-Unreleased · Experimental
+Since 1.0.0 · Experimental
 
 A **knot** is a typed object that people share: a document, a board, a poll. It has a name, an owner, a place in the app's sharing tree, roles, and a small summary. A **knot type** says what one kind of knot can do. Pi Pocket keeps the knot's envelope and decides who may do what; your module keeps the payload and runs the actions.
 

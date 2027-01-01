@@ -668,7 +668,7 @@ export interface Host {
     /**
      * Depth, `depBuilder` on only: build one extension on this machine, with the owner's cards (a lockfile card, then
      * a card of the built files, or one combined card). Absent while the flag is off.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     buildExtension?(
@@ -794,14 +794,14 @@ export interface Host {
     /**
      * Loads a prebuilt native addon of the module that `web` belongs to, after checking it against its build receipt.
      * Present only while the depth feature `depBuilder` is on.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     loadNativeAddon?<T = unknown>(web: Web, addonName: string): T;
     /**
      * Knots, checked against the live role of the request or tool call. Present only while the depth feature
      * `universalKnots` is on.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     readonly knots?: KnotsApi;
@@ -3530,7 +3530,7 @@ export type RecordOp =
 /**
  * One complete, closed schema in the history of a drop-in's records. After v1, supply migrate
  * defaults or (for managed collections) ops. Only additions and renames permit projection. Up to 32 fields and 32
- * versions; 48 of each while the owner turns on the depth feature `recordsV2` (unreleased and experimental).
+ * versions; 48 of each while the depth feature `recordsV2` is on (the default, experimental).
  * @since 1.0.0
  * @experimental
  */
@@ -3724,7 +3724,7 @@ type RecordMeasures = Record<string, number | null>;
 
 /**
  * A page of a managed collection, optionally matched to one visible row through a declared reference. While the
- * owner turns on the depth feature `recordsV2` (unreleased and experimental), `RecordQueryV2` adds up to 4 named
+ * depth feature `recordsV2` is on (the default, experimental), `RecordQueryV2` adds up to 4 named
  * `joins` instead of `join`.
  * @since 1.0.0
  * @experimental
@@ -3822,8 +3822,8 @@ export interface ConversationRecords<F = RecordValues> {
 }
 
 /**
- * One to four managed collections in one scope (one to eight while the owner turns on the depth feature `recordsV2`,
- * unreleased and experimental). Only a reference field can resolve `@alias` in this batch.
+ * One to four managed collections in one scope (one to eight while the depth feature `recordsV2` is on,
+ * the default, experimental). Only a reference field can resolve `@alias` in this batch.
  * @since 1.0.0
  * @experimental
  */
@@ -4054,41 +4054,41 @@ export interface Web {
      */
     onSettings(listener: () => void): () => void;
     /**
-     * Opens the module's own SQLite store (`pi-pocket/store`). Present only while the owner turns on the depth feature
-     * `ownedStores`: check that it is there. Declare it once while the module loads.
-     * @since unreleased
+     * Opens the module's own SQLite store (`pi-pocket/store`). Present only while the depth feature
+     * `ownedStores` is on: check that it is there. Declare it once while the module loads.
+     * @since 1.0.0
      * @experimental
      */
     store?<Q extends Record<string, OwnedQueryDef>>(spec: OwnedStoreSpec<Q>): OwnedStore<Q>;
     /**
      * Declares the module's agent facet: a file in the module's own folder that runs in each session's agent process.
      * Present only while the depth feature `agentFacets` is on. Declare it once while the module loads.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     agentFacet?(entry: string, options?: AgentFacetOptions): void;
     /**
      * Answers the agent facet's `serverCall`s, by method. Present only while the depth feature `agentFacets` is on.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     agentRpc?(handlers: Readonly<Record<string, AgentRpcHandler>>): void;
     /**
      * Declares a knot type, `<module>.<name>`. Present only while the depth feature `universalKnots` is on.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     defineKnotType?<S extends KnotSummary = KnotSummary>(spec: KnotTypeSpec<S>): KnotTypeHandle<S>;
     /**
      * Declares a knot interface, `cap:<name>`. Present only while the depth feature `universalKnots` is on.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     defineKnotInterface?(spec: KnotInterfaceSpec): void;
     /**
      * Knots, checked against the live role of the request or tool call. Present only while the depth feature
      * `universalKnots` is on.
-     * @since unreleased
+     * @since 1.0.0
      * @experimental
      */
     readonly knots?: KnotsApi;
@@ -10689,9 +10689,9 @@ export interface Pocket {
     ): () => void;
     /**
      * Keeps a record query live: `onChange` gets the first result, then each change as the host applies it (inserts,
-     * patches, removals), and `error` when access ends. Present only while the owner turns on the depth feature
-     * `recordsV2`: check that it is there. The host stops it when this version of the module goes away.
-     * @since unreleased
+     * patches, removals), and `error` when access ends. Present only while the depth feature
+     * `recordsV2` is on: check that it is there. The host stops it when this version of the module goes away.
+     * @since 1.0.0
      * @experimental
      */
     watchQuery?<F = RecordValues>(
