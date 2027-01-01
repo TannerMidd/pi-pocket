@@ -1,6 +1,6 @@
 /** Activation receipts and owner review for switching drop-ins off. No edits, installs or file restores. */
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { DataTier } from "./api/data.ts";
 import type { PocketApp } from "./app.ts";
@@ -10,7 +10,7 @@ import type { ExtensionActivation } from "./config.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import { quoted } from "./fence.ts";
 import { npmDetails } from "./npm-extensions.ts";
-import { digestsOf, read } from "./staged-dropins.ts";
+import { digestsOf, fileIdentity, hostPut, read } from "./staged-dropins.ts";
 
 export const DROP_IN_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.ts$/;
 export type SwitchTarget = { members?: readonly string[]; transformation?: string };
@@ -34,32 +34,7 @@ export function transformationKey(app: PocketApp, file: string, name?: string): 
 
 // The entry can be edited in place. A replacement (even a new install under the same name) needs explicit review.
 function entry(app: PocketApp, file: string): string {
-    const stat = lstatSync(join(app.dataDir, "extensions", file), { bigint: true });
-
-    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
-}
-
-/**
- * True when the live file is the one that the host's last staged apply of it left (its journal,
- * `.staged/<module>/applied/change.json`, `after`): a card, "Let Pi update this app", or its Undo replaced it, not a
- * hand. Any other bytes are not the host's.
- */
-function hostApplied(app: PocketApp, file: string): boolean {
-    const folder = join(app.dataDir, "extensions");
-
-    try {
-        const journal = JSON.parse(
-            readFileSync(
-                join(folder, ".staged", file.slice(0, -3), "applied", "change.json"),
-                "utf8",
-            ),
-        ) as { after?: Record<string, string> };
-        const live = digestsOf(new Map([[file, readFileSync(join(folder, file))]]));
-
-        return journal.after?.[file] !== undefined && journal.after[file] === live[file];
-    } catch {
-        return false;
-    }
+    return fileIdentity(join(app.dataDir, "extensions", file));
 }
 
 export function activation(
@@ -248,7 +223,7 @@ export function reviewSwitch(app: PocketApp, target: SwitchTarget) {
         }
 
         if (transformation && app.config.extensionActivations[file]?.entry !== entry(app, file)) {
-            if (!hostApplied(app, file)) {
+            if (!hostPut(realpathSync.native(join(app.dataDir, "extensions")), file)) {
                 throw new Error(
                     `${file} was replaced. Review the current files explicitly instead.`,
                 );
