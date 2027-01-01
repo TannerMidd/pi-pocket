@@ -1,7 +1,7 @@
 /**
- * The catalog of knot envelopes, and the cleanup jobs of deleted knots. Interim store: one server-wide Durable document
- * (`KnotCatalogDoc`) and an in-memory scan, bounded by `MAX_KNOTS`. Its query takes the filter of Tier A records v2
- * (`RecordWhere`, `api/records-v2.ts`), so that `@pocket:knots` can replace it when records v2 lands, with no change to
+ * The catalog of knot envelopes, and the cleanup jobs of deleted knots: one server-wide Durable document
+ * (`KnotCatalogDoc`, stored data since 1.0.0-beta.4) and an in-memory scan, bounded by `MAX_KNOTS`. Its query takes the
+ * filter of Tier A records v2 (`RecordWhere`, `api/records-v2.ts`), so a later move to `@pocket:knots` needs no change to
  * its callers. Beta 3 never reads these documents.
  */
 import { randomBytes } from "node:crypto";
@@ -20,9 +20,9 @@ import { HttpError } from "./errors.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-/** The most knots of the interim catalog. Records v2 raise it to 100,000. */
+/** The most knots of the catalog (`KnotCatalogDoc`). A later move to records v2 can raise it. */
 export const MAX_KNOTS = 10_000;
-/** The most links of the interim catalog, and of one knot (from it and to it). */
+/** The most links of the catalog, and of one knot (from it and to it). */
 export const MAX_LINKS = 20_000;
 export const MAX_LINKS_PER_KNOT = 256;
 /** The most attempts of one cleanup job. */
@@ -290,7 +290,7 @@ export class KnotCatalog {
         }
     }
 
-    /** Refuses a new knot past the bound of the interim catalog. */
+    /** Refuses a new knot past the bound of the catalog. */
     static room(items: Record<string, KnotRow>): void {
         if (Object.keys(items).length >= MAX_KNOTS) {
             throw new HttpError(409, `This server keeps ${MAX_KNOTS} knots at most.`);

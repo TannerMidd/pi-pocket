@@ -1557,11 +1557,10 @@ export type KnotLink = {
 /**
  * Every knot envelope, by id, and the links between knots, by link id (`knot-catalog.ts`). Server-wide.
  *
- * TODO(depth, before release): this kind is interim and must not ship. When Track 1 lands records v2
- * (`api/records-v2.ts`), move the envelopes to the Tier A collection `@pocket:knots` and the links to
- * `@pocket:knot-links`, then remove this kind. Why: kinds are stored data forever, and the catalog must use the indexes,
- * joins, and live deltas of Tier A. No stored data exists for it yet: nothing is released, and the flag is off on every
- * install.
+ * Shipped in 1.0.0-beta.4 (owner decision, with Knots on by default): this kind is stored data from then on, so its
+ * kind, scope and shape stay. It holds at most `MAX_KNOTS` envelopes and scans in memory. A later release can move the
+ * envelopes to the Tier A collection `@pocket:knots` and the links to `@pocket:knot-links` for their indexes, joins and
+ * live deltas: that move reads this document and keeps it readable, it does not rename or drop it.
  */
 export const KnotCatalogDoc = defineDoc<{
     items: Record<string, KnotRow>;
