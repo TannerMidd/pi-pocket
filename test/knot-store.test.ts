@@ -112,9 +112,12 @@ async function beta4Folder(make: (ownerId: string) => Catalog): Promise<{
     return { world, catalog };
 }
 
-/** Opens the folder again (the server starts), with the move free to run. */
-async function reopen(world: DepthWorld): Promise<DepthWorld> {
-    migrationHooks.paused = false;
+/**
+ * Opens the folder again (the server starts), with the move free to run. `held`: the start does not run the move; the
+ * first call runs it.
+ */
+async function reopen(world: DepthWorld, held = false): Promise<DepthWorld> {
+    migrationHooks.paused = held;
 
     return openWorld(["universalKnots"], scriptedModel(), world.data);
 }
@@ -256,7 +259,8 @@ test("the move copies in pages, survives a crash at each step with 1 authority, 
                 }
             };
 
-            const world = await reopen(made);
+            // The start holds the move, so that this call takes the crash.
+            const world = await reopen(made, true);
 
             await assert.rejects(world.app.depth.knots!.store.ready(), /crash at/);
 
@@ -331,9 +335,6 @@ test("with no verified backup, knots stay read-only on the catalog, and the owne
 
     // A marker of another catalog covers nothing: here, one made before a knot was added.
     const world = await reopen(made);
-    const notices: string[] = [];
-
-    world.app.ownerNotice = (_level, message) => void notices.push(message);
 
     try {
         const { store } = world.app.depth.knots!;
@@ -341,7 +342,8 @@ test("with no verified backup, knots stay read-only on the catalog, and the owne
 
         await store.ready();
         assert.equal(store.mode, "read-only");
-        assert.match(notices.join("\n"), /pi-pocket backup --verify/);
+        // The move ran as the server started: each owner tab that opens gets the notice.
+        assert.match(store.notice ?? "", /pi-pocket backup --verify/);
         // Reads work, from the catalog.
         assert.equal((await world.call<{ name: string }>(`knots/${id}`)).body.name, "Note 0");
         assert.equal(
@@ -386,9 +388,6 @@ test("a catalog over the new limits stays the authority, with the owner's notice
     await backupDataFolder({ data: made.data, to: `${made.data}-backup`, verify: true });
 
     const world = await reopen(made);
-    const notices: string[] = [];
-
-    world.app.ownerNotice = (_level, message) => void notices.push(message);
 
     try {
         const { store } = world.app.depth.knots!;
@@ -396,7 +395,7 @@ test("a catalog over the new limits stays the authority, with the owner's notice
         await store.ready();
         assert.equal(store.mode, "held");
         assert.match(
-            notices.join("\n"),
+            store.notice ?? "",
             /Knots stay in the beta 4 catalog: 1 knot does not fit the new limits/,
         );
 

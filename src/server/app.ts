@@ -1545,7 +1545,7 @@ export class PocketApp {
         await this.agentProcesses.sweep();
         await this.#recoverWorktrees();
         // Knots move to their host tables (by verified backup only) before owned-store intents resume (beta 5 §2.2).
-        await this.depth.knots?.store.ready().catch(() => {});
+        await this.depth.knots?.moveAtStart().catch(() => {});
         this.harness.resume();
         this.#resumed = true;
         this.#armWake(this.#wakeAt);
@@ -2742,6 +2742,13 @@ export class PocketApp {
 
         if (client.user.role === "owner" && this.themes.failure !== undefined) {
             client.send("notice", { level: "warning", message: this.themes.failure, global: true });
+        }
+
+        // The knots' move ran as the server started, before this tab opened: why it did not, if it did not.
+        const knots = this.depth.knots?.store.notice;
+
+        if (client.user.role === "owner" && knots !== undefined) {
+            client.send("notice", { level: "warning", message: knots, global: true });
         }
 
         if (arriving) {

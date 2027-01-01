@@ -114,6 +114,11 @@ export interface Knots {
     readonly store: KnotStore;
     readonly widgets: WidgetKnots;
     readonly sharing: KnotSharing;
+    /**
+     * The move at the server's start (`app.ts`), before owned-store intents resume: the knots move to their host tables
+     * (by verified backup only). Not while a test holds the move (`migrationHooks.paused`).
+     */
+    moveAtStart(): Promise<void>;
     /** A module's `web.knots`: its own requests only. */
     apiFor(web: ExtensionWeb): KnotsApi;
     /** What `web.defineKnotType` gives back: it takes the module's own requests only. */
@@ -1691,6 +1696,11 @@ export function createKnots(app: PocketApp): Knots {
         widgets,
         sharing,
         service,
+        moveAtStart: async () => {
+            if (migrationHooks.paused !== true) {
+                await store.ready();
+            }
+        },
         apiFor: (web) => apiOf(web),
         handle: (entry, web) =>
             Object.freeze({
