@@ -84,6 +84,7 @@ function apply(entry, event) {
         ...kept,
         rows,
         revision: event.revision,
+        ...(event.linkedRevision === undefined ? {} : { linkedRevision: event.linkedRevision }),
         ...(event.linkedRevisions ? { linkedRevisions: event.linkedRevisions } : {}),
         ...(event.count === undefined ? {} : { count: event.count }),
         ...(event.aggregate === undefined ? {} : { aggregate: event.aggregate }),

@@ -493,6 +493,7 @@ export async function applyCustomization(hint) {
         const restore =
             hint.turnedOn && !error && hint.url !== null ? chooseModuleViews(hint.module) : null;
 
+        // Only a change that migrated an owned store rewinds data (none while owned stores are off).
         message = hint.restoresStore
             ? `${hint.title} updated. Undo restores files, and puts its owned store back to its snapshot from before this update: store writes saved since then are lost.`
             : `${hint.title} updated. Undo restores files, not data.`;

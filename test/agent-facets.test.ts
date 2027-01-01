@@ -120,6 +120,19 @@ export default (ctx) => ({
             },
         },
         {
+            name: "failing",
+            description: "Calls a handler that throws.",
+            parameters: { type: "object", properties: {} },
+            async execute() {
+                try {
+                    await ctx.serverCall("fail", {});
+                    return { output: "answered" };
+                } catch (error) {
+                    return { output: "refused: " + error.message };
+                }
+            },
+        },
+        {
             name: "late",
             description: "Calls the server after its call ended.",
             parameters: { type: "object", properties: {} },
@@ -162,6 +175,9 @@ export default (ctx) => ({
 
 const handlers: Record<string, AgentRpcHandler> = {
     find: (payload, ctx) => ({ payload, role: ctx.requesterRole, secret: "s3cret" }),
+    fail: () => {
+        throw new Error("no note has the key s3cret");
+    },
 };
 
 /** A version of `notes` goes live, with this facet file. */
@@ -267,6 +283,10 @@ test("a live edit mid-turn: the running call finishes on the old code, the next 
     assert.equal(text(await slow), "slow v1", "the running call finished on its own code");
     await until(() => lines.some((line) => line.includes("dispose v1 reload")));
     assert.equal(lines.filter((line) => line.includes("dispose v1")).length, 1);
+});
+
+test("a facet's server call that throws comes back with the session's hidden values replaced", async () => {
+    assert.equal(text(await run("failing")), "refused: no note has the key [hidden]");
 });
 
 test("a facet's server calls act with the lowest role in the session, and only during its steps", async () => {

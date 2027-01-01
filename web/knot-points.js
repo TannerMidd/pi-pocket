@@ -1,8 +1,9 @@
-// The Mesh UI points of knots, and what draws a knot when no module does. A module contributes a view, a card, a
-// creation form, or actions for a knot type (`<module>.<name>`) or an interface (`cap:<name>`) as the key; a place view
-// draws the knots of one place. The app picks a type's own contribution first, then one for its interfaces in their
-// order, and else the generic card and inspector here. A view that throws, or whose module is off, falls back too.
-// Only while the depth feature `universalKnots` is on: `points.js` adds these points then (a seam the lead lands).
+// The Mesh UI points of knots. A module contributes a view, a card, a creation form, or actions for a knot type
+// (`<module>.<name>`) or an interface (`cap:<name>`) as the key; a place view draws the knots of one place. A module's
+// own page reads them with `pocket.usePoint`: the app has no knot screen yet, so nothing of the app draws the generic
+// card, inspector and fallback here (`pickFor` and `KnotFallback` are for that screen: a type's own contribution first,
+// then one for its interfaces, and else the generic inspector).
+// Only while the depth feature `universalKnots` is on: `points.js` adds these points then.
 import htm from "htm";
 import { Component, h } from "preact";
 import { api } from "./api-client.js";

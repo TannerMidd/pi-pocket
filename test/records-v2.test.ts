@@ -12,6 +12,7 @@ import type {
 } from "../src/server/api/records-v2.ts";
 import { HttpError } from "../src/server/errors.ts";
 import { createHandler } from "../src/server/http.ts";
+import { MaterializedWatch } from "../src/server/record-delta.ts";
 import { BaseTable, SPLICE_ROWS, sortSliced } from "../src/server/record-index.ts";
 import type { SavedRows } from "../src/server/record-rows.ts";
 import { recordApplyChangesExecutor } from "../src/server/record-stores.ts";
@@ -222,6 +223,31 @@ function applyOps(rows: Row[], ops: readonly QueryDeltaOp[]) {
 
     return next;
 }
+
+test("a live query with one join sends the join's new revision with the change of a joined row", () => {
+    const result = (label: string, linkedRevision: string) =>
+        ({
+            revision: "tasks-1",
+            linkedRevision,
+            rows: [
+                {
+                    id: "t1",
+                    fields: { title: "Task", project: "p1" },
+                    linked: { id: "p1", fields: { label } },
+                },
+            ],
+            plan: { index: "$id", probes: 0, examined: 1, sorted: 0 },
+        }) as unknown as RecordQueryResultV2;
+    const watch = new MaterializedWatch(20);
+
+    watch.adopt(result("Alpha", "projects-1"));
+
+    const event = watch.diff(result("Alpha 2", "projects-2"), "tasks", 2);
+
+    assert.ok(event?.kind === "delta");
+    assert.ok(event.ops.length > 0);
+    assert.equal(event.linkedRevision, "projects-2");
+});
 
 test("multi-join queries and live query deltas for the owner and a guest with row grants", async (t) => {
     const data = join(root, "records-v2");

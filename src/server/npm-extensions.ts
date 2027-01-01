@@ -594,9 +594,14 @@ export async function applyNpm(
         }
     });
 
+    // Without owned stores, no change migrates a store: beta 3's words.
+    const undoes = app.depth.flags.ownedStores
+        ? "files, and data only in a store that this change migrated"
+        : "files, not data";
+
     return preview.action === "remove"
         ? `Removed ${target}. Stored data stays.`
-        : `${target} (${file}) is on. Its server part loaded. Staged Undo restores files, and data only in a store that this change migrated.${!trial && preview.action === "update" ? ` Ask Pi in an owner conversation to undo the last staged update of ${file}.` : ""}`;
+        : `${target} (${file}) is on. Its server part loaded. Staged Undo restores ${undoes}.${!trial && preview.action === "update" ? ` Ask Pi in an owner conversation to undo the last staged update of ${file}.` : ""}`;
 }
 
 /** Called by the staged transaction after all its checks. Restore a former off choice on rollback. */
