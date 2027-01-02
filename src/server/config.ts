@@ -852,22 +852,6 @@ export class ConfigStore {
         return Array.isArray(powers) ? powers : undefined;
     }
 
-    setApprovedDigest(file: string, digest: string, powers: string[] | undefined): void {
-        if (
-            this.#config.approvedDigests?.[file] === digest &&
-            JSON.stringify(this.#config.approvedPowers?.[file]) === JSON.stringify(powers)
-        ) {
-            return;
-        }
-
-        const before = { ...this.#config };
-        const { [file]: _, ...others } = this.#config.approvedPowers ?? {};
-
-        this.#config.approvedDigests = { ...this.#config.approvedDigests, [file]: digest };
-        this.#config.approvedPowers = powers === undefined ? others : { ...others, [file]: powers };
-        this.#saveOrRestore(before);
-    }
-
     setPiUpdates(key: string, on: boolean): void {
         const before = { ...this.#config };
 

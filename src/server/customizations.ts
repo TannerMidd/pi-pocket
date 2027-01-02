@@ -3394,8 +3394,7 @@ export class Customizations {
      * - "Let Pi update this app" is off (or they came from npm, the gallery or a build), and they differ from the
      *   approved files.
      * `card`: the digest of the files that the owner's card showed: only those pass. `approved` with no card: the owner
-     * turned it on with these files, which are recorded now. `start`: a start of a drop-in that no version of this
-     * server loaded yet records what is there, as what ran before.
+     * turned it on with these files, which are recorded now. With no record, they always wait for a card.
      */
     #check(
         file: string,
@@ -3574,8 +3573,12 @@ export class Customizations {
 
         try {
             files = readOwn(directory, file);
-            // The shared helpers that its own files import: a rollback puts them back with them.
-            helpers = new Map(stageHelpers(directory, files).shared);
+            // The shared helpers that its own files name (`mine`): a rollback puts them back with them, and no other.
+            helpers = new Map(
+                [...stageHelpers(directory, files).shared].filter(([name]) =>
+                    mine.has(pathKey(realpathSync.native(join(directory, name)))),
+                ),
+            );
         } catch {
             // A gallery drop-in cannot be staged: it keeps no copy to go back to.
             files = undefined;
@@ -3717,9 +3720,8 @@ export class Customizations {
 
     /**
      * The 1 rule for a drop-in's powers (`reload.ts`, design §2.4 rule 7, §3), before publication: what a version that
-     * the owner did not approve reaches further than the version they approved last, in words. None when no version was
-     * approved yet (a start after an update: what ran before is the approved one). `disk`: the files in the folder,
-     * which then wait for a card, also after a restart.
+     * the owner did not approve reaches further than the version they approved last, in words. With no approved reach, a
+     * card must approve it. `disk`: the files in the folder, which then wait for a card, also after a restart.
      */
     checkReach(
         file: string,

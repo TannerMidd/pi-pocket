@@ -1499,3 +1499,47 @@ test("a held save of a module that imports its own JSON goes live with its card"
         assert.equal(value, { ts: 101, json: 2, both: 102 }[edit], edit);
     }
 });
+
+test("a rollback of an app change puts back only the shared helpers that its members use", async () => {
+    writeFileSync(join(dropIns, "_unrelated.ts"), 'export const other = "old";\n');
+
+    const s = await session();
+    const route = 'web.route("GET", "v", () => ({ label: x }));';
+    const all = Object.fromEntries(
+        ["rbone", "rbtwo"].map((module) => [module, helperFiles(module, "rbs", route)]),
+    );
+
+    for (const module of ["rbone", "rbtwo"]) {
+        await s.send({ action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, all[module]!);
+    }
+
+    const on = await s.ask({ action: "apply", app: "rbs", summary: "On" });
+
+    assert.ok(on, on === undefined ? await s.done() : "");
+    assert.equal((await s.tap(on)).status, 200);
+    await s.done();
+    app.config.setPiUpdates(key("rbone")!, false);
+
+    // Work of another module in its own helper, then a helper-only update of both members that fails.
+    writeFileSync(join(dropIns, "_unrelated.ts"), 'export const other = "new work";\n');
+
+    for (const module of ["rbone", "rbtwo"]) {
+        writeFileSync(
+            join(dropIns, `_${module}.ts`),
+            `export const x = "h2"; export const access = "owner";${module === "rbtwo" ? ' throw new Error("no load");' : ""}\n`,
+        );
+    }
+
+    const card = await s.ask({ action: "apply", app: "rbs", summary: "Update" });
+
+    assert.ok(card, card === undefined ? await s.done() : "");
+    assert.equal((await s.tap(card)).status, 409);
+    assert.match(await s.done(), /The whole app rbs went back/);
+    assert.equal(
+        readFileSync(join(dropIns, "_unrelated.ts"), "utf8"),
+        'export const other = "new work";\n',
+        "a helper that no member uses keeps its bytes",
+    );
+});

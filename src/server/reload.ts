@@ -3998,7 +3998,7 @@ export type Capture = {
     readonly sourcePaths: ReadonlyMap<string, string>;
     /** What this load imports, filled by the import hook: the approved record keeps it once the version is live. */
     readonly trace: Map<string, Traced>;
-    /** The owner approved this load (a card, or the switch): code from outside the module may join the trace. */
+    /** The owner approved this load (a card, or the switch): a new file of its own may join the trace. */
     readonly record: boolean;
     /** Its saves go live with no card: a new file of its own may join the trace, until the version is live. */
     readonly open: boolean;

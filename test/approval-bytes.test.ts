@@ -109,23 +109,6 @@ test("a first version that fails records nothing; a later save that reaches furt
     assert.equal(app.config.approvedReach("bad.ts"), undefined);
 });
 
-test("with no approved baseline, a module that asks for no power still waits for its first card", async () => {
-    app ??= await openApp(scriptedModel(), dataDir);
-
-    const folder = join(dataDir, "extensions");
-
-    mkdirSync(join(folder, "empty"), { recursive: true });
-    writeFileSync(
-        join(folder, "empty.ts"),
-        'export default (_h: any, web: any) => { web.route("GET", "pub", () => ({ ok: 1 }), { access: "view" }); };\n',
-    );
-    writeFileSync(join(folder, "empty", "pocket.json"), JSON.stringify({ name: "empty", api: 3 }));
-    app.config.setExtensionEnabled("empty.ts", true);
-    app.config.setApprovedDigest("empty.ts", "stale-digest", undefined);
-    assert.equal(app.config.approvedPowers("empty.ts"), undefined);
-    assert.equal(app.customizations.holdSave("empty.ts", "save"), "empty");
-});
-
 test("a turn-on that a newer save overtakes answers 409, and nothing of it is approved", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
     app.loader.watch();
