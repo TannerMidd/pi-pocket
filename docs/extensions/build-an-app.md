@@ -258,7 +258,7 @@ A schema changes only in additive steps: a higher `version` with new optional fi
 
 ## 10. From beta 4
 
-Beta 4 modules keep working. To move one to this model:
+Beta 4 modules keep working in beta 5. Beta 6 removes the beta 4 paths in the left column: move each module to this model before then.
 
 | Beta 4                                          | Beta 5                                                           |
 | ----------------------------------------------- | ---------------------------------------------------------------- |

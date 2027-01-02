@@ -125,6 +125,13 @@ async function opensBeta4Data(name: Showcase): Promise<void> {
             world.tokens.set(person, token);
         }
 
+        // Each module that is on has no approval record yet: it asks once, and the owner approves it.
+        for (const module of world.app.loader.list()) {
+            if (world.app.loader.held(module.file)) {
+                await world.app.loader.apply(module.file);
+            }
+        }
+
         for (const file of ["wickshade-studio.ts", "wickshade-studio-shell.ts", "data-lab.ts"]) {
             assert.equal(world.error(file), undefined, `${file} loads on the beta 4 data`);
         }
