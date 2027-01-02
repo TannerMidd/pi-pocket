@@ -289,13 +289,6 @@ const victimKinds = {
     },
 } as const;
 
-/** The path of a file that a module in the drop-in folder names `name` by. */
-function absolute(name: string): string {
-    return name.startsWith(".")
-        ? join(folder, name)
-        : join(dataDir, "node_modules", name, "index.js");
-}
-
 for (const [kind, place] of Object.entries(victimKinds)) {
     // A locked module's late load of a package file is accepted (package bytes are trusted on their first load).
     for (const how of kind === "pkg" ? (["top"] as const) : (["top", "late"] as const)) {
@@ -318,9 +311,10 @@ for (const [kind, place] of Object.entries(victimKinds)) {
                     write(
                         other,
                         source(
-                            // By another name (see the late case): Node's resolve cache is deferred to beta 6.
+                            // The very same request as the approved module's: Node answers it from its cache, and the
+                            // `Module._load` wrapper checks it (round 12).
                             {
-                                top: `const lib = req(${JSON.stringify(absolute(name))});`,
+                                top: `const lib = req(${JSON.stringify(name)});`,
                                 route: "lib.n",
                             },
                             1,
@@ -355,9 +349,7 @@ for (const [kind, place] of Object.entries(victimKinds)) {
                 other,
                 how === "top"
                     ? 'export default (_h: any, web: any) => { web.route("GET", "n", () => 0); };\n'
-                    : // By another name than the approved module's (see the report: Node's own cache of a
-                      // request from the same folder answers a same-name `require` with no hook).
-                      source({ top: "", route: `req(${JSON.stringify(absolute(name))}).n` }, 0),
+                    : source({ top: "", route: `req(${JSON.stringify(name)}).n` }, 0),
             );
             await turnOn(other);
 

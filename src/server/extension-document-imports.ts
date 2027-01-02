@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { pathKey, type Traced } from "./checked-sources.ts";
-import { createRequire, registerHooks } from "node:module";
+import Module, { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -213,8 +213,6 @@ const packageRoots = new Map<string, string>();
 /** What `callers` had for a file before its newest `resolve`: a load of it that is refused puts it back. */
 const callersBefore = new Map<string, Expected | undefined>();
 const importsOf = new Map<string, Set<string>>();
-/** What each file (by its plain address) asked for by `require`: Node answers the same `require` from its cache. */
-const requiredBy = new Map<string, Set<string>>();
 
 /** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
 const latest = new Map<string, Expected>();
@@ -245,8 +243,9 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
 
     seen.add(url);
 
-    // Node runs what it loaded: the file on disk must still be that (the lead's rule, round 12).
-    if (sha(readFileOr(was.real)) !== was.digest) {
+    // Node runs what it loaded: for a version that loads, the file on disk must still be that (the lead's rule, round
+    // 12). A running version keeps what it loaded and approved: an edit on disk is for its next load.
+    if (!expected.state.live && sha(readFileOr(was.real)) !== was.digest) {
         throw new Error(restartMessage(was.real));
     }
 
@@ -415,14 +414,6 @@ export function expectSources(
         callers: new Map(),
     };
 
-    // What an earlier version of this module required by `require` and Node keeps: Node answers the same `require`
-    // again from its cache with no hook, so it is checked and traced now, and its record keeps it (the lead's rule,
-    // round 12). An ESM import asks the hooks again: it is not carried.
-    for (const child of requiredBy.get(url.split(/[?#]/)[0]!) ?? []) {
-        traceCached(expected, child);
-        setCaller(expected, child);
-    }
-
     owner.expected = expected;
     latest.set(name, expected);
 
@@ -451,6 +442,198 @@ export function expectSources(
                 latest.set(name, before);
             }
         }
+    };
+}
+
+/**
+ * The check of 1 file that a drop-in's file imports or requires (`specifier` from `parentURL`, resolved to
+ * `resolvedUrl`): the path binding, the caller's record, the package rule, and the bytes of a file that Node keeps.
+ * The resolve hook runs it, and so does the `Module._load` wrapper when Node answers a `require` from its cache.
+ */
+function checkResolved(
+    specifier: string,
+    parentURL: string | undefined,
+    parent: Owner | undefined,
+    resolvedUrl: string,
+): void {
+    // Node resolves symlinks before the next parentURL. Follow only imports inside extension source
+    // trees, not arbitrary shared dependencies: a shared helper can also run on behalf of core.
+    const requestedUrl = specifier.startsWith("file:")
+        ? specifier
+        : parent !== undefined && specifier.startsWith(".")
+          ? new URL(specifier, parentURL).href
+          : parent !== undefined && isAbsolute(specifier)
+            ? pathToFileURL(specifier).href
+            : undefined;
+    const requested =
+        requestedUrl === undefined
+            ? undefined
+            : parent !== undefined && requestedUrl.startsWith(parent.root)
+              ? parent
+              : ownerOf(requestedUrl);
+    const owner =
+        parent !== undefined && resolvedUrl.startsWith(parent.root)
+            ? parent
+            : (requested ?? ownerOf(resolvedUrl));
+    const expected =
+        (parentURL === undefined ? undefined : callers.get(parentURL)) ??
+        expectedFor(parent, parentURL);
+
+    // Fail closed (Neon round 6): a module of a checked folder imports a file, and no check of it is
+    // known (not a staged version, whose files the stage serves).
+    if (
+        expected === undefined &&
+        parent?.scope.checked === true &&
+        parent.stage === undefined &&
+        resolvedUrl.startsWith("file:")
+    ) {
+        const real = realOf(fileURLToPath(resolvedUrl));
+
+        if (real !== undefined && !exempt(real)) {
+            throw new Error(
+                `${specifier} was not checked before this load: the version before stays`,
+            );
+        }
+    }
+
+    if (expected !== undefined && resolvedUrl.startsWith("file:")) {
+        const resolvedReal = realOf(fileURLToPath(resolvedUrl));
+
+        // The path binds to the target that it had at the check: a link that points elsewhere now is
+        // refused, also to another checked file (Astra round 5).
+        if (requestedUrl?.startsWith("file:") === true) {
+            const requestedPath = pathKey(fileURLToPath(requestedUrl).split(/[?#]/)[0]!);
+            const requestedActual = realOf(fileURLToPath(requestedUrl));
+            const bound = expected.paths.get(requestedPath);
+
+            if (
+                bound !== undefined &&
+                (requestedActual === undefined || bound !== pathKey(requestedActual))
+            ) {
+                throw new Error(
+                    `${specifier} leads to another file than the one that was checked before this load: the version before stays`,
+                );
+            }
+
+            if (
+                requestedActual !== undefined &&
+                resolvedReal !== undefined &&
+                pathKey(requestedActual) !== pathKey(resolvedReal)
+            ) {
+                throw new Error(
+                    `${specifier} changed since it was checked: the version before stays`,
+                );
+            }
+        }
+
+        // A file that Node loaded before runs from its cache: no load follows, so it is checked and
+        // traced here, with what loaded then, and so are the files that it imported (Opus round 5).
+        if (resolvedReal !== undefined && !exempt(resolvedReal)) {
+            const root = packageRoot(specifier, parentURL, resolvedReal);
+
+            if (root === undefined) {
+                packageRoots.delete(resolvedUrl);
+            } else {
+                packageRoots.set(resolvedUrl, root);
+            }
+
+            traceCached(expected, resolvedUrl);
+
+            // Its load checks it against the module that imports it now, not the first one (Neon round 8).
+            // A load that fails puts back what was there (Opus round 9).
+            // A load of it that is refused puts this back (Neon round 11).
+            setCaller(expected, resolvedUrl);
+
+            // Each file that this load imports, outside the folder too: checked when it loads.
+            const known = owners.get(resolvedUrl);
+
+            if (known === undefined) {
+                const from = owner ?? parent!;
+
+                owners.set(resolvedUrl, {
+                    scope: from.scope,
+                    module: from.module,
+                    root:
+                        owner !== undefined && resolvedUrl.startsWith(owner.root)
+                            ? owner.root
+                            : new URL("./", resolvedUrl).href,
+                    expected,
+                });
+            } else if (!loadedFiles.has(resolvedUrl)) {
+                known.expected = expected;
+            }
+
+            if (parentURL !== undefined) {
+                const children = importsOf.get(parentURL) ?? new Set<string>();
+
+                children.add(resolvedUrl);
+                importsOf.set(parentURL, children);
+            }
+        }
+
+        return;
+    }
+
+    if (owner !== undefined && resolvedUrl.startsWith("file:")) {
+        const known = owners.get(resolvedUrl);
+
+        if (known === undefined) {
+            owners.set(resolvedUrl, {
+                scope: owner.scope,
+                module: owner.module,
+                root: resolvedUrl.startsWith(owner.root)
+                    ? owner.root
+                    : new URL("./", resolvedUrl).href,
+                ...(owner.expected !== undefined && { expected: owner.expected }),
+            });
+        } else if (owner.expected !== undefined && known.expected === undefined) {
+            known.expected = owner.expected;
+        }
+    }
+}
+
+/**
+ * The 1 choke point of CommonJS (the lead's decision, round 12): Node answers a `require` that the same folder asked
+ * before from its cache, with no hook. So for a parent that is a drop-in's file (own, helper or traced), a `require`
+ * of a file that Node keeps is checked here as the resolve hook checks it. It never deletes a cache entry.
+ */
+function wrapRequire(): void {
+    const node = Module as unknown as {
+        _load(request: string, parent: NodeJS.Module | undefined, isMain: boolean): unknown;
+        _resolveFilename(
+            request: string,
+            parent: NodeJS.Module | undefined,
+            isMain: boolean,
+        ): string;
+        _cache: Record<string, NodeJS.Module | undefined>;
+    };
+    const load = node._load;
+
+    node._load = function (request, parent, isMain, ...rest: unknown[]) {
+        const parentURL = parent?.filename ? pathToFileURL(parent.filename).href : undefined;
+        const owner = parentURL === undefined ? undefined : ownerOf(parentURL);
+
+        if (owner !== undefined && parent !== undefined && !request.startsWith("node:")) {
+            let filename: string | undefined;
+
+            try {
+                filename = node._resolveFilename(request, parent, isMain);
+            } catch {
+                // Not found: the load says so.
+            }
+
+            if (filename !== undefined && node._cache[filename] !== undefined) {
+                checkResolved(request, parentURL, owner, pathToFileURL(filename).href);
+            }
+        }
+
+        return (load as (...args: unknown[]) => unknown).call(
+            this,
+            request,
+            parent,
+            isMain,
+            ...rest,
+        );
     };
 }
 
@@ -576,6 +759,7 @@ export function documentImports(
     scopes.set(folder, scope);
 
     if (!registered) {
+        wrapRequire();
         registerHooks({
             resolve(specifier, context, nextResolve) {
                 const parent =
@@ -648,153 +832,7 @@ export function documentImports(
                     return { ...resolved, url: local };
                 }
 
-                // Node resolves symlinks before the next parentURL. Follow only imports inside extension source
-                // trees, not arbitrary shared dependencies: a shared helper can also run on behalf of core.
-                const requestedUrl = specifier.startsWith("file:")
-                    ? specifier
-                    : parent !== undefined && specifier.startsWith(".")
-                      ? new URL(specifier, context.parentURL).href
-                      : parent !== undefined && isAbsolute(specifier)
-                        ? pathToFileURL(specifier).href
-                        : undefined;
-                const requested =
-                    requestedUrl === undefined
-                        ? undefined
-                        : parent !== undefined && requestedUrl.startsWith(parent.root)
-                          ? parent
-                          : ownerOf(requestedUrl);
-                const owner =
-                    parent !== undefined && resolved.url.startsWith(parent.root)
-                        ? parent
-                        : (requested ?? ownerOf(resolved.url));
-                const expected =
-                    (context.parentURL === undefined
-                        ? undefined
-                        : callers.get(context.parentURL)) ?? expectedFor(parent, context.parentURL);
-
-                // Fail closed (Neon round 6): a module of a checked folder imports a file, and no check of it is
-                // known (not a staged version, whose files the stage serves).
-                if (
-                    expected === undefined &&
-                    parent?.scope.checked === true &&
-                    parent.stage === undefined &&
-                    resolved.url.startsWith("file:")
-                ) {
-                    const real = realOf(fileURLToPath(resolved.url));
-
-                    if (real !== undefined && !exempt(real)) {
-                        throw new Error(
-                            `${specifier} was not checked before this load: the version before stays`,
-                        );
-                    }
-                }
-
-                if (expected !== undefined && resolved.url.startsWith("file:")) {
-                    const resolvedReal = realOf(fileURLToPath(resolved.url));
-
-                    // The path binds to the target that it had at the check: a link that points elsewhere now is
-                    // refused, also to another checked file (Astra round 5).
-                    if (requestedUrl?.startsWith("file:") === true) {
-                        const requestedPath = pathKey(
-                            fileURLToPath(requestedUrl).split(/[?#]/)[0]!,
-                        );
-                        const requestedActual = realOf(fileURLToPath(requestedUrl));
-                        const bound = expected.paths.get(requestedPath);
-
-                        if (
-                            bound !== undefined &&
-                            (requestedActual === undefined || bound !== pathKey(requestedActual))
-                        ) {
-                            throw new Error(
-                                `${specifier} leads to another file than the one that was checked before this load: the version before stays`,
-                            );
-                        }
-
-                        if (
-                            requestedActual !== undefined &&
-                            resolvedReal !== undefined &&
-                            pathKey(requestedActual) !== pathKey(resolvedReal)
-                        ) {
-                            throw new Error(
-                                `${specifier} changed since it was checked: the version before stays`,
-                            );
-                        }
-                    }
-
-                    // A file that Node loaded before runs from its cache: no load follows, so it is checked and
-                    // traced here, with what loaded then, and so are the files that it imported (Opus round 5).
-                    if (resolvedReal !== undefined && !exempt(resolvedReal)) {
-                        const root = packageRoot(specifier, context.parentURL, resolvedReal);
-
-                        if (root === undefined) {
-                            packageRoots.delete(resolved.url);
-                        } else {
-                            packageRoots.set(resolved.url, root);
-                        }
-
-                        traceCached(expected, resolved.url);
-
-                        // Its load checks it against the module that imports it now, not the first one (Neon round 8).
-                        // A load that fails puts back what was there (Opus round 9).
-                        // A load of it that is refused puts this back (Neon round 11).
-                        setCaller(expected, resolved.url);
-
-                        // Each file that this load imports, outside the folder too: checked when it loads.
-                        const known = owners.get(resolved.url);
-
-                        if (known === undefined) {
-                            const from = owner ?? parent!;
-
-                            owners.set(resolved.url, {
-                                scope: from.scope,
-                                module: from.module,
-                                root:
-                                    owner !== undefined && resolved.url.startsWith(owner.root)
-                                        ? owner.root
-                                        : new URL("./", resolved.url).href,
-                                expected,
-                            });
-                        } else if (!loadedFiles.has(resolved.url)) {
-                            known.expected = expected;
-                        }
-
-                        if (context.parentURL !== undefined) {
-                            const children = importsOf.get(context.parentURL) ?? new Set<string>();
-
-                            children.add(resolved.url);
-                            importsOf.set(context.parentURL, children);
-
-                            // A `require`, by the plain address of the file that asks: a later version of it asks
-                            // Node the same, and Node answers from its cache with no hook.
-                            if (Array.from(context.conditions).includes("require")) {
-                                const from = context.parentURL.split(/[?#]/)[0]!;
-                                const required = requiredBy.get(from) ?? new Set<string>();
-
-                                required.add(resolved.url);
-                                requiredBy.set(from, required);
-                            }
-                        }
-                    }
-
-                    return resolved;
-                }
-
-                if (owner !== undefined && resolved.url.startsWith("file:")) {
-                    const known = owners.get(resolved.url);
-
-                    if (known === undefined) {
-                        owners.set(resolved.url, {
-                            scope: owner.scope,
-                            module: owner.module,
-                            root: resolved.url.startsWith(owner.root)
-                                ? owner.root
-                                : new URL("./", resolved.url).href,
-                            ...(owner.expected !== undefined && { expected: owner.expected }),
-                        });
-                    } else if (owner.expected !== undefined && known.expected === undefined) {
-                        known.expected = owner.expected;
-                    }
-                }
+                checkResolved(specifier, context.parentURL, parent, resolved.url);
 
                 return resolved;
             },
