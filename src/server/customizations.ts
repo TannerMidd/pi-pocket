@@ -3636,7 +3636,6 @@ export class Customizations {
                 return false;
             }
         },
-        recorded: (file: string) => traceNow(this.#app.config.approvedTrace(file) ?? {}),
         captureStaged: (file: string, files: ReadonlyMap<string, Buffer>) => {
             try {
                 const capture = this.#capture(file);

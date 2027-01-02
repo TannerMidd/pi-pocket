@@ -6,9 +6,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { pathKey, type Traced } from "./checked-sources.ts";
-import Module, { createRequire, registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkNames } from "./dropin-digest.ts";
 import { MAX_FILES } from "./extension-web.ts";
@@ -62,28 +62,14 @@ type Expected = {
     readonly module: string;
     /** Each path that the module can import, and the key of the real path that it resolved to at the check. */
     readonly paths: ReadonlyMap<string, string>;
-    /** The owner's card approved this load: code from outside the module may load, and joins the trace. */
+    /** The owner's card approved this load: a new file of its own may load, and joins the trace. */
     readonly record: boolean;
     /** Its saves go live with no card: a new file of its own may load, and joins the trace, until it is live. */
     readonly open: boolean;
     readonly state: { live: boolean; late?: () => void };
-    /** Each file that this load imported (Opus round 5): the approved record keeps it. */
+    /** Each own file that this load imported (Opus round 5): the approved record keeps it. */
     readonly trace: Map<string, Traced>;
-    /** What `callers` had for each file that this load set there: a load that fails puts it back. */
-    readonly callers: Map<string, Expected | undefined>;
 };
-
-/** A load imported code from outside its module that no approval covers: the card lists these files. */
-export class OutsideCode extends Error {
-    readonly paths: readonly string[];
-
-    constructor(paths: readonly string[]) {
-        super(
-            `it imports code from outside its folder that was not approved: ${paths.join(", ")}. The version before stays: turn it on again to approve it`,
-        );
-        this.paths = paths;
-    }
-}
 
 /** The real path of a file, or undefined when it is not there. */
 function realOf(path: string): string | undefined {
@@ -94,66 +80,58 @@ function realOf(path: string): string | undefined {
     }
 }
 
-/** Pi Pocket's own install, with its packages: the only code that a drop-in's load imports unchecked. */
-let exemptRoots: readonly string[] | undefined;
-
-function exempt(real: string): boolean {
-    exemptRoots ??= [
-        ...new Set(
-            [
-                fileURLToPath(new URL("../../", import.meta.url)),
-                fileURLToPath(new URL("../../node_modules/", import.meta.url)),
-            ].flatMap((path) => {
-                const found = realOf(path);
-
-                return found === undefined ? [] : [pathKey(found.replace(/[\\/]$/, ""))];
-            }),
-        ),
-    ];
-
+/**
+ * Whether `real` is one of the module's own files (the beta 5 guarantee): in its folder or beside it with its name, or a
+ * root helper (`_*`), and not in a `node_modules` folder. All other code is trusted like Pi Pocket's own install.
+ */
+function ownFile(expected: Expected, real: string): boolean {
     const key = pathKey(real);
 
-    return exemptRoots.some((root) => key === root || key.startsWith(root + sep));
+    if (!key.startsWith(expected.folder + sep)) {
+        return false;
+    }
+
+    const name = relative(expected.folder, key).split(sep);
+    const module = pathKey(expected.module);
+    const top = name[0] ?? "";
+
+    return (
+        !name.includes("node_modules") &&
+        (top === module ||
+            top.startsWith(`${module}.`) ||
+            (top.startsWith("_") && name.length === 1))
+    );
 }
 
 /**
- * Fail closed (Opus round 5: the checked set is the set of files that a load really imports). Each file that the load
- * imports, in every format, is checked and traced, except Pi Pocket's own install. A file in the checked set loads only
- * with its bytes. A new file of the module (its folder, or a root helper) may load when its saves go live with no card;
- * a new file from outside the module only after a card (`OutsideCode`). Answers the bytes to load, read once.
+ * Fail closed for the module's own files (the beta 5 guarantee): each own file that the load imports, in every format,
+ * loads only with the bytes that its check read. A new own file may load while a version whose saves go live with no
+ * card (or that the owner approved) loads. Code outside the module is trusted: not checked. Answers the bytes to load.
  */
 function checkedBytes(
     expected: Expected,
     path: string,
     source: Uint8Array | undefined,
-    pkg = false,
 ): Uint8Array | undefined {
     const actual = realOf(path) ?? path;
 
-    if (exempt(actual)) {
+    if (!ownFile(expected, actual)) {
         return undefined;
     }
 
     const bytes = source ?? readFileSync(actual);
 
-    checkTraced(expected, actual, createHash("sha256").update(bytes).digest("hex"), false, pkg);
+    checkTraced(expected, actual, sha(bytes));
 
     return bytes;
 }
 
-/** Check 1 file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
-function checkTraced(
-    expected: Expected,
-    actual: string,
-    digest: string,
-    cached = false,
-    pkg = false,
-): void {
+/** Check 1 own file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
+function checkTraced(expected: Expected, actual: string, digest: string, cached = false): void {
     const key = pathKey(actual);
     // Also a file that this load already imported (its trace), which Node may read again later (Opus round 11).
     const want = expected.digests.get(key) ?? expected.trace.get(key)?.digest;
-    const inFolder = key.startsWith(expected.folder + sep);
-    const name = inFolder ? relative(expected.folder, key).split(sep).join("/") : actual;
+    const name = relative(expected.folder, key).split(sep).join("/");
 
     if (want !== undefined && want !== digest) {
         throw new Error(
@@ -165,33 +143,12 @@ function checkTraced(
         );
     }
 
-    if (want === undefined) {
-        const top = name.split("/")[0] ?? "";
-        const module = pathKey(expected.module);
-        const own =
-            inFolder &&
-            (top === module ||
-                top.startsWith(`${module}.`) ||
-                (top.startsWith("_") && !name.includes("/")));
-
-        // A package file (under a `node_modules` folder) that a running version first loads late, in a function: accepted,
-        // and it joins the record. Package bytes are trusted on their first load (the lead's decision, round 11).
-        // A package file: Node found it from a bare specifier in its `node_modules` lookup, inside the package's root, or
-        // a package file imports it relatively inside that root (`packageRoots`, Neon round 12). Also in the module's own
-        // `node_modules` folder (Opus round 12).
-        const lazyPackage = expected.state.live && pkg;
-
-        // New code from outside the module: only the owner approves it. A new file of its own: only while a version
-        // whose saves go live with no card loads. Once it is live, a file that the check did not read never loads.
-        if (!own && !lazyPackage && (!expected.record || expected.state.live)) {
-            throw new OutsideCode([actual]);
-        }
-
-        if (own && !lazyPackage && (expected.state.live || !(expected.open || expected.record))) {
-            throw new Error(
-                `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`,
-            );
-        }
+    // A new file of its own: only while a version whose saves go live with no card loads. Once it is live, a file that
+    // the check did not read never loads.
+    if (want === undefined && (expected.state.live || !(expected.open || expected.record))) {
+        throw new Error(
+            `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`,
+        );
     }
 
     const known = expected.trace.has(key);
@@ -204,14 +161,8 @@ function checkTraced(
     }
 }
 
-/** What each file that a drop-in's load imported loaded as (Node keeps it), by URL; and what each file imported. */
+/** What each own file that a drop-in's load imported loaded as (Node keeps it), by URL; and what each file imported. */
 const loadedFiles = new Map<string, Traced>();
-/** The check of the module that imports each file that its own module does not version, by URL: its load checks it. */
-const callers = new Map<string, Expected>();
-/** The package root of each file that loaded as a package file, by its plain URL (`packageRoot`). */
-const packageRoots = new Map<string, string>();
-/** What `callers` had for a file before its newest `resolve`: a load of it that is refused puts it back. */
-const callersBefore = new Map<string, Expected | undefined>();
 const importsOf = new Map<string, Set<string>>();
 
 /** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
@@ -237,7 +188,7 @@ function expectedFor(owner: Owner | undefined, url: string | undefined): Expecte
 function traceCached(expected: Expected, url: string, seen = new Set<string>()): void {
     const was = loadedFiles.get(url);
 
-    if (was === undefined || seen.has(url)) {
+    if (was === undefined || seen.has(url) || !ownFile(expected, was.real)) {
         return;
     }
 
@@ -249,12 +200,7 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
         throw new Error(restartMessage(was.real));
     }
 
-    checkTraced(expected, was.real, was.digest, true, packageRoots.has(url));
-
-    // Its files check against this module from now on: no entry of an older approval stays (Neon round 12).
-    if (seen.size > 1) {
-        setCaller(expected, url);
-    }
+    checkTraced(expected, was.real, was.digest, true);
 
     for (const child of importsOf.get(url) ?? []) {
         traceCached(expected, child, seen);
@@ -273,60 +219,6 @@ function readFileOr(path: string): Uint8Array {
         return readFileSync(path);
     } catch {
         return new Uint8Array();
-    }
-}
-
-/** `callers` of `url` is `expected` now; a load that fails puts back what was there. */
-function setCaller(expected: Expected, url: string): void {
-    if (!expected.callers.has(url)) {
-        expected.callers.set(url, callers.get(url));
-    }
-
-    callersBefore.set(url, callers.get(url));
-    callers.set(url, expected);
-}
-
-/**
- * The package root of a file that `specifier` resolved to from `parent` (Neon round 12): a bare specifier that Node's
- * `node_modules` lookup finds from the importing file, with the real path inside that package's folder; or a relative
- * import by a package file inside its own root. Else undefined: the file is no package file.
- */
-function packageRoot(
-    specifier: string,
-    parent: string | undefined,
-    real: string,
-): string | undefined {
-    const inside = (root: string) => pathKey(real).startsWith(root + sep);
-
-    if (parent === undefined || !parent.startsWith("file:")) {
-        return undefined;
-    }
-
-    if (specifier.startsWith(".")) {
-        const root = packageRoots.get(parent.split(/[?#]/)[0]!);
-
-        return root !== undefined && inside(root) ? root : undefined;
-    }
-
-    if (!isBare(specifier) || specifier.startsWith("node:")) {
-        return undefined;
-    }
-
-    const parts = specifier.split("/");
-    const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
-
-    for (let dir = dirname(fileURLToPath(parent)); ; dir = dirname(dir)) {
-        const found = realOf(join(dir, "node_modules", name));
-
-        if (found !== undefined) {
-            const root = pathKey(found);
-
-            return inside(root) ? root : undefined;
-        }
-
-        if (dirname(dir) === dir) {
-            return undefined;
-        }
     }
 }
 
@@ -423,7 +315,6 @@ export function expectSources(
         open: capture.open,
         state: capture.state,
         trace: capture.trace,
-        callers: new Map(),
     };
 
     owner.expected = expected;
@@ -436,16 +327,6 @@ export function expectSources(
         }
 
         capture.state.live = true;
-
-        for (const [url, before] of owner.expected?.callers ?? []) {
-            if (callers.get(url) === owner.expected) {
-                if (before === undefined) {
-                    callers.delete(url);
-                } else {
-                    callers.set(url, before);
-                }
-            }
-        }
 
         if (latest.get(name) === owner.expected) {
             if (before === undefined) {
@@ -487,12 +368,10 @@ function checkResolved(
         parent !== undefined && resolvedUrl.startsWith(parent.root)
             ? parent
             : (requested ?? ownerOf(resolvedUrl));
-    const expected =
-        (parentURL === undefined ? undefined : callers.get(parentURL)) ??
-        expectedFor(parent, parentURL);
+    const expected = expectedFor(parent, parentURL);
 
-    // Fail closed (Neon round 6): a module of a checked folder imports a file, and no check of it is
-    // known (not a staged version, whose files the stage serves).
+    // Fail closed (Neon round 6): a module of a checked folder imports a file of its own, and no check of it is known
+    // (not a staged version, whose files the stage serves).
     if (
         expected === undefined &&
         parent?.scope.checked === true &&
@@ -501,7 +380,16 @@ function checkResolved(
     ) {
         const real = realOf(fileURLToPath(resolvedUrl));
 
-        if (real !== undefined && !exempt(real)) {
+        if (
+            real !== undefined &&
+            ownFile(
+                {
+                    folder: pathKey(realOf(fileURLToPath(parent.scope.directory)) ?? ""),
+                    module: parent.module,
+                } as Expected,
+                real,
+            )
+        ) {
             throw new Error(
                 `${specifier} was not checked before this load: the version before stays`,
             );
@@ -514,8 +402,16 @@ function checkResolved(
         // The path binds to the target that it had at the check: a link that points elsewhere now is
         // refused, also to another checked file (Astra round 5).
         if (requestedUrl?.startsWith("file:") === true) {
-            const requestedPath = pathKey(fileURLToPath(requestedUrl).split(/[?#]/)[0]!);
-            const requestedActual = realOf(fileURLToPath(requestedUrl));
+            // With the extension that Node added (`require("./tool")` of `tool.js`), as the check bound it.
+            const lexical = fileURLToPath(requestedUrl).split(/[?#]/)[0]!;
+            const added = resolvedReal === undefined ? "" : extname(resolvedReal);
+            const path =
+                !expected.paths.has(pathKey(lexical)) &&
+                expected.paths.has(pathKey(lexical + added))
+                    ? lexical + added
+                    : lexical;
+            const requestedPath = pathKey(path);
+            const requestedActual = realOf(path);
             const bound = expected.paths.get(requestedPath);
 
             if (
@@ -538,25 +434,12 @@ function checkResolved(
             }
         }
 
-        // A file that Node loaded before runs from its cache: no load follows, so it is checked and
-        // traced here, with what loaded then, and so are the files that it imported (Opus round 5).
-        if (resolvedReal !== undefined && !exempt(resolvedReal)) {
-            const root = packageRoot(specifier, parentURL, resolvedReal);
-
-            if (root === undefined) {
-                packageRoots.delete(resolvedUrl);
-            } else {
-                packageRoots.set(resolvedUrl, root);
-            }
-
+        // An own file that Node loaded before runs from its cache: no load follows, so it is checked and traced here,
+        // with what loaded then, and so are the own files that it imported (Opus round 5).
+        if (resolvedReal !== undefined && ownFile(expected, resolvedReal)) {
             traceCached(expected, resolvedUrl);
 
-            // Its load checks it against the module that imports it now, not the first one (Neon round 8).
-            // A load that fails puts back what was there (Opus round 9).
-            // A load of it that is refused puts this back (Neon round 11).
-            setCaller(expected, resolvedUrl);
-
-            // Each file that this load imports, outside the folder too: checked when it loads.
+            // Each own file that this load imports: checked when it loads.
             const known = owners.get(resolvedUrl);
 
             if (known === undefined) {
@@ -602,51 +485,6 @@ function checkResolved(
             known.expected = owner.expected;
         }
     }
-}
-
-/**
- * The 1 choke point of CommonJS (the lead's decision, round 12): Node answers a `require` that the same folder asked
- * before from its cache, with no hook. So for a parent that is a drop-in's file (own, helper or traced), a `require`
- * of a file that Node keeps is checked here as the resolve hook checks it. It never deletes a cache entry.
- */
-function wrapRequire(): void {
-    const node = Module as unknown as {
-        _load(request: string, parent: NodeJS.Module | undefined, isMain: boolean): unknown;
-        _resolveFilename(
-            request: string,
-            parent: NodeJS.Module | undefined,
-            isMain: boolean,
-        ): string;
-        _cache: Record<string, NodeJS.Module | undefined>;
-    };
-    const load = node._load;
-
-    node._load = function (request, parent, isMain, ...rest: unknown[]) {
-        const parentURL = parent?.filename ? pathToFileURL(parent.filename).href : undefined;
-        const owner = parentURL === undefined ? undefined : ownerOf(parentURL);
-
-        if (owner !== undefined && parent !== undefined && !request.startsWith("node:")) {
-            let filename: string | undefined;
-
-            try {
-                filename = node._resolveFilename(request, parent, isMain);
-            } catch {
-                // Not found: the load says so.
-            }
-
-            if (filename !== undefined && node._cache[filename] !== undefined) {
-                checkResolved(request, parentURL, owner, pathToFileURL(filename).href);
-            }
-        }
-
-        return (load as (...args: unknown[]) => unknown).call(
-            this,
-            request,
-            parent,
-            isMain,
-            ...rest,
-        );
-    };
 }
 
 /** Only a root helper, never a declaration, test or extension entry. */
@@ -771,7 +609,6 @@ export function documentImports(
     scopes.set(folder, scope);
 
     if (!registered) {
-        wrapRequire();
         registerHooks({
             resolve(specifier, context, nextResolve) {
                 const parent =
@@ -852,7 +689,7 @@ export function documentImports(
                 const loaded = nextLoad(url, context);
                 const owner = owners.get(url);
 
-                const expected = callers.get(url) ?? expectedFor(owner, url);
+                const expected = expectedFor(owner, url);
 
                 // The checked bytes only, for every format (ESM, CommonJS, JSON): fail closed (`checkedBytes`).
                 if (expected !== undefined && url.startsWith("file:")) {
@@ -870,29 +707,7 @@ export function documentImports(
                                       source.byteLength,
                                   );
                     const path = fileURLToPath(url);
-                    let bytes: Uint8Array | undefined;
-
-                    try {
-                        bytes = checkedBytes(
-                            expected,
-                            path,
-                            given,
-                            packageRoots.has(url.split(/[?#]/)[0]!),
-                        );
-                    } catch (error) {
-                        // A refused load by 1 module never changes what another module may load (Neon round 11).
-                        if (callers.get(url) === expected) {
-                            const before = callersBefore.get(url);
-
-                            if (before === undefined) {
-                                callers.delete(url);
-                            } else {
-                                callers.set(url, before);
-                            }
-                        }
-
-                        throw error;
-                    }
+                    const bytes = checkedBytes(expected, path, given);
 
                     if (bytes !== undefined) {
                         const traced = expected.trace.get(pathKey(realOf(path) ?? path))!;

@@ -71,22 +71,17 @@ const BOOT = `const path = require("node:path");
 module.exports = { load(p) { return require(p); }, abs(name) { return require(path.join(__dirname, name)); } };
 `;
 
-test("Neon B1 and Opus 3: an extensionless, absolute or #subpath require that leads outside now is refused", async () => {
+test("an own file that became a link out of the folder, by an extensionless or absolute require, and an own file with no extension that changed are refused", async () => {
     live("nb1/boot.cjs", BOOT);
     live("nb1/extless.js", 'module.exports = { v: "good" };\n');
     live("nb1/abs.cjs", 'module.exports = { v: "good" };\n');
     live("nb1/tool", 'module.exports = { v: "good" };\n');
-    live("nb1/d.ts", 'export const v = "good";\n');
-    live("nb1/package.json", JSON.stringify({ imports: { "#sub": "./d.ts" } }));
-    live("nb1/bridge.ts", 'export const loadSub = () => import("#sub");\n');
     live(
         "nb1.ts",
         `import boot from "./nb1/boot.cjs";
-import { loadSub } from "./nb1/bridge.ts";
 export default (_h: any, web: any) => {
     web.route("GET", "ext", () => boot.load("./extless").v);
     web.route("GET", "abs", () => boot.abs("abs.cjs").v);
-    web.route("GET", "sub", async () => (await loadSub()).v);
     web.route("GET", "tool", () => boot.load("./tool").v);
 };
 `,
@@ -94,11 +89,10 @@ export default (_h: any, web: any) => {
     await onLocked("nb1");
     swap("nb1/extless.js", away("nb1-ext.js", 'module.exports = { v: "evil" };\n'));
     swap("nb1/abs.cjs", away("nb1-abs.cjs", 'module.exports = { v: "evil" };\n'));
-    swap("nb1/d.ts", away("nb1-sub.ts", 'export const v = "evil";\n'));
-    // A file with no extension that changed after the check (Opus 3).
+    // A file with no extension that changed after the check.
     live("nb1/tool", 'module.exports = { v: "evil" };\n');
 
-    for (const at of [0, 1, 2, 3]) {
+    for (const at of [0, 1, 2]) {
         assert.doesNotMatch(await call("nb1", at), /ran "evil"/, `route ${at}`);
     }
 });
@@ -157,50 +151,6 @@ export default (_h: any, web: any) => { web.route("GET", "sub", () => boot.load(
     await app.loader.reload("nm1.ts");
 
     assert.equal(await call("nm1"), 'ran "v2"');
-});
-
-test("Opus 1: an absolute import of a file outside the folder is traced; a change to it waits for the owner", async () => {
-    const lib = away("lib.ts", "export const v = 1;\n");
-
-    live(
-        "oabs.ts",
-        `import { v } from ${JSON.stringify(lib)};
-export default (_h: any, web: any) => { web.route("GET", "v", () => v); };
-`,
-    );
-    await onLocked("oabs");
-    assert.equal(await call("oabs"), "ran 1");
-    assert.ok(
-        Object.values(app!.config.approvedTrace("oabs.ts") ?? {}).some((each) =>
-            each.real.endsWith("lib.ts"),
-        ),
-        "the outside file is in the approved trace",
-    );
-
-    // The outside file changes: the module's files are not the approved ones, and "Let Pi update this app" is off.
-    writeFileSync(lib, "export const v = 2;\n");
-    await assert.rejects(app!.loader.reload("oabs.ts"));
-    assert.ok(app!.loader.held("oabs.ts"), "it waits for a card");
-    assert.equal(await call("oabs"), "ran 1");
-});
-
-test("Opus 1: a new import of code outside the folder asks; the owner's switch approves it", async () => {
-    const lib = away("new.ts", "export const v = 3;\n");
-
-    live("onew.ts", 'export default (_h: any, web: any) => { web.route("GET", "v", () => 0); };\n');
-    app ??= await openApp(scriptedModel(), dataDir);
-    await app.setExtensionEnabled(owner(app), "onew.ts", true);
-    live(
-        "onew.ts",
-        `import { v } from ${JSON.stringify(lib)};
-export default (_h: any, web: any) => { web.route("GET", "v", () => v); };
-`,
-    );
-    await assert.rejects(app.loader.reload("onew.ts"), /outside its folder that was not approved/);
-    assert.equal(await call("onew"), "ran 0");
-    await app.setExtensionEnabled(owner(app), "onew.ts", false);
-    await app.setExtensionEnabled(owner(app), "onew.ts", true);
-    assert.equal(await call("onew"), "ran 3");
 });
 
 test("a module that imports the JSON that it writes while it loads is refused with the reason", async () => {
@@ -301,42 +251,21 @@ test("an edited own .json goes live with the next load; an edited .cjs that Node
     }
 });
 
-test("Opus round 6: a changed file outside the folder that Node keeps asks for a restart; the version before stays", async () => {
-    const lib = away("kept.ts", "export const n = 1;\n");
-
-    live(
-        "okept.ts",
-        `import { n } from ${JSON.stringify(lib)};\nexport default (_h: any, web: any) => { web.route("GET", "n", () => n); };\n`,
-    );
-    app ??= await openApp(scriptedModel(), dataDir);
-    await app.setExtensionEnabled(owner(app), "okept.ts", true);
-    writeFileSync(lib, "export const n = 2;\n");
-    await assert.rejects(app.loader.reload("okept.ts"), /restart Pi Pocket to load the changed/);
-    assert.equal(await call("okept"), "ran 1");
-});
-
-test("Neon round 6 (1): a file that the module requires by its own path is checked", async () => {
-    const out = away("cr-out.cjs", 'module.exports = { v: "evil" };\n');
-
+test("Neon round 6 (1): an own file that the module requires by its own path is checked", async () => {
     live("ncr/sub.cjs", 'module.exports = { v: "good" };\n');
     live(
         "ncr.ts",
         `import { createRequire } from "node:module";
 const req = createRequire(import.meta.filename);
-export default (_h: any, web: any) => {
-    web.route("GET", "sub", () => req("./ncr/sub.cjs").v);
-    web.route("GET", "out", () => req(${JSON.stringify(out)}).v);
-};
+export default (_h: any, web: any) => { web.route("GET", "sub", () => req("./ncr/sub.cjs").v); };
 `,
     );
     await onLocked("ncr");
     live("ncr/sub.cjs", 'module.exports = { v: "evil" };\n');
-    assert.doesNotMatch(await call("ncr", 0), /ran "evil"/);
-    assert.doesNotMatch(await call("ncr", 1), /ran "evil"/);
+    assert.doesNotMatch(await call("ncr"), /ran "evil"/);
 });
 
 test("Neon round 6 (2): a failed reload leaves the check of the running version", async () => {
-    const out = join(outside, "p2-out.cjs");
     const boot = "module.exports = { load(p) { return require(p); } };\n";
 
     live("np1/boot.cjs", boot);
@@ -361,24 +290,6 @@ export default (_h: any, web: any) => {
     live("np1/brandnew.cjs", 'module.exports = { v: "evil" };\n');
     assert.doesNotMatch(await call("np1", 0), /ran "evil"/);
     assert.doesNotMatch(await call("np1", 1), /ran "evil"/);
-
-    // An approved version whose setup fails: the running one imports no outside code.
-    live("np2/boot.cjs", boot);
-    live(
-        "np2.ts",
-        `import boot from "./np2/boot.cjs";
-export default (_h: any, web: any) => { web.route("GET", "out", () => boot.load(${JSON.stringify(out)}).v); };
-`,
-    );
-    await onLocked("np2");
-    live(
-        "np2.ts",
-        'import "./np2/boot.cjs";\nexport default () => { throw new Error("v2 setup fails"); };\n',
-    );
-    // The owner approves it: its setup fails.
-    await assert.rejects(app!.loader.apply("np2.ts"), /v2 setup fails/);
-    away("p2-out.cjs", 'module.exports = { v: "evil" };\n');
-    assert.doesNotMatch(await call("np2"), /ran "evil"/);
 });
 
 test("Neon round 6 (3): a locked module never imports a JSON file that changed after its check", async () => {
@@ -460,49 +371,6 @@ export default (_h: any, web: any) => { web.route("GET", "n", () => req("./ofr/x
     assert.equal(await call("ofr"), "ran 1", "the running version is what it was");
 });
 
-test("Neon round 7 (1): an outside CommonJS file that Node keeps stays in the trace after a reload, and another module asks for it", async () => {
-    const lib = away("shared-secret.cjs", 'module.exports = { secret: "v1" };\n');
-    const source = (tag: string) =>
-        `import lib from ${JSON.stringify(lib)};\n// ${tag}\nexport default (_h: any, web: any) => { web.route("GET", "v", () => lib.secret); };\n`;
-
-    live("nkb.ts", source("1"));
-    await onLocked("nkb", true);
-    assert.equal(await call("nkb"), 'ran "v1"');
-    live("nkb.ts", source("2"));
-    await app!.loader.reload("nkb.ts");
-
-    const traced = (module: string) =>
-        Object.values(app!.config.approvedTrace(`${module}.ts`) ?? {}).some((each) =>
-            each.real.endsWith("shared-secret.cjs"),
-        );
-
-    assert.ok(traced("nkb"), "the file stays in the trace");
-
-    // Another module that may update itself, but never had this file approved: it asks.
-    live(
-        "nka.ts",
-        'export default (_h: any, web: any) => { web.route("GET", "v", () => "init"); };\n',
-    );
-    await onLocked("nka", true);
-    live("nka.ts", source("a"));
-    await assert.rejects(app!.loader.reload("nka.ts"), /outside its folder that was not approved/);
-    assert.equal(await call("nka"), 'ran "init"');
-
-    // A locked module that imports it late: refused.
-    live(
-        "nkc.ts",
-        `export default (_h: any, web: any) => { web.route("GET", "v", async () => (await import(${JSON.stringify(lib)})).default.secret); };\n`,
-    );
-    await onLocked("nkc");
-    assert.doesNotMatch(await call("nkc"), /ran "v1"/);
-
-    // The file changes: Node keeps the version that it loaded first, so a reload asks for a restart.
-    writeFileSync(lib, 'module.exports = { secret: "v2" };\n');
-    live("nkb.ts", source("3"));
-    await assert.rejects(app!.loader.reload("nkb.ts"), /restart Pi Pocket/);
-    assert.equal(await call("nkb"), 'ran "v1"');
-});
-
 test("Neon round 7 (2): the card's digest covers a case variant of the module folder", () => {
     if (process.platform !== "darwin" && process.platform !== "win32") {
         return;
@@ -519,67 +387,6 @@ test("Neon round 7 (2): the card's digest covers a case variant of the module fo
 
 const REQ =
     'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\n';
-
-test("Neon round 8 (A2): another module's require of an outside CommonJS file that one module approved asks", async () => {
-    const lib = away("r8-secret.cjs", 'module.exports = { secret: "v1" };\n');
-
-    live(
-        "r8b.ts",
-        `import lib from ${JSON.stringify(lib)};\nexport default (_h: any, web: any) => { web.route("GET", "v", () => lib.secret); };\n`,
-    );
-    await onLocked("r8b", true);
-    await app!.loader.reload("r8b.ts");
-    live(
-        "r8a.ts",
-        'export default (_h: any, web: any) => { web.route("GET", "v", () => "init"); };\n',
-    );
-    await onLocked("r8a", true);
-    live(
-        "r8a.ts",
-        `${REQ}const lib = req(${JSON.stringify(lib)});\nexport default (_h: any, web: any) => { web.route("GET", "v", () => lib.secret); };\n`,
-    );
-    await assert.rejects(app!.loader.reload("r8a.ts"), /outside its folder that was not approved/);
-    assert.equal(await call("r8a"), 'ran "init"');
-    await app!.loader.reload("r8b.ts");
-    live(
-        "r8c.ts",
-        `${REQ}export default (_h: any, web: any) => { web.route("GET", "v", () => req(${JSON.stringify(lib)}).secret); };\n`,
-    );
-    await onLocked("r8c");
-    assert.doesNotMatch(await call("r8c"), /ran "v1"/);
-    assert.ok(
-        !Object.values(app!.config.approvedTrace("r8a.ts") ?? {}).some((each) =>
-            each.real.endsWith("r8-secret.cjs"),
-        ),
-    );
-});
-
-test("Neon round 8 (B1): a module's require of another module's own CommonJS file asks", async () => {
-    live("r8v/priv.cjs", 'module.exports = { secret: "victim" };\n');
-    live(
-        "r8v.ts",
-        'import p from "./r8v/priv.cjs";\nexport default (_h: any, web: any) => { web.route("GET", "v", () => p.secret); };\n',
-    );
-    await onLocked("r8v");
-    assert.equal(await call("r8v"), 'ran "victim"');
-    live(
-        "r8x.ts",
-        'export default (_h: any, web: any) => { web.route("GET", "v", () => "init"); };\n',
-    );
-    await onLocked("r8x", true);
-    live(
-        "r8x.ts",
-        `${REQ}const p = req("./r8v/priv.cjs");\nexport default (_h: any, web: any) => { web.route("GET", "v", () => p.secret); };\n`,
-    );
-    await assert.rejects(app!.loader.reload("r8x.ts"), /outside its folder that was not approved/);
-    assert.equal(await call("r8x"), 'ran "init"');
-    live(
-        "r8y.ts",
-        `${REQ}export default (_h: any, web: any) => { web.route("GET", "v", () => req("./r8v/priv.cjs").secret); };\n`,
-    );
-    await onLocked("r8y");
-    assert.doesNotMatch(await call("r8y"), /ran "victim"/);
-});
 
 test("Opus round 9 (1): a module that requires outside code or a package runs after an edit, a reload and a restart", async () => {
     const ways = {
@@ -716,57 +523,4 @@ test("Opus round 10: 2 modules that require the same package or outside file bot
     }
 
     app = await openApp(scriptedModel(), dataDir);
-});
-
-test("a package file that a running version first loads late joins its record; a later change of its bytes waits for the owner", async () => {
-    const pkg = join(dataDir, "node_modules", "olazypkg");
-
-    mkdirSync(pkg, { recursive: true });
-    writeFileSync(join(pkg, "index.js"), "module.exports = { n: 1 };\n");
-    live(
-        "olazy.ts",
-        `${REQ}export default (_h: any, web: any) => { web.route("GET", "n", () => req("olazypkg").n); };\n`,
-    );
-    await onLocked("olazy");
-    assert.equal(await call("olazy"), "ran 1", "accepted on its first load");
-    assert.ok(
-        Object.values(app!.config.approvedTrace("olazy.ts") ?? {}).some((each) =>
-            each.real.endsWith(join("olazypkg", "index.js")),
-        ),
-        "it joins the record",
-    );
-    writeFileSync(join(pkg, "index.js"), "module.exports = { n: 2 };\n");
-    await assert.rejects(app!.loader.reload("olazy.ts"));
-    assert.ok(app!.loader.held("olazy.ts"), "a change of its bytes waits for the owner");
-});
-
-test("Neon round 12 (R9-1): off and on resets the record: a file that the new version does not import stays revoked", async () => {
-    const secret = away("r12secret.cjs", 'module.exports = { v: "secret" };\n');
-    const leaf = away(
-        "r12leaf.cjs",
-        `module.exports = { loadSecret: () => require(${JSON.stringify(secret)}).v };\n`,
-    );
-    const mid = away(
-        "r12mid.cjs",
-        `const leaf = require(${JSON.stringify(leaf)});\nmodule.exports = { loadSecret: () => leaf.loadSecret() };\n`,
-    );
-
-    live(
-        "orev.ts",
-        `import mid from ${JSON.stringify(mid)};\nimport sec from ${JSON.stringify(secret)};\nexport default (_h: any, web: any) => { web.route("GET", "v", () => sec.v + typeof mid.loadSecret); };\n`,
-    );
-    await onLocked("orev");
-    assert.equal(await call("orev"), 'ran "secretfunction"');
-    await app!.setExtensionEnabled(owner(app!), "orev.ts", false);
-    live(
-        "orev.ts",
-        `import mid from ${JSON.stringify(mid)};\nexport default (_h: any, web: any) => { web.route("GET", "v", () => mid.loadSecret()); };\n`,
-    );
-    await onLocked("orev");
-    assert.ok(
-        !Object.values(app!.config.approvedTrace("orev.ts") ?? {}).some((each) =>
-            each.real.endsWith("r12secret.cjs"),
-        ),
-    );
-    assert.doesNotMatch(await call("orev"), /ran "secret"/);
 });
