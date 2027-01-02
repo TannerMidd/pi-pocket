@@ -283,27 +283,21 @@ export function expectSources(
 
     // What `require` keeps of the files that this load checks: forgotten, so that it reads them again (Opus round 6).
     // A load that fails puts it back (Opus round 7).
-    const forgotten: [string, NodeJS.Module | undefined, Traced | undefined][] = [];
+    // What Node loaded stays known (`loadedFiles`) until it reads the file again (Neon round 7).
+    const forgotten: [string, NodeJS.Module | undefined][] = [];
 
     for (const path of Object.keys(appRequire.cache)) {
         const real = realOf(path);
 
         if (real !== undefined && capture.sources.has(pathKey(real))) {
-            const url = pathToFileURL(path).href;
-
-            forgotten.push([path, appRequire.cache[path], loadedFiles.get(url)]);
+            forgotten.push([path, appRequire.cache[path]]);
             delete appRequire.cache[path];
-            loadedFiles.delete(url);
         }
     }
 
     const putBack = () => {
-        for (const [path, kept, loaded] of forgotten) {
+        for (const [path, kept] of forgotten) {
             appRequire.cache[path] = kept;
-
-            if (loaded !== undefined) {
-                loadedFiles.set(pathToFileURL(path).href, loaded);
-            }
         }
     };
 
@@ -616,7 +610,15 @@ export function documentImports(
                     // A file that Node loaded before runs from its cache: no load follows, so it is checked and
                     // traced here, with what loaded then, and so are the files that it imported (Opus round 5).
                     if (resolvedReal !== undefined && !exempt(resolvedReal)) {
-                        traceCached(expected, resolved.url);
+                        // A `require` of a file that `require` no longer keeps reads it again: its load checks it.
+                        // Else Node runs what it loaded before: checked here, with the bytes that loaded then.
+                        const rereads =
+                            Array.from(context.conditions).includes("require") &&
+                            appRequire.cache[fileURLToPath(resolved.url)] === undefined;
+
+                        if (!rereads) {
+                            traceCached(expected, resolved.url);
+                        }
 
                         // Each file that this load imports, outside the folder too: checked when it loads.
                         const known = owners.get(resolved.url);

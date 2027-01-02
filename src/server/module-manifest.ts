@@ -24,6 +24,7 @@ import { DEFAULT_QUOTA_MIB } from "./owned-store-quota.ts";
 import { CAPABILITY, OLDEST_POCKET_API, type WebPart } from "./extension-web.ts";
 import { openNoFollowSync } from "./no-follow.ts";
 import type { Staged } from "./staged-dropins.ts";
+import { pathKey } from "./path-key.ts";
 
 /** A module version that loads: its folder, its file, and the staged files when it is a staged change. */
 export interface ManifestSource {
@@ -696,14 +697,17 @@ interface Files {
 }
 
 function filesOf(files: ReadonlyMap<string, Buffer>): Files {
+    // 1 path key: a case variant of a path is that path, as on the volume (Neon round 7).
+    const keyed = new Map([...files].map(([path, bytes]) => [pathKey(path), bytes]));
+
     return {
         read: (path, max) => {
-            const bytes = files.get(path);
+            const bytes = keyed.get(pathKey(path));
 
             return bytes === undefined || bytes.length > max ? undefined : bytes;
         },
-        has: (path) => files.has(path),
-        hasFolder: (path) => [...files.keys()].some((each) => each.startsWith(`${path}/`)),
+        has: (path) => keyed.has(pathKey(path)),
+        hasFolder: (path) => [...keyed.keys()].some((each) => each.startsWith(`${pathKey(path)}/`)),
     };
 }
 

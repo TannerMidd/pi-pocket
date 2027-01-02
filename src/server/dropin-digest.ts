@@ -19,6 +19,7 @@ import { literal, parseCode } from "./dropin-code.ts";
 import { HttpError } from "./errors.ts";
 import { MAX_FILE_BYTES, MAX_FILES, MAX_FOLDERS, WEB_FILE_TYPES } from "./extension-web.ts";
 import { openNoFollowSync } from "./no-follow.ts";
+import { pathKey } from "./path-key.ts";
 
 const CODE = new Set([".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"]);
 const CHUNK = 64 * 1024;
@@ -72,16 +73,18 @@ function digestOf(directory: string, file: string): string {
     };
 
     for (const entry of entries("")) {
-        const own = entry.name === file || entry.name === name;
+        // 1 path key: a case variant of its name is the module (Neon round 7).
+        const key = pathKey(entry.name);
+        const own = key === pathKey(file) || key === pathKey(name);
 
         if (own && entry.isSymbolicLink()) {
             throw refuse(`${entry.name} is a link: put the file or folder itself in the folder`);
         }
 
-        if (entry.name === name && entry.isDirectory()) {
-            walk(name);
+        if (key === pathKey(name) && entry.isDirectory()) {
+            walk(entry.name);
         } else if (entry.isFile() && counts(entry.name)) {
-            if (entry.name.startsWith(`${name}.`)) {
+            if (key.startsWith(pathKey(`${name}.`))) {
                 files.push(entry.name);
             } else if (entry.name.startsWith("_")) {
                 helpers.push(entry.name);
@@ -89,7 +92,7 @@ function digestOf(directory: string, file: string): string {
         }
     }
 
-    if (!files.includes(file)) {
+    if (!files.some((each) => pathKey(each) === pathKey(file))) {
         throw refuse(`There is no file ${file}`);
     }
 

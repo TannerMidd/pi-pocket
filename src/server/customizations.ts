@@ -45,6 +45,7 @@ import { liveReceipt } from "./dep-receipt.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
 import {
     checkedSources,
+    pathKey,
     sourcesDigest,
     traceDigests,
     traceNow,
@@ -3525,7 +3526,8 @@ export class Customizations {
         }
 
         // Only code and the manifest go back: data that the module wrote (its JSON) stays as it is (Opus round 6).
-        const code = (path: string) => !/\.json$/i.test(path) || path === `${module}/pocket.json`;
+        const code = (path: string) =>
+            !/\.json$/i.test(path) || pathKey(path) === pathKey(`${module}/pocket.json`);
 
         for (const path of readOwn(directory, file).keys()) {
             if (code(path) && !ran.files.has(path)) {

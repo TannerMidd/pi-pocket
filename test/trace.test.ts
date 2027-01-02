@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { dropInDigest } from "../src/server/dropin-digest.ts";
 import { activation } from "../src/server/extension-switches.ts";
 
 const dataDir = join(root, "trace");
@@ -448,4 +449,61 @@ export default (_h: any, web: any) => { web.route("GET", "n", () => req("./ofr/x
     live("ofr.ts", source('throw new Error("broken save");'));
     await assert.rejects(app.loader.reload("ofr.ts"), /broken save/);
     assert.equal(await call("ofr"), "ran 1", "the running version is what it was");
+});
+
+test("Neon round 7 (1): an outside CommonJS file that Node keeps stays in the trace after a reload, and another module asks for it", async () => {
+    const lib = away("shared-secret.cjs", 'module.exports = { secret: "v1" };\n');
+    const source = (tag: string) =>
+        `import lib from ${JSON.stringify(lib)};\n// ${tag}\nexport default (_h: any, web: any) => { web.route("GET", "v", () => lib.secret); };\n`;
+
+    live("nkb.ts", source("1"));
+    await onLocked("nkb", true);
+    assert.equal(await call("nkb"), 'ran "v1"');
+    live("nkb.ts", source("2"));
+    await app!.loader.reload("nkb.ts");
+
+    const traced = (module: string) =>
+        Object.values(app!.config.approvedTrace(`${module}.ts`) ?? {}).some((each) =>
+            each.real.endsWith("shared-secret.cjs"),
+        );
+
+    assert.ok(traced("nkb"), "the file stays in the trace");
+
+    // Another module that may update itself, but never had this file approved: it asks.
+    live(
+        "nka.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "v", () => "init"); };\n',
+    );
+    await onLocked("nka", true);
+    live("nka.ts", source("a"));
+    await assert.rejects(app!.loader.reload("nka.ts"), /outside its folder that was not approved/);
+    assert.equal(await call("nka"), 'ran "init"');
+
+    // A locked module that imports it late: refused.
+    live(
+        "nkc.ts",
+        `export default (_h: any, web: any) => { web.route("GET", "v", async () => (await import(${JSON.stringify(lib)})).default.secret); };\n`,
+    );
+    await onLocked("nkc");
+    assert.doesNotMatch(await call("nkc"), /ran "v1"/);
+
+    // The file changes: Node keeps the version that it loaded first, so a reload asks for a restart.
+    writeFileSync(lib, 'module.exports = { secret: "v2" };\n');
+    live("nkb.ts", source("3"));
+    await assert.rejects(app!.loader.reload("nkb.ts"), /restart Pi Pocket/);
+    assert.equal(await call("nkb"), 'ran "v1"');
+});
+
+test("Neon round 7 (2): the card's digest covers a case variant of the module folder", () => {
+    if (process.platform !== "darwin" && process.platform !== "win32") {
+        return;
+    }
+
+    live("ncase.ts", "export default () => [];\n");
+    live("NCASE/pocket.json", JSON.stringify({ name: "ncase", api: 3 }));
+
+    const before = dropInDigest(folder, "ncase.ts");
+
+    live("NCASE/pocket.json", JSON.stringify({ name: "ncase", api: 3, requires: ["cap:evil"] }));
+    assert.notEqual(dropInDigest(folder, "ncase.ts"), before);
 });
