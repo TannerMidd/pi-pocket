@@ -300,3 +300,11 @@ export function cleanUp(): void {
         console.warn(`Could not remove ${root}: ${(error as Error).message}`);
     }
 }
+
+/**
+ * The owner approves the files of a drop-in that is on, as a card's tap or the switch does: for a test that plays the
+ * owner and changes the files itself. The approval rule still applies to everything else.
+ */
+export async function ownerApproves(app: App, file: string): Promise<void> {
+    await app.loader.apply(file);
+}

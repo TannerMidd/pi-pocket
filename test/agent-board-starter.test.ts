@@ -10,6 +10,7 @@ import {
     root,
     scriptedModel,
     work,
+    ownerApproves,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -681,6 +682,9 @@ test("an existing board drop-in still owns board after an upgrade", async (t) =>
     const app = await openApp(scriptedModel(), data);
 
     t.after(() => app.close());
+    // It has no approval record yet: it asks once, and the owner approves it.
+    await ownerApproves(app, "agent-board.ts");
+
     const modules = app.loader.list();
 
     assert.equal(modules.find((module) => module.file === file)?.enabled, false);

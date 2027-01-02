@@ -1032,7 +1032,12 @@ export class ExtensionLoader {
     async reload(file: string, card?: string, shown?: readonly string[]): Promise<Extension[]> {
         const module = this.#module(file);
 
-        if (module?.source === "drop-in" && module.directory === this.#dropIn) {
+        // A module that is off loads nothing, so it waits for nothing.
+        if (
+            module?.source === "drop-in" &&
+            module.directory === this.#dropIn &&
+            this.enabled(file)
+        ) {
             const app = this.#holdSave?.(file, card);
 
             if (app !== undefined) {

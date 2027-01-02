@@ -12,6 +12,7 @@ import {
     root,
     scriptedModel,
     until,
+    ownerApproves,
 } from "./helpers.ts";
 import * as groupStore from "../src/server/staged-groups.ts";
 import assert from "node:assert/strict";
@@ -1116,9 +1117,10 @@ test("files that could not go back load nothing, and other drop-ins go on", asyn
             "third.ts": `import "./${HELPER}";\nexport default () => ({ name: "third" });\n`,
         });
         await app.setExtensionEnabled(owner(app), "third.ts", true).catch(() => {});
+        // Refused: its helper could not be put back whole, and Node keeps another version of it.
         assert.match(
             app.loader.list().find(({ file }) => file === "third.ts")!.error!,
-            /could not be put back whole/,
+            /could not be put back whole|restart Pi Pocket/,
         );
     } finally {
         app.webs.settle = settle;
@@ -1133,12 +1135,15 @@ test("the default app withholds an interrupted group at startup until its files 
     const spec = { helper: HELPER, members: ["clock.ts", "desk.ts"] };
     const initial = await openApp(model, folder);
 
+    // The owner turned them on with these files: each has its approval record.
+    write(directory, { ...one, ...solo });
+
     for (const file of [...spec.members, "solo.ts"]) {
         initial.config.setExtensionEnabled(file, true);
+        await ownerApproves(initial, file);
     }
 
     await initial.close();
-    write(directory, { ...one, ...solo });
     write(groupStore.beginGroup(directory, spec).folder, two);
     groupStore.putGroup(directory, groupStore.readGroup(directory, spec), () => {});
     // No done or takeBack: the process stopped, and another save prevents a restore.
@@ -1177,7 +1182,7 @@ test("a blocked group stays off at startup, and an unreadable store stops all dr
 
     write(join(folder, "extensions"), { ...one, ...solo });
 
-    const start = async (recoverGroups: typeof groupStore.recoverGroups) => {
+    const start = async (recoverGroups: typeof groupStore.recoverGroups, approve = false) => {
         const next = await openApp(model, folder, undefined, undefined, {
             groups: { ...groupStore, recoverGroups },
         });
@@ -1185,6 +1190,11 @@ test("a blocked group stays off at startup, and an unreadable store stops all dr
 
         for (const name of ["clock", "desk", "solo"]) {
             next.config.setExtensionEnabled(`${name}.ts`, true);
+
+            // The first time, the owner turns them on: each gets its approval record.
+            if (approve) {
+                await ownerApproves(next, `${name}.ts`);
+            }
         }
 
         await next.close();
@@ -1192,8 +1202,8 @@ test("a blocked group stays off at startup, and an unreadable store stops all dr
         return on;
     };
 
+    await start(groupStore.recoverGroups, true);
     world.ran.length = 0;
-    await start(groupStore.recoverGroups);
     assert.deepEqual(
         await start(() => ({ messages: ["cut off"], blocked: ["clock.ts", "desk.ts"] })),
         [false, false, true],
@@ -1253,7 +1263,7 @@ test("group adoption drains every old writer through settlement, reopens on drif
     write(dropIns, pair(1));
 
     for (const name of entries) {
-        await app.reloadExtension(`${name}.ts`);
+        await ownerApproves(app, `${name}.ts`);
     }
 
     const gates = entries.map((name) => app.webs.live(`${name}.ts`)!.writes!);
