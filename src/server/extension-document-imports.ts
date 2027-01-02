@@ -4,11 +4,11 @@
  * from Pi Pocket's, with no `node_modules` link. A drop-in's own ES helpers load with its version.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { pathKey, type Traced } from "./checked-sources.ts";
 import { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
-import { dirname, extname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkNames } from "./dropin-digest.ts";
 import { MAX_FILES } from "./extension-web.ts";
@@ -338,6 +338,37 @@ export function expectSources(
     };
 }
 
+/** Whether `real` is what Node loads for the folder `folder`: its `index.<ext>`, or its `package.json` `main`. */
+function folderEntry(folder: string, real: string): boolean {
+    try {
+        if (!statSync(folder).isDirectory()) {
+            return false;
+        }
+    } catch {
+        return false;
+    }
+
+    if (pathKey(dirname(real)) === pathKey(folder) && /^index\.[^.]+$/i.test(basename(real))) {
+        return true;
+    }
+
+    try {
+        const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as {
+            main?: unknown;
+        };
+        const main = manifest.main;
+
+        return (
+            typeof main === "string" &&
+            ["", ".js", ".cjs", ".json"].some(
+                (ext) => pathKey(realOf(join(folder, main + ext)) ?? "") === pathKey(real),
+            )
+        );
+    } catch {
+        return false;
+    }
+}
+
 /**
  * The check of 1 import of a drop-in's file (`specifier` from `parentURL`, resolved to `resolvedUrl`): an own path still
  * leads to the file that the check bound it to, and an own file that Node keeps from an earlier load is compared.
@@ -398,11 +429,15 @@ function checkResolved(
     if (expected !== undefined && resolvedUrl.startsWith("file:")) {
         const resolvedReal = realOf(fileURLToPath(resolvedUrl));
 
-        // The path binds to the target that it had at the check: a link that points elsewhere now is
-        // refused, also to another checked file.
-        if (requestedUrl?.startsWith("file:") === true) {
+        const lexical =
+            requestedUrl?.startsWith("file:") === true
+                ? fileURLToPath(requestedUrl).split(/[?#]/)[0]!
+                : undefined;
+
+        // An own path binds to the target that it had at the check: a link that points elsewhere now is refused, also
+        // to another checked file. Paths outside the module are trusted.
+        if (lexical !== undefined && ownFile(expected, lexical)) {
             // With the extension that Node added (`require("./tool")` of `tool.js`), as the check bound it.
-            const lexical = fileURLToPath(requestedUrl).split(/[?#]/)[0]!;
             const added = resolvedReal === undefined ? "" : extname(resolvedReal);
             const path =
                 !expected.paths.has(pathKey(lexical)) &&
@@ -425,7 +460,8 @@ function checkResolved(
             if (
                 requestedActual !== undefined &&
                 resolvedReal !== undefined &&
-                pathKey(requestedActual) !== pathKey(resolvedReal)
+                pathKey(requestedActual) !== pathKey(resolvedReal) &&
+                !folderEntry(requestedActual, resolvedReal)
             ) {
                 throw new Error(
                     `${specifier} changed since it was checked: the version before stays`,

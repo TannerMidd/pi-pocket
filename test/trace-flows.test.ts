@@ -86,6 +86,19 @@ const kinds = {
 
         return `./f${id}0/re.cjs`;
     },
+    // A `require` of a folder: Node loads its `index.js`. Outside the module, and in its own folder (1 module only).
+    dirout: (id: string) => {
+        save(join(dataDir, "outside", `fd${id}`, "index.js"), LIBRARY("./b.js"));
+        save(join(dataDir, "outside", `fd${id}`, "b.js"), "module.exports = { n: 1 };\n");
+
+        return `../outside/fd${id}`;
+    },
+    dirown: (id: string) => {
+        save(join(folder, `f${id}0`, "dirmod", "sub", "index.js"), LIBRARY("./b.js"));
+        save(join(folder, `f${id}0`, "dirmod", "sub", "b.js"), "module.exports = { n: 1 };\n");
+
+        return `./f${id}0/dirmod/sub`;
+    },
     helper: (id: string) => {
         save(join(folder, `_fh${id}.cjs`), LIBRARY(`./_fh${id}b.cjs`));
         save(join(folder, `_fh${id}b.cjs`), "module.exports = { n: 1 };\n");
@@ -157,7 +170,12 @@ async function allRun(modules: readonly string[], step: string) {
 
 for (const [kind, place] of Object.entries(kinds)) {
     for (const [how, use] of Object.entries(uses)) {
-        for (const count of kind === "ownpkg" || kind === "reown" ? [1] : [1, 2]) {
+        // An ES `import` of a folder is no Node feature.
+        if (kind.startsWith("dir") && how === "import") {
+            continue;
+        }
+
+        for (const count of ["ownpkg", "reown", "dirown"].includes(kind) ? [1] : [1, 2]) {
             test(`${count} module(s), ${kind}, ${how}`, async () => {
                 app ??= await openApp(scriptedModel(), dataDir);
 
