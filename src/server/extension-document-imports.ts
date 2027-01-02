@@ -189,6 +189,8 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
 
 /** What each file that a drop-in's load imported loaded as (Node keeps it), by URL; and what each file imported. */
 const loadedFiles = new Map<string, Traced>();
+/** The check of the module that imports each file that its own module does not version, by URL: its load checks it. */
+const callers = new Map<string, Expected>();
 const importsOf = new Map<string, Set<string>>();
 
 /** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
@@ -286,10 +288,18 @@ export function expectSources(
     // What Node loaded stays known (`loadedFiles`) until it reads the file again (Neon round 7).
     const forgotten: [string, NodeJS.Module | undefined][] = [];
 
+    const own = `${pathKey(realOf(directory) ?? directory)}${sep}${pathKey(module)}`;
+
     for (const path of Object.keys(appRequire.cache)) {
         const real = realOf(path);
+        const key = real === undefined ? undefined : pathKey(real);
 
-        if (real !== undefined && capture.sources.has(pathKey(real))) {
+        // Only the module's own files: what another module or the outside keeps stays (Neon round 8).
+        if (
+            key !== undefined &&
+            capture.sources.has(key) &&
+            (key.startsWith(`${own}${sep}`) || key.startsWith(`${own}.`))
+        ) {
             forgotten.push([path, appRequire.cache[path]]);
             delete appRequire.cache[path];
         }
@@ -556,7 +566,10 @@ export function documentImports(
                     parent !== undefined && resolved.url.startsWith(parent.root)
                         ? parent
                         : (requested ?? ownerOf(resolved.url));
-                const expected = expectedFor(parent, context.parentURL);
+                const expected =
+                    (context.parentURL === undefined
+                        ? undefined
+                        : callers.get(context.parentURL)) ?? expectedFor(parent, context.parentURL);
 
                 // Fail closed (Neon round 6): a module of a checked folder imports a file, and no check of it is
                 // known (not a staged version, whose files the stage serves).
@@ -620,6 +633,9 @@ export function documentImports(
                             traceCached(expected, resolved.url);
                         }
 
+                        // Its load checks it against the module that imports it now, not the first one (Neon round 8).
+                        callers.set(resolved.url, expected);
+
                         // Each file that this load imports, outside the folder too: checked when it loads.
                         const known = owners.get(resolved.url);
 
@@ -673,7 +689,7 @@ export function documentImports(
                 const loaded = nextLoad(url, context);
                 const owner = owners.get(url);
 
-                const expected = expectedFor(owner, url);
+                const expected = callers.get(url) ?? expectedFor(owner, url);
 
                 // The checked bytes only, for every format (ESM, CommonJS, JSON): fail closed (`checkedBytes`).
                 if (expected !== undefined && url.startsWith("file:")) {
@@ -694,7 +710,11 @@ export function documentImports(
                     const bytes = checkedBytes(expected, path, given);
 
                     if (bytes !== undefined) {
-                        loadedFiles.set(url, expected.trace.get(pathKey(realOf(path) ?? path))!);
+                        const traced = expected.trace.get(pathKey(realOf(path) ?? path))!;
+
+                        // Also by its plain address: a `require` of the same file finds what loaded (Neon round 8).
+                        loadedFiles.set(url, traced);
+                        loadedFiles.set(url.split(/[?#]/)[0]!, traced);
                     }
 
                     // Node reads a CommonJS source itself: give it the checked bytes instead.

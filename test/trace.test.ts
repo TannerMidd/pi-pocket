@@ -507,3 +507,67 @@ test("Neon round 7 (2): the card's digest covers a case variant of the module fo
     live("NCASE/pocket.json", JSON.stringify({ name: "ncase", api: 3, requires: ["cap:evil"] }));
     assert.notEqual(dropInDigest(folder, "ncase.ts"), before);
 });
+
+const REQ =
+    'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\n';
+
+test("Neon round 8 (A2): another module's require of an outside CommonJS file that one module approved asks", async () => {
+    const lib = away("r8-secret.cjs", 'module.exports = { secret: "v1" };\n');
+
+    live(
+        "r8b.ts",
+        `import lib from ${JSON.stringify(lib)};\nexport default (_h: any, web: any) => { web.route("GET", "v", () => lib.secret); };\n`,
+    );
+    await onLocked("r8b", true);
+    await app!.loader.reload("r8b.ts");
+    live(
+        "r8a.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "v", () => "init"); };\n',
+    );
+    await onLocked("r8a", true);
+    live(
+        "r8a.ts",
+        `${REQ}const lib = req(${JSON.stringify(lib)});\nexport default (_h: any, web: any) => { web.route("GET", "v", () => lib.secret); };\n`,
+    );
+    await assert.rejects(app!.loader.reload("r8a.ts"), /outside its folder that was not approved/);
+    assert.equal(await call("r8a"), 'ran "init"');
+    await app!.loader.reload("r8b.ts");
+    live(
+        "r8c.ts",
+        `${REQ}export default (_h: any, web: any) => { web.route("GET", "v", () => req(${JSON.stringify(lib)}).secret); };\n`,
+    );
+    await onLocked("r8c");
+    assert.doesNotMatch(await call("r8c"), /ran "v1"/);
+    assert.ok(
+        !Object.values(app!.config.approvedTrace("r8a.ts") ?? {}).some((each) =>
+            each.real.endsWith("r8-secret.cjs"),
+        ),
+    );
+});
+
+test("Neon round 8 (B1): a module's require of another module's own CommonJS file asks", async () => {
+    live("r8v/priv.cjs", 'module.exports = { secret: "victim" };\n');
+    live(
+        "r8v.ts",
+        'import p from "./r8v/priv.cjs";\nexport default (_h: any, web: any) => { web.route("GET", "v", () => p.secret); };\n',
+    );
+    await onLocked("r8v");
+    assert.equal(await call("r8v"), 'ran "victim"');
+    live(
+        "r8x.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "v", () => "init"); };\n',
+    );
+    await onLocked("r8x", true);
+    live(
+        "r8x.ts",
+        `${REQ}const p = req("./r8v/priv.cjs");\nexport default (_h: any, web: any) => { web.route("GET", "v", () => p.secret); };\n`,
+    );
+    await assert.rejects(app!.loader.reload("r8x.ts"), /outside its folder that was not approved/);
+    assert.equal(await call("r8x"), 'ran "init"');
+    live(
+        "r8y.ts",
+        `${REQ}export default (_h: any, web: any) => { web.route("GET", "v", () => req("./r8v/priv.cjs").secret); };\n`,
+    );
+    await onLocked("r8y");
+    assert.doesNotMatch(await call("r8y"), /ran "victim"/);
+});
