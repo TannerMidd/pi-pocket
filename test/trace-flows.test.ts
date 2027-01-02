@@ -103,8 +103,9 @@ async function answer(module: string): Promise<unknown> {
 }
 
 /**
- * Every module runs and waits for no card. Its route answers 2; or, for code from outside its folder that it first
+ * Every module runs and waits for no card. Its route answers 2; or, for an outside file (not a package) that it first
  * imports after it went live, it is refused: new outside code asks the owner (the trace rule), and the module runs on.
+ * A package file that it first loads late is accepted: package bytes are trusted on their first load.
  */
 async function allRun(modules: readonly string[], late: boolean, step: string) {
     for (const module of modules) {
@@ -129,7 +130,8 @@ for (const [kind, place] of Object.entries(kinds)) {
                 app ??= await openApp(scriptedModel(), dataDir);
 
                 const id = `${kind}${how}${count}`;
-                const late = kind !== "helper" && how !== "top";
+                // A first late load of an outside file asks; of a package file, it is accepted.
+                const late = kind === "out" && how !== "top";
                 const name = place(id);
                 const modules = Array.from({ length: count }, (_, at) => `f${id}${at}`);
                 const other = `f${id}other`;
@@ -251,7 +253,8 @@ function absolute(name: string): string {
 }
 
 for (const [kind, place] of Object.entries(victimKinds)) {
-    for (const how of ["top", "late"] as const) {
+    // A locked module's late load of a package file is accepted (package bytes are trusted on their first load).
+    for (const how of kind === "pkg" ? (["top"] as const) : (["top", "late"] as const)) {
         test(`a refused ${how} require of a ${kind} file that an approved module uses`, async () => {
             app ??= await openApp(scriptedModel(), dataDir);
 

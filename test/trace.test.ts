@@ -709,3 +709,25 @@ test("Opus round 10: 2 modules that require the same package or outside file bot
 
     app = await openApp(scriptedModel(), dataDir);
 });
+
+test("a package file that a running version first loads late joins its record; a later change of its bytes waits for the owner", async () => {
+    const pkg = join(dataDir, "node_modules", "olazypkg");
+
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "index.js"), "module.exports = { n: 1 };\n");
+    live(
+        "olazy.ts",
+        `${REQ}export default (_h: any, web: any) => { web.route("GET", "n", () => req("olazypkg").n); };\n`,
+    );
+    await onLocked("olazy");
+    assert.equal(await call("olazy"), "ran 1", "accepted on its first load");
+    assert.ok(
+        Object.values(app!.config.approvedTrace("olazy.ts") ?? {}).some((each) =>
+            each.real.endsWith(join("olazypkg", "index.js")),
+        ),
+        "it joins the record",
+    );
+    writeFileSync(join(pkg, "index.js"), "module.exports = { n: 2 };\n");
+    await assert.rejects(app!.loader.reload("olazy.ts"));
+    assert.ok(app!.loader.held("olazy.ts"), "a change of its bytes waits for the owner");
+});
