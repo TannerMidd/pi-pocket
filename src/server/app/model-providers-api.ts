@@ -1,17 +1,29 @@
 /**
  * The model providers that extension modules register with Pi's runtime (`host.registerModelProvider`,
- * `host.registerNativeProvider`), and what a provider may know of a request (`host.requestPlace`). Which models people
- * and Pi may use, limits, spend, and Pi Pocket's own sign-ins stay with core: a provider only answers requests.
+ * `host.registerNativeProvider`), what is left of a provider's limits (`host.reportUsage`), and what it may know of a
+ * request (`host.requestPlace`). Which models people and Pi may use, limits, spend, and Pi Pocket's own sign-ins stay
+ * with core: a provider only answers requests.
  */
 import type { Provider } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { describe } from "../errors.ts";
-import type { NativeProviderOptions, OutsideSignIn, RequestPlace } from "../host.ts";
+import { untilAborted } from "../folder-waits.ts";
+import type {
+    NativeProviderOptions,
+    OutsideSignIn,
+    ProviderUsage,
+    RequestPlace,
+    UsageLimit,
+} from "../host.ts";
+import { measure, type UsageWindow, windowName } from "../usage.ts";
 
 /** How long the server's start waits for the models of the last time, and its stop for a provider to end. */
 const LIMIT_MS = 5000;
+
+/** How many limits of one provider the Usage panel takes. */
+const MAX_LIMITS = 12;
 
 /** What this needs of the app's private state. */
 type Access = {
@@ -39,6 +51,38 @@ async function within(work: Promise<unknown>): Promise<void> {
             timer = setTimeout(resolve, LIMIT_MS);
         }),
     ]).finally(() => clearTimeout(timer));
+}
+
+/** What a module says of a provider's limits, as the Usage panel has it. A limit that makes no sense is left out. */
+function toWindows(limits: readonly UsageLimit[]): UsageWindow[] {
+    const windows = new Map<string, UsageWindow>();
+
+    for (const { minutes, used, resetAt, model, reached } of limits.slice(0, MAX_LIMITS)) {
+        const only = model?.trim().toLowerCase().slice(0, 40);
+
+        if (!Number.isInteger(minutes) || minutes <= 0 || !(used >= 0) || only === "") {
+            continue;
+        }
+
+        const { tag, label } = windowName(minutes);
+        const id = only === undefined ? tag : `${tag}_${only}`;
+
+        if (!windows.has(id)) {
+            windows.set(id, {
+                id,
+                tag,
+                label:
+                    only === undefined
+                        ? label
+                        : `${label} (${only[0]!.toUpperCase()}${only.slice(1)})`,
+                ...measure(100 - Math.min(100, used), used >= 100 || reached === true),
+                ...(Number.isFinite(resetAt) ? { resetAt } : {}),
+                ...(only === undefined ? {} : { model: only }),
+            });
+        }
+    }
+
+    return [...windows.values()];
 }
 
 export class ModelProviders {
@@ -105,6 +149,44 @@ export class ModelProviders {
     /** The providers in force whose sign-in is in another program. */
     withOutsideSignIn(): string[] {
         return [...this.#registrations.keys()].filter((id) => this.signInOf(id) !== undefined);
+    }
+
+    #usageOf(provider: string): ProviderUsage | undefined {
+        return this.#registrations.get(provider)?.at(-1)?.native?.usage;
+    }
+
+    /** Whether the account of a provider with its own `usage` has limits; undefined for another one, or not known. */
+    hasUsage(provider: string): boolean | undefined {
+        try {
+            return this.#usageOf(provider)?.available();
+        } catch (error) {
+            this.#access.log(`Model provider ${provider}: usage failed: ${describe(error)}`);
+
+            return undefined;
+        }
+    }
+
+    /** How to ask a provider with its own `usage` what is left, until the signal says to stop. */
+    askUsage(provider: string): ((signal: AbortSignal) => Promise<UsageWindow[]>) | undefined {
+        const usage = this.#usageOf(provider);
+
+        return usage === undefined
+            ? undefined
+            : async (signal) => toWindows(await untilAborted(usage.ask(signal), signal));
+    }
+
+    /** What a native provider heard of its limits with an answer. A provider or a plan that is gone by now has none. */
+    reportUsage(provider: string, limits: readonly UsageLimit[]): void {
+        const windows = toWindows(limits);
+        const { usage } = this.#app;
+
+        if (
+            windows.length > 0 &&
+            this.#usageOf(provider) !== undefined &&
+            this.hasUsage(provider) !== false
+        ) {
+            usage.recordWindows(provider, [...windows, ...usage.kept(provider, windows)]);
+        }
     }
 
     async place(sessionId: string): Promise<RequestPlace | undefined> {

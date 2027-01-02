@@ -944,6 +944,7 @@ export class PocketApp {
 
                 return isUsableUsageToken(providerId, key) ? key : undefined;
             },
+            ownUsage: (providerId) => this.modelProviders.askUsage(providerId),
             ...(options.usageFetch === undefined ? {} : { fetch: options.usageFetch }),
         });
         this.limits = new LimitGate({
@@ -3186,8 +3187,10 @@ export class PocketApp {
             const kind = kindOf(id);
             const refreshable =
                 configured &&
-                canRefreshUsage(id, kind) &&
-                (!KEY_INSPECTED_USAGE_PROVIDERS.has(id) || this.#usageKeyEligible.get(id) === true);
+                (this.modelProviders.hasUsage(id) ??
+                    (canRefreshUsage(id, kind) &&
+                        (!KEY_INSPECTED_USAGE_PROVIDERS.has(id) ||
+                            this.#usageKeyEligible.get(id) === true)));
 
             return {
                 id,

@@ -18,6 +18,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import type { UsageLimit } from "../src/server/host.ts";
 
 const dataDir = join(root, "data");
 const dropIns = join(dataDir, "extensions");
@@ -27,6 +28,12 @@ const file = "echo.ts";
 const noted: string[] = [];
 const seen: { place?: Record<string, unknown>; env?: Record<string, string | undefined> } = {};
 let signedIn = false;
+/** What the drop-in says of its account: whether it has limits, and which, on being asked. */
+const account: {
+    limits?: boolean;
+    left: UsageLimit[] | undefined | Promise<UsageLimit[]>;
+    report?: (limits: UsageLimit[]) => void;
+} = { left: [] };
 /** Holds the next answer until the test lets it go. */
 let hold: Promise<void> | undefined;
 
@@ -34,6 +41,7 @@ Object.assign(globalThis, {
     echo: {
         note: (line: string) => noted.push(line),
         seen,
+        account,
         signedIn: () => signedIn,
         hold: () => hold,
     },
@@ -117,9 +125,14 @@ export default (host: Host, web: Web) => {
                 about: () => (known ? undefined : "Not signed in. Run: echo login"),
                 help: "Sign in with Echo itself: echo login",
             },
+            usage: {
+                available: () => test.account.limits,
+                ask: async () => { test.note("${version} usage"); return test.account.left; },
+            },
             close: (reason) => { test.note("${version} closed: " + reason); },
         },
     ));
+    test.account.report = (limits: any) => host.reportUsage("echo", limits);
     ${extra}
 };
 `;
@@ -178,6 +191,67 @@ test("Providers shows a sign-in that is in another program, and offers none of i
         ["/bin", "kept", undefined],
         "the launcher's own variables go",
     );
+});
+
+const usage = () => app.usageSnapshot().providers.find((each) => each.id === "echo");
+const left = () => usage()?.windows.map(({ label, left, state }) => [label, left, state]);
+
+test("the Usage panel has the limits of the provider's account, asked for and as an answer tells them", async () => {
+    const resetAt = Date.now() + 9e7;
+
+    assert.equal(usage()?.refreshable, undefined, "not known yet");
+    account.limits = true;
+    assert.equal(usage()?.refreshable, true);
+
+    account.left = [
+        { minutes: 300, used: 12.4 },
+        { minutes: 10_080, used: 90, resetAt },
+        { minutes: 10_080, used: 100, resetAt, model: "Opus" },
+        { minutes: 10_080, used: 20, resetAt: Date.now() - 1, model: "haiku" },
+        { minutes: 0, used: 1 },
+        { minutes: 60, used: Number.NaN },
+    ];
+    noted.length = 0;
+    assert.deepEqual((await app.refreshUsage("echo")).refreshed, ["echo"]);
+    assert.deepEqual(left(), [
+        ["5-hour window", 88, "ok"],
+        ["Weekly window", 10, "low"],
+        ["Weekly window (Opus)", 0, "limited"],
+        ["Weekly window (Haiku)", 80, "ok"],
+    ]);
+    assert.equal(usage()?.windows[1]?.resetAt, resetAt);
+    assert.equal(usage()?.windows[2]?.model, "opus");
+    assert((await app.refreshUsage("echo")).cooldownMs > 50_000);
+    assert.deepEqual(noted, ["v1 usage"], "once a minute at most");
+
+    // An answer names the limits that all models share: the one of Opus alone holds until its reset.
+    account.report!([{ minutes: 10_080, used: 91, reached: true }]);
+    assert.deepEqual(left(), [
+        ["Weekly window", 9, "limited"],
+        ["Weekly window (Opus)", 0, "limited"],
+    ]);
+
+    // It cannot say, or does not do as it should: what was known stays.
+    const known = left();
+
+    for (const answer of [[], undefined]) {
+        account.left = answer;
+        app.usageRefresher.forget("echo");
+        assert.deepEqual((await app.refreshUsage("echo")).failed, ["echo"]);
+        assert.deepEqual(left(), known);
+    }
+
+    // A key that is billed by use, say, while the provider is still asked and never says anything.
+    account.left = new Promise(() => {});
+    app.usageRefresher.forget("echo");
+    const asking = app.refreshUsage("echo");
+
+    await until(() => noted.length === 4, "the question");
+    account.limits = false;
+    await app.providers.checkAll(10_000);
+    assert.deepEqual((await asking).failed, ["echo"]);
+    account.report!([{ minutes: 300, used: 1 }]);
+    assert.deepEqual([usage()?.refreshable, left()], [undefined, []]);
 });
 
 test("a request says which conversation it is from, and only while that works", async () => {

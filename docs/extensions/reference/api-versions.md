@@ -56,7 +56,7 @@ The features in this list first appear in 1.0.0-beta.1. They are experimental. T
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
 - On the server: [`host.canSteer`](host.md#cansteer), [`host.ownerOnlySession`](host.md#owneronlysession), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
-- For models: [`host.registerNativeProvider`](host.md#registernativeprovider), [`requestPlace`](host.md#requestplace), [`agentEnv`](host.md#agentenv), [`installOnnxRuntime`](host.md#installonnxruntime), and the event `session.accepted`.
+- For models: [`host.registerNativeProvider`](host.md#registernativeprovider), [`reportUsage`](host.md#reportusage), [`requestPlace`](host.md#requestplace), [`agentEnv`](host.md#agentenv), [`installOnnxRuntime`](host.md#installonnxruntime), and the event `session.accepted`.
 - For conversations and work: [cards](host.md#cards), [Relay](host.md#relay), [PiP](host.md#pip), [schedules](host.md#schedules), [watches](host.md#watches), [agent runs](host.md#agentruns) and [persisted script calls](../tools.md#persisted-script-calls).
 - For creation: [artifacts](host.md#artifacts), [design](host.md#design) and [widgets](host.md#widgets).
 - For the session list: the service [`core:session-list`](pocket.md#sessionlistservice), [its points](../points.md#the-session-lists-points), and `tab`, `kept`, `show`, `keep`, and `find` in the view `sessions`.

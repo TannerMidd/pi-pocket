@@ -293,6 +293,18 @@ web.onDispose(host.registerNativeProvider(provider, { close: () => program.end()
 - When the server stops, `close("stop")` comes after the work that goes on is stored.
 - Core still decides which models people and Pi may use, their limits, and what they spent.
 
+### `reportUsage`
+
+```ts
+reportUsage(provider: string, limits: readonly UsageLimit[]): void;
+```
+
+Since 1.0.0 · Experimental
+
+Says what came with an answer about the limits of the account, for the owner's **Usage** panel. `provider` is the id of a provider that `registerNativeProvider` got with `usage`. For any other provider, or while `available()` gives `false`, nothing happens.
+
+`limits` need not name each limit. One with a `model` that it leaves out stays until its `resetAt`. A server that did not restart since an update does not have this member, so call it as `host.reportUsage?.(…)`.
+
 ### `requestPlace`
 
 ```ts
@@ -330,6 +342,7 @@ Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's l
 ```ts
 interface NativeProviderOptions {
     readonly signIn?: OutsideSignIn;
+    readonly usage?: ProviderUsage;
     close?(reason: "removed" | "stop"): void | Promise<void>;
 }
 ```
@@ -337,7 +350,48 @@ interface NativeProviderOptions {
 Since 1.0.0 · Experimental
 
 - `signIn`: for a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own for it.
+- `usage`: for a provider whose account has limits, such as a plan. The owner's **Usage** panel and the status line then show what is left.
 - `close`: ends what the provider holds, such as its processes. After `stop`, it has 5 seconds.
+
+### `ProviderUsage`
+
+```ts
+interface ProviderUsage {
+    available(): boolean | undefined;
+    ask(signal: AbortSignal): Promise<readonly UsageLimit[]>;
+}
+```
+
+Since 1.0.0 · Experimental
+
+What is left of the limits of a provider's account.
+
+- `available`: whether the account has limits, as the provider last knew. Pi Pocket calls it often, so do not ask anything here. With `true`, the owner can refresh the numbers. With `false`, such as after a sign-out or for a key that is billed by use, Pi Pocket also drops the numbers it had. `undefined` means not known, and changes nothing.
+- `ask`: gives all limits now, without a request to a model. Pi Pocket calls it when the owner opens **Usage** or refreshes it, at most once a minute, and stops after 10 seconds. An empty list means that the provider cannot say: the numbers from before stay.
+
+For numbers that come with an answer, use [`reportUsage`](#reportusage).
+
+### `UsageLimit`
+
+```ts
+interface UsageLimit {
+    readonly minutes: number;
+    readonly used: number;
+    readonly resetAt?: number;
+    readonly model?: string;
+    readonly reached?: boolean;
+}
+```
+
+Since 1.0.0 · Experimental
+
+One limit of a provider's account. Pi Pocket reads the first 12, and leaves out one with a value that makes no sense.
+
+- `minutes`: the window's length, a whole number. It also names the limit: 300 shows as "5-hour window".
+- `used`: percent used, from 0 to 100.
+- `resetAt`: when the window resets, in epoch milliseconds.
+- `model`: for a limit of some models only, a word in the ids of those models, such as `opus`.
+- `reached`: true when the provider refuses requests for this limit now, whatever `used` says.
 
 ### `OutsideSignIn`
 

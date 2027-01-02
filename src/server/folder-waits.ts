@@ -87,7 +87,7 @@ export class FolderWaits {
 }
 
 /** `work`, or the signal's reason when it aborts first: a Stop never waits for a folder. */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
     if (signal === undefined) {
         return work;
     }

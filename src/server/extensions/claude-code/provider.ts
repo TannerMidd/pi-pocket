@@ -29,6 +29,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import type { ProviderUsage, UsageLimit } from "pi-pocket";
+import { askedLimits, toldLimits } from "./limits.ts";
 import {
     BARE_ARGS,
     claudeEnv,
@@ -45,12 +47,15 @@ export const CLAUDE_CODE = "claude-code";
 /** Anthropic keeps the prompt cache of a plan for an hour: after that, an open process saves nothing. */
 const IDLE_MS = 60 * 60_000;
 
+/** What is left of the plan comes just after an answer: a process that ends with it stays for that. */
+const LAST_WORD_MS = 200;
+
 /** How many processes may rest at once, each with about 150 MB, unless the owner chose another number. */
 export const RESTING = 4;
 /** The first version with `claude auth status`. An older one takes those words for a prompt, and asks a model. */
 const OLDEST = "2.1.41";
 const STATUS_MS = 15_000;
-const LIST_MS = 30_000;
+const ASK_MS = 30_000;
 
 /**
  * Where a model request comes from: its conversation and that one's session, the folder it works in when that is on this
@@ -72,6 +77,8 @@ type Options = {
     placeOf: (sessionId: string) => Promise<Place | undefined>;
     /** How many processes may rest at once. */
     resting: () => number;
+    /** What an answer told of the plan's limits. */
+    told: (limits: UsageLimit[]) => void;
 };
 
 type Open = { process: ClaudeProcess; place: Place | undefined; idle?: NodeJS.Timeout };
@@ -148,32 +155,30 @@ async function findClaude(env: NodeJS.ProcessEnv): Promise<{ command?: string; o
     return old === undefined ? {} : { old };
 }
 
-/** The models that the person's plan has, as Claude Code lists them: asked with no request to a model. */
-function listModels(
+/** What Claude Code answers to a question about itself (a control request): no model is asked. */
+function ask<T>(
     command: string,
     env: NodeJS.ProcessEnv,
+    request: object,
     signal: AbortSignal,
-): Promise<ModelInfo[]> {
+): Promise<T | undefined> {
     return new Promise((resolve, reject) => {
         const child = spawn(command, BARE_ARGS, {
             cwd: homedir(),
             env,
             windowsHide: true,
             stdio: ["pipe", "pipe", "ignore"],
-            signal: AbortSignal.any([signal, AbortSignal.timeout(LIST_MS)]),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(ASK_MS)]),
         });
 
         child.once("error", reject);
-        child.once("close", () => reject(new Error("Claude Code gave no list of models.")));
+        child.once("close", () => resolve(undefined));
         child.stdin.on("error", () => {});
         child.stdin.write(
-            `${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`,
+            `${JSON.stringify({ type: "control_request", request_id: "pi-pocket", request })}\n`,
         );
         createInterface({ input: child.stdout }).on("line", (text) => {
-            let line: {
-                type?: string;
-                response?: { response?: { models?: ModelInfo[] } };
-            };
+            let line: { type?: string; response?: { response?: T } };
 
             try {
                 line = JSON.parse(text) as typeof line;
@@ -182,16 +187,31 @@ function listModels(
             }
 
             if (line.type === "control_response") {
-                const models = line.response?.response?.models ?? [];
-
-                if (models.length > 0) {
-                    resolve(models);
-                }
-
+                resolve(line.response?.response);
                 child.kill();
             }
         });
     });
+}
+
+/** The models that the person's plan has, as Claude Code lists them. */
+async function listModels(
+    command: string,
+    env: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+): Promise<ModelInfo[]> {
+    const said = await ask<{ models?: ModelInfo[] }>(
+        command,
+        env,
+        { subtype: "initialize" },
+        signal,
+    );
+
+    if (!said?.models?.length) {
+        throw new Error("Claude Code gave no list of models.");
+    }
+
+    return said.models;
 }
 
 /** Pi's model for a row: what Pi knows of the Anthropic model that it is now, under Claude Code's own name for it. */
@@ -476,6 +496,25 @@ function reader(model: Model<Api>, answer: AssistantMessage, stream: AssistantMe
 
 export class ClaudeCode {
     readonly provider: Provider;
+    /** What is left of the plan, as Claude Code's own `/usage` has it. */
+    readonly usage: ProviderUsage = {
+        available: () => this.#onPlan,
+        ask: async (signal) => {
+            if (this.#command === undefined) {
+                return [];
+            }
+
+            const said = await ask<{ rate_limits?: Record<string, unknown> | null }>(
+                this.#command,
+                this.#env(),
+                // `skip_behaviors`: no reading of the week's transcripts for it.
+                { subtype: "get_usage", skip_behaviors: true },
+                signal,
+            );
+
+            return askedLimits(said?.rate_limits);
+        },
+    };
     readonly #options: Options;
     readonly #server = new ToolServer();
     /** Every open process. */
@@ -486,6 +525,8 @@ export class ClaudeCode {
     /** Signed in with an API key of Anthropic's Console, not with a plan. */
     #byKey = false;
     #signedIn = false;
+    /** Signed in to a plan, which has limits. Undefined: Claude Code did not say. */
+    #onPlan: boolean | undefined;
     /** What keeps its models from use, and what to do, in one line. */
     #problem: string | undefined;
     /** The requests that have no answer yet. */
@@ -596,6 +637,7 @@ export class ClaudeCode {
         this.#command = command;
         this.#signedIn = status?.loggedIn === true;
         this.#byKey = this.#signedIn && /^api_key/.test(status?.authMethod ?? "");
+        this.#onPlan = status?.loggedIn === undefined ? undefined : this.#signedIn && !this.#byKey;
         this.#plan =
             plan && !this.#byKey ? `Claude ${plan[0]!.toUpperCase()}${plan.slice(1)}` : undefined;
         this.#problem = this.#signedIn
@@ -688,7 +730,9 @@ export class ClaudeCode {
         // A second request of a conversation at the same time gets a process for itself.
         const key =
             conversation === undefined || open?.process.busy === true ? Symbol() : conversation;
-        const process = new ClaudeProcess(launch, this.#server, this.#options.dir, env);
+        const process = new ClaudeProcess(launch, this.#server, this.#options.dir, env, (info) =>
+            this.#options.told(toldLimits(info)),
+        );
 
         this.#end(key);
         this.#open.set(key, { process, place });
@@ -708,8 +752,14 @@ export class ClaudeCode {
     #rest(key: Key): void {
         const open = this.#open.get(key);
 
-        if (open === undefined || typeof key === "symbol" || this.#retired) {
+        if (open === undefined || this.#retired) {
             this.#end(key);
+
+            return;
+        }
+
+        if (typeof key === "symbol") {
+            open.idle = setTimeout(() => this.#end(key), LAST_WORD_MS).unref();
 
             return;
         }
@@ -720,7 +770,8 @@ export class ClaudeCode {
         this.#open.set(key, open);
 
         const resting = [...this.#open].filter(
-            ([, { process }]) => !process.busy && !process.waitsForTools,
+            ([each, { process }]) =>
+                typeof each === "number" && !process.busy && !process.waitsForTools,
         );
 
         for (const [each] of resting.slice(0, -this.#options.resting())) {

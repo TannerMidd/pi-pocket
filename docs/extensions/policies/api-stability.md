@@ -185,7 +185,7 @@ Since 0.28.0, `pocket.fence` and `pocket.mathInline` are experimental, with `Fen
 
 Since 1.0.0, `pocket.view`, `pocket.openHome`, the `rail` slot, `web.preferences`, `pocket.preferences`, `pocket.onPreferences`, `outcome` and `component` of `pocket.toolCall`, `pocket.fileViewer`, `pocket.mention`, and `keys` of `pocket.launcher` are experimental, with `ToolCallView`, `ToolCallProps`, `FileViewerSpec`, `FileViewerProps`, `MentionSpec`, and `MentionItem`.
 
-Since 1.0.0, `host.registerNativeProvider`, `requestPlace`, `agentEnv`, and `installOnnxRuntime` are experimental, with `NativeProviderOptions`, `OutsideSignIn`, `RequestPlace`, and `OnnxRuntimeInstall`. So are the event `session.accepted`, `pi-pocket/api/local-models`, and `pi-pocket/api/local-classifier`.
+Since 1.0.0, `host.registerNativeProvider`, `reportUsage`, `requestPlace`, `agentEnv`, and `installOnnxRuntime` are experimental, with `NativeProviderOptions`, `OutsideSignIn`, `ProviderUsage`, `UsageLimit`, `RequestPlace`, and `OnnxRuntimeInstall`. So are the event `session.accepted`, `pi-pocket/api/local-models`, and `pi-pocket/api/local-classifier`.
 
 Since 0.28.0, `run.ended` carries `outcome` (`done`, `failed`, or `aborted`) and, when the run gave up, `failure`: the same short line the session list shows. `LinkedSession.failed` carries that line for a linked session's last run, with the same audience rule as its title, and only while the failure stands. Both are experimental.
 
