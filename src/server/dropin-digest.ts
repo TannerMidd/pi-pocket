@@ -3,7 +3,7 @@
  * at the tap, so that other code cannot take its place in between (`customizations.ts`).
  *
  * It covers `<name>.ts`; the files beside it with its name (`<name>.js`, `<name>.css`); the code and web files in
- * `<name>/`; and the shared helpers (`_*.ts`), all of them for a card, only its own for a hold (`heldDigest`). As the
+ * `<name>/`; and the shared helpers (`_*.ts`). A hold uses the files that a load imports instead (`checked-sources.ts`). As the
  * browser module's version does (`extension-web.ts`), it leaves out hidden files, `node_modules`, links,
  * and other files, such as a log the module writes. A drop-in that names code outside of it (a relative or absolute
  * import, a `web.client`) is refused, a link too. Type-only server imports of `_pocket.d.ts` and browser JSDoc comments
@@ -37,21 +37,10 @@ const refuse = (message: string) => new HttpError(409, message);
 
 /** The digest of the drop-in `file` (`desk.ts`) in `directory`. Throws, in words for Pi, for one it cannot cover. */
 export function dropInDigest(directory: string, file: string): string {
-    return digestOf(directory, file, true);
+    return digestOf(directory, file);
 }
 
-/**
- * The digest that decides whether a drop-in's files wait for the owner's card (`holdSave` in `customizations.ts`). Of
- * the shared helpers, it covers only those that the drop-in imports or names, also through another helper (read from
- * the source, no code runs): a new or changed helper of another drop-in must not hold this one. When the source does
- * not show what it imports (a computed import, a file that does not parse or is too large), all of them count. Throws
- * as `dropInDigest` does.
- */
-export function heldDigest(directory: string, file: string): string {
-    return digestOf(directory, file, false);
-}
-
-function digestOf(directory: string, file: string, all: boolean): string {
+function digestOf(directory: string, file: string): string {
     const name = file.slice(0, -".ts".length);
     const files: string[] = [];
     const helpers: string[] = [];
@@ -106,23 +95,15 @@ function digestOf(directory: string, file: string, all: boolean): string {
 
     const covered = new Set([...files, ...helpers]);
     const hash = createHash("sha256");
-    // Its own files first, then each helper once, in the order that the code before it reaches it.
-    const reached = all ? new Set(covered) : new Set(files);
 
-    for (const path of reached) {
-        if (reached.size > MAX_FILES) {
-            throw refuse(`${name} has more than ${MAX_FILES} files`);
-        }
+    if (covered.size > MAX_FILES) {
+        throw refuse(`${name} has more than ${MAX_FILES} files`);
+    }
 
+    // Its own files first, then each shared helper.
+    for (const path of covered) {
         hash.update(`${JSON.stringify(path)}\0`);
-
-        const left = helpers.filter((helper) => !reached.has(helper));
-        const take = (bytes: Uint8Array) => hash.update(bytes);
-
-        for (const helper of hashFile(directory, path, covered, name, take, left)) {
-            reached.add(helper);
-        }
-
+        hashFile(directory, path, covered, name, (bytes) => hash.update(bytes));
         hash.update("\0");
     }
 
@@ -136,18 +117,14 @@ export function counts(name: string): boolean {
     return (CODE.has(type) || WEB_FILE_TYPES[type] !== undefined) && name !== TYPES;
 }
 
-/**
- * Hash exactly what is checked, without reopening a path or reading past its initial size. The result: those of
- * `helpers` that it uses, or all of them when its source does not show that.
- */
+/** Hash exactly what is checked, without reopening a path or reading past its initial size. */
 function hashFile(
     directory: string,
     path: string,
     covered: ReadonlySet<string>,
     name: string,
     take: (bytes: Uint8Array) => void,
-    helpers: readonly string[],
-): readonly string[] {
+): void {
     const fd = openNoFollowSync(join(directory, ...path.split("/")));
 
     try {
@@ -156,9 +133,7 @@ function hashFile(
         // Only a whole script can be parsed. Keep the streaming check for unbounded local files
         // above the browser/staging limit, and for server sources, including type-only syntax.
         const script = /\.m?js$/i.test(path) && left <= MAX_FILE_BYTES;
-        const look = helpers.length > 0 && (code || NAMES_FILES.test(path));
-        const whole = script || (look && left <= MAX_FILE_BYTES);
-        const buffer = Buffer.alloc(whole ? left : Math.min(CHUNK, left));
+        const buffer = Buffer.alloc(script ? left : Math.min(CHUNK, left));
         let offset = 0;
         let tail = "";
 
@@ -174,7 +149,7 @@ function hashFile(
 
             take(bytes);
 
-            if (whole) {
+            if (script) {
                 offset += read;
             }
 
@@ -191,67 +166,9 @@ function hashFile(
         if (parsed !== undefined) {
             checkNames(path, buffer, covered, name, parsed);
         }
-
-        return !look ? [] : whole ? used(path, buffer, helpers, code, parsed) : helpers;
     } finally {
         closeSync(fd);
     }
-}
-
-/** The shared helpers that a whole file imports or names. All of them when it loads what only a run can tell. */
-function used(
-    path: string,
-    bytes: Buffer,
-    helpers: readonly string[],
-    code: boolean,
-    parsed?: ReturnType<typeof parseCode>,
-): readonly string[] {
-    const found = new Set<string>();
-
-    if (code) {
-        try {
-            parsed ??= parseCode(path, bytes.toString("utf8"), 409);
-        } catch {
-            return helpers;
-        }
-
-        for (const ref of parsed.references) {
-            const { kind, source } = ref;
-
-            if (!LOADS.has(kind) && !(kind === "client" && ref.web)) {
-                continue;
-            }
-
-            const specifier = literal(source);
-
-            if (typeof specifier === "string") {
-                // `#name` is in a package.json, `%5f` is a `_`, and the others look outside of the folder.
-                if (/^(?:#|\/|file:|\..*%)/i.test(specifier)) {
-                    return helpers;
-                }
-
-                found.add(posix.join(posix.dirname(path), specifier.replace(/[?#][\s\S]*$/, "")));
-            } else if (kind === "URL") {
-                // `new URL(input)` also parses data.
-                if (LOCAL.test(pathPrefix(source))) {
-                    return helpers;
-                }
-            } else if (source?.type !== "NewExpression") {
-                // A worker's `new URL("./x", …)` is a reference of its own.
-                return helpers;
-            }
-        }
-    }
-
-    // A name that the code gives to another loader (`createRequire`, a worker, a style sheet's `@import`) counts too.
-    return helpers.filter(
-        (helper) =>
-            found.has(helper) ||
-            bytes.includes(helper) ||
-            ['"', "'", "`"].some((quote) =>
-                bytes.includes(`/${helper.slice(0, -extname(helper).length)}${quote}`),
-            ),
-    );
 }
 
 function outside(path: string, name: string, what: string) {
@@ -261,10 +178,6 @@ function outside(path: string, name: string, what: string) {
 }
 
 const LOCAL = /^(?:\.{0,2}\/|file:)/i;
-/** Web files that can name another file. */
-const NAMES_FILES = /\.(?:css|html?|json|svg)$/i;
-/** The references of `parseCode` that load another file. */
-const LOADS = new Set(["import", "require", "importScripts", "URL", "Worker", "SharedWorker"]);
 
 function pathPrefix(source?: AnyNode) {
     while (source?.type === "BinaryExpression" || source?.type === "LogicalExpression") {

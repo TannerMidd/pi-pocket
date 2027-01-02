@@ -42,8 +42,8 @@ import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import type { ConfigStore, ModuleReach } from "./config.ts";
 import { liveReceipt } from "./dep-receipt.ts";
-import { dropInDigest, fromGallery, heldDigest } from "./dropin-digest.ts";
-import { checkedSources } from "./checked-sources.ts";
+import { dropInDigest, fromGallery } from "./dropin-digest.ts";
+import { checkedSources, sourcesDigest, traceDigests, traceNow } from "./checked-sources.ts";
 import { dropInStoreDisclosure } from "./dropin-store-review.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -3411,11 +3411,16 @@ export class Customizations {
         }
 
         const { digest, powers } = capture;
+        // Its saves go live with no card: "Let Pi update this app", or local code in no app.
+        const open = key === undefined ? this.#localCode(file) : this.letsPiUpdate(key);
+        const pass = (record: boolean) => ({
+            capture: { ...capture, record, open: open || record },
+        });
 
         if (options.card !== undefined) {
             try {
                 // The card's digest covers all the shared helpers (`dropInDigest`), as the card's plan does.
-                return options.card === dropInDigest(this.#folder, file) ? { capture } : { app };
+                return options.card === dropInDigest(this.#folder, file) ? pass(true) : { app };
             } catch {
                 return { app };
             }
@@ -3424,7 +3429,7 @@ export class Customizations {
         // The owner turned it on with these files: they are the baseline once they go live. A version that fails
         // records nothing, and gives no baseline to a save that mends it: that one asks (Astra and Neon round 4).
         if (options.approved === true) {
-            return { capture };
+            return pass(true);
         }
 
         // These very files loaded, and reached further than the approved version (`checkReach`): they wait for a card.
@@ -3435,12 +3440,7 @@ export class Customizations {
         const approved = config.approvedDigest(file);
 
         if (approved === digest) {
-            return { capture };
-        }
-
-        // The one-time adoption (first beta 5 start): what ran before is what the owner had on. After it, never.
-        if (approved === undefined && this.#adopts(file, options.start === true, digest)) {
-            return { capture };
+            return pass(false);
         }
 
         if (this.#wider(file, powers).length > 0) {
@@ -3448,9 +3448,7 @@ export class Customizations {
         }
 
         // With no key: a drop-in written here goes live as in beta 4; one from npm, the gallery or a build waits.
-        return (key === undefined ? this.#localCode(file) : this.letsPiUpdate(key))
-            ? { capture }
-            : { app };
+        return open ? pass(false) : { app };
     }
 
     /**
@@ -3483,6 +3481,7 @@ export class Customizations {
         const directory = realpathSync.native(this.#folder);
         const module = file.replace(/\.ts$/, "");
         const aside = join(directory, ".staged", module, "saved", String(Date.now()));
+
         const write = (to: string, bytes: Buffer) => {
             const temp = `${to}.${randomUUID()}.tmp`;
 
@@ -3515,29 +3514,38 @@ export class Customizations {
         }
     }
 
-    #capture(file: string): Capture {
-        const digest = heldDigest(this.#folder, file);
+    /**
+     * What the check before an import reads of a drop-in (Opus round 5 of beta 5): its own code files now, and the files
+     * that the load of its approved version imported (the trace), as they are now. 1 digest of them all holds a save.
+     */
+    #sourcesOf(file: string) {
         const directory = realpathSync.native(this.#folder);
-        let sources: Map<string, string> | undefined;
-        let sourcePaths: Map<string, string> | undefined;
-        let sourcesError: string | undefined;
 
-        // What the import may load: each own file and each root helper that is code or JSON, by real path, as read
-        // now (`expectSources`). When it cannot be read whole, the load is refused: it never runs unchecked.
-        try {
-            const checked = checkedSources(directory, file.replace(/\.ts$/, ""));
-
-            sources = checked.digests;
-            sourcePaths = checked.paths;
-        } catch (error) {
-            sourcesError = describe(error);
+        if (!existsSync(join(directory, file))) {
+            throw new Error(`There is no file ${file}`);
         }
 
+        const own = checkedSources(directory, file.replace(/\.ts$/, ""));
+        const mine = own.digests;
+        const code = new Map([...mine, ...traceNow(this.#app.config.approvedTrace(file) ?? {})]);
+
+        // Its JSON and the shared helpers are checked when a load imports them; only its code and trace are digested.
+        return {
+            directory,
+            mine,
+            sources: new Map([...own.late, ...code]),
+            paths: own.paths,
+            digest: sourcesDigest(code),
+        };
+    }
+
+    #capture(file: string): Capture {
+        const { directory, mine, sources, paths, digest } = this.#sourcesOf(file);
         let files: Map<string, Buffer> | undefined;
         let helpers: Map<string, Buffer> | undefined;
 
         try {
-            files = readOwn(realpathSync.native(this.#folder), file);
+            files = readOwn(directory, file);
             // The shared helpers that its own files import: a rollback puts them back with them.
             helpers = new Map(stageHelpers(directory, files).shared);
         } catch {
@@ -3563,7 +3571,7 @@ export class Customizations {
 
         const powers = found === undefined ? undefined : manifestPowers(found);
 
-        if (heldDigest(this.#folder, file) !== digest) {
+        if (this.#sourcesOf(file).digest !== digest) {
             throw new Error(`${file} changed while it was read`);
         }
 
@@ -3572,11 +3580,15 @@ export class Customizations {
             powers,
             files,
             ...(helpers !== undefined && { helpers }),
+            mine,
             sources,
-            ...(sourcePaths !== undefined && { sourcePaths }),
+            sourcePaths: paths,
+            trace: new Map(),
+            record: false,
+            open: false,
+            state: { live: false },
             manifest,
             ...(found !== undefined && { found }),
-            ...(sourcesError && { sourcesError }),
         };
     }
 
@@ -3584,31 +3596,9 @@ export class Customizations {
     readonly powers = {
         gate: (file: string, options: { start?: boolean; card?: string; approved?: boolean }) =>
             this.#check(file, options),
-        // The start loaded every drop-in that is on: the one-time adoption is done (written last, so a crash repeats it).
-        started: () => this.#app.config.setApprovalsAdopted(),
-        // Before any load of a start: the candidates of the one-time adoption, once (Astra round 5).
-        starting: (files: readonly string[]) => {
-            const { config } = this.#app;
-
-            if (config.approvalsAdopted()) {
-                return;
-            }
-
-            const candidates: Record<string, string> = {};
-
-            for (const file of files) {
-                try {
-                    candidates[file] = heldDigest(this.#folder, file);
-                } catch {
-                    // Files that cannot be told: not adopted.
-                }
-            }
-
-            config.setAdoptionCandidates(candidates);
-        },
         same: (file: string, capture: Capture) => {
             try {
-                return heldDigest(this.#folder, file) === capture.digest;
+                return this.#sourcesOf(file).digest === capture.digest;
             } catch {
                 return false;
             }
@@ -3635,8 +3625,7 @@ export class Customizations {
             capture: Capture | undefined,
             staged: ReadonlyMap<string, Buffer> | undefined,
             card: boolean,
-            start: boolean,
-        ) => this.checkReach(file, reach, capture, staged, card, start),
+        ) => this.checkReach(file, reach, capture, staged, card),
         loaded: (
             file: string,
             capture: Capture | undefined,
@@ -3644,14 +3633,23 @@ export class Customizations {
             approved: boolean,
         ) => {
             const { config } = this.#app;
-            // Its reach is the approved one when the owner approved it, or when none was known (a start: what ran).
-            const known =
-                reach !== undefined && (approved || config.approvedReach(file) === undefined)
-                    ? reach
-                    : undefined;
+            // Its reach is the approved one when the owner approved it.
+            const known = approved ? reach : undefined;
 
-            // After it went live, in 1 write: the files that the check read, their powers and its reach.
-            if (capture !== undefined) {
+            // After it went live, in 1 write: the files that it imported (its trace), their powers and its reach. The
+            // digest is of its own code files as the check read them, and of the trace.
+            if (capture !== undefined && capture.trace.size > 0) {
+                const trace = Object.fromEntries(capture.trace);
+
+                config.setApproval(
+                    file,
+                    sourcesDigest(new Map([...capture.mine, ...traceDigests(trace)])),
+                    capture.powers,
+                    known,
+                    trace,
+                );
+                this.#widerSaves.delete(file);
+            } else if (capture !== undefined) {
                 config.setApproval(file, capture.digest, capture.powers, known);
                 this.#widerSaves.delete(file);
             } else if (known !== undefined) {
@@ -3659,21 +3657,6 @@ export class Customizations {
             }
         },
     };
-
-    /**
-     * Whether a start takes a drop-in's files as what ran before (the one-time adoption, Astra round 5): only before its
-     * marker, only a drop-in that beta 4 had on, and only with the very bytes it had then.
-     */
-    #adopts(file: string, start: boolean, digest: string | undefined): boolean {
-        const { config } = this.#app;
-
-        return (
-            start &&
-            !config.approvalsAdopted() &&
-            digest !== undefined &&
-            config.adoptionCandidate(file) === digest
-        );
-    }
 
     /** Whether a drop-in was written in this Pocket: not from npm, the gallery or a machine build. */
     #localCode(file: string): boolean {
@@ -3695,12 +3678,11 @@ export class Customizations {
         capture: Capture | undefined,
         staged?: ReadonlyMap<string, Buffer>,
         card = false,
-        start = false,
     ): string[] {
         const allowed = this.#app.config.approvedReach(file);
 
-        // No approved reach: only the one-time adoption takes what beta 4 ran. Else a card must approve it.
-        if (allowed === undefined && !card && !this.#adopts(file, start, capture?.digest)) {
+        // No approved reach: a card must approve it.
+        if (allowed === undefined && !card) {
             const more = ["no reach of it was approved yet"];
 
             if (capture !== undefined) {
@@ -3778,13 +3760,6 @@ export class Customizations {
         return more;
     }
 
-    /** A version went live: what it reaches is the approved reach when the owner approved it, or when none was known. */
-    approveReach(file: string, reach: ModuleReach, approved: boolean): void {
-        if (approved || this.#app.config.approvedReach(file) === undefined) {
-            this.#app.config.setApprovedReach(file, reach);
-        }
-    }
-
     /**
      * What a load found that this version reaches further than the approved one (`checkReach`): of a staged version by
      * its files, of a held save by its digest. None when no load of these very files found more.
@@ -3799,7 +3774,7 @@ export class Customizations {
         const saved = this.#widerSaves.get(file);
 
         try {
-            return saved !== undefined && saved.digest === heldDigest(this.#folder, file)
+            return saved !== undefined && saved.digest === this.#sourcesOf(file).digest
                 ? saved.more
                 : [];
         } catch {

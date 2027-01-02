@@ -149,11 +149,15 @@ async function load(showcases: boolean): Promise<void> {
             world.tokens.set(name, token);
         }
 
-        // Each module of the fixture loads, on, in its app.
+        // Each module of the fixture has no approval record yet: it asks once. The owner approves it, and it loads,
+        // on, in its app.
         for (const [file, key] of Object.entries(made.activations)) {
             if (!showcases && SHOWCASE_FILES.has(file)) {
                 continue;
             }
+
+            assert.ok(world.app.loader.held(file), `${file} asks once`);
+            await world.app.loader.apply(file);
 
             const module = world.app.loader.list().find((each) => each.file === file);
 

@@ -1,18 +1,22 @@
 /**
- * The files that a drop-in's load may import, as the check before it read them (Astra and Opus round 4): each own file
- * and each root helper (`_*`) that is code or JSON, by its real path, with the SHA-256 of its bytes. Links are followed:
- * the real path and the target's bytes count. Other files (logs, data, caches) are no code: they are left out, and do not
- * count toward the limits. The import hook (`extension-document-imports.ts`) refuses any file of the folder, or of this
- * set, whose bytes are not these. Runs no module code.
+ * What a drop-in's load may import, and the digest that holds its saves (Opus round 5 of beta 5: the checked set is the
+ * set of files that a load really imports):
+ * - the module's own code files (`<module>.*` and all of `<module>/`), read now, by real path, links followed. JSON, late
+ *   and logs are not walked: JSON counts when a load imports it. A dangling link is left out.
+ * - the approved version's trace: each file that its load imported (in the folder or outside it), with the digest then.
+ *
+ * The import hook (`extension-document-imports.ts`) checks each file that a load imports against these, records the
+ * trace, and refuses new code from outside the module. Runs no module code.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_FILES } from "./extension-web.ts";
+import { MAX_FILE_BYTES, MAX_FILES } from "./extension-web.ts";
 import { MAX_TOTAL_BYTES } from "./module-edits.ts";
 
-/** Files that a load can import: code, and JSON. */
-export const LOADABLE = /\.(?:[cm]?[jt]s|json)$/i;
+/** Code files: what the folder walk reads, with the browser part's assets. JSON and late count only when imported. */
+export const CODE_FILE =
+    /\.(?:[cm]?[jt]s|[jt]sx|css|html?|svg|png|jpe?g|gif|webp|ico|woff2?|wasm)$/i;
 
 /** Whether names differ only in case on this machine's volumes: so on macOS (the default) and Windows. */
 const FOLDS = process.platform === "darwin" || process.platform === "win32";
@@ -25,40 +29,55 @@ export function pathKey(path: string): string {
     return FOLDS ? path.toLowerCase() : path;
 }
 
+/** 1 file of a trace: its real path, and the digest of its bytes. */
+export type Traced = { readonly real: string; readonly digest: string };
+
 const MAX_FOLDERS = 1000;
 
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
 /**
- * The checked set of `module` in the drop-in folder `directory`: the digest of each file by real path, and the real path
- * that each path the module can import resolved to (Astra round 5: a path is bound to its target and bytes). Throws, in
- * words, when it cannot be read whole.
+ * The module's own code files in the drop-in folder `directory`: the digest by path key of the real path, and each
+ * path (key) bound to the key of its real path (a link that points elsewhere later is refused). Throws, in words, when
+ * there is too much code to read.
  */
 export function checkedSources(
     directory: string,
     module: string,
-): { digests: Map<string, string>; paths: Map<string, string> } {
+): { digests: Map<string, string>; late: Map<string, string>; paths: Map<string, string> } {
     const found = new Map<string, string>();
+    const late = new Map<string, string>();
+    let lateBytes = 0;
     const paths = new Map<string, string>();
     const seen = new Set<string>();
     let bytes = 0;
     let folders = 0;
 
     const take = (path: string) => {
-        const real = pathKey(realpathSync.native(path));
-        const key = pathKey(path);
-        const before = paths.get(key);
+        let real: string;
 
-        // 2 names that differ only in case are 1 file where case folds, and 2 where it does not: refused.
-        if (before !== undefined && before !== real) {
-            throw new Error(`${path} differs only in case from another file of ${module}`);
-        }
-
-        paths.set(key, real);
-
-        if (found.has(real)) {
+        try {
+            real = realpathSync.native(path);
+        } catch {
+            // A dangling link: not code that can load. An import of it fails by itself.
             return;
         }
 
-        const content = readFileSync(realpathSync.native(path));
+        const key = pathKey(real);
+        const before = paths.get(pathKey(path));
+
+        // 2 names that differ only in case are 1 file where case folds, and 2 where it does not: refused.
+        if (before !== undefined && before !== key) {
+            throw new Error(`${path} differs only in case from another file of ${module}`);
+        }
+
+        paths.set(pathKey(path), key);
+
+        if (found.has(key)) {
+            return;
+        }
+
+        const content = readFileSync(real);
 
         bytes += content.length;
 
@@ -66,11 +85,17 @@ export function checkedSources(
             throw new Error(`${module} has too much code to check before its import`);
         }
 
-        found.set(real, createHash("sha256").update(content).digest("hex"));
+        found.set(key, sha(content));
     };
 
     const walk = (path: string) => {
-        const real = realpathSync.native(path);
+        let real: string;
+
+        try {
+            real = realpathSync.native(path);
+        } catch {
+            return;
+        }
 
         // A link back into a folder that was read already.
         if (seen.has(real)) {
@@ -93,49 +118,76 @@ export function checkedSources(
     };
 
     const visit = (path: string, name: string) => {
-        const stats = statSync(path);
+        let stats;
+
+        try {
+            stats = statSync(path);
+        } catch {
+            return;
+        }
 
         if (stats.isDirectory()) {
             walk(path);
-        } else if (stats.isFile() && LOADABLE.test(name) && !/\.(?:d|test)\.ts$/.test(name)) {
+        } else if (stats.isFile() && (CODE_FILE.test(name) || pathKey(name) === "pocket.json")) {
             take(path);
+        } else if (stats.isFile() && /\.json$/i.test(name)) {
+            // JSON that a load may import late: checked then, but no part of the digest (a module's own data).
+            lateFile(path, stats.size);
+        }
+    };
+
+    const lateFile = (path: string, size: number) => {
+        if (
+            size > MAX_FILE_BYTES ||
+            late.size >= MAX_FILES ||
+            (lateBytes += size) > MAX_TOTAL_BYTES
+        ) {
+            return;
+        }
+
+        try {
+            const real = realpathSync.native(path);
+
+            late.set(pathKey(real), sha(readFileSync(real)));
+            paths.set(pathKey(path), pathKey(real));
+        } catch {
+            // Gone: an import of it fails by itself.
         }
     };
 
     for (const entry of readdirSync(directory)) {
-        const path = join(directory, entry);
-        const own = entry === module || entry.startsWith(`${module}.`);
-        const helper = entry.startsWith("_");
-
-        if (!own && !helper) {
-            continue;
-        }
-
-        // A root helper: code only, and one that cannot be read is left out, so an import of it fails.
-        if (!own) {
-            if (LOADABLE.test(entry) && !/\.(?:d|test)\.ts$/.test(entry)) {
-                try {
-                    take(path);
-                } catch (error) {
-                    if (/too much code/.test(String(error))) {
-                        throw error;
-                    }
-                }
-            }
-
-            continue;
-        }
-
-        const stats = statSync(path);
-
-        if (stats.isDirectory()) {
-            if (entry === module) {
-                walk(path);
-            }
-        } else if (stats.isFile() && LOADABLE.test(entry) && !/\.(?:d|test)\.ts$/.test(entry)) {
-            take(path);
+        if (entry === module || entry.startsWith(`${module}.`)) {
+            visit(join(directory, entry), entry);
+        } else if (entry.startsWith("_") && CODE_FILE.test(entry)) {
+            // A shared helper that a load may import late: checked then. Only an imported one is in the digest.
+            lateFile(join(directory, entry), statSync(join(directory, entry)).size);
         }
     }
 
-    return { digests: found, paths };
+    return { digests: found, late, paths };
+}
+
+/** The digest of each file of a trace as it is on disk now: a file that is gone has none. */
+export function traceNow(trace: Readonly<Record<string, Traced>>): Map<string, string> {
+    const now = new Map<string, string>();
+
+    for (const [key, { real }] of Object.entries(trace)) {
+        try {
+            now.set(key, sha(readFileSync(real)));
+        } catch {
+            now.set(key, "gone");
+        }
+    }
+
+    return now;
+}
+
+/** The digest of each file of a trace, as it loaded. */
+export function traceDigests(trace: Readonly<Record<string, Traced>>): Map<string, string> {
+    return new Map(Object.entries(trace).map(([key, { digest }]) => [key, digest]));
+}
+
+/** The 1 digest of what a check read (`checkedSources` and `traceNow`), in the order of its keys. */
+export function sourcesDigest(sources: ReadonlyMap<string, string>): string {
+    return sha(Buffer.from(JSON.stringify([...sources].sort(([a], [b]) => (a < b ? -1 : 1)))));
 }

@@ -188,8 +188,6 @@ test("after the one-time adoption, a restart never approves a save that a reload
     );
     assert.equal(app.webs.live("mend.ts"), undefined);
 
-    // The first start of this data folder adopted what ran; this restart adopts nothing more.
-    assert.ok(app.config.approvalsAdopted());
     await app.close();
     app = await openApp(scriptedModel(), dataDir);
     assert.equal(app.webs.live("mend.ts"), undefined, "the refused save does not go live");
@@ -293,7 +291,7 @@ for (const [module, what] of [
         assert.doesNotMatch(result, /ran 2/, "the changed code did not run");
         assert.match(
             result,
-            /changed since it was checked|not one of the files that were checked|ran 1/,
+            /changed since it was checked|not one of the files that were checked|leads to another file|ran 1/,
         );
     });
 }

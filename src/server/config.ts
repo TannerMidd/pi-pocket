@@ -227,15 +227,10 @@ interface PocketConfig {
      */
     approvedReach?: Record<string, ModuleReach>;
     /**
-     * The one-time adoption is done: the first beta 5 start recorded the reach of each drop-in that ran (beta 4 had it
-     * on). From then on a missing record means "not approved", also at a start. Written after all the records.
+     * The files that the load of the approved version imported (Opus round 5 of beta 5), by drop-in file: each by the
+     * key of its real path, with the real path and the digest. A change to one of them is a change of the module.
      */
-    approvalsAdopted?: true;
-    /**
-     * The drop-ins that beta 4 had on, with the digest of their files, written once before any load of the first beta 5
-     * start: only these, with these very bytes, are adopted (`approvalsAdopted`). A retry uses the same list.
-     */
-    adoptionCandidates?: Record<string, string>;
+    approvedTraces?: Record<string, Record<string, { real: string; digest: string }>>;
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -773,12 +768,21 @@ export class ConfigStore {
         digest: string | undefined;
         powers: string[] | undefined;
         reach: ModuleReach | undefined;
+        trace: Record<string, { real: string; digest: string }> | undefined;
     } {
         return {
             digest: this.#config.approvedDigests?.[file],
             powers: this.#config.approvedPowers?.[file],
             reach: this.#config.approvedReach?.[file],
+            trace: this.#config.approvedTraces?.[file],
         };
+    }
+
+    /** The files that the load of the approved version imported (`approvedTraces`), if known. */
+    approvedTrace(
+        file: string,
+    ): Readonly<Record<string, { real: string; digest: string }>> | undefined {
+        return this.#config.approvedTraces?.[file];
     }
 
     /** Put a drop-in's approval back as `approvalOf` read it: a value that was not there goes. */
@@ -794,6 +798,7 @@ export class ConfigStore {
         this.#config.approvedDigests = put(this.#config.approvedDigests, approval.digest);
         this.#config.approvedPowers = put(this.#config.approvedPowers, approval.powers);
         this.#config.approvedReach = put(this.#config.approvedReach, approval.reach);
+        this.#config.approvedTraces = put(this.#config.approvedTraces, approval.trace);
         this.#saveOrRestore(before);
     }
 
@@ -805,6 +810,7 @@ export class ConfigStore {
         digest: string,
         powers: string[] | undefined,
         reach: ModuleReach | undefined,
+        trace?: Record<string, { real: string; digest: string }>,
     ): void {
         const before = { ...this.#config };
         const { [file]: _, ...others } = this.#config.approvedPowers ?? {};
@@ -816,39 +822,10 @@ export class ConfigStore {
             this.#config.approvedReach = { ...this.#config.approvedReach, [file]: reach };
         }
 
-        this.#saveOrRestore(before);
-    }
-
-    /** Whether the one-time adoption of what ran before beta 5 is done (`approvalsAdopted`). */
-    approvalsAdopted(): boolean {
-        return this.#config.approvalsAdopted === true;
-    }
-
-    /** The digest that a drop-in had at the first beta 5 start, if it is a candidate for the one-time adoption. */
-    adoptionCandidate(file: string): string | undefined {
-        return this.#config.adoptionCandidates?.[file];
-    }
-
-    /** Write the candidates of the one-time adoption, once: a list that exists stays as it is. */
-    setAdoptionCandidates(candidates: Record<string, string>): void {
-        if (this.#config.adoptionCandidates !== undefined || this.#config.approvalsAdopted === true) {
-            return;
+        if (trace !== undefined) {
+            this.#config.approvedTraces = { ...this.#config.approvedTraces, [file]: trace };
         }
 
-        const before = { ...this.#config };
-
-        this.#config.adoptionCandidates = candidates;
-        this.#saveOrRestore(before);
-    }
-
-    setApprovalsAdopted(): void {
-        if (this.#config.approvalsAdopted === true) {
-            return;
-        }
-
-        const before = { ...this.#config };
-
-        this.#config.approvalsAdopted = true;
         this.#saveOrRestore(before);
     }
 

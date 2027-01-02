@@ -5,10 +5,10 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { LOADABLE, pathKey } from "./checked-sources.ts";
+import { pathKey, type Traced } from "./checked-sources.ts";
 import { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkNames } from "./dropin-digest.ts";
 import { MAX_FILES } from "./extension-web.ts";
@@ -53,11 +53,33 @@ type Owner = {
 };
 
 type Expected = {
+    /** The digest of each file that may load as it is: the module's code files, and the approved trace. */
     readonly digests: ReadonlyMap<string, string>;
+    /** The key of the drop-in folder, and the module's name in it. */
     readonly folder: string;
-    /** Each path that the module can import, and the real path that it resolved to at the check. */
+    readonly module: string;
+    /** Each path that the module can import, and the key of the real path that it resolved to at the check. */
     readonly paths: ReadonlyMap<string, string>;
+    /** The owner's card approved this load: code from outside the module may load, and joins the trace. */
+    readonly record: boolean;
+    /** Its saves go live with no card: a new file of its own may load, and joins the trace, until it is live. */
+    readonly open: boolean;
+    readonly state: { live: boolean };
+    /** Each file that this load imported (Opus round 5): the approved record keeps it. */
+    readonly trace: Map<string, Traced>;
 };
+
+/** A load imported code from outside its module that no approval covers: the card lists these files. */
+export class OutsideCode extends Error {
+    readonly paths: readonly string[];
+
+    constructor(paths: readonly string[]) {
+        super(
+            `it imports code from outside its folder that was not approved: ${paths.join(", ")}. The version before stays: turn it on again to approve it`,
+        );
+        this.paths = paths;
+    }
+}
 
 /** The real path of a file, or undefined when it is not there. */
 function realOf(path: string): string | undefined {
@@ -68,9 +90,33 @@ function realOf(path: string): string | undefined {
     }
 }
 
+/** Pi Pocket's own install, with its packages: the only code that a drop-in's load imports unchecked. */
+let exemptRoots: readonly string[] | undefined;
+
+function exempt(real: string): boolean {
+    exemptRoots ??= [
+        ...new Set(
+            [
+                fileURLToPath(new URL("../../", import.meta.url)),
+                fileURLToPath(new URL("../../node_modules/", import.meta.url)),
+            ].flatMap((path) => {
+                const found = realOf(path);
+
+                return found === undefined ? [] : [pathKey(found.replace(/[\\/]$/, ""))];
+            }),
+        ),
+    ];
+
+    const key = pathKey(real);
+
+    return exemptRoots.some((root) => key === root || key.startsWith(root + sep));
+}
+
 /**
- * Fail closed (Astra and Opus round 4): a file that is code or JSON, in the drop-in folder or in the checked set, loads
- * only with the checked bytes. Throws for any other. Answers the bytes to load, read once.
+ * Fail closed (Opus round 5: the checked set is the set of files that a load really imports). Each file that the load
+ * imports, in every format, is checked and traced, except Pi Pocket's own install. A file in the checked set loads only
+ * with its bytes. A new file of the module (its folder, or a root helper) may load when its saves go live with no card;
+ * a new file from outside the module only after a card (`OutsideCode`). Answers the bytes to load, read once.
  */
 function checkedBytes(
     expected: Expected,
@@ -78,30 +124,91 @@ function checkedBytes(
     source: Uint8Array | undefined,
 ): Uint8Array | undefined {
     const actual = realOf(path) ?? path;
-    const real = pathKey(actual);
-    const inFolder =
-        (real === expected.folder || real.startsWith(expected.folder + sep)) &&
-        !real.split(sep).includes("node_modules");
 
-    // A package is not the drop-in's code: it is not checked here.
-    if (!inFolder && !expected.digests.has(real)) {
+    if (exempt(actual)) {
         return undefined;
     }
 
     const bytes = source ?? readFileSync(actual);
-    const want = expected.digests.get(real);
 
-    if (want === undefined || want !== createHash("sha256").update(bytes).digest("hex")) {
-        const name = inFolder ? relative(expected.folder, real).split(sep).join("/") : real;
+    checkTraced(expected, actual, createHash("sha256").update(bytes).digest("hex"));
 
+    return bytes;
+}
+
+/** Check 1 file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
+function checkTraced(expected: Expected, actual: string, digest: string): void {
+    const key = pathKey(actual);
+    const want = expected.digests.get(key);
+    const inFolder = key.startsWith(expected.folder + sep);
+    const name = inFolder ? relative(expected.folder, key).split(sep).join("/") : actual;
+
+    if (want !== undefined && want !== digest) {
         throw new Error(
-            want === undefined
-                ? `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`
+            /\.json$/i.test(key)
+                ? `${name} changed since it was checked: read data files with fs, do not import them. The version before stays`
                 : `${name} changed since it was checked: the version before stays, and the new files are a new save`,
         );
     }
 
-    return bytes;
+    if (want === undefined) {
+        const top = name.split("/")[0] ?? "";
+        const module = pathKey(expected.module);
+        const own =
+            inFolder &&
+            (top === module ||
+                top.startsWith(`${module}.`) ||
+                (top.startsWith("_") && !name.includes("/")));
+
+        // New code from outside the module: only the owner approves it. A new file of its own: only while a version
+        // whose saves go live with no card loads. Once it is live, a file that the check did not read never loads.
+        if (!own && (!expected.record || expected.state.live)) {
+            throw new OutsideCode([actual]);
+        }
+
+        if (own && (expected.state.live || !(expected.open || expected.record))) {
+            throw new Error(
+                `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`,
+            );
+        }
+    }
+
+    expected.trace.set(key, { real: actual, digest });
+}
+
+/** What each file that a drop-in's load imported loaded as (Node keeps it), by URL; and what each file imported. */
+const loadedFiles = new Map<string, Traced>();
+const importsOf = new Map<string, Set<string>>();
+
+/** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
+const latest = new Map<string, Expected>();
+
+/**
+ * What a file checks against: its load's, or, for a file that Node keeps across loads (no version in its URL), the
+ * newest load's of its module (Neon round 5).
+ */
+function expectedFor(owner: Owner | undefined, url: string | undefined): Expected | undefined {
+    if (owner?.expected === undefined || url === undefined || /[?&]v=/.test(url)) {
+        return owner?.expected;
+    }
+
+    return latest.get(`${owner.scope.directory}\0${owner.module}`) ?? owner.expected;
+}
+
+/** Check and trace a file that runs from Node's cache, and the files that it imported, with what loaded then. */
+function traceCached(expected: Expected, url: string, seen = new Set<string>()): void {
+    const was = loadedFiles.get(url);
+
+    if (was === undefined || seen.has(url)) {
+        return;
+    }
+
+    seen.add(url);
+    checkTraced(expected, was.real, was.digest);
+
+    for (const child of importsOf.get(url) ?? []) {
+        traceCached(expected, child, seen);
+    }
 }
 
 const scopes = new Map<string, Scope>();
@@ -145,14 +252,32 @@ export function dropInEntry(directory: string, file: string, version: string): s
  */
 export function expectSources(
     url: string,
-    digests: ReadonlyMap<string, string>,
+    capture: {
+        readonly sources: ReadonlyMap<string, string>;
+        readonly sourcePaths: ReadonlyMap<string, string>;
+        readonly trace: Map<string, Traced>;
+        readonly record: boolean;
+        readonly open: boolean;
+        readonly state: { live: boolean };
+    },
     directory: string,
-    paths: ReadonlyMap<string, string> = new Map(),
+    module: string,
 ): void {
     const owner = owners.get(url);
 
     if (owner !== undefined) {
-        owner.expected = { digests, folder: pathKey(realOf(directory) ?? directory), paths };
+        owner.expected = latest
+            .set(`${owner.scope.directory}\0${owner.module}`, {
+                digests: capture.sources,
+                folder: pathKey(realOf(directory) ?? directory),
+                module,
+                paths: capture.sourcePaths,
+                record: capture.record,
+                open: capture.open,
+                state: capture.state,
+                trace: capture.trace,
+            })
+            .get(`${owner.scope.directory}\0${owner.module}`)!;
     }
 }
 
@@ -332,7 +457,9 @@ export function documentImports(
                     ? specifier
                     : parent !== undefined && specifier.startsWith(".")
                       ? new URL(specifier, context.parentURL).href
-                      : undefined;
+                      : parent !== undefined && isAbsolute(specifier)
+                        ? pathToFileURL(specifier).href
+                        : undefined;
                 const requested =
                     requestedUrl === undefined
                         ? undefined
@@ -343,59 +470,73 @@ export function documentImports(
                     parent !== undefined && resolved.url.startsWith(parent.root)
                         ? parent
                         : (requested ?? ownerOf(resolved.url));
+                const expected = expectedFor(parent, context.parentURL);
 
-                // A link in the folder resolves to its target: its real path must be one that was checked (fail closed).
-                if (
-                    parent?.expected !== undefined &&
-                    requestedUrl?.startsWith("file:") === true &&
-                    resolved.url.startsWith("file:")
-                ) {
+                if (expected !== undefined && resolved.url.startsWith("file:")) {
                     const resolvedReal = realOf(fileURLToPath(resolved.url));
-                    const real = resolvedReal === undefined ? undefined : pathKey(resolvedReal);
-                    const requestedPath = pathKey(fileURLToPath(requestedUrl));
-                    const requestedActual = realOf(fileURLToPath(requestedUrl));
-                    const requestedReal =
-                        requestedActual === undefined ? undefined : pathKey(requestedActual);
-                    const { folder, digests, paths } = parent.expected;
-                    const inFolder = (path: string) =>
-                        (path === folder || path.startsWith(folder + sep)) &&
-                        !path.split(sep).includes("node_modules");
 
-                    // The path binds to the target that it had at the check: a link that points elsewhere now is refused,
-                    // also to another checked file (Astra round 5).
-                    const bound = paths.get(requestedPath);
-
-                    if (
-                        inFolder(requestedPath) &&
-                        LOADABLE.test(requestedPath) &&
-                        paths.size > 0 &&
-                        (bound === undefined || bound !== requestedReal)
-                    ) {
-                        throw new Error(
-                            `${specifier} is not one of the files that were checked before this load, or it leads elsewhere now: the version before stays`,
+                    // The path binds to the target that it had at the check: a link that points elsewhere now is
+                    // refused, also to another checked file (Astra round 5).
+                    if (requestedUrl?.startsWith("file:") === true) {
+                        const requestedPath = pathKey(
+                            fileURLToPath(requestedUrl).split(/[?#]/)[0]!,
                         );
+                        const requestedActual = realOf(fileURLToPath(requestedUrl));
+                        const bound = expected.paths.get(requestedPath);
+
+                        if (
+                            bound !== undefined &&
+                            (requestedActual === undefined || bound !== pathKey(requestedActual))
+                        ) {
+                            throw new Error(
+                                `${specifier} leads to another file than the one that was checked before this load: the version before stays`,
+                            );
+                        }
+
+                        if (
+                            requestedActual !== undefined &&
+                            resolvedReal !== undefined &&
+                            pathKey(requestedActual) !== pathKey(resolvedReal)
+                        ) {
+                            throw new Error(
+                                `${specifier} changed since it was checked: the version before stays`,
+                            );
+                        }
                     }
 
-                    if (
-                        requestedReal !== undefined &&
-                        (inFolder(requestedPath) || inFolder(requestedReal)) &&
-                        LOADABLE.test(requestedReal) &&
-                        !digests.has(requestedReal)
-                    ) {
-                        throw new Error(
-                            `${specifier} is not one of the files that were checked before this load: the version before stays`,
-                        );
+                    // A file that Node loaded before runs from its cache: no load follows, so it is checked and
+                    // traced here, with what loaded then, and so are the files that it imported (Opus round 5).
+                    if (resolvedReal !== undefined && !exempt(resolvedReal)) {
+                        traceCached(expected, resolved.url);
+
+                        // Each file that this load imports, outside the folder too: checked when it loads.
+                        const known = owners.get(resolved.url);
+
+                        if (known === undefined) {
+                            const from = owner ?? parent!;
+
+                            owners.set(resolved.url, {
+                                scope: from.scope,
+                                module: from.module,
+                                root:
+                                    owner !== undefined && resolved.url.startsWith(owner.root)
+                                        ? owner.root
+                                        : new URL("./", resolved.url).href,
+                                expected,
+                            });
+                        } else if (!loadedFiles.has(resolved.url)) {
+                            known.expected = expected;
+                        }
+
+                        if (context.parentURL !== undefined) {
+                            const children = importsOf.get(context.parentURL) ?? new Set<string>();
+
+                            children.add(resolved.url);
+                            importsOf.set(context.parentURL, children);
+                        }
                     }
 
-                    if (
-                        requestedReal !== undefined &&
-                        real !== undefined &&
-                        real !== requestedReal
-                    ) {
-                        throw new Error(
-                            `${specifier} changed since it was checked: the version before stays`,
-                        );
-                    }
+                    return resolved;
                 }
 
                 if (owner !== undefined && resolved.url.startsWith("file:")) {
@@ -421,8 +562,10 @@ export function documentImports(
                 const loaded = nextLoad(url, context);
                 const owner = owners.get(url);
 
+                const expected = expectedFor(owner, url);
+
                 // The checked bytes only, for every format (ESM, CommonJS, JSON): fail closed (`checkedBytes`).
-                if (owner?.expected !== undefined && url.startsWith("file:")) {
+                if (expected !== undefined && url.startsWith("file:")) {
                     const source = loaded.source;
                     const given =
                         source == null
@@ -437,14 +580,15 @@ export function documentImports(
                                       source.byteLength,
                                   );
                     const path = fileURLToPath(url);
+                    const bytes = checkedBytes(expected, path, given);
 
-                    if (LOADABLE.test(path)) {
-                        const bytes = checkedBytes(owner.expected, path, given);
+                    if (bytes !== undefined) {
+                        loadedFiles.set(url, expected.trace.get(pathKey(realOf(path) ?? path))!);
+                    }
 
-                        // Node reads a CommonJS source itself: give it the checked bytes instead.
-                        if (bytes !== undefined && given === undefined) {
-                            return { ...loaded, source: bytes };
-                        }
+                    // Node reads a CommonJS source itself: give it the checked bytes instead.
+                    if (bytes !== undefined && given === undefined) {
+                        return { ...loaded, source: bytes };
                     }
                 }
 

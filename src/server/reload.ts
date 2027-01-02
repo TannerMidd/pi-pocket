@@ -42,6 +42,7 @@ import {
     writeStatus,
 } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
+import { pathKey, type Traced } from "./checked-sources.ts";
 import {
     documentImports,
     dropInEntry,
@@ -900,15 +901,6 @@ export class ExtensionLoader {
         // One limit for them all: modules that hang cannot each hold up the start by the whole of it.
         const spent = Date.now() + this.#loadLimitMs;
 
-        // Before any load: what beta 4 had on, the candidates of the one-time adoption (written once).
-        if (this.#dropIn !== undefined) {
-            this.#powers?.starting(
-                this.#modules()
-                    .filter((each) => each.directory === this.#dropIn && this.#isOn(each))
-                    .map((each) => each.file),
-            );
-        }
-
         for (const module of this.#modules()) {
             // The server stopping during its start: the modules not loaded yet stay so.
             if (this.#closed) {
@@ -961,11 +953,6 @@ export class ExtensionLoader {
                     `Extension ${module.file} failed to load: ${describe(error)}`,
                 );
             }
-        }
-
-        // After every record of this start: a crash before it runs the adoption again.
-        if (!this.#closed && this.#dropIn !== undefined) {
-            this.#powers?.started();
         }
 
         this.#tellStatus();
@@ -2805,17 +2792,9 @@ export class ExtensionLoader {
 
             capture = gate.capture;
 
-            // The import loads the checked bytes only: an own file or helper that changed since fails its import. When
-            // they cannot be read whole, nothing loads: it never runs unchecked.
-            if (capture?.sourcesError !== undefined) {
-                throw new HttpError(
-                    409,
-                    `${file} could not be checked before its import, so it did not load: ${capture.sourcesError}. The version before stays.`,
-                );
-            }
-
-            if (capture !== undefined && capture.sources !== undefined) {
-                expectSources(url, capture.sources, module.directory, capture.sourcePaths);
+            // The import loads the checked bytes only, and traces each file that it imports (`expectSources`).
+            if (capture !== undefined) {
+                expectSources(url, capture, module.directory, file.replace(/\.ts$/, ""));
             }
         }
 
@@ -3293,8 +3272,23 @@ export class ExtensionLoader {
 
             const reached = part === undefined ? undefined : this.#reaches.get(part);
 
+            // A staged version loaded from its staged bytes, which are in place now: they are its trace.
+            if (capture !== undefined && capture.trace.size === 0 && staged) {
+                for (const [path, digest] of sources.digests) {
+                    const real = digest === undefined ? undefined : realOf(path);
+
+                    if (real !== undefined) {
+                        capture.trace.set(pathKey(real), { real, digest: digest! });
+                    }
+                }
+            }
+
             // The files that the check before the import read (or the staged files, once in place): never a new read.
             this.#powers?.loaded(file, capture, reached?.reach, reached?.approved ?? false);
+
+            if (capture !== undefined) {
+                capture.state.live = true;
+            }
         }
 
         if (staged && sources.graph !== undefined) {
@@ -3968,12 +3962,20 @@ export type Capture = {
     readonly files: ReadonlyMap<string, Buffer> | undefined;
     /** The shared helpers that its own files import, as they were read, by name: a rollback puts them back too. */
     readonly helpers?: ReadonlyMap<string, Buffer>;
-    /** The digest of each own file and root helper, by real path, as the check read it: the import loads only these. */
-    readonly sources: ReadonlyMap<string, string> | undefined;
-    /** The real path that each path the module can import resolved to at the check: a changed link is refused. */
-    readonly sourcePaths?: ReadonlyMap<string, string>;
-    /** Why they could not be read whole: then the load is refused. */
-    readonly sourcesError?: string;
+    /** The digest of its own code files and the shared helpers that they name, by path key, as the check read them. */
+    readonly mine: ReadonlyMap<string, string>;
+    /** The digest of each own code file and traced file, by path key, as the check read it (`checked-sources.ts`). */
+    readonly sources: ReadonlyMap<string, string>;
+    /** The key of the real path that each own path resolved to at the check: a changed link is refused. */
+    readonly sourcePaths: ReadonlyMap<string, string>;
+    /** What this load imports, filled by the import hook: the approved record keeps it once the version is live. */
+    readonly trace: Map<string, Traced>;
+    /** The owner approved this load (a card, or the switch): code from outside the module may join the trace. */
+    readonly record: boolean;
+    /** Its saves go live with no card: a new file of its own may join the trace, until the version is live. */
+    readonly open: boolean;
+    /** The version is live: a file that the check did not read is refused from then on. */
+    readonly state: { live: boolean };
     /** The manifest file as the check read it (`<module>/pocket.json`, or none): what the load reads after its import. */
     readonly manifest: ReadonlyMap<string, Buffer>;
     /** The module's manifest as the check found it (declared, derived, or none). */
@@ -3993,10 +3995,6 @@ type Powers = {
     ): { app?: string; capture?: Capture };
     /** Whether the files in the folder are still the ones that `capture` read. */
     same(file: string, capture: Capture): boolean;
-    /** A start loaded every drop-in that is on: the one-time adoption of what ran before is done. */
-    started(): void;
-    /** Before any load of a start: the drop-ins that are on, the candidates of the one-time adoption. */
-    starting(files: readonly string[]): void;
     /** What a staged version's files are once they are in place and still the same; undefined when they are not. */
     captureStaged(file: string, files: ReadonlyMap<string, Buffer>): Capture | undefined;
     /**
@@ -4250,6 +4248,14 @@ interface HelperGraph {
 }
 
 /** The digest of a file's bytes, or undefined when it cannot be read. */
+function realOf(path: string): string | undefined {
+    try {
+        return realpathSync.native(path);
+    } catch {
+        return undefined;
+    }
+}
+
 function digestOf(path: string): string | undefined {
     try {
         return createHash("sha256").update(readFileSync(path)).digest("hex");
