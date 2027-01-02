@@ -1080,3 +1080,67 @@ test("Opus R6: with the switch off, a staged edit that reaches further is named 
     await s.done();
     assert.equal(app.config.approvedReach("routed.ts")?.routes["GET data"], "view");
 });
+
+for (const held of [true, false]) {
+    test(`Astra wider: a knot action that no longer asks first, or a new one with no warning, asks with a card (${held ? "a held save, then a draft" : "a draft"})`, async () => {
+        const module = held ? "knotsheld" : "knotsnew";
+        const appName = `${module}s`;
+
+        const files = (version: string) => {
+            const changed = version !== "1";
+            const push =
+                held || changed
+                    ? 'push: { capability: "read", handler: () => ({ pushed: true }) },'
+                    : "";
+            const code = `web.defineKnotType({ name: "note", schemaVersion: 1, title: "Note", description: "", category: "content", capabilities: { read: { label: "Read", atLeast: "viewer" } }, actions: { ${push} peek: { capability: "read", handler: () => ({}) } }, storage: { mode: "envelope" } });`;
+            const actions = changed
+                ? { push: { inspector: true } }
+                : held
+                  ? { push: { inspector: true, danger: "Ask before sending" } }
+                  : {};
+
+            return {
+                ...moduleFiles(module, appName, code, version),
+                [`${module}/pocket.json`]: JSON.stringify({
+                    name: module,
+                    app: appName,
+                    api: 3,
+                    knots: { note: { actions } },
+                }),
+            };
+        };
+
+        const s = await session();
+        const unasked = "knot-action:note.push:unasked";
+
+        await turnedOn(s, module, appName, files("1"));
+        assert.ok(said(module).includes("setup 1"), "version 1 runs");
+        assert.ok(!(app.config.approvedPowers(`${module}.ts`) ?? []).includes(unasked));
+
+        if (held) {
+            // A direct save removes the action's warning: held, also for the owner's Reload.
+            writeFileSync(
+                join(dropIns, module, "pocket.json"),
+                files("2")[`${module}/pocket.json`]!,
+            );
+            assert.equal((await post(`extensions/${module}.ts/reload`, {})).status, 409);
+            assert.ok(app.loader.held(`${module}.ts`));
+        }
+
+        // Pi begins (from the held files, if any), drafts version 2, and applies the app: a card comes.
+        await s.send({ action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, files("2"));
+
+        const card = await s.ask({ action: "apply", app: appName, summary: "New" });
+
+        assert.ok(card, "a card");
+        await post(`approvals/${encodeURIComponent(card.id)}`, { source: "app", allow: false });
+        await s.done();
+        assert.ok(
+            !(app.config.approvedPowers(`${module}.ts`) ?? []).includes(unasked),
+            "not approved",
+        );
+        assert.ok(!said(module).includes("setup 2"), "version 2 did not go live");
+    });
+}
