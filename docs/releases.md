@@ -2,7 +2,7 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [1.0.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.5) · 8 ideas. 1 card.** Building and running an extension takes fewer ideas and fewer taps. An app on Pi Pocket now uses [8 core ideas](extensions/model.md), where beta 4 had at least 46, and its approval and safety rules stay.
+**Latest beta: [1.0.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.5) · Fewer parts. Same power.** Building and running an extension takes fewer ideas and fewer taps. An app on Pi Pocket now uses [8 core ideas](extensions/model.md), where beta 4 had at least 46, and its approval and safety rules stay.
 
 > [!WARNING]
 > **Before you update, quit Pi Pocket and copy your whole data folder** (`~/.pi-pocket`, or the folder you gave to `--data`). The update is one-way: [Knots](knots.md) move to new host tables, and 1.0.0-beta.4 may not read the new data.
