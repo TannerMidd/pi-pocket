@@ -532,7 +532,7 @@ export function packageStage(
 }
 
 /**
- * A direct save that the owner's card approved becomes a staged change (Astra 5): its files go to the staged folder, and
+ * A direct save that the owner's card approved becomes a staged change: its files go to the staged folder, and
  * the files of the version that runs (`running`, as they were when it loaded) go back in place. Then the normal staged
  * apply tries it, puts it live in 1 step, and keeps what ran for its Undo. The saved files are in the draft first, so a
  * crash between the steps loses nothing. Returns the staged change.
@@ -592,7 +592,7 @@ export function stageSaved(
     try {
         return readStage(directory, file);
     } catch (error) {
-        // It cannot be a staged change: the saved files go back in place, and the new draft goes (Opus R3).
+        // It cannot be a staged change: the saved files go back in place, and the new draft goes.
         place(running, saved);
         rmSync(files, { recursive: true, force: true });
         rmSync(join(folder, "base.json"), { force: true });

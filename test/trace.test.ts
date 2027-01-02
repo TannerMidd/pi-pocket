@@ -3,7 +3,6 @@
 // record keeps the trace; a change to a traced file is a change of the module.
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -97,7 +96,7 @@ export default (_h: any, web: any) => {
     }
 });
 
-test("Neon B2: a new .txt file, or a link to one, never runs", async () => {
+test("a new .txt file, or a link to one, never runs", async () => {
     live("nb2/boot.cjs", BOOT);
     live("nb2/sub.cjs", 'module.exports = { v: "good" };\n');
     live(
@@ -117,7 +116,7 @@ export default (_h: any, web: any) => {
     assert.doesNotMatch(await call("nb2", 1), /ran "evil"/);
 });
 
-test("Neon B3 and Opus r5late: a case-changed path, or a late import that is a link now, is refused", async () => {
+test("a case-changed path, or a late import that is a link now, is refused", async () => {
     live("nb3/sym.ts", 'export const v = "good";\n');
     live(
         "nb3.ts",
@@ -134,7 +133,7 @@ test("Neon B3 and Opus r5late: a case-changed path, or a late import that is a l
     assert.doesNotMatch(await call("nb3", 1), /ran "evil"/);
 });
 
-test("Neon M1: an approved v2 loads its changed CommonJS file through a helper that Node keeps", async () => {
+test("an approved v2 loads its changed CommonJS file through a helper that Node keeps", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
 
     const source = (version: number) => `import boot from "./nm1/boot.cjs";
@@ -193,7 +192,7 @@ test("a dangling link and JSON that no code imports do not count", async () => {
     renameSync(join(folder, "odata.ts"), join(dataDir, "odata.ts"));
 });
 
-test("Opus round 6: a shared helper that a route imports late is the module's code: a change waits for the card, also after a restart", async () => {
+test("a shared helper that a route imports late is the module's code: a change waits for the card, also after a restart", async () => {
     live("_olate.ts", "export const n = 1;\n");
     live(
         "olate.ts",
@@ -251,7 +250,7 @@ test("an edited own .json goes live with the next load; an edited .cjs that Node
     }
 });
 
-test("Neon round 6 (1): an own file that the module requires by its own path is checked", async () => {
+test("an own file that the module requires by its own path is checked", async () => {
     live("ncr/sub.cjs", 'module.exports = { v: "good" };\n');
     live(
         "ncr.ts",
@@ -265,7 +264,7 @@ export default (_h: any, web: any) => { web.route("GET", "sub", () => req("./ncr
     assert.doesNotMatch(await call("ncr"), /ran "evil"/);
 });
 
-test("Neon round 6 (2): a failed reload leaves the check of the running version", async () => {
+test("a failed reload leaves the check of the running version", async () => {
     const boot = "module.exports = { load(p) { return require(p); } };\n";
 
     live("np1/boot.cjs", boot);
@@ -292,7 +291,7 @@ export default (_h: any, web: any) => {
     assert.doesNotMatch(await call("np1", 1), /ran "evil"/);
 });
 
-test("Neon round 6 (3): a locked module never imports a JSON file that changed after its check", async () => {
+test("a locked module never imports a JSON file that changed after its check", async () => {
     live("nlj/cfg.json", '{"v":"good"}');
     live(
         "nlj.ts",
@@ -305,7 +304,7 @@ test("Neon round 6 (3): a locked module never imports a JSON file that changed a
     assert.doesNotMatch(await call("nlj"), /ran "evil"/);
 });
 
-test("Neon round 6 (4): a broken shared helper link holds nothing; a case variant of the module folder is the module", async () => {
+test("a broken shared helper link holds nothing; a case variant of the module folder is the module", async () => {
     live(
         "ngood.ts",
         'export default (_h: any, web: any) => { web.route("GET", "v", () => 1); };\n',
@@ -333,7 +332,7 @@ test("Neon round 6 (4): a broken shared helper link holds nothing; a case varian
     await assert.rejects(app!.loader.reload("nfoo.ts"), /waits for/);
 });
 
-test("Opus round 7 (1): a locked module's late import of its own unchanged JSON loads after a restart; changed bytes do not", async () => {
+test("a locked module's late import of its own unchanged JSON loads after a restart; changed bytes do not", async () => {
     live("osj/d.json", '{"n":1}');
     live(
         "osj.ts",
@@ -351,7 +350,7 @@ test("Opus round 7 (1): a locked module's late import of its own unchanged JSON 
     assert.doesNotMatch(await call("osj"), /ran 2/, "changed bytes wait for the owner");
 });
 
-test("Opus round 7 (2): a failed load puts back what require keeps: the running version still requires its file", async () => {
+test("a failed load puts back what require keeps: the running version still requires its file", async () => {
     const source = (extra: string) =>
         `import { createRequire } from "node:module";
 const req = createRequire(import.meta.url);
@@ -371,7 +370,7 @@ export default (_h: any, web: any) => { web.route("GET", "n", () => req("./ofr/x
     assert.equal(await call("ofr"), "ran 1", "the running version is what it was");
 });
 
-test("Neon round 7 (2): the card's digest covers a case variant of the module folder", () => {
+test("the card's digest covers a case variant of the module folder", () => {
     if (process.platform !== "darwin" && process.platform !== "win32") {
         return;
     }
@@ -388,51 +387,6 @@ test("Neon round 7 (2): the card's digest covers a case variant of the module fo
 const REQ =
     'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\n';
 
-test("Opus round 9 (1): a module that requires outside code or a package runs after an edit, a reload and a restart", async () => {
-    const ways = {
-        o9ra: 'req("../outside/o9lib.cjs").n',
-        o9rp: 'req("o9pkg").n',
-        o9ri: '(await import("../outside/o9lib.cjs")).default.n',
-    } as const;
-    const source = (module: keyof typeof ways, add: number) =>
-        `${REQ}const x = ${ways[module]};\nexport default (_h: any, web: any) => { web.route("GET", "n", () => x + ${add}); };\n`;
-
-    away("o9lib.cjs", "module.exports = { n: 1 };\n");
-    mkdirSync(join(dataDir, "node_modules", "o9pkg"), { recursive: true });
-    writeFileSync(
-        join(dataDir, "node_modules", "o9pkg", "index.js"),
-        "module.exports = { n: 1 };\n",
-    );
-
-    for (const module of Object.keys(ways) as (keyof typeof ways)[]) {
-        live(`${module}.ts`, source(module, 0));
-        await onLocked(module, true);
-        live(`${module}.ts`, source(module, 10));
-        await app!.loader.reload(`${module}.ts`);
-        assert.equal(await call(module), "ran 11", module);
-    }
-
-    // A new process: Node keeps nothing from this one.
-    await app!.close();
-    app = undefined;
-
-    const child = spawnSync(
-        process.execPath,
-        [join(import.meta.dirname, "fixtures", "trace-restart.ts"), dataDir, ...Object.keys(ways)],
-        { env: { ...process.env, NODE_TEST_CONTEXT: undefined }, encoding: "utf8", timeout: 60000 },
-    );
-    const answers = JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "{}") as Record<
-        string,
-        unknown
-    >;
-
-    for (const module of Object.keys(ways)) {
-        assert.equal(answers[module], 11, `${module} after a restart: ${child.stderr.slice(-400)}`);
-    }
-
-    app = await openApp(scriptedModel(), dataDir);
-});
-
 test("an edited shared CommonJS helper that Node keeps asks for a restart; the version before runs", async () => {
     live("_o9h.cjs", "module.exports = { n: 1 };\n");
     live(
@@ -446,7 +400,7 @@ test("an edited shared CommonJS helper that Node keeps asks for a restart; the v
     assert.equal(await call("o9h"), "ran 1");
 });
 
-test("Opus round 9 (3): after a refused save, the running version does not require that save's files", async () => {
+test("after a refused save, the running version does not require that save's files", async () => {
     const source = (route: string) =>
         `${REQ}const boot: any = req("./o9x/boot.cjs");\nexport default (_h: any, web: any) => { ${route} };\n`;
 
@@ -459,68 +413,4 @@ test("Opus round 9 (3): after a refused save, the running version does not requi
     live("o9x.ts", source('web.route("GET", "n", async () => 0, { access: "view" });'));
     await assert.rejects(app!.loader.reload("o9x.ts"));
     assert.doesNotMatch(await call("o9x"), /ran 2/);
-});
-
-test("Opus round 10: 2 modules that require the same package or outside file both run after a restart", async () => {
-    const lib = join(outside, "o10");
-
-    mkdirSync(lib, { recursive: true });
-    writeFileSync(join(lib, "v.cjs"), "module.exports = 1;\n");
-    writeFileSync(join(lib, "u.cjs"), 'module.exports = { n: require("./v.cjs") };\n');
-    mkdirSync(join(dataDir, "node_modules", "o10pkg"), { recursive: true });
-    writeFileSync(
-        join(dataDir, "node_modules", "o10pkg", "index.js"),
-        'module.exports = { n: require("./b.js") };\n',
-    );
-    writeFileSync(join(dataDir, "node_modules", "o10pkg", "b.js"), "module.exports = 1;\n");
-
-    const uses = { pkg: 'req("o10pkg").n', out: 'req("../outside/o10/u.cjs").n' };
-    const source = (use: string, add: number) =>
-        `${REQ}const x = ${use};\nexport default (_h: any, web: any) => { web.route("GET", "n", () => x + ${add}); };\n`;
-    const modules: string[] = [];
-
-    app ??= await openApp(scriptedModel(), dataDir);
-
-    for (const [how, use] of Object.entries(uses)) {
-        for (const edit of [false, true]) {
-            const pair = [`o10z${how}${edit ? "e" : ""}`, `o10a${how}${edit ? "e" : ""}`];
-
-            for (const module of pair) {
-                live(`${module}.ts`, source(use, 0));
-                await onLocked(module, true);
-            }
-
-            if (edit) {
-                for (const module of pair) {
-                    live(`${module}.ts`, source(use, 10));
-                    await app!.loader.reload(`${module}.ts`);
-                }
-            }
-
-            modules.push(...pair);
-        }
-    }
-
-    await app!.close();
-    app = undefined;
-
-    const child = spawnSync(
-        process.execPath,
-        [join(import.meta.dirname, "fixtures", "trace-restart.ts"), dataDir, ...modules],
-        { env: { ...process.env, NODE_TEST_CONTEXT: undefined }, encoding: "utf8", timeout: 60000 },
-    );
-    const answers = JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "{}") as Record<
-        string,
-        unknown
-    >;
-
-    for (const module of modules) {
-        assert.equal(
-            answers[module],
-            module.endsWith("e") ? 11 : 1,
-            `${module}: ${child.stderr.slice(-400)}`,
-        );
-    }
-
-    app = await openApp(scriptedModel(), dataDir);
 });

@@ -540,7 +540,7 @@ export class ExtensionLoader {
                     return undefined;
                 }
 
-                const app = options.holdSave!(file, "save");
+                const app = options.holdSave!(file);
 
                 if (app !== undefined) {
                     this.#hold(file, app, "the version before still runs");
@@ -568,7 +568,7 @@ export class ExtensionLoader {
 
                 const capture = gate.capture;
 
-                // A browser save that went live within the approved powers: its files are the approved ones (Opus R5).
+                // A browser save that went live within the approved powers: its files are the approved ones.
                 return () => {
                     if (capture !== undefined && powers.same(file, capture)) {
                         powers.loaded(file, capture, undefined, false);
@@ -915,9 +915,7 @@ export class ExtensionLoader {
 
             // A member of an app whose files are not the ones the owner approved does not load: it waits for a card.
             const held =
-                module.directory === this.#dropIn
-                    ? this.#holdSave?.(module.file, "start")
-                    : undefined;
+                module.directory === this.#dropIn ? this.#holdSave?.(module.file) : undefined;
 
             if (held !== undefined) {
                 this.#hold(module.file, held, "no version of it runs");
@@ -930,7 +928,7 @@ export class ExtensionLoader {
                     false,
                     Math.max(spent, Date.now() + this.#loadLimitMs / 15),
                     undefined,
-                    { start: true },
+                    {},
                 );
             } catch (error) {
                 if (error instanceof Overtaken) {
@@ -973,7 +971,7 @@ export class ExtensionLoader {
             // The owner turned it on with these files: they are the approved ones (`Powers.gate`).
             const loaded = await this.#reload(file, { approved: true });
 
-            // A newer save overtook the files that the owner turned on: nothing of them went live (Neon round 3).
+            // A newer save overtook the files that the owner turned on: nothing of them went live.
             if (loaded === undefined && this.enabled(file)) {
                 throw new HttpError(
                     409,
@@ -1035,7 +1033,7 @@ export class ExtensionLoader {
         const module = this.#module(file);
 
         if (module?.source === "drop-in" && module.directory === this.#dropIn) {
-            const app = this.#holdSave?.(file, "save", card);
+            const app = this.#holdSave?.(file, card);
 
             if (app !== undefined) {
                 this.#hold(
@@ -1055,7 +1053,7 @@ export class ExtensionLoader {
             card === undefined ? {} : { approved: true, card, ...(shown && { shown }) },
         );
 
-        // A card's files that a newer save overtook did not go live: no answer may say that they did (Opus round 3).
+        // A card's files that a newer save overtook did not go live: no answer may say that they did.
         if (loaded === undefined && card !== undefined) {
             throw new HttpError(
                 409,
@@ -1472,7 +1470,7 @@ export class ExtensionLoader {
             return undefined;
         }
 
-        // Only its own files changed: a changed shared helper is no version that can go back (Opus R3). Then the saved
+        // Only its own files changed: a changed shared helper is no version that can go back. Then the saved
         // files load as they are, with no Undo.
         const sources = this.#running.get(file)!;
         const helperMoved = [...sources.digests].some(
@@ -1535,7 +1533,7 @@ export class ExtensionLoader {
             return this.#held.has(file);
         }
 
-        const app = this.#holdSave?.(file, "save");
+        const app = this.#holdSave?.(file);
 
         // Its files are the approved ones (put back, or approved since), or Pi may update them: over.
         if (app === undefined) {
@@ -2745,7 +2743,7 @@ export class ExtensionLoader {
         try {
             return await this.#buildOnce(module, generation, cacheBust, deadline, swap, ask, check);
         } catch (error) {
-            // A load that fails leaves the check of the version before as the newest (Neon round 6).
+            // A load that fails leaves the check of the version before as the newest.
             check.undo?.();
 
             throw error;
@@ -3005,7 +3003,7 @@ export class ExtensionLoader {
 
                 this.#reaches.set(part, { reach, approved: approved || swap?.undo === true });
 
-                // A card's tap approves only what the card named (`shown`, Opus R6): what reaches further than that asks
+                // A card's tap approves only what the card named: what reaches further than that asks
                 // again, with a card that names it.
                 const shown = ask.shown ?? swap?.shown;
 
@@ -3015,14 +3013,14 @@ export class ExtensionLoader {
                     this.#powers !== undefined
                 ) {
                     const more = this.#powers
-                        .check(file, reach, capture, change?.files, approved, ask.start === true)
+                        .check(file, reach, capture, change?.files, approved)
                         .filter((line) => shown === undefined || !shown.includes(line));
 
                     if (more.length > 0) {
                         if (swap?.staged === undefined) {
                             this.#hold(
                                 file,
-                                this.#holdSave?.(file, "save") ?? file.replace(/\.ts$/, ""),
+                                this.#holdSave?.(file) ?? file.replace(/\.ts$/, ""),
                                 this.#running.has(file)
                                     ? "the version before still runs"
                                     : "no version of it runs",
@@ -3601,7 +3599,7 @@ export class ExtensionLoader {
             return undefined;
         }
 
-        // Its browser part publishes only through the same check as a browser save (Neon round 3).
+        // Its browser part publishes only through the same check as a browser save.
         const published =
             this.#webs.gateBrowser === undefined ? () => {} : this.#webs.gateBrowser(file);
 
@@ -3920,7 +3918,7 @@ export class ExtensionLoader {
         }
 
         // A member of an app that asks before each change: the save waits for its card (`customizations.ts`).
-        const app = directory === this.#dropIn ? this.#holdSave?.(file, "save") : undefined;
+        const app = directory === this.#dropIn ? this.#holdSave?.(file) : undefined;
 
         if (app !== undefined) {
             this.#hold(file, app, "the version before still runs");
@@ -3978,9 +3976,9 @@ export class ExtensionLoader {
 
 /**
  * Asked before a drop-in's files load from its folder (`customizations.ts` `holdSave`): the app's name when they wait
- * for the owner's card. `loaded`: a version went live, or the owner turned it on. `card`: the digest that a card showed.
+ * for the owner's card. `card`: the digest that a card showed.
  */
-type HoldSave = (file: string, event: "save" | "start", card?: string) => string | undefined;
+type HoldSave = (file: string, card?: string) => string | undefined;
 
 /** What the check before an import read of a drop-in's files: the digest and powers that the load is bound to. */
 export type Capture = {
@@ -4021,7 +4019,7 @@ type Powers = {
      */
     gate(
         file: string,
-        options: { start?: boolean; card?: string; approved?: boolean },
+        options: { card?: string; approved?: boolean },
     ): { app?: string; capture?: Capture };
     /** Whether the files in the folder are still the ones that `capture` read. */
     same(file: string, capture: Capture): boolean;
@@ -4038,8 +4036,6 @@ type Powers = {
         staged: ReadonlyMap<string, Buffer> | undefined,
         /** After a card's tap: only what no manifest line showed counts. */
         card: boolean,
-        /** A start: with no approved reach, what is there is what ran before. */
-        start: boolean,
     ): string[];
     /** A version went live: the captured files, never a new read, are the approved ones; and its reach, by the rule. */
     loaded(
@@ -4054,7 +4050,6 @@ type Powers = {
 type LoadAsk = {
     approved?: boolean;
     card?: string;
-    start?: boolean;
     /** What the owner's card named of what it reaches further: only that is approved. */
     shown?: readonly string[];
 };

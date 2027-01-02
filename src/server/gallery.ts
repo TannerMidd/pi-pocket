@@ -1124,7 +1124,7 @@ export class Gallery {
                 next,
             );
 
-            // The owner approved these very bytes: when it is on, they load now as the approved ones (Opus R4). The
+            // The owner approved these very bytes: when it is on, they load now as the approved ones. The
             // digest is of the placed files, once each still is what the index names; else they wait for a card.
             if (this.#app.loader.enabled(`${name}.ts`)) {
                 await this.#approvePlaced(name, entry);
@@ -1148,12 +1148,12 @@ export class Gallery {
 
         try {
             // Exactly the previewed files: any other file of the module (a manifest added since, say) is a new save,
-            // which waits for its card (Astra round 3).
-            // 1 key for each name (case-folded where the volume folds case, Astra round 5).
+            // which waits for its card.
+            // 1 key for each name.
             const listed = new Set(
                 [...entry.files.map((each) => each.name), `${name}.gallery.json`].map(pathKey),
             );
-            // Only code and the manifest count: data, logs and caches that the module writes are ignored (Opus round 4).
+            // Only code and the manifest count: data, logs and caches that the module writes are ignored.
             const counted = (file: string) =>
                 /\.[cm]?[jt]s$/i.test(file) || pathKey(file) === pathKey("pocket.json");
             const present = [...moduleTree(this.#dropIns(), name, counted).keys()];

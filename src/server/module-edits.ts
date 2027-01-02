@@ -258,7 +258,7 @@ export function moduleTree(
     };
 
     for (const entry of entries("")) {
-        // 1 path key: a case variant of the module's name is the module (Neon round 6).
+        // 1 path key: a case variant of the module's name is the module.
         const own =
             pathKey(entry.name) === pathKey(name) ||
             (stagedSibling?.(entry.name) ?? pathKey(entry.name).startsWith(pathKey(`${name}.`)));

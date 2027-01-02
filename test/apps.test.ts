@@ -907,7 +907,7 @@ async function turnedOn(
     await s.done();
 }
 
-test("Astra late, Opus R2: files saved while a load runs are never approved; only the files that the check read are", async () => {
+test("files saved while a load runs are never approved; only the files that the check read are", async () => {
     const s = await session();
     const gate = globalThis as { lateGate?: () => Promise<void> };
     const files = moduleFiles("late", "lates", "await (globalThis as any).lateGate?.();");
@@ -964,7 +964,7 @@ test("Astra late, Opus R2: files saved while a load runs are never approved; onl
     assert.ok(app.loader.held("late.ts"), "the wider manifest waits for a card after a restart");
 });
 
-test("Opus R1, Astra wider, Neon R1: a held wider manifest does not go live through a draft; a card comes", async (t) => {
+test("a held wider manifest does not go live through a draft; a card comes", async (t) => {
     if (noDirectoryWatch) {
         t.skip("this file system has no directory watch");
 
@@ -1016,7 +1016,7 @@ test("Opus R1, Astra wider, Neon R1: a held wider manifest does not go live thro
     }
 });
 
-test("Opus R3: a held save with a changed shared helper goes live after the tap", async () => {
+test("a held save with a changed shared helper goes live after the tap", async () => {
     const s = await session();
     const files = moduleFiles("helped", "helpeds");
 
@@ -1041,7 +1041,7 @@ test("Opus R3: a held save with a changed shared helper goes live after the tap"
     assert.equal(app.loader.held("helped.ts"), false);
 });
 
-test("Opus R6: with the switch off, a staged edit that reaches further is named on the card before it is approved", async () => {
+test("with the switch off, a staged edit that reaches further is named on the card before it is approved", async () => {
     const s = await session();
 
     await turnedOn(
@@ -1083,7 +1083,7 @@ test("Opus R6: with the switch off, a staged edit that reaches further is named 
 });
 
 for (const held of [true, false]) {
-    test(`Astra wider: a knot action that no longer asks first, or a new one with no warning, asks with a card (${held ? "a held save, then a draft" : "a draft"})`, async () => {
+    test(`a knot action that no longer asks first, or a new one with no warning, asks with a card (${held ? "a held save, then a draft" : "a draft"})`, async () => {
         const module = held ? "knotsheld" : "knotsnew";
         const appName = `${module}s`;
 
@@ -1146,7 +1146,7 @@ for (const held of [true, false]) {
     });
 }
 
-test("Astra round 3: an Undo never restores a held manifest; a change over a held save keeps the approved version", async () => {
+test("an Undo never restores a held manifest; a change over a held save keeps the approved version", async () => {
     const module = "undoheld";
     const appName = `${module}s`;
     const files = (version: string, danger: boolean) => ({
@@ -1216,7 +1216,7 @@ function helperFiles(module: string, appName: string, extra = "") {
     return files;
 }
 
-test("Opus round 3: a failed approved save keeps the version before running; a change with no Undo says so", async () => {
+test("a failed approved save keeps the version before running; a change with no Undo says so", async () => {
     const s = await session();
 
     await turnedOn(s, "keeps", "keepss", helperFiles("keeps", "keepss"));
@@ -1254,7 +1254,7 @@ test("Opus round 3: a failed approved save keeps the version before running; a c
     );
 });
 
-test("Opus round 3: an agent tool that the manifest lists needs 1 card", async () => {
+test("an agent tool that the manifest lists needs 1 card", async () => {
     const s = await session();
 
     await turnedOn(s, "tooled", "tooleds", moduleFiles("tooled", "tooleds"));
@@ -1279,7 +1279,7 @@ test("Opus round 3: an agent tool that the manifest lists needs 1 card", async (
     assert.ok(said("tooled").includes("setup 2"), "1 card was enough");
 });
 
-test("Opus round 3: a save that overtakes an approved held save answers 409, and nothing is said to be live", async (t) => {
+test("a save that overtakes an approved held save answers 409, and nothing is said to be live", async (t) => {
     if (noDirectoryWatch) {
         t.skip("this file system has no directory watch");
 
@@ -1316,7 +1316,7 @@ test("Opus round 3: a save that overtakes an approved held save answers 409, and
     assert.doesNotMatch(await after.done(), /is live/);
 });
 
-test("Neon round 3: a browser save that Pi's apply publishes (reapply) is the approved version", async () => {
+test("a browser save that Pi's apply publishes (reapply) is the approved version", async () => {
     // With no watch, the save goes live only through Pi's apply.
     await stop();
     await start();
@@ -1349,7 +1349,7 @@ test("Neon round 3: a browser save that Pi's apply publishes (reapply) is the ap
     );
 });
 
-test("Opus round 4: when a later member fails, an earlier member with fewer powers goes back, and so does its record", async () => {
+test("when a later member fails, an earlier member with fewer powers goes back, and so does its record", async () => {
     const s = await session();
     const wide = (module: string, version: string, extra = "") => ({
         ...moduleFiles(module, "shrinks", extra, version),
@@ -1398,7 +1398,7 @@ test("Opus round 4: when a later member fails, an earlier member with fewer powe
     assert.deepEqual(app.config.approvalOf("shrinka.ts"), record, "its record came back");
 });
 
-test("Astra round 5: helper-only holds of 2 running members: when the second fails, the first goes back to its approved version", async () => {
+test("helper-only holds of 2 running members: when the second fails, the first goes back to its approved version", async () => {
     const s = await session();
     const route = 'web.route("GET", "v", () => ({ label: x }));';
 
@@ -1453,7 +1453,7 @@ test("Astra round 5: helper-only holds of 2 running members: when the second fai
     assert.equal(readFileSync(join(dropIns, "pairone", "new.json"), "utf8"), '["new data"]');
 });
 
-test("Opus round 7: a held save of a module that imports its own JSON goes live with its card", async () => {
+test("a held save of a module that imports its own JSON goes live with its card", async () => {
     for (const [module, edit] of [
         ["qjts", "ts"],
         ["qjjson", "json"],

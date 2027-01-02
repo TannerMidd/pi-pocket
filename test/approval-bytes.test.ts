@@ -109,7 +109,7 @@ test("a first version that fails records nothing; a later save that reaches furt
     assert.equal(app.config.approvedReach("bad.ts"), undefined);
 });
 
-test("with no approved baseline, a module that asks for no power still waits for its first card (Neon round 3)", async () => {
+test("with no approved baseline, a module that asks for no power still waits for its first card", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
 
     const folder = join(dataDir, "extensions");
@@ -126,7 +126,7 @@ test("with no approved baseline, a module that asks for no power still waits for
     assert.equal(app.customizations.holdSave("empty.ts", "save"), "empty");
 });
 
-test("a turn-on that a newer save overtakes answers 409, and nothing of it is approved (Neon round 3)", async () => {
+test("a turn-on that a newer save overtakes answers 409, and nothing of it is approved", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
     app.loader.watch();
 
@@ -163,7 +163,7 @@ test("a turn-on that a newer save overtakes answers 409, and nothing of it is ap
     assert.equal(app.config.approvedReach("race.ts"), undefined);
 });
 
-test("after the one-time adoption, a restart never approves a save that a reload refused (Astra round 4)", async () => {
+test("a restart never approves a save that a reload refused", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
 
     const folder = join(dataDir, "extensions");
@@ -296,7 +296,7 @@ for (const [module, what] of [
     });
 }
 
-test("a manifest swapped during setup is never read: the load checks the manifest that the check read (Neon round 4)", async () => {
+test("a manifest swapped during setup is never read: the load checks the manifest that the check read", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
 
     const folder = join(dataDir, "extensions");
@@ -337,7 +337,7 @@ export default async (_h: any, web: any) => {
     assert.ok(!(app.config.approvedPowers("swapm.ts") ?? []).includes("browser:view"));
 });
 
-test("after a failed turn-on, a save runs no code before its card (Neon round 4)", async () => {
+test("after a failed turn-on, a save runs no code before its card", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
 
     const folder = join(dataDir, "extensions");

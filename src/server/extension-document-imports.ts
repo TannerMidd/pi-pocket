@@ -67,7 +67,7 @@ type Expected = {
     /** Its saves go live with no card: a new file of its own may load, and joins the trace, until it is live. */
     readonly open: boolean;
     readonly state: { live: boolean; late?: () => void };
-    /** Each own file that this load imported (Opus round 5): the approved record keeps it. */
+    /** Each own file that this load imported: the approved record keeps it. */
     readonly trace: Map<string, Traced>;
 };
 
@@ -129,7 +129,7 @@ function checkedBytes(
 /** Check 1 own file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
 function checkTraced(expected: Expected, actual: string, digest: string, cached = false): void {
     const key = pathKey(actual);
-    // Also a file that this load already imported (its trace), which Node may read again later (Opus round 11).
+    // Also a file that this load already imported (its trace), which Node may read again later.
     const want = expected.digests.get(key) ?? expected.trace.get(key)?.digest;
     const name = relative(expected.folder, key).split(sep).join("/");
 
@@ -155,7 +155,7 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
 
     expected.trace.set(key, { real: actual, digest });
 
-    // A late import of a checked file: the approval record keeps it too (Opus round 6).
+    // A late import of a checked file: the approval record keeps it too.
     if (!known && expected.state.live) {
         expected.state.late?.();
     }
@@ -170,7 +170,7 @@ const latest = new Map<string, Expected>();
 
 /**
  * What a file checks against: its load's, or, for a file that Node keeps across loads (no version in its URL), the
- * newest load's of its module (Neon round 5).
+ * newest load's of its module.
  */
 function expectedFor(owner: Owner | undefined, url: string | undefined): Expected | undefined {
     if (
@@ -180,7 +180,7 @@ function expectedFor(owner: Owner | undefined, url: string | undefined): Expecte
         return owner?.expected;
     }
 
-    // Also a file that the module reaches by its own path (`createRequire(import.meta.filename)`, Neon round 6).
+    // Also a file that the module reaches by its own path (`createRequire(import.meta.filename)`).
     return latest.get(`${owner.scope.directory}\0${owner.module}`) ?? owner.expected;
 }
 
@@ -194,8 +194,8 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
 
     seen.add(url);
 
-    // Node runs what it loaded: for a version that loads, the file on disk must still be that (the lead's rule, round
-    // 12). A running version keeps what it loaded and approved: an edit on disk is for its next load.
+    // Node runs what it loaded: for a version that loads, the file on disk must still be that. A running version keeps
+    // what it loaded and approved: an edit on disk is for its next load.
     if (!expected.state.live && sha(readFileOr(was.real)) !== was.digest) {
         throw new Error(restartMessage(was.real));
     }
@@ -225,7 +225,7 @@ function readFileOr(path: string): Uint8Array {
 const scopes = new Map<string, Scope>();
 /**
  * The owner of each file that a load addresses with a version, also by its plain address (path key): a `require` from
- * it names it with no version (Opus round 13).
+ * it names it with no version.
  */
 const plainOwners = new Map<string, Owner>();
 
@@ -290,7 +290,7 @@ export function expectSources(
     const owner = owners.get(url);
 
     // Node keeps what it loaded by `require` (and an ESM file with no version) for the whole process: Pi Pocket never
-    // makes it forget. A file of this check that Node keeps with other bytes needs a restart (the lead's rule, round 12).
+    // makes it forget. A file of this check that Node keeps with other bytes needs a restart.
     for (const was of loadedFiles.values()) {
         const now = capture.sources.get(pathKey(was.real));
 
@@ -339,9 +339,8 @@ export function expectSources(
 }
 
 /**
- * The check of 1 file that a drop-in's file imports or requires (`specifier` from `parentURL`, resolved to
- * `resolvedUrl`): the path binding, the caller's record, the package rule, and the bytes of a file that Node keeps.
- * The resolve hook runs it, and so does the `Module._load` wrapper when Node answers a `require` from its cache.
+ * The check of 1 import of a drop-in's file (`specifier` from `parentURL`, resolved to `resolvedUrl`): an own path still
+ * leads to the file that the check bound it to, and an own file that Node keeps from an earlier load is compared.
  */
 function checkResolved(
     specifier: string,
@@ -370,7 +369,7 @@ function checkResolved(
             : (requested ?? ownerOf(resolvedUrl));
     const expected = expectedFor(parent, parentURL);
 
-    // Fail closed (Neon round 6): a module of a checked folder imports a file of its own, and no check of it is known
+    // Fail closed: a module of a checked folder imports a file of its own, and no check of it is known
     // (not a staged version, whose files the stage serves).
     if (
         expected === undefined &&
@@ -400,7 +399,7 @@ function checkResolved(
         const resolvedReal = realOf(fileURLToPath(resolvedUrl));
 
         // The path binds to the target that it had at the check: a link that points elsewhere now is
-        // refused, also to another checked file (Astra round 5).
+        // refused, also to another checked file.
         if (requestedUrl?.startsWith("file:") === true) {
             // With the extension that Node added (`require("./tool")` of `tool.js`), as the check bound it.
             const lexical = fileURLToPath(requestedUrl).split(/[?#]/)[0]!;
@@ -435,7 +434,7 @@ function checkResolved(
         }
 
         // An own file that Node loaded before runs from its cache: no load follows, so it is checked and traced here,
-        // with what loaded then, and so are the own files that it imported (Opus round 5).
+        // with what loaded then, and so are the own files that it imported.
         if (resolvedReal !== undefined && ownFile(expected, resolvedReal)) {
             traceCached(expected, resolvedUrl);
 
@@ -544,7 +543,7 @@ function localSource(
     const path = fileURLToPath(url);
     const name = path.slice(fileURLToPath(owner.scope.directory).length).split(sep).join("/");
     const file = `${owner.module}.ts`;
-    // The module's own JSON gets an address per load too, so an edit of it goes live with the next load (Opus round 6).
+    // The module's own JSON gets an address per load too, so an edit of it goes live with the next load.
     // Node does not watch it. CommonJS is kept by `require` for the process: it needs a restart.
     const data =
         esImport &&
@@ -924,7 +923,7 @@ function hookStages(): void {
                     throw late();
                 }
             } else {
-                // Its own JSON loads from the stage too (Opus round 7).
+                // Its own JSON loads from the stage too.
                 const json = /\.json$/i.test(name) && name.split("/")[0] === owner.module;
 
                 if (!(sourceOf(owner, name) || json) || !stage.files.has(name)) {

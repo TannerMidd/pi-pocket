@@ -1,12 +1,12 @@
 /**
- * What a drop-in's load may import, and the digest that holds its saves (Opus round 5 of beta 5: the checked set is the
- * set of files that a load really imports):
- * - the module's own code files (`<module>.*` and all of `<module>/`), read now, by real path, links followed. JSON, late
- *   and logs are not walked: JSON counts when a load imports it. A dangling link is left out.
- * - the approved version's trace: each file that its load imported (in the folder or outside it), with the digest then.
+ * The module's own files, as the check before an import reads them (the approval covers only these):
+ * - its code files (`<module>.*` and all of `<module>/`, not `node_modules`), by real path, links followed, and the
+ *   shared helpers (`_*`) that its code names. A dangling link is left out.
+ * - its JSON (`late`): checked when a load imports it, but no part of the digest, since a module writes its own data.
+ * - the approved version's trace: the own files that its load imported, with their digest then.
  *
- * The import hook (`extension-document-imports.ts`) checks each file that a load imports against these, records the
- * trace, and refuses new code from outside the module. Runs no module code.
+ * The import hook (`extension-document-imports.ts`) compares each own file that a load imports with these. Runs no
+ * module code.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -24,7 +24,7 @@ export const CODE_FILE =
 /** 1 file of a trace: its real path, and the digest of its bytes. */
 /**
  * 1 file of a trace: its real path, and the digest of its bytes. `data`: an own JSON file that the check read and no
- * load imported yet; a late import of these bytes loads, but it is no part of the digest (Opus round 7).
+ * load imported yet; a late import of these bytes loads, but it is no part of the digest.
  */
 export type Traced = { readonly real: string; readonly digest: string; readonly data?: true };
 
@@ -168,7 +168,7 @@ export function checkedSources(
         }
     }
 
-    // A shared helper that its code names counts as its own code, also for a late import (Opus round 6). Another
+    // A shared helper that its code names counts as its own code, also for a late import. Another
     // module's helper does not. One that it reaches by a computed name is checked when its load imports it.
     const named = (helper: string) => {
         const stem = helper.replace(/\.[^.]*$/, "");

@@ -476,7 +476,7 @@ test("a native addon keeps its sidecar libraries in both manifest forms", () => 
     );
 });
 
-test("the options of web.agentFacet ask for no more than the manifest declares (Astra 8)", () => {
+test("the options of web.agentFacet ask for no more than the manifest declares", () => {
     const manifest = parseManifest({
         name: "notes",
         api: 3,

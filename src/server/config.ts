@@ -227,7 +227,7 @@ interface PocketConfig {
      */
     approvedReach?: Record<string, ModuleReach>;
     /**
-     * The files that the load of the approved version imported (Opus round 5 of beta 5), by drop-in file: each by the
+     * The files that the load of the approved version imported, by drop-in file: each by the
      * key of its real path, with the real path and the digest. A change to one of them is a change of the module.
      */
     approvedTraces?: Record<string, Record<string, { real: string; digest: string }>>;

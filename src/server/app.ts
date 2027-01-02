@@ -1369,7 +1369,7 @@ export class PocketApp {
                 groups: this.#groups,
                 editFailed: (file, revision, why) =>
                     void this.customizations.editFailed(file, revision, why),
-                holdSave: (file, event, card) => this.customizations.holdSave(file, event, card),
+                holdSave: (file, card) => this.customizations.holdSave(file, card),
                 powers: this.customizations.powers,
                 turnOff: (file) => {
                     if (this.config.extensionChoice(file) === true) {

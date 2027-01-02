@@ -437,7 +437,7 @@ type AppStep = {
 type NoticeUndo = { name: string; by: string; conversation: ConversationId; files: string[] };
 
 /** What went live: the members in order, and the token of the notice's Undo. */
-/** `undo`: none when the change has no step to take back (Opus round 3). */
+/** `undo`: none when the change has no step to take back. */
 type AppDone = { files: string[]; undo: string | undefined; said: string };
 
 /** A change of a shared helper that is live, and the browser modules that the tab that asked tried, by file. */
@@ -1575,7 +1575,7 @@ export class Customizations {
         const data = this.#undoData(file, "the new one");
 
         try {
-            // The host's own rollback of its failed apply: the approved files and record come back (Opus round 4).
+            // The host's own rollback of its failed apply: the approved files and record come back.
             await this.#app.loader.applyStaged(file, {
                 undo: true,
                 approved: true,
@@ -2231,7 +2231,7 @@ export class Customizations {
         }
 
         if (action === "undo") {
-            // The last change of the app had no Undo: say so, and take back nothing older (Opus round 3).
+            // The last change of the app had no Undo: say so, and take back nothing older.
             if (this.#noUndo.has(name)) {
                 return `The last change of the app ${name} has no Undo: no version that can come back ran before it. Nothing changed.`;
             }
@@ -2915,13 +2915,13 @@ export class Customizations {
 
             for (const step of steps) {
                 const { file, joins, saved, savedDigest } = step;
-                // After the tap: only what the card named may reach further (Opus R6).
+                // After the tap: only what the card named may reach further.
                 const shown = approved ? (step.reach ?? []) : undefined;
                 let { change } = step;
 
                 still();
 
-                // The held save, only when its files are the ones the card showed (Astra 5): they become a staged change
+                // The held save, only when its files are the ones the card showed: they become a staged change
                 // over the version that runs, with its trial, its place in the app's rollback and an Undo. When no
                 // version of it runs, nothing can go back: the files on disk load as they are.
                 if (saved) {
@@ -2949,8 +2949,8 @@ export class Customizations {
                                 });
                             });
 
-                        // It went live: when a later member fails, it is taken out again (Opus round 3: not before), or
-                        // the approved version that ran comes back (Astra round 5). One that cannot says so.
+                        // It went live: when a later member fails, it is taken out again, or
+                        // the approved version that ran comes back. One that cannot says so.
                         back.push({
                             file,
                             rollbackOnly: true,
@@ -3013,7 +3013,7 @@ export class Customizations {
                         this.switched(file);
                         await app.extensionTurnedOn(user, file);
                     } else {
-                        // The approval record before this change: an automatic rollback puts it back (Opus round 4).
+                        // The approval record before this change: an automatic rollback puts it back.
                         const approval = app.config.approvalOf(file);
 
                         await app.loader.applyStaged(file, {
@@ -3380,11 +3380,8 @@ export class Customizations {
      * The loader asks (`reload.ts` `holdSave`): whether a drop-in's files in its folder must wait for the owner's card.
      * The app's name when they must. Its check is `#check`; it records nothing.
      */
-    holdSave(file: string, event: "save" | "start", card?: string): string | undefined {
-        return this.#check(file, {
-            start: event === "start",
-            ...(card === undefined ? {} : { card }),
-        }).app;
+    holdSave(file: string, card?: string): string | undefined {
+        return this.#check(file, card === undefined ? {} : { card }).app;
     }
 
     /**
@@ -3402,7 +3399,7 @@ export class Customizations {
      */
     #check(
         file: string,
-        options: { start?: boolean; card?: string; approved?: boolean },
+        options: { card?: string; approved?: boolean },
     ): { app?: string; capture?: Capture } {
         const { config } = this.#app;
         const key = config.extensionActivations[file]?.transformation;
@@ -3424,12 +3421,11 @@ export class Customizations {
         const pass = (record: boolean) => ({
             capture: {
                 ...capture,
-                // The owner approves this load: the record keeps only what it checks, never the old trace (Neon
-                // round 12).
+                // The owner approves this load: the record keeps only what it checks, never the old trace.
                 sources: record ? capture.mine : capture.sources,
                 record,
                 open: open || record,
-                // A version that adds no files imports its JSON only with the bytes that the owner approved (Opus round 7).
+                // A version that adds no files imports its JSON only with the bytes that the owner approved.
                 late:
                     open || record
                         ? capture.late
@@ -3451,7 +3447,7 @@ export class Customizations {
         }
 
         // The owner turned it on with these files: they are the baseline once they go live. A version that fails
-        // records nothing, and gives no baseline to a save that mends it: that one asks (Astra and Neon round 4).
+        // records nothing, and gives no baseline to a save that mends it: that one asks.
         if (options.approved === true) {
             return pass(true);
         }
@@ -3486,7 +3482,7 @@ export class Customizations {
             return ["its manifest cannot be read"];
         }
 
-        // No baseline: approval is required, also for a module that asks for no power (Neon round 3).
+        // No baseline: approval is required, also for a module that asks for no power.
         return before === undefined ? ["no approved baseline"] : widerPowers(before, powers);
     }
 
@@ -3528,7 +3524,7 @@ export class Customizations {
             write(join(aside, ...path.split("/")), bytes);
         }
 
-        // Only code and the manifest go back: data that the module wrote (its JSON) stays as it is (Opus round 6).
+        // Only code and the manifest go back: data that the module wrote (its JSON) stays as it is.
         const code = (path: string) =>
             !/\.json$/i.test(path) || pathKey(path) === pathKey(`${module}/pocket.json`);
 
@@ -3546,7 +3542,7 @@ export class Customizations {
     }
 
     /**
-     * What the check before an import reads of a drop-in (Opus round 5 of beta 5): its own code files now, and the files
+     * What the check before an import reads of a drop-in: its own code files now, and the files
      * that the load of its approved version imported (the trace), as they are now. 1 digest of them all holds a save.
      */
     #sourcesOf(file: string) {
@@ -3586,7 +3582,7 @@ export class Customizations {
         }
 
         // The manifest as the check reads it, and the powers of it: after the import, the load reads these, never
-        // the disk again (Neon round 4).
+        // the disk again.
         const module = file.replace(/\.ts$/, "");
         const manifestPath = join(directory, module, "pocket.json");
         let manifest: Map<string, Buffer> = new Map();
@@ -3627,7 +3623,7 @@ export class Customizations {
 
     /** What the loader calls for the 1 rule (`reload.ts` `Powers`). */
     readonly powers = {
-        gate: (file: string, options: { start?: boolean; card?: string; approved?: boolean }) =>
+        gate: (file: string, options: { card?: string; approved?: boolean }) =>
             this.#check(file, options),
         same: (file: string, capture: Capture) => {
             try {
@@ -3776,7 +3772,7 @@ export class Customizations {
                       facet: allowed.facet,
                       quotaMiB: allowed.quotaMiB,
                       provides: allowed.provides,
-                      // The agent entry's tools that the manifest lists are on the card: 1 card (Opus round 3).
+                      // The agent entry's tools that the manifest lists are on the card: 1 card.
                       tools: reach.tools.filter(
                           (tool) =>
                               !(declared.agent?.tools ?? []).some(
