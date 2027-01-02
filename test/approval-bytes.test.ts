@@ -109,6 +109,38 @@ test("a first version that fails records nothing; a later save that reaches furt
     assert.equal(app.config.approvedReach("bad.ts"), undefined);
 });
 
+test("a drop-in that was never approved waits for its first card, also when it asks for no power", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    const folder = join(dataDir, "extensions");
+
+    // On in the config, as after an upgrade or a copy into the folder, but never approved: no record.
+    mkdirSync(join(folder, "empty"), { recursive: true });
+    writeFileSync(
+        join(folder, "empty.ts"),
+        'export default (_h: any, web: any) => { web.route("GET", "pub", () => ({ ok: 1 }), { access: "view" }); };\n',
+    );
+    writeFileSync(join(folder, "empty", "pocket.json"), JSON.stringify({ name: "empty", api: 3 }));
+    app.config.setExtensionEnabled("empty.ts", true);
+    assert.deepEqual(app.config.approvalOf("empty.ts"), {
+        digest: undefined,
+        powers: undefined,
+        reach: undefined,
+        trace: undefined,
+    });
+
+    await assert.rejects(app.loader.reload("empty.ts"), /waits for the owner's card/);
+    assert.ok(app.loader.held("empty.ts"), "it waits for a card");
+    assert.equal(app.webs.live("empty.ts"), undefined, "no route of it answers");
+    assert.equal(app.customizations.holdSave("empty.ts"), "empty");
+
+    // After a restart too.
+    await app.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.ok(app.loader.held("empty.ts"));
+    assert.equal(app.webs.live("empty.ts"), undefined);
+});
+
 test("a turn-on that a newer save overtakes answers 409, and nothing of it is approved", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
     app.loader.watch();
