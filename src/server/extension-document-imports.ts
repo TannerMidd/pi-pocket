@@ -342,6 +342,7 @@ function own(url: string, owner: Owner): void {
     owners.set(url, owner);
     plainOwners.set(pathKey(url.split(/[?#]/)[0]!), owner);
 }
+
 const owners = new Map<string, Owner>();
 let registered = false;
 
