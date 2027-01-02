@@ -331,11 +331,22 @@ function packageRoot(
 }
 
 const scopes = new Map<string, Scope>();
+/**
+ * The owner of each file that a load addresses with a version, also by its plain address (path key): a `require` from
+ * it names it with no version (Opus round 13).
+ */
+const plainOwners = new Map<string, Owner>();
+
+/** Remember the owner of a versioned address, and by its plain address. */
+function own(url: string, owner: Owner): void {
+    owners.set(url, owner);
+    plainOwners.set(pathKey(url.split(/[?#]/)[0]!), owner);
+}
 const owners = new Map<string, Owner>();
 let registered = false;
 
 function ownerOf(url: string): Owner | undefined {
-    const known = owners.get(url);
+    const known = owners.get(url) ?? plainOwners.get(pathKey(url));
 
     if (known !== undefined) {
         return known;
@@ -359,7 +370,7 @@ export function dropInEntry(directory: string, file: string, version: string): s
     const scope = scopes.get(root);
 
     if (scope !== undefined) {
-        owners.set(url, { scope, module: file.slice(0, -3), root, version });
+        own(url, { scope, module: file.slice(0, -3), root, version });
     }
 
     return url;
@@ -704,7 +715,7 @@ function localSource(
 
     if (data) {
         url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
-        owners.set(url.href, owner);
+        own(url.href, owner);
 
         return url.href;
     }
@@ -732,7 +743,7 @@ function localSource(
     if (resolved !== undefined) {
         // Keep the author's query and fragment intact.
         url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
-        owners.set(url.href, owner);
+        own(url.href, owner);
 
         return url.href;
     }
@@ -1119,7 +1130,7 @@ function hookStages(): void {
                         );
                     }
 
-                    owners.set(url.href, owner);
+                    own(url.href, owner);
                 }
             }
 

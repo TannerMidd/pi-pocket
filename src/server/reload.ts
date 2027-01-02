@@ -47,6 +47,7 @@ import {
     documentImports,
     dropInEntry,
     expectSources,
+    OutsideCode,
     sharedHelper,
     stagedEntry,
 } from "./extension-document-imports.ts";
@@ -2826,12 +2827,56 @@ export class ExtensionLoader {
             }
         }
 
+        // A staged version: the stage serves its own files; each other file that it loads is checked against the
+        // approved record. New code from outside (a new package) needs the owner's card, as for a direct edit (Opus
+        // round 13). Its trace joins its record once it is live.
+        const stagedCheck =
+            staged !== undefined && module.directory === this.#dropIn && this.#powers !== undefined
+                ? {
+                      sources: this.#powers.recorded(file),
+                      late: new Map<string, string>(),
+                      sourcePaths: new Map<string, string>(),
+                      trace: new Map<string, Traced>(),
+                      record: swap?.approved === true,
+                      open: true,
+                      state: { live: false } as { live: boolean; late?: () => void },
+                  }
+                : undefined;
+
+        if (stagedCheck !== undefined) {
+            check.undo = expectSources(
+                url,
+                stagedCheck,
+                module.directory,
+                file.replace(/\.ts$/, ""),
+            );
+        }
+
         let loaded: ExtensionModule;
 
         try {
             loaded = (await this.#within(import(url), deadline, file)) as ExtensionModule;
         } catch (error) {
-            throw failure(error, "import");
+            let outside: unknown = error;
+
+            // The first `OutsideCode` in its causes.
+            for (
+                let depth = 0;
+                outside instanceof Error && !(outside instanceof OutsideCode);
+                depth++
+            ) {
+                outside = depth < 8 ? outside.cause : undefined;
+            }
+
+            // A staged version with new code from outside: it asks with a card.
+            throw failure(
+                stagedCheck !== undefined && outside instanceof OutsideCode
+                    ? new WiderReach(file, [
+                          `it imports code from outside its folder: ${outside.paths.join(", ")}`,
+                      ])
+                    : error,
+                "import",
+            );
         }
 
         // The import can take a while (a module may wait at its top level): the module may be off by now, or edited.
@@ -3234,14 +3279,27 @@ export class ExtensionLoader {
                 throw error;
             }
 
-            this.#runs(
-                module,
-                installed,
-                sources,
-                staged !== undefined,
-                part,
-                capture ?? swap?.capture,
-            );
+            const ran = capture ?? swap?.capture;
+
+            // What a staged version loaded from outside joins its record (Opus round 13).
+            for (const [key, traced] of stagedCheck?.trace ?? []) {
+                ran?.trace.set(key, traced);
+            }
+
+            this.#runs(module, installed, sources, staged !== undefined, part, ran);
+
+            // From now on, its late imports check against its check, and join its record.
+            if (stagedCheck !== undefined) {
+                stagedCheck.state.live = true;
+
+                stagedCheck.state.late = () => {
+                    for (const [key, traced] of stagedCheck.trace) {
+                        ran?.trace.set(key, traced);
+                    }
+
+                    ran?.state.late?.();
+                };
+            }
 
             this.#webs.commit(part, [
                 ...installed.flatMap((extension) => declared(extension).tools),
@@ -3300,8 +3358,9 @@ export class ExtensionLoader {
 
             const reached = part === undefined ? undefined : this.#reaches.get(part);
 
-            // A staged version loaded from its staged bytes, which are in place now: they are its trace.
-            if (capture !== undefined && capture.trace.size === 0 && staged) {
+            // A staged version loaded from its staged bytes, which are in place now: they are its trace, with what it
+            // loaded from outside (put in before this).
+            if (capture !== undefined && staged) {
                 for (const [path, digest] of sources.digests) {
                     const real = digest === undefined ? undefined : realOf(path);
 
@@ -4025,6 +4084,8 @@ type Powers = {
     ): { app?: string; capture?: Capture };
     /** Whether the files in the folder are still the ones that `capture` read. */
     same(file: string, capture: Capture): boolean;
+    /** The digests of the files that the approved record of `file` traced, as they are on disk now. */
+    recorded(file: string): Map<string, string>;
     /** What a staged version's files are once they are in place and still the same; undefined when they are not. */
     captureStaged(file: string, files: ReadonlyMap<string, Buffer>): Capture | undefined;
     /**
