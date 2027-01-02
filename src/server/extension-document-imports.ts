@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
-import { LOADABLE } from "./checked-sources.ts";
+import { LOADABLE, pathKey } from "./checked-sources.ts";
 import { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
 import { dirname, join, posix, relative, sep } from "node:path";
@@ -52,7 +52,12 @@ type Owner = {
     expected?: Expected;
 };
 
-type Expected = { readonly digests: ReadonlyMap<string, string>; readonly folder: string };
+type Expected = {
+    readonly digests: ReadonlyMap<string, string>;
+    readonly folder: string;
+    /** Each path that the module can import, and the real path that it resolved to at the check. */
+    readonly paths: ReadonlyMap<string, string>;
+};
 
 /** The real path of a file, or undefined when it is not there. */
 function realOf(path: string): string | undefined {
@@ -72,7 +77,8 @@ function checkedBytes(
     path: string,
     source: Uint8Array | undefined,
 ): Uint8Array | undefined {
-    const real = realOf(path) ?? path;
+    const actual = realOf(path) ?? path;
+    const real = pathKey(actual);
     const inFolder =
         (real === expected.folder || real.startsWith(expected.folder + sep)) &&
         !real.split(sep).includes("node_modules");
@@ -82,7 +88,7 @@ function checkedBytes(
         return undefined;
     }
 
-    const bytes = source ?? readFileSync(real);
+    const bytes = source ?? readFileSync(actual);
     const want = expected.digests.get(real);
 
     if (want === undefined || want !== createHash("sha256").update(bytes).digest("hex")) {
@@ -141,11 +147,12 @@ export function expectSources(
     url: string,
     digests: ReadonlyMap<string, string>,
     directory: string,
+    paths: ReadonlyMap<string, string> = new Map(),
 ): void {
     const owner = owners.get(url);
 
     if (owner !== undefined) {
-        owner.expected = { digests, folder: realOf(directory) ?? directory };
+        owner.expected = { digests, folder: pathKey(realOf(directory) ?? directory), paths };
     }
 }
 
@@ -343,13 +350,31 @@ export function documentImports(
                     requestedUrl?.startsWith("file:") === true &&
                     resolved.url.startsWith("file:")
                 ) {
-                    const real = realOf(fileURLToPath(resolved.url));
-                    const requestedPath = fileURLToPath(requestedUrl);
-                    const requestedReal = realOf(requestedPath);
-                    const { folder, digests } = parent.expected;
+                    const resolvedReal = realOf(fileURLToPath(resolved.url));
+                    const real = resolvedReal === undefined ? undefined : pathKey(resolvedReal);
+                    const requestedPath = pathKey(fileURLToPath(requestedUrl));
+                    const requestedActual = realOf(fileURLToPath(requestedUrl));
+                    const requestedReal =
+                        requestedActual === undefined ? undefined : pathKey(requestedActual);
+                    const { folder, digests, paths } = parent.expected;
                     const inFolder = (path: string) =>
                         (path === folder || path.startsWith(folder + sep)) &&
                         !path.split(sep).includes("node_modules");
+
+                    // The path binds to the target that it had at the check: a link that points elsewhere now is refused,
+                    // also to another checked file (Astra round 5).
+                    const bound = paths.get(requestedPath);
+
+                    if (
+                        inFolder(requestedPath) &&
+                        LOADABLE.test(requestedPath) &&
+                        paths.size > 0 &&
+                        (bound === undefined || bound !== requestedReal)
+                    ) {
+                        throw new Error(
+                            `${specifier} is not one of the files that were checked before this load, or it leads elsewhere now: the version before stays`,
+                        );
+                    }
 
                     if (
                         requestedReal !== undefined &&

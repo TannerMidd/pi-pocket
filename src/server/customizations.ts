@@ -21,9 +21,18 @@
  * message whether it started that version.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
@@ -83,6 +92,7 @@ import {
     readFirst,
     readStage,
     readUndo,
+    stageHelpers,
     type Staged,
     versionOf,
 } from "./staged-dropins.ts";
@@ -2919,8 +2929,10 @@ export class Customizations {
                     // and it waits for a card again.
                     if (change === undefined) {
                         const approval = app.config.approvalOf(file);
-                        // Only a member with no version before it is taken out again: one that ran keeps running.
+                        // Only a member with no version before it is taken out again: one that ran goes back to it.
                         const none = app.loader.runningVersion(file) === undefined;
+                        // The approved files of the version that runs (a helper-only hold): the rollback puts them back.
+                        const ran = app.loader.ranOf(file);
 
                         await app
                             .reloadExtension(file, savedDigest, shown)
@@ -2930,19 +2942,33 @@ export class Customizations {
                                 });
                             });
 
-                        // It went live: when a later member fails, it is taken out again (Opus round 3: not before).
-                        if (none) {
-                            back.push({
-                                file,
-                                rollbackOnly: true,
-                                run: async () => {
+                        // It went live: when a later member fails, it is taken out again (Opus round 3: not before), or
+                        // the approved version that ran comes back (Astra round 5). One that cannot says so.
+                        back.push({
+                            file,
+                            rollbackOnly: true,
+                            run: async () => {
+                                if (none) {
                                     app.loader.unload(file);
                                     app.config.restoreApproval(file, approval);
                                     withdrawn.push(file);
                                     await app.moduleChanged();
-                                },
-                            });
-                        }
+
+                                    return;
+                                }
+
+                                if (ran === undefined) {
+                                    throw new Error(
+                                        `${file} runs its saved version: the version before it could not come back`,
+                                    );
+                                }
+
+                                this.#putBack(file, ran);
+                                await app.reloadExtension(file, dropInDigest(this.#folder, file));
+                                app.config.restoreApproval(file, approval);
+                                await app.moduleChanged();
+                            },
+                        });
 
                         if (joins) {
                             join(file);
@@ -3052,7 +3078,7 @@ export class Customizations {
             }
 
             throw new Error(
-                `${describe(error)}. The whole app ${plan.name} went back: no member stays on or changed alone.${withdrawn.length > 0 ? ` No version of ${withdrawn.join(", ")} runs now: the version before could not come back, and the saved files stay on disk and wait for a card.` : ""}${failed.length > 0 ? ` Not all of it came back: ${failed.join("; ")}. Check Installed.` : ""} Keep the drafts, mend them, and apply again: that needs a new card.`,
+                `${describe(error)}. ${failed.length > 0 ? `The app ${plan.name} did not all go back: ${failed.join("; ")}. The other members went back. Check Installed.` : `The whole app ${plan.name} went back: no member stays on or changed alone.`}${withdrawn.length > 0 ? ` No version of ${withdrawn.join(", ")} runs now: the version before could not come back, and the saved files stay on disk and wait for a card.` : ""} Keep the drafts, mend them, and apply again: that needs a new card.`,
                 { cause: error },
             );
         }
@@ -3413,7 +3439,7 @@ export class Customizations {
         }
 
         // The one-time adoption (first beta 5 start): what ran before is what the owner had on. After it, never.
-        if (approved === undefined && options.start === true && !config.approvalsAdopted()) {
+        if (approved === undefined && this.#adopts(file, options.start === true, digest)) {
             return { capture };
         }
 
@@ -3446,24 +3472,74 @@ export class Customizations {
      * The digest, the powers and the own files of a drop-in in its folder, read as 1: the digest is read again after the
      * others, and a change in between throws. Runs no module code.
      */
+    /**
+     * The host's rollback of a held save that went live: the approved own files and shared helpers of the version that
+     * ran go back in place. The saved ones are kept in `.staged/<module>/saved/<time>/` first.
+     */
+    #putBack(
+        file: string,
+        ran: { files: ReadonlyMap<string, Buffer>; helpers: ReadonlyMap<string, Buffer> },
+    ): void {
+        const directory = realpathSync.native(this.#folder);
+        const module = file.replace(/\.ts$/, "");
+        const aside = join(directory, ".staged", module, "saved", String(Date.now()));
+        const write = (to: string, bytes: Buffer) => {
+            const temp = `${to}.${randomUUID()}.tmp`;
+
+            mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+            writeFileSync(temp, bytes, { mode: 0o600 });
+            renameSync(temp, to);
+        };
+
+        // The saved files first: their own files and the helpers that the approved version imports, as they are now.
+        const saved = readOwn(directory, file);
+
+        for (const name of ran.helpers.keys()) {
+            if (existsSync(join(directory, name))) {
+                saved.set(name, readFileSync(join(directory, name)));
+            }
+        }
+
+        for (const [path, bytes] of saved) {
+            write(join(aside, ...path.split("/")), bytes);
+        }
+
+        for (const path of readOwn(directory, file).keys()) {
+            if (!ran.files.has(path)) {
+                rmSync(join(directory, ...path.split("/")), { force: true });
+            }
+        }
+
+        for (const [path, bytes] of [...ran.files, ...ran.helpers]) {
+            write(join(directory, ...path.split("/")), bytes);
+        }
+    }
+
     #capture(file: string): Capture {
         const digest = heldDigest(this.#folder, file);
         const directory = realpathSync.native(this.#folder);
         let sources: Map<string, string> | undefined;
+        let sourcePaths: Map<string, string> | undefined;
         let sourcesError: string | undefined;
 
         // What the import may load: each own file and each root helper that is code or JSON, by real path, as read
         // now (`expectSources`). When it cannot be read whole, the load is refused: it never runs unchecked.
         try {
-            sources = checkedSources(directory, file.replace(/\.ts$/, ""));
+            const checked = checkedSources(directory, file.replace(/\.ts$/, ""));
+
+            sources = checked.digests;
+            sourcePaths = checked.paths;
         } catch (error) {
             sourcesError = describe(error);
         }
 
         let files: Map<string, Buffer> | undefined;
+        let helpers: Map<string, Buffer> | undefined;
 
         try {
             files = readOwn(realpathSync.native(this.#folder), file);
+            // The shared helpers that its own files import: a rollback puts them back with them.
+            helpers = new Map(stageHelpers(directory, files).shared);
         } catch {
             // A gallery drop-in cannot be staged: it keeps no copy to go back to.
             files = undefined;
@@ -3495,7 +3571,9 @@ export class Customizations {
             digest,
             powers,
             files,
+            ...(helpers !== undefined && { helpers }),
             sources,
+            ...(sourcePaths !== undefined && { sourcePaths }),
             manifest,
             ...(found !== undefined && { found }),
             ...(sourcesError && { sourcesError }),
@@ -3508,6 +3586,26 @@ export class Customizations {
             this.#check(file, options),
         // The start loaded every drop-in that is on: the one-time adoption is done (written last, so a crash repeats it).
         started: () => this.#app.config.setApprovalsAdopted(),
+        // Before any load of a start: the candidates of the one-time adoption, once (Astra round 5).
+        starting: (files: readonly string[]) => {
+            const { config } = this.#app;
+
+            if (config.approvalsAdopted()) {
+                return;
+            }
+
+            const candidates: Record<string, string> = {};
+
+            for (const file of files) {
+                try {
+                    candidates[file] = heldDigest(this.#folder, file);
+                } catch {
+                    // Files that cannot be told: not adopted.
+                }
+            }
+
+            config.setAdoptionCandidates(candidates);
+        },
         same: (file: string, capture: Capture) => {
             try {
                 return heldDigest(this.#folder, file) === capture.digest;
@@ -3562,6 +3660,21 @@ export class Customizations {
         },
     };
 
+    /**
+     * Whether a start takes a drop-in's files as what ran before (the one-time adoption, Astra round 5): only before its
+     * marker, only a drop-in that beta 4 had on, and only with the very bytes it had then.
+     */
+    #adopts(file: string, start: boolean, digest: string | undefined): boolean {
+        const { config } = this.#app;
+
+        return (
+            start &&
+            !config.approvalsAdopted() &&
+            digest !== undefined &&
+            config.adoptionCandidate(file) === digest
+        );
+    }
+
     /** Whether a drop-in was written in this Pocket: not from npm, the gallery or a machine build. */
     #localCode(file: string): boolean {
         return (
@@ -3586,8 +3699,8 @@ export class Customizations {
     ): string[] {
         const allowed = this.#app.config.approvedReach(file);
 
-        // No approved reach: only a start takes what is there as what ran before. Else a card must approve it.
-        if (allowed === undefined && !card && !(start && !this.#app.config.approvalsAdopted())) {
+        // No approved reach: only the one-time adoption takes what beta 4 ran. Else a card must approve it.
+        if (allowed === undefined && !card && !this.#adopts(file, start, capture?.digest)) {
             const more = ["no reach of it was approved yet"];
 
             if (capture !== undefined) {

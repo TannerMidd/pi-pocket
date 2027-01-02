@@ -271,3 +271,54 @@ test("a gallery module that writes its own data files can update (Opus round 4)"
     assert.equal((globalThis as { gd?: number }).gd, 2, "the update runs");
     assert.equal(app.loader.held("gd.ts"), false);
 });
+
+test("a case variant of pocket.json added since the preview is not approved (Astra round 5)", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+    app.gallery.fetch = async (url: string) =>
+        served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 });
+
+    const publish = (version: number) =>
+        served.set(
+            INDEX,
+            JSON.stringify({
+                format: 1,
+                extensions: [
+                    entry(
+                        "gc",
+                        {
+                            "gc.ts": `/** C. */\nexport default () => { (globalThis as any).gc = ${version}; };\n`,
+                        },
+                        String(version + 2).repeat(40),
+                        `${version}.0.0`,
+                    ),
+                ],
+            }),
+        );
+
+    publish(1);
+    await app.gallery.install(
+        "gc",
+        (await app.gallery.listing(true)).entries.find((each) => each.name === "gc")!.pin,
+    );
+    await app.setExtensionEnabled(owner(app), "gc.ts", true);
+    publish(2);
+    await app.gallery.listing(true);
+
+    const preview = await app.gallery.updatePreview("gc");
+
+    mkdirSync(join(dataDir, "extensions", "gc"), { recursive: true });
+    writeFileSync(
+        join(dataDir, "extensions", "gc", "Pocket.json"),
+        JSON.stringify({
+            name: "gc",
+            api: 3,
+            agent: { reads: { notes: ["title"] } },
+            data: { tables: { notes: { version: 1, fields: { title: "str" } } } },
+        }),
+    );
+    await app.gallery.update("gc", preview.to.pin, preview.enabled);
+    assert.ok(
+        !(app.config.approvedPowers("gc.ts") ?? []).some((power) => power.includes("notes.title")),
+        "the read in the case variant is not approved",
+    );
+});

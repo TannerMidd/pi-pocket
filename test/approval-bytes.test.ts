@@ -3,7 +3,7 @@
 // nothing, so a later save that reaches further waits for a card.
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
@@ -369,3 +369,103 @@ test("after a failed turn-on, a save runs no code before its card (Neon round 4)
     assert.equal(ran.pendRan, 0, "no code of the save ran");
     delete ran.pendRan;
 });
+
+// A path is bound to its target and bytes at the check (Astra round 5): a link that points to another checked file, a
+// hard link, a file that appears, a CommonJS require, import.meta.resolve, and a case variant are refused.
+for (const what of [
+    "hard",
+    "hardreplace",
+    "appears",
+    "cjsreq",
+    "resolve",
+    "linklocal",
+    "linkshared",
+    "uncased",
+] as const) {
+    test(`a path bound at the check: ${what}`, async () => {
+        app ??= await openApp(scriptedModel(), dataDir);
+
+        const folder = join(dataDir, "extensions");
+        const module = `edge${what}`;
+        const sub = join(folder, module);
+        const ext = what === "cjsreq" ? "cjs" : "ts";
+        const file = join(sub, `label.${ext}`);
+        const other = join(sub, `other.${ext}`);
+        const save = (path: string, version: number) =>
+            writeFileSync(
+                path,
+                ext === "cjs"
+                    ? `module.exports = { label: ${version} };`
+                    : `export const label = ${version};`,
+            );
+
+        mkdirSync(sub, { recursive: true });
+
+        if (what !== "appears") {
+            save(file, 1);
+        }
+
+        if (what === "hard") {
+            linkSync(file, other);
+        }
+
+        if (what === "linklocal" || what === "hardreplace") {
+            save(other, 2);
+        }
+
+        if (what === "linkshared") {
+            save(join(folder, `_${module}.ts`), 2);
+        }
+
+        if (what === "cjsreq") {
+            writeFileSync(
+                join(sub, "reader.cjs"),
+                "module.exports = () => require('./label.cjs').label;",
+            );
+        }
+
+        const target = `./${module}/label.ts`;
+        const reader =
+            what === "cjsreq"
+                ? "read()"
+                : `(await import(${what === "resolve" ? `import.meta.resolve('${target}')` : `'${target}'`})).label`;
+
+        writeFileSync(
+            join(folder, `${module}.ts`),
+            `${what === "cjsreq" ? `import read from './${module}/reader.cjs';\n` : ""}export default (_h: any, web: any) => web.route("GET", "v", async () => ${reader});\n`,
+        );
+        writeFileSync(
+            join(sub, "pocket.json"),
+            JSON.stringify({ name: module, app: module, api: 3 }),
+        );
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+
+        const route = app.webs.live(`${module}.ts`)!.routes[0]!;
+
+        if (what === "hard") {
+            save(other, 2);
+        } else if (what === "linklocal" || what === "linkshared" || what === "hardreplace") {
+            renameSync(file, join(dataDir, `${module}-old.ts`));
+
+            if (what === "hardreplace") {
+                linkSync(other, file);
+            } else {
+                symlinkSync(what === "linkshared" ? join(folder, `_${module}.ts`) : other, file);
+            }
+        } else if (what === "uncased") {
+            renameSync(file, join(sub, "Label.ts"));
+            save(join(sub, "Label.ts"), 2);
+        } else {
+            save(file, 2);
+        }
+
+        const result = await Promise.resolve()
+            .then(() => route.handle({} as never))
+            .then(
+                (value) => `ran ${JSON.stringify(value)}`,
+                (error: Error) => error.message,
+            );
+
+        assert.doesNotMatch(result, /ran 2/, "the changed code did not run");
+    });
+}

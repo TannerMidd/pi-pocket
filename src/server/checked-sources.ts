@@ -14,23 +14,51 @@ import { MAX_TOTAL_BYTES } from "./module-edits.ts";
 /** Files that a load can import: code, and JSON. */
 export const LOADABLE = /\.(?:[cm]?[jt]s|json)$/i;
 
+/** Whether names differ only in case on this machine's volumes: so on macOS (the default) and Windows. */
+const FOLDS = process.platform === "darwin" || process.platform === "win32";
+
+/**
+ * The 1 key of a path or a name wherever it decides powers or the set of files (Astra round 5): case-folded where the
+ * volume folds case. Give a real path for a path.
+ */
+export function pathKey(path: string): string {
+    return FOLDS ? path.toLowerCase() : path;
+}
+
 const MAX_FOLDERS = 1000;
 
-/** The checked set of `module` in the drop-in folder `directory`. Throws, in words, when it cannot be read whole. */
-export function checkedSources(directory: string, module: string): Map<string, string> {
+/**
+ * The checked set of `module` in the drop-in folder `directory`: the digest of each file by real path, and the real path
+ * that each path the module can import resolved to (Astra round 5: a path is bound to its target and bytes). Throws, in
+ * words, when it cannot be read whole.
+ */
+export function checkedSources(
+    directory: string,
+    module: string,
+): { digests: Map<string, string>; paths: Map<string, string> } {
     const found = new Map<string, string>();
+    const paths = new Map<string, string>();
     const seen = new Set<string>();
     let bytes = 0;
     let folders = 0;
 
     const take = (path: string) => {
-        const real = realpathSync.native(path);
+        const real = pathKey(realpathSync.native(path));
+        const key = pathKey(path);
+        const before = paths.get(key);
+
+        // 2 names that differ only in case are 1 file where case folds, and 2 where it does not: refused.
+        if (before !== undefined && before !== real) {
+            throw new Error(`${path} differs only in case from another file of ${module}`);
+        }
+
+        paths.set(key, real);
 
         if (found.has(real)) {
             return;
         }
 
-        const content = readFileSync(real);
+        const content = readFileSync(realpathSync.native(path));
 
         bytes += content.length;
 
@@ -109,5 +137,5 @@ export function checkedSources(directory: string, module: string): Map<string, s
         }
     }
 
-    return found;
+    return { digests: found, paths };
 }

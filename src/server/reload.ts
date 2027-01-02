@@ -465,6 +465,8 @@ export class ExtensionLoader {
     readonly #reaches = new WeakMap<WebPart, { reach: ModuleReach; approved: boolean }>();
     /** The own files of each drop-in version that runs, as they were when it went live: a held save goes back to them. */
     readonly #ranFiles = new Map<string, Map<string, Buffer>>();
+    /** The shared helpers that each running drop-in imported, as they were when it went live. */
+    readonly #ranHelpers = new Map<string, Map<string, Buffer>>();
     /** Drop-ins whose direct save waits for the owner's card: what runs is not what is on disk. */
     readonly #held = new Set<string>();
     /** The depth tracks' hooks of staged changes (`loader-hooks.ts`). None while every depth flag is off. */
@@ -898,6 +900,15 @@ export class ExtensionLoader {
         // One limit for them all: modules that hang cannot each hold up the start by the whole of it.
         const spent = Date.now() + this.#loadLimitMs;
 
+        // Before any load: what beta 4 had on, the candidates of the one-time adoption (written once).
+        if (this.#dropIn !== undefined) {
+            this.#powers?.starting(
+                this.#modules()
+                    .filter((each) => each.directory === this.#dropIn && this.#isOn(each))
+                    .map((each) => each.file),
+            );
+        }
+
         for (const module of this.#modules()) {
             // The server stopping during its start: the modules not loaded yet stay so.
             if (this.#closed) {
@@ -993,6 +1004,7 @@ export class ExtensionLoader {
         // A load still running for it installs nothing.
         this.#generation(file);
         this.#ranFiles.delete(file);
+        this.#ranHelpers.delete(file);
         this.#sources.delete(file);
         this.#helpers.delete(file);
         this.#syncWatches();
@@ -1442,6 +1454,21 @@ export class ExtensionLoader {
      * and those of the version that runs go back in place, so the normal staged apply tries it and keeps an Undo.
      * Undefined when no version of it runs: then nothing can go back, and the save loads as it is.
      */
+    /**
+     * The approved files of the version that runs: its own files and the shared helpers that it imports, as they were
+     * when it went live. What the host's rollback of a held save puts back. Undefined when they are not known.
+     */
+    ranOf(
+        file: string,
+    ): { files: ReadonlyMap<string, Buffer>; helpers: ReadonlyMap<string, Buffer> } | undefined {
+        const files = this.#ranFiles.get(file);
+        const helpers = this.#ranHelpers.get(file);
+
+        return files === undefined || helpers === undefined || !this.#running.has(file)
+            ? undefined
+            : { files: new Map(files), helpers: new Map(helpers) };
+    }
+
     stageSaved(file: string): Staged | undefined {
         const running = this.#ranFiles.get(file);
         const module = this.#module(file);
@@ -2788,7 +2815,7 @@ export class ExtensionLoader {
             }
 
             if (capture !== undefined && capture.sources !== undefined) {
-                expectSources(url, capture.sources, module.directory);
+                expectSources(url, capture.sources, module.directory, capture.sourcePaths);
             }
         }
 
@@ -3256,6 +3283,12 @@ export class ExtensionLoader {
                 this.#ranFiles.delete(file);
             } else {
                 this.#ranFiles.set(file, new Map(ran));
+            }
+
+            if (capture?.helpers === undefined) {
+                this.#ranHelpers.delete(file);
+            } else {
+                this.#ranHelpers.set(file, new Map(capture.helpers));
             }
 
             const reached = part === undefined ? undefined : this.#reaches.get(part);
@@ -3933,8 +3966,12 @@ export type Capture = {
     readonly powers: string[] | undefined;
     /** The drop-in's own files as they were read, by path: a held save goes back to them (`stageSaved`). */
     readonly files: ReadonlyMap<string, Buffer> | undefined;
+    /** The shared helpers that its own files import, as they were read, by name: a rollback puts them back too. */
+    readonly helpers?: ReadonlyMap<string, Buffer>;
     /** The digest of each own file and root helper, by real path, as the check read it: the import loads only these. */
     readonly sources: ReadonlyMap<string, string> | undefined;
+    /** The real path that each path the module can import resolved to at the check: a changed link is refused. */
+    readonly sourcePaths?: ReadonlyMap<string, string>;
     /** Why they could not be read whole: then the load is refused. */
     readonly sourcesError?: string;
     /** The manifest file as the check read it (`<module>/pocket.json`, or none): what the load reads after its import. */
@@ -3958,6 +3995,8 @@ type Powers = {
     same(file: string, capture: Capture): boolean;
     /** A start loaded every drop-in that is on: the one-time adoption of what ran before is done. */
     started(): void;
+    /** Before any load of a start: the drop-ins that are on, the candidates of the one-time adoption. */
+    starting(files: readonly string[]): void;
     /** What a staged version's files are once they are in place and still the same; undefined when they are not. */
     captureStaged(file: string, files: ReadonlyMap<string, Buffer>): Capture | undefined;
     /**

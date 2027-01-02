@@ -21,6 +21,7 @@ import { join, resolve } from "node:path";
 import type { PocketApp } from "./app.ts";
 import { dropInDigest } from "./dropin-digest.ts";
 import { moduleTree } from "./module-edits.ts";
+import { pathKey } from "./checked-sources.ts";
 import { describe, HttpError } from "./errors.ts";
 import { POCKET_API } from "./extension-web.ts";
 import { fileDiff } from "./gallery/diff.ts";
@@ -1148,14 +1149,17 @@ export class Gallery {
         try {
             // Exactly the previewed files: any other file of the module (a manifest added since, say) is a new save,
             // which waits for its card (Astra round 3).
-            const listed = new Set([
-                ...entry.files.map((each) => each.name),
-                `${name}.gallery.json`,
-            ]);
+            // 1 key for each name (case-folded where the volume folds case, Astra round 5).
+            const listed = new Set(
+                [...entry.files.map((each) => each.name), `${name}.gallery.json`].map(pathKey),
+            );
             // Only code and the manifest count: data, logs and caches that the module writes are ignored (Opus round 4).
-            const counted = (file: string) => /\.[cm]?[jt]s$/i.test(file) || file === "pocket.json";
-            const extra = [...moduleTree(this.#dropIns(), name, counted).keys()].filter(
-                (path) => !listed.has(path),
+            const counted = (file: string) =>
+                /\.[cm]?[jt]s$/i.test(file) || pathKey(file) === pathKey("pocket.json");
+            const present = [...moduleTree(this.#dropIns(), name, counted).keys()];
+            const keys = present.map(pathKey);
+            const extra = present.filter(
+                (path, at) => !listed.has(keys[at]!) || keys.indexOf(keys[at]!) !== at,
             );
 
             if (extra.length > 0) {

@@ -231,6 +231,11 @@ interface PocketConfig {
      * on). From then on a missing record means "not approved", also at a start. Written after all the records.
      */
     approvalsAdopted?: true;
+    /**
+     * The drop-ins that beta 4 had on, with the digest of their files, written once before any load of the first beta 5
+     * start: only these, with these very bytes, are adopted (`approvalsAdopted`). A retry uses the same list.
+     */
+    adoptionCandidates?: Record<string, string>;
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -817,6 +822,23 @@ export class ConfigStore {
     /** Whether the one-time adoption of what ran before beta 5 is done (`approvalsAdopted`). */
     approvalsAdopted(): boolean {
         return this.#config.approvalsAdopted === true;
+    }
+
+    /** The digest that a drop-in had at the first beta 5 start, if it is a candidate for the one-time adoption. */
+    adoptionCandidate(file: string): string | undefined {
+        return this.#config.adoptionCandidates?.[file];
+    }
+
+    /** Write the candidates of the one-time adoption, once: a list that exists stays as it is. */
+    setAdoptionCandidates(candidates: Record<string, string>): void {
+        if (this.#config.adoptionCandidates !== undefined || this.#config.approvalsAdopted === true) {
+            return;
+        }
+
+        const before = { ...this.#config };
+
+        this.#config.adoptionCandidates = candidates;
+        this.#saveOrRestore(before);
     }
 
     setApprovalsAdopted(): void {

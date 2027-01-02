@@ -1396,3 +1396,50 @@ test("Opus round 4: when a later member fails, an earlier member with fewer powe
     );
     assert.deepEqual(app.config.approvalOf("shrinka.ts"), record, "its record came back");
 });
+
+test("Astra round 5: helper-only holds of 2 running members: when the second fails, the first goes back to its approved version", async () => {
+    const s = await session();
+    const route = 'web.route("GET", "v", () => ({ label: x }));';
+
+    // The helpers are in place before the drafts begin.
+    const all = Object.fromEntries(
+        ["pairone", "pairtwo"].map((module) => [module, helperFiles(module, "pairs", route)]),
+    );
+
+    for (const module of ["pairone", "pairtwo"]) {
+        await s.send({ action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, all[module]!);
+    }
+
+    const on = await s.ask({ action: "apply", app: "pairs", summary: "On" });
+
+    assert.ok(on, on === undefined ? await s.done() : "");
+    assert.equal((await s.tap(on)).status, 200);
+    await s.done();
+
+    const label = (module: string) =>
+        (app.webs.live(`${module}.ts`)?.routes[0]?.handle({} as never) as { label?: string })
+            ?.label;
+
+    assert.equal(label("pairone"), "h1");
+    assert.equal(label("pairtwo"), "h1");
+    app.config.setPiUpdates(key("pairone")!, false);
+
+    for (const module of ["pairone", "pairtwo"]) {
+        writeFileSync(
+            join(dropIns, `_${module}.ts`),
+            `export const x = "h2"; export const access = "owner";${module === "pairtwo" ? ' throw new Error("no load");' : ""}\n`,
+        );
+    }
+
+    assert.ok(app.loader.held("pairone.ts") && app.loader.held("pairtwo.ts"));
+
+    const card = await s.ask({ action: "apply", app: "pairs", summary: "Update" });
+
+    assert.ok(card, card === undefined ? await s.done() : "");
+    assert.equal((await s.tap(card)).status, 409);
+    assert.match(await s.done(), /The whole app pairs went back/);
+    assert.equal(label("pairone"), "h1", "the first member runs its approved version again");
+    assert.equal(label("pairtwo"), "h1");
+});
