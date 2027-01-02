@@ -227,7 +227,7 @@ test("a browser save that went live within the approved powers is the approved v
     assert.ok(app.loader.runningVersion("dd.ts") !== undefined);
 });
 
-test("a gallery module that writes its own data files can update (Opus round 4)", async () => {
+test("a gallery module that writes its own data files can update", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
     app.gallery.fetch = async (url: string) =>
         served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 });
@@ -272,7 +272,7 @@ test("a gallery module that writes its own data files can update (Opus round 4)"
     assert.equal(app.loader.held("gd.ts"), false);
 });
 
-test("a case variant of pocket.json added since the preview is not approved (Astra round 5)", async () => {
+test("a case variant of pocket.json added since the preview is not approved", async () => {
     app ??= await openApp(scriptedModel(), dataDir);
     app.gallery.fetch = async (url: string) =>
         served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 });

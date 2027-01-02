@@ -73,7 +73,7 @@ function digestOf(directory: string, file: string): string {
     };
 
     for (const entry of entries("")) {
-        // 1 path key: a case variant of its name is the module (Neon round 7).
+        // 1 path key: a case variant of its name is the module.
         const key = pathKey(entry.name);
         const own = key === pathKey(file) || key === pathKey(name);
 

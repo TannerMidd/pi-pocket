@@ -722,7 +722,7 @@ test("a row grant revoked between the read and the answer takes the row out of P
     }
 });
 
-test("a version that fails its manifest check pins no tier (Neon N5)", async () => {
+test("a version that fails its manifest check pins no tier", async () => {
     const it = await world();
 
     try {
