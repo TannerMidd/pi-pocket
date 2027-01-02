@@ -3539,14 +3539,15 @@ export class Customizations {
         return {
             directory,
             mine,
-            sources: new Map([...own.late, ...code]),
+            sources: code,
+            late: own.late,
             paths: own.paths,
             digest: sourcesDigest(code),
         };
     }
 
     #capture(file: string): Capture {
-        const { directory, mine, sources, paths, digest } = this.#sourcesOf(file);
+        const { directory, mine, sources, late, paths, digest } = this.#sourcesOf(file);
         let files: Map<string, Buffer> | undefined;
         let helpers: Map<string, Buffer> | undefined;
 
@@ -3588,6 +3589,7 @@ export class Customizations {
             ...(helpers !== undefined && { helpers }),
             mine,
             sources,
+            late,
             sourcePaths: paths,
             trace: new Map(),
             record: false,

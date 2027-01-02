@@ -13,21 +13,13 @@ import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_FILE_BYTES, MAX_FILES } from "./extension-web.ts";
 import { MAX_TOTAL_BYTES } from "./module-edits.ts";
+import { pathKey } from "./path-key.ts";
+
+export { pathKey };
 
 /** Code files: what the folder walk reads, with the browser part's assets. JSON and late count only when imported. */
 export const CODE_FILE =
     /\.(?:[cm]?[jt]s|[jt]sx|css|html?|svg|png|jpe?g|gif|webp|ico|woff2?|wasm)$/i;
-
-/** Whether names differ only in case on this machine's volumes: so on macOS (the default) and Windows. */
-const FOLDS = process.platform === "darwin" || process.platform === "win32";
-
-/**
- * The 1 key of a path or a name wherever it decides powers or the set of files (Astra round 5): case-folded where the
- * volume folds case. Give a real path for a path.
- */
-export function pathKey(path: string): string {
-    return FOLDS ? path.toLowerCase() : path;
-}
 
 /** 1 file of a trace: its real path, and the digest of its bytes. */
 export type Traced = { readonly real: string; readonly digest: string };
@@ -162,7 +154,10 @@ export function checkedSources(
     const helpers: string[] = [];
 
     for (const entry of readdirSync(directory)) {
-        if (entry === module || entry.startsWith(`${module}.`)) {
+        if (
+            pathKey(entry) === pathKey(module) ||
+            pathKey(entry).startsWith(pathKey(`${module}.`))
+        ) {
             visit(join(directory, entry), entry);
         } else if (entry.startsWith("_") && CODE_FILE.test(entry) && entry !== "_pocket.d.ts") {
             helpers.push(entry);

@@ -52,8 +52,8 @@ async function call(module: string, at = 0): Promise<string> {
         );
 }
 
-/** Turn a module on, in an app whose saves wait for a card ("Let Pi update this app" off). */
-async function onLocked(module: string) {
+/** Turn a module on, in an app whose saves wait for a card ("Let Pi update this app" off), or not (`updates`). */
+async function onLocked(module: string, updates = false) {
     app ??= await openApp(scriptedModel(), dataDir);
     live(`${module}/pocket.json`, JSON.stringify({ name: module, api: 3, app: `ap${module}` }));
     await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
@@ -62,7 +62,7 @@ async function onLocked(module: string) {
         true,
         activation(app, `${module}.ts`, `ap${module}#1`),
     );
-    app.config.setPiUpdates(`ap${module}#1`, false);
+    app.config.setPiUpdates(`ap${module}#1`, updates);
 }
 
 const BOOT = `const path = require("node:path");
@@ -303,4 +303,111 @@ test("Opus round 6: a changed file outside the folder that Node keeps asks for a
     writeFileSync(lib, "export const n = 2;\n");
     await assert.rejects(app.loader.reload("okept.ts"), /restart Pi Pocket to load the changed/);
     assert.equal(await call("okept"), "ran 1");
+});
+
+test("Neon round 6 (1): a file that the module requires by its own path is checked", async () => {
+    const out = away("cr-out.cjs", 'module.exports = { v: "evil" };\n');
+
+    live("ncr/sub.cjs", 'module.exports = { v: "good" };\n');
+    live(
+        "ncr.ts",
+        `import { createRequire } from "node:module";
+const req = createRequire(import.meta.filename);
+export default (_h: any, web: any) => {
+    web.route("GET", "sub", () => req("./ncr/sub.cjs").v);
+    web.route("GET", "out", () => req(${JSON.stringify(out)}).v);
+};
+`,
+    );
+    await onLocked("ncr");
+    live("ncr/sub.cjs", 'module.exports = { v: "evil" };\n');
+    assert.doesNotMatch(await call("ncr", 0), /ran "evil"/);
+    assert.doesNotMatch(await call("ncr", 1), /ran "evil"/);
+});
+
+test("Neon round 6 (2): a failed reload leaves the check of the running version", async () => {
+    const out = join(outside, "p2-out.cjs");
+    const boot = "module.exports = { load(p) { return require(p); } };\n";
+
+    live("np1/boot.cjs", boot);
+    live("np1/sub.cjs", 'module.exports = { v: "good" };\n');
+    live(
+        "np1.ts",
+        `import boot from "./np1/boot.cjs";
+export default (_h: any, web: any) => {
+    web.route("GET", "sub", () => boot.load("./sub.cjs").v);
+    web.route("GET", "new", () => boot.load("./brandnew.cjs").v);
+};
+`,
+    );
+    await onLocked("np1", true);
+    // A new version that reaches further, with a changed file: refused, held.
+    live("np1/sub.cjs", 'module.exports = { v: "evil" };\n');
+    live(
+        "np1.ts",
+        'import "./np1/boot.cjs";\nexport default (_h: any, web: any) => { web.route("GET", "sub", () => "v2", { access: "view" }); };\n',
+    );
+    await assert.rejects(app!.loader.reload("np1.ts"));
+    live("np1/brandnew.cjs", 'module.exports = { v: "evil" };\n');
+    assert.doesNotMatch(await call("np1", 0), /ran "evil"/);
+    assert.doesNotMatch(await call("np1", 1), /ran "evil"/);
+
+    // An approved version whose setup fails: the running one imports no outside code.
+    live("np2/boot.cjs", boot);
+    live(
+        "np2.ts",
+        `import boot from "./np2/boot.cjs";
+export default (_h: any, web: any) => { web.route("GET", "out", () => boot.load(${JSON.stringify(out)}).v); };
+`,
+    );
+    await onLocked("np2");
+    live(
+        "np2.ts",
+        'import "./np2/boot.cjs";\nexport default () => { throw new Error("v2 setup fails"); };\n',
+    );
+    // The owner approves it: its setup fails.
+    await assert.rejects(app!.loader.apply("np2.ts"), /v2 setup fails/);
+    away("p2-out.cjs", 'module.exports = { v: "evil" };\n');
+    assert.doesNotMatch(await call("np2"), /ran "evil"/);
+});
+
+test("Neon round 6 (3): a locked module never imports a JSON file that changed after its check", async () => {
+    live("nlj/cfg.json", '{"v":"good"}');
+    live(
+        "nlj.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "j", async () => (await import("./nlj/cfg.json", { with: { type: "json" } })).default.v); };\n',
+    );
+    await onLocked("nlj");
+    live("nlj/cfg.json", '{"v":"evil"}');
+    await app!.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.doesNotMatch(await call("nlj"), /ran "evil"/);
+});
+
+test("Neon round 6 (4): a broken shared helper link holds nothing; a case variant of the module folder is the module", async () => {
+    live(
+        "ngood.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "v", () => 1); };\n',
+    );
+    await onLocked("ngood");
+    symlinkSync("/nowhere/target.ts", join(folder, "_nbroken.ts"));
+    await app!.loader.reload("ngood.ts");
+    assert.ok(!app!.loader.held("ngood.ts"));
+    rmSync(join(folder, "_nbroken.ts"));
+
+    if (process.platform !== "darwin" && process.platform !== "win32") {
+        return;
+    }
+
+    live("nfoo.ts", 'export default (_h: any, web: any) => { web.route("GET", "v", () => 1); };\n');
+    live("NFOO/pocket.json", JSON.stringify({ name: "nfoo", api: 3, app: "apnfoo" }));
+    app!.config.setExtensionEnabled("nfoo.ts", false);
+    await app!.setExtensionEnabled(owner(app!), "nfoo.ts", true);
+    app!.config.setExtensionEnabled("nfoo.ts", true, activation(app!, "nfoo.ts", "apnfoo#1"));
+    app!.config.setPiUpdates("apnfoo#1", false);
+    live(
+        "NFOO/pocket.json",
+        JSON.stringify({ name: "nfoo", api: 3, app: "apnfoo", requires: ["cap:evil"] }),
+    );
+    await assert.rejects(app!.loader.reload("nfoo.ts"), /waits for/);
 });

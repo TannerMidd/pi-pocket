@@ -37,6 +37,8 @@ type Scope = {
     helper: (file: string, version: string, path: string, source?: string | Uint8Array) => void;
     /** The folder is a version of a built-in module: it imports what the installed one does. Throws to refuse one. */
     document?: (kind: string, version: number) => void;
+    /** Each load of a module of this folder is checked first (`expectSources`): an import with no check is refused. */
+    checked?: boolean;
 };
 type Owner = {
     scope: Scope;
@@ -197,10 +199,14 @@ const latest = new Map<string, Expected>();
  * newest load's of its module (Neon round 5).
  */
 function expectedFor(owner: Owner | undefined, url: string | undefined): Expected | undefined {
-    if (owner?.expected === undefined || url === undefined || /[?&]v=/.test(url)) {
+    if (
+        owner === undefined ||
+        (owner.expected !== undefined && url !== undefined && /[?&]v=/.test(url))
+    ) {
         return owner?.expected;
     }
 
+    // Also a file that the module reaches by its own path (`createRequire(import.meta.filename)`, Neon round 6).
     return latest.get(`${owner.scope.directory}\0${owner.module}`) ?? owner.expected;
 }
 
@@ -263,6 +269,7 @@ export function expectSources(
     url: string,
     capture: {
         readonly sources: ReadonlyMap<string, string>;
+        readonly late: ReadonlyMap<string, string>;
         readonly sourcePaths: ReadonlyMap<string, string>;
         readonly trace: Map<string, Traced>;
         readonly record: boolean;
@@ -271,7 +278,7 @@ export function expectSources(
     },
     directory: string,
     module: string,
-): void {
+): () => void {
     const owner = owners.get(url);
 
     // What `require` keeps of the files that this load checks: forgotten, so that it reads them again (Opus round 6).
@@ -284,20 +291,46 @@ export function expectSources(
         }
     }
 
-    if (owner !== undefined) {
-        owner.expected = latest
-            .set(`${owner.scope.directory}\0${owner.module}`, {
-                digests: capture.sources,
-                folder: pathKey(realOf(directory) ?? directory),
-                module,
-                paths: capture.sourcePaths,
-                record: capture.record,
-                open: capture.open,
-                state: capture.state,
-                trace: capture.trace,
-            })
-            .get(`${owner.scope.directory}\0${owner.module}`)!;
+    if (owner === undefined) {
+        return () => {};
     }
+
+    const name = `${owner.scope.directory}\0${owner.module}`;
+    const before = latest.get(name);
+
+    owner.expected = latest
+        .set(name, {
+            // New files that its check did not digest (its JSON) only for a version that may add files.
+            digests:
+                capture.open || capture.record
+                    ? new Map([...capture.late, ...capture.sources])
+                    : capture.sources,
+            folder: pathKey(realOf(directory) ?? directory),
+            module,
+            paths: capture.sourcePaths,
+            record: capture.record,
+            open: capture.open,
+            state: capture.state,
+            trace: capture.trace,
+        })
+        .get(name)!;
+
+    // A load that fails: the check of the version before is the newest again, and nothing loads with this one.
+    return () => {
+        if (capture.state.live) {
+            return;
+        }
+
+        capture.state.live = true;
+
+        if (latest.get(name) === owner.expected) {
+            if (before === undefined) {
+                latest.delete(name);
+            } else {
+                latest.set(name, before);
+            }
+        }
+    };
 }
 
 /** Only a root helper, never a declaration, test or extension entry. */
@@ -409,9 +442,17 @@ export function documentImports(
     report: Scope["report"],
     helper: Scope["helper"],
     document?: Scope["document"],
+    checked = false,
 ) {
     const folder = pathToFileURL(directory.endsWith(sep) ? directory : directory + sep).href;
-    const scope: Scope = { directory: folder, report, warned: new Set(), helper, document };
+    const scope: Scope = {
+        directory: folder,
+        report,
+        warned: new Set(),
+        helper,
+        document,
+        checked,
+    };
 
     scopes.set(folder, scope);
 
@@ -508,6 +549,23 @@ export function documentImports(
                         ? parent
                         : (requested ?? ownerOf(resolved.url));
                 const expected = expectedFor(parent, context.parentURL);
+
+                // Fail closed (Neon round 6): a module of a checked folder imports a file, and no check of it is
+                // known (not a staged version, whose files the stage serves).
+                if (
+                    expected === undefined &&
+                    parent?.scope.checked === true &&
+                    parent.stage === undefined &&
+                    resolved.url.startsWith("file:")
+                ) {
+                    const real = realOf(fileURLToPath(resolved.url));
+
+                    if (real !== undefined && !exempt(real)) {
+                        throw new Error(
+                            `${specifier} was not checked before this load: the version before stays`,
+                        );
+                    }
+                }
 
                 if (expected !== undefined && resolved.url.startsWith("file:")) {
                     const resolvedReal = realOf(fileURLToPath(resolved.url));

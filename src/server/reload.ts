@@ -623,6 +623,8 @@ export class ExtensionLoader {
                         this.#syncWatches();
                     }
                 },
+                undefined,
+                options.powers !== undefined,
             );
         }
     }
@@ -2738,6 +2740,27 @@ export class ExtensionLoader {
         swap?: Swap,
         ask: LoadAsk = {},
     ): Promise<Extension[]> {
+        const check: { undo?: () => void } = {};
+
+        try {
+            return await this.#buildOnce(module, generation, cacheBust, deadline, swap, ask, check);
+        } catch (error) {
+            // A load that fails leaves the check of the version before as the newest (Neon round 6).
+            check.undo?.();
+
+            throw error;
+        }
+    }
+
+    async #buildOnce(
+        module: Module,
+        generation: number,
+        cacheBust: boolean,
+        deadline: number,
+        swap: Swap | undefined,
+        ask: LoadAsk,
+        check: { undo?: () => void },
+    ): Promise<Extension[]> {
         const { file } = module;
         // An address for this load alone, even in the same millisecond. Drop-ins always get a fresh helper graph,
         // also when a second loader opens the same folder in this process.
@@ -2794,7 +2817,12 @@ export class ExtensionLoader {
 
             // The import loads the checked bytes only, and traces each file that it imports (`expectSources`).
             if (capture !== undefined) {
-                expectSources(url, capture, module.directory, file.replace(/\.ts$/, ""));
+                check.undo = expectSources(
+                    url,
+                    capture,
+                    module.directory,
+                    file.replace(/\.ts$/, ""),
+                );
             }
         }
 
@@ -3966,6 +3994,8 @@ export type Capture = {
     readonly mine: ReadonlyMap<string, string>;
     /** The digest of each own code file and traced file, by path key, as the check read it (`checked-sources.ts`). */
     readonly sources: ReadonlyMap<string, string>;
+    /** Its JSON, by path key, as the check read it: a version that may add files may import it, and it joins the trace. */
+    readonly late: ReadonlyMap<string, string>;
     /** The key of the real path that each own path resolved to at the check: a changed link is refused. */
     readonly sourcePaths: ReadonlyMap<string, string>;
     /** What this load imports, filled by the import hook: the approved record keeps it once the version is live. */

@@ -35,6 +35,7 @@ import { describe, HttpError } from "./errors.ts";
 import { MAX_FILE_BYTES, MAX_FILES, MAX_FOLDERS } from "./extension-web.ts";
 import type { WebAccess } from "./host.ts";
 import { openNoFollowSync } from "./no-follow.ts";
+import { pathKey } from "./path-key.ts";
 
 /** In `.edits/`: a start, or a new edit, that has not shown yet that the server lives with it. */
 const STARTING = ".starting";
@@ -257,9 +258,10 @@ export function moduleTree(
     };
 
     for (const entry of entries("")) {
+        // 1 path key: a case variant of the module's name is the module (Neon round 6).
         const own =
-            entry.name === name ||
-            (stagedSibling?.(entry.name) ?? entry.name.startsWith(`${name}.`));
+            pathKey(entry.name) === pathKey(name) ||
+            (stagedSibling?.(entry.name) ?? pathKey(entry.name).startsWith(pathKey(`${name}.`)));
 
         if (!own || entry.name.endsWith(".test.ts")) {
             continue;
@@ -268,8 +270,8 @@ export function moduleTree(
         if (entry.isSymbolicLink()) {
             throw new Error(`${entry.name} is a link: put the file or folder itself there`);
         } else if (entry.isDirectory()) {
-            if (entry.name === name) {
-                walk(name);
+            if (pathKey(entry.name) === pathKey(name)) {
+                walk(entry.name);
             }
         } else if (counts(entry.name)) {
             take(entry.name);
