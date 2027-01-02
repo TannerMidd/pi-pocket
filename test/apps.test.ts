@@ -817,3 +817,266 @@ test("held saves of 2 members: when the later one fails after the tap, the earli
     );
     assert.match(readFileSync(join(dropIns, "behind.ts"), "utf8"), /setup 1/);
 });
+
+test("held saves of 2 members after a restart: when the later one fails, the earlier one is taken out again, and both wait", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    const s = await session();
+
+    for (const module of ["first2", "second2"]) {
+        await s.send({ action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, moduleFiles(module, "relay2"));
+    }
+
+    assert.equal(
+        (await s.tap((await s.ask({ action: "apply", app: "relay2", summary: "On" }))!)).status,
+        200,
+    );
+    await s.done();
+    app.config.setPiUpdates(key("first2")!, false);
+
+    const save = (module: string, extra: string) =>
+        writeFileSync(
+            join(dropIns, `${module}.ts`),
+            moduleFiles(module, "relay2", extra, "2")[`${module}.ts`]!,
+        );
+
+    save("first2", "");
+    save("second2", 'throw new Error("second2 fails");');
+    await until(
+        () => app.loader.held("first2.ts") && app.loader.held("second2.ts"),
+        "both saves held",
+    );
+
+    // A restart: no version of either runs now.
+    await stop();
+    await start();
+    app.loader.watch();
+    assert.equal(app.loader.runningVersion("first2.ts"), undefined);
+    assert.equal(app.loader.runningVersion("second2.ts"), undefined);
+
+    const after = await session();
+    const card = await after.ask({ action: "apply", app: "relay2", summary: "Both saves" });
+    const reply = await after.tap(card!);
+
+    assert.equal(reply.status, 409, JSON.stringify(reply.body));
+    assert.match(
+        await after.done(),
+        /second2 fails.*The whole app relay2 went back.*No version of .*first2\.ts.* runs now/s,
+    );
+
+    // All or nothing: the first one loaded, and is taken out again. Both wait for a card, with their saved files.
+    assert.ok(said("first2").includes("setup 2"), "the first one loaded");
+    assert.equal(app.loader.runningVersion("first2.ts"), undefined, "and does not run");
+    assert.ok(app.loader.held("first2.ts") && app.loader.held("second2.ts"), "both wait");
+    assert.match(readFileSync(join(dropIns, "first2.ts"), "utf8"), /setup 2/);
+
+    // A start after it loads neither.
+    await stop();
+    await start();
+    assert.equal(app.loader.runningVersion("first2.ts"), undefined);
+    assert.ok(app.loader.held("first2.ts"));
+});
+
+// ─── The approved baseline (the re-reviews of 2e0ccf0a) ──────────────────────
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** Turn on an app of 1 member with these files, through its card. */
+async function turnedOn(
+    s: Awaited<ReturnType<typeof session>>,
+    module: string,
+    appName: string,
+    files: Record<string, string>,
+) {
+    await s.send({ action: "begin", file: `${module}.ts` });
+    await s.done();
+    draft(module, files);
+    assert.equal(
+        (await s.tap((await s.ask({ action: "apply", app: appName, summary: "On" }))!)).status,
+        200,
+    );
+    await s.done();
+}
+
+test("Astra late, Opus R2: files saved while a load runs are never approved; only the files that the check read are", async () => {
+    const s = await session();
+    const gate = globalThis as { lateGate?: () => Promise<void> };
+    const files = moduleFiles("late", "lates", "await (globalThis as any).lateGate?.();");
+
+    files["late.ts"] = files["late.ts"]!.replace("default (_host:", "default async (_host:");
+    await turnedOn(s, "late", "lates", files);
+    app.config.setPiUpdates(key("late")!, false);
+
+    const approved = app.config.approvedDigest("late.ts");
+    let resume!: () => void;
+    const paused = new Promise<void>((done) => (resume = done));
+    const entered = new Promise<void>((done) => {
+        gate.lateGate = () => {
+            done();
+
+            return paused;
+        };
+    });
+    const loading = app.loader.reload("late.ts");
+
+    await entered;
+    writeFileSync(join(dropIns, "late.ts"), moduleFiles("late", "lates", "", "2")["late.ts"]!);
+    resume();
+    await loading.catch(() => {});
+    delete gate.lateGate;
+    assert.equal(app.config.approvedDigest("late.ts"), approved, "the new files are not approved");
+    await assert.rejects(app.loader.reload("late.ts"), /waits for the owner's card/);
+    assert.ok(!said("late").includes("setup 2"), "the new files wait for the card");
+
+    // A wider manifest written while a version loads: not approved either, also after a restart (Opus R2).
+    app.config.setPiUpdates(key("late")!, true);
+    const slow = moduleFiles(
+        "late",
+        "lates",
+        "await new Promise((done) => setTimeout(done, 300));",
+        "3",
+    );
+
+    slow["late.ts"] = slow["late.ts"]!.replace("default (_host:", "default async (_host:");
+    writeFileSync(join(dropIns, "late.ts"), slow["late.ts"]!);
+
+    const reloading = app.loader.reload("late.ts").catch(() => {});
+
+    await pause(100);
+    writeFileSync(
+        join(dropIns, "late", "pocket.json"),
+        JSON.stringify({ name: "late", app: "lates", api: 3, requires: ["cap:other"] }),
+    );
+    await reloading;
+    assert.ok(!(app.config.approvedPowers("late.ts") ?? []).includes("requires:cap:other"));
+    await stop();
+    await start();
+    assert.ok(!(app.config.approvedPowers("late.ts") ?? []).includes("requires:cap:other"));
+    assert.ok(app.loader.held("late.ts"), "the wider manifest waits for a card after a restart");
+});
+
+test("Opus R1, Astra wider, Neon R1: a held wider manifest does not go live through a draft; a card comes", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    for (const kind of ["change", "extension_staged"]) {
+        const module = kind === "change" ? "readsa" : "readsb";
+        const appName = `${module}s`;
+        const manifest = (fields: string[]) =>
+            JSON.stringify({
+                name: module,
+                app: appName,
+                api: 3,
+                agent: { reads: { t: fields } },
+                knots: { note: { actions: { push: { danger: "Ask before sending" } } } },
+                data: { tables: { t: { version: 1, fields: { a: "str", secret: "str" } } } },
+            });
+        const s = await session();
+
+        await turnedOn(s, module, appName, {
+            [`${module}.ts`]: moduleFiles(module, appName, 'web.data.table("t");')[`${module}.ts`]!,
+            [`${module}/pocket.json`]: manifest(["a"]),
+        });
+
+        const approved = app.config.approvedPowers(`${module}.ts`);
+
+        // A direct save asks for a new read: held.
+        writeFileSync(join(dropIns, module, "pocket.json"), manifest(["a", "secret"]));
+        await until(() => app.loader.held(`${module}.ts`), "the wider manifest to be held");
+
+        // Pi begins from the held files and applies a trivial edit: the card comes.
+        await s.send({ kind, action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, {
+            [`${module}.ts`]: moduleFiles(module, appName, 'web.data.table("t");', "2")[
+                `${module}.ts`
+            ]!,
+        });
+
+        const card = await s.ask({ kind, action: "apply", file: `${module}.ts`, summary: "Typo" });
+
+        assert.ok(card, `${kind}: a card`);
+        await post(`approvals/${encodeURIComponent(card.id)}`, { source: "app", allow: false });
+        await s.done();
+        assert.deepEqual(app.config.approvedPowers(`${module}.ts`), approved, "nothing approved");
+    }
+});
+
+test("Opus R3: a held save with a changed shared helper goes live after the tap", async () => {
+    const s = await session();
+    const files = moduleFiles("helped", "helpeds");
+
+    writeFileSync(join(dropIns, "_helped.ts"), 'export const x = "h1";\n');
+    files["helped.ts"] =
+        `import { x } from "./_helped.ts";\n${files["helped.ts"]!.replace('"setup 1\\n"', '"setup " + x + "\\n"')}`;
+    await turnedOn(s, "helped", "helpeds", files);
+    app.config.setPiUpdates(key("helped")!, false);
+    writeFileSync(join(dropIns, "_helped.ts"), 'export const x = "h2";\n');
+    assert.ok(app.loader.held("helped.ts"), "the helper's change is held");
+
+    const card = await s.ask({ action: "apply", file: "helped.ts", summary: "Helper" });
+
+    assert.ok(card, "a card");
+
+    const reply = await s.tap(card);
+
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    await s.done();
+    assert.ok(said("helped").includes("setup h2"));
+    assert.ok(!existsSync(join(dropIns, ".staged", "helped", "files")), "no draft is left");
+    assert.equal(app.loader.held("helped.ts"), false);
+});
+
+test("Opus R6: with the switch off, a staged edit that reaches further is named on the card before it is approved", async () => {
+    const s = await session();
+
+    await turnedOn(
+        s,
+        "routed",
+        "routeds",
+        moduleFiles("routed", "routeds", 'web.route("GET", "data", () => ({}));'),
+    );
+    app.config.setPiUpdates(key("routed")!, false);
+    await s.send({ action: "begin", file: "routed.ts" });
+    await s.done();
+    draft(
+        "routed",
+        moduleFiles(
+            "routed",
+            "routeds",
+            'web.route("GET", "data", () => ({}), { access: "view" });',
+            "2",
+        ),
+    );
+
+    // The first card cannot know it: its tap finds it, approves nothing, and says so.
+    const first = await s.ask({ action: "apply", file: "routed.ts", summary: "Typo" });
+
+    assert.equal((await s.tap(first!)).status, 409);
+    assert.match(await s.done(), /full-account guests and viewers can call GET data/);
+    assert.equal(app.config.approvedReach("routed.ts")?.routes["GET data"], "owner");
+
+    // The next card names it, and its tap approves it.
+    const second = await s.ask({ action: "apply", file: "routed.ts", summary: "Typo" });
+
+    assert.match(
+        second!.customization.summary,
+        /Reaches further than the approved version: full-account guests and viewers can call GET data/,
+    );
+    assert.equal((await s.tap(second!)).status, 200);
+    await s.done();
+    assert.equal(app.config.approvedReach("routed.ts")?.routes["GET data"], "view");
+});

@@ -568,6 +568,11 @@ export class ExtensionWebs {
     runsLatest: (file: string) => boolean = () => true;
     /** A save of an app member's browser module waits for the owner's card when this names its app (`reload.ts`). */
     holdSave: ((file: string) => string | undefined) | undefined;
+    /**
+     * Right before a browser module's save is published (`reload.ts`): undefined when it waits for a card, else what
+     * records its files as the approved ones once it is published.
+     */
+    gateBrowser: ((file: string) => (() => void) | undefined) | undefined;
     /** How often each module with a browser module was installed. Kept when it goes, so no address comes back. */
     readonly #generations = new Map<string, number>();
     /** The versions of the present load that went live, by module, so that none gets an earlier one's address. */
@@ -2679,7 +2684,16 @@ export class ExtensionWebs {
                     }
                 }
 
+                // The check before it goes live, bound to it: the files it read are the approved ones once published.
+                const published =
+                    this.gateBrowser === undefined ? () => {} : this.gateBrowser(part.file);
+
+                if (published === undefined) {
+                    return;
+                }
+
                 this.#publish(part, client);
+                published();
             }, 150),
         );
     }

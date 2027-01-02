@@ -7,6 +7,7 @@
  */
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { OwnedStoreDisclosure } from "./api/owned-store.ts";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataTier, type DataTier } from "./api/data.ts";
@@ -378,8 +379,14 @@ export function storeDeclarations(
 
 /** The npm hook of owned stores (`npm-hooks.ts`), for the data folder `dataDir`. */
 export function storeReviewHook(dataDir: string): NpmHook {
-    // What `reviewCode` read, by module, until `review` takes it.
-    const seen = new Map<string, StaticStoreDeclaration[]>();
+    // What `reviewCode` read, by module and path, with the digest of the text it read, until `review` takes it. A read
+    // with no review after it (a listing, a gallery bundle check) leaves an entry, which counts only for the same bytes
+    // in the files of the review (Neon R3).
+    const seen = new Map<
+        string,
+        Map<string, { digest: string; found: StaticStoreDeclaration[] }>
+    >();
+    const digestOf = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
 
     return {
         reviewCode(file) {
@@ -387,16 +394,22 @@ export function storeReviewHook(dataDir: string): NpmHook {
                 return;
             }
 
-            const found = storeDeclarations(file);
+            const own = seen.get(file.module) ?? new Map();
 
-            if (found.length > 0) {
-                seen.set(file.module, [...(seen.get(file.module) ?? []), ...found]);
-            }
+            own.set(file.path, { digest: digestOf(file.text), found: storeDeclarations(file) });
+            seen.set(file.module, own);
         },
         review({ module, files }): NpmReview | undefined {
-            const found = seen.get(module);
+            const own = seen.get(module);
 
             seen.delete(module);
+
+            const read = [...files].flatMap(([path, bytes]) => {
+                const entry = own?.get(path);
+
+                return entry !== undefined && entry.digest === digestOf(bytes) ? entry.found : [];
+            });
+            const found = read.length > 0 ? read : undefined;
 
             // The store-tier tables that the manifest declares for `web.data` (`data-web.ts` `#declareStore`) are in the
             // same store: the card shows them, and the release may open only what it shows.
@@ -490,7 +503,10 @@ function dataStoreDeclaration(
     let manifest;
 
     try {
-        manifest = findManifest(module, files).manifest;
+        const found = findManifest(module, files);
+
+        // Only a declared manifest: one derived from beta 4 code shows its literal `web.store`, which is read already.
+        manifest = found.origin === "derived" ? undefined : found.manifest;
     } catch {
         // A manifest that is refused: the release does not install.
         return undefined;

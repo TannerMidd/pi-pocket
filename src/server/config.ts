@@ -758,6 +758,35 @@ export class ConfigStore {
         return this.#config.approvedDigests?.[file];
     }
 
+    /** All that is kept of a drop-in's approval (digest, powers, reach), to put it back as it was (`restoreApproval`). */
+    approvalOf(file: string): {
+        digest: string | undefined;
+        powers: string[] | undefined;
+        reach: ModuleReach | undefined;
+    } {
+        return {
+            digest: this.#config.approvedDigests?.[file],
+            powers: this.#config.approvedPowers?.[file],
+            reach: this.#config.approvedReach?.[file],
+        };
+    }
+
+    /** Put a drop-in's approval back as `approvalOf` read it: a value that was not there goes. */
+    restoreApproval(file: string, approval: ReturnType<ConfigStore["approvalOf"]>): void {
+        const before = { ...this.#config };
+
+        const put = <T>(all: Record<string, T> | undefined, value: T | undefined) => {
+            const { [file]: _, ...others } = all ?? {};
+
+            return value === undefined ? others : { ...others, [file]: value };
+        };
+
+        this.#config.approvedDigests = put(this.#config.approvedDigests, approval.digest);
+        this.#config.approvedPowers = put(this.#config.approvedPowers, approval.powers);
+        this.#config.approvedReach = put(this.#config.approvedReach, approval.reach);
+        this.#saveOrRestore(before);
+    }
+
     /** What the version of a drop-in that the owner approved last reaches, if known. */
     approvedReach(file: string): ModuleReach | undefined {
         return this.#config.approvedReach?.[file];

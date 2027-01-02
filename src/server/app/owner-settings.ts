@@ -210,6 +210,7 @@ export async function reloadExtension(
     internal: OwnerSettingsAccess,
     file: string,
     card?: string,
+    shown?: readonly string[],
 ): Promise<void> {
     const module = app.loader.list().find((each) => each.file === file);
 
@@ -222,7 +223,7 @@ export async function reloadExtension(
     }
 
     try {
-        await app.loader.reload(file, card);
+        await app.loader.reload(file, card, shown);
     } catch (error) {
         // Files that wait for the owner's card stay as they are: the version before runs.
         if (error instanceof HeldSave || error instanceof WiderReach) {

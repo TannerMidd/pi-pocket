@@ -2188,7 +2188,12 @@ export function manifestPowers(found: ManifestFound): string[] {
     }
 
     for (const [name, schema] of Object.entries(manifest.data?.tables ?? {})) {
-        add(`table:${name}`, ...(schema.share === "rows" ? [`table:${name}:rows`] : []));
+        // A new version of a table is a data change: it asks too.
+        add(
+            `table:${name}`,
+            `table:${name}@${schema.version}`,
+            ...(schema.share === "rows" ? [`table:${name}:rows`] : []),
+        );
     }
 
     if (manifest.data?.quotaMiB !== undefined) {

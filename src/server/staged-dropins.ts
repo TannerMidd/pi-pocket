@@ -566,25 +566,39 @@ export function stageSaved(
         JSON.stringify({ schema: 1, files: digestsOf(running), sharedDigests }, null, 2),
     );
 
-    // The version that runs goes back in place: a new file of the save goes, each other file is written again.
-    for (const path of saved.keys()) {
-        if (!running.has(path)) {
-            rmSync(at(directory, path), { force: true });
+    // One version's files in place: a file that the other has not goes, each other file is written again.
+    const place = (from: ReadonlyMap<string, Buffer>, to: ReadonlyMap<string, Buffer>) => {
+        for (const path of from.keys()) {
+            if (!to.has(path)) {
+                rmSync(at(directory, path), { force: true });
+            }
         }
+
+        for (const [path, bytes] of to) {
+            const live = at(directory, path);
+            const temp = `${live}.${randomUUID()}.tmp`;
+
+            mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
+            writeFileSync(temp, bytes, { mode: 0o600 });
+            renameSync(temp, live);
+        }
+
+        recordEntry(directory, file, folder);
+    };
+
+    // The version that runs goes back in place.
+    place(saved, running);
+
+    try {
+        return readStage(directory, file);
+    } catch (error) {
+        // It cannot be a staged change: the saved files go back in place, and the new draft goes (Opus R3).
+        place(running, saved);
+        rmSync(files, { recursive: true, force: true });
+        rmSync(join(folder, "base.json"), { force: true });
+
+        throw error;
     }
-
-    for (const [path, bytes] of running) {
-        const live = at(directory, path);
-        const temp = `${live}.${randomUUID()}.tmp`;
-
-        mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
-        writeFileSync(temp, bytes, { mode: 0o600 });
-        renameSync(temp, live);
-    }
-
-    recordEntry(directory, file, folder);
-
-    return readStage(directory, file);
 }
 
 /** What waits in the staged folder, whole. Throws, in words for Pi, when it cannot go live. */

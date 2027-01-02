@@ -1370,11 +1370,7 @@ export class PocketApp {
                 editFailed: (file, revision, why) =>
                     void this.customizations.editFailed(file, revision, why),
                 holdSave: (file, event, card) => this.customizations.holdSave(file, event, card),
-                powers: {
-                    check: (file, reach, disk) => this.customizations.checkReach(file, reach, disk),
-                    approve: (file, reach, approved) =>
-                        this.customizations.approveReach(file, reach, approved),
-                },
+                powers: this.customizations.powers,
                 turnOff: (file) => {
                     if (this.config.extensionChoice(file) === true) {
                         this.config.setExtensionEnabled(file, false);
@@ -5656,8 +5652,8 @@ export class PocketApp {
     }
 
     /** `card`: the digest of the files that the owner's card showed, for a direct save that waited for it. */
-    reloadExtension(file: string, card?: string): Promise<void> {
-        return reloadExtension(this, this.#owner, file, card);
+    reloadExtension(file: string, card?: string, shown?: readonly string[]): Promise<void> {
+        return reloadExtension(this, this.#owner, file, card, shown);
     }
 
     setupGuardModel(user: User): Promise<void> {

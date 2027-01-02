@@ -34,6 +34,7 @@ import type { User } from "./config.ts";
 import type { ModuleReach } from "./config.ts";
 import { liveReceipt } from "./dep-receipt.ts";
 import { dropInDigest, fromGallery, heldDigest } from "./dropin-digest.ts";
+import { dropInStoreDisclosure } from "./dropin-store-review.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
 import { sharedHelper } from "./extension-document-imports.ts";
@@ -56,7 +57,13 @@ import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activa
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
 import { type ModuleEdit, wider } from "./module-edits.ts";
-import { findManifest, manifestPowers, readManifest, widerPowers } from "./module-manifest.ts";
+import {
+    findManifest,
+    type ManifestFound,
+    manifestPowers,
+    readManifest,
+    widerPowers,
+} from "./module-manifest.ts";
 import {
     applyNpm,
     type NpmAction,
@@ -66,10 +73,12 @@ import {
     turnOn,
 } from "./npm-extensions.ts";
 import { STORE_HOOK, undoRestoresStore, undoStoreLines } from "./owned-store-disclosure.ts";
-import { HeldSave, type StagedClient, WiderReach } from "./reload.ts";
+import { type Capture, HeldSave, type StagedClient, WiderReach } from "./reload.ts";
 import {
     beginStage,
     checkStage,
+    digestsOf,
+    read as readOwn,
     readFirst,
     readStage,
     readUndo,
@@ -361,6 +370,8 @@ type AppMember = {
     readonly saved?: true;
     /** The digest of the saved files that the card shows: only those load after the tap. */
     readonly savedDigest?: string;
+    /** What its new version reaches further than the approved one, as a load found it: the card names it. */
+    readonly reach?: readonly string[];
     /** The card's lines of its new version: its manifest, and what the depth hooks say of its data. */
     readonly lines: readonly string[];
     /** The manifest lines of the version that runs, when it changes: a different line needs a card. */
@@ -399,6 +410,8 @@ type AppStep = {
     readonly staged?: true;
     /** `approved`: the staged change that the Undo checked, and that a card showed: only that one is taken back. */
     readonly run: (approved?: Staged) => Promise<void>;
+    /** Only for a change that goes back as it fails: it is no Undo (a held save that loaded with none). */
+    readonly rollbackOnly?: true;
 };
 
 /** Whose notice offers an Undo, of what, and the session where it asks when it loses store writes. */
@@ -575,6 +588,8 @@ export class Customizations {
     readonly #turnedOn = new Map<string, TurnedOn>();
     /** Saves that loaded and reached further than the approved version (`checkReach`): their digest, and what more. */
     readonly #widerSaves = new Map<string, { digest: string; more: readonly string[] }>();
+    /** Staged versions that loaded and reached further than the approved version: their files' key, and what more. */
+    readonly #widerStaged = new Map<string, { key: string; more: readonly string[] }>();
     readonly #disabled = new Map<
         string,
         { from: Turn; undo: string; changes: ReturnType<typeof reviewSwitch>["changes"] }
@@ -1884,21 +1899,24 @@ export class Customizations {
             return false;
         }
 
-        // A data change that the depth hooks name (a store migration), or a manifest that asks for more: a card.
+        return this.#changeNeedsCard(file, change);
+    }
+
+    /**
+     * The 1 card decision for a new version of a drop-in that runs, with "Let Pi update this app" on: a card when its
+     * manifest asks for more than the approved baseline (`#wider`, never the files on disk or the card's lines), or
+     * when it changes stored data (a new store table, a migration, or tables that cannot be read before it runs).
+     */
+    #changeNeedsCard(file: string, change: Staged): boolean {
         const module = file.slice(0, -3);
 
         try {
-            // The depth hooks' lines of the live files, as a first version has them: the same lines, no data change.
-            const live = turnOnReview(this.#app, file).slice(
-                cardManifestLines(this.#app, module, directory).length,
-            );
+            const store = dropInStoreDisclosure(this.#app.dataDir, module, change.files);
 
             return (
-                !isDeepStrictEqual(this.#reviewLines(change), live) ||
-                widerPowers(
-                    manifestPowers(findManifest(module, directory)),
-                    manifestPowers(findManifest(module, change.files)),
-                ).length > 0
+                store?.dynamicDeclaration === true ||
+                store?.tables.some((table) => table.change !== "unchanged") === true ||
+                this.#wider(file, manifestPowers(findManifest(module, change.files))).length > 0
             );
         } catch {
             // A manifest that is refused: the card says why.
@@ -2202,7 +2220,7 @@ export class Customizations {
         }
 
         const line = summaryLine(summary ?? "");
-        const plan = await this.#appCompanions(this.#appPlan(name, true, only), signal);
+        let plan = await this.#appCompanions(this.#appPlan(name, true, only), signal);
         const changed = plan.members.filter(
             (member) => member.change || member.joins || member.saved,
         );
@@ -2221,17 +2239,8 @@ export class Customizations {
             this.#needsTab(prepared.change, from, signal);
         }
 
-        const waits: NonNullable<Asked["app"]> = {
-            plan,
-            from,
-            ...(signal === undefined ? {} : { signal }),
-            live: Promise.withResolvers(),
-        };
-
         // With the owner's "Let Pi update this app", an edit of its own files within the approved powers has no card.
-        // A version that reaches further is not published (`checkReach`): the card asks for it.
-        let further: string[] = [];
-
+        // A version that reaches further is not published (`checkReach`): the card asks for it, and names it.
         if (!this.#appNeedsCard(plan)) {
             const user = this.#app.steeringUser(id, by)!;
             const still = () => this.#still(id, by, signal);
@@ -2240,15 +2249,12 @@ export class Customizations {
             try {
                 done = await this.#runApp(plan, user, id, by, from, still, signal, false);
             } catch (error) {
-                const wide = widerOf(error);
-
-                if (wide === undefined) {
+                if (widerOf(error) === undefined) {
                     throw error;
                 }
 
-                further = [
-                    `${wide.file} reaches further than the approved version: ${wide.more.join("; ")}.`,
-                ];
+                // The plan again: its member now names what it reaches further (`#reachOf`), and the card shows it.
+                plan = await this.#appCompanions(this.#appPlan(name, false, only), signal);
             }
 
             if (done !== undefined) {
@@ -2262,12 +2268,18 @@ export class Customizations {
             }
         }
 
+        const waits: NonNullable<Asked["app"]> = {
+            plan,
+            from,
+            ...(signal === undefined ? {} : { signal }),
+            live: Promise.withResolvers(),
+        };
         const refusal = await this.#askToChange(
             { file: (changed[0] ?? plan.members[0]!).file, digest: plan.digest, app: waits },
             {
                 title: `${plan.members.some((member) => !member.on) ? "Turn on" : "Change"} ${name}`,
                 line,
-                lines: [...this.#appLines(plan), ...further],
+                lines: this.#appLines(plan),
                 reason: "Its server parts run in Pi Pocket with your rights. The tab that asked tries each browser part first. When 1 member fails, the whole app goes back.",
             },
             api,
@@ -2428,12 +2440,18 @@ export class Customizations {
             }
 
             const saved = on && change === undefined && app.loader.held(file);
+            // What a load of this version found that it reaches further: the card names it, and the tap approves it.
+            const reach = saved || change !== undefined ? this.#reachOf(file, change) : [];
+            const further =
+                reach.length > 0
+                    ? [`Reaches further than the approved version: ${reach.join("; ")}.`]
+                    : [];
             const lines =
                 change === undefined && keyed.has(file) && !saved
                     ? []
                     : change === undefined
-                      ? [...cardManifestLines(app, module, directory), ...this.#widerLines(file)]
-                      : this.#cardLines(change);
+                      ? [...cardManifestLines(app, module, directory), ...further]
+                      : [...this.#cardLines(change), ...further];
 
             members.push({
                 file,
@@ -2444,6 +2462,7 @@ export class Customizations {
                     ? { saved: true as const, savedDigest: dropInDigest(this.#folder, file) }
                     : {}),
                 ...(change === undefined ? {} : { change }),
+                ...(reach.length > 0 ? { reach } : {}),
                 ...(on && change !== undefined
                     ? { before: cardManifestLines(app, module, directory) }
                     : {}),
@@ -2641,7 +2660,7 @@ export class Customizations {
                     member.joins ||
                     !member.on ||
                     (member.change !== undefined &&
-                        !isDeepStrictEqual(member.lines, member.before)),
+                        this.#changeNeedsCard(member.file, member.change)),
             )
         );
     }
@@ -2815,6 +2834,8 @@ export class Customizations {
             transformationKey(app, steps[0]?.file ?? `${plan.companions[0]!.name}.ts`, plan.name);
         const back: AppStep[] = [];
         const files: string[] = [];
+        /** Held saves that this change loaded with no version before them, taken out again as it went back. */
+        const withdrawn: string[] = [];
 
         const join = (file: string) => {
             const previous = app.config.extensionActivations[file];
@@ -2858,6 +2879,8 @@ export class Customizations {
 
             for (const step of steps) {
                 const { file, joins, saved, savedDigest } = step;
+                // After the tap: only what the card named may reach further (Opus R6).
+                const shown = approved ? (step.reach ?? []) : undefined;
                 let { change } = step;
 
                 still();
@@ -2872,12 +2895,29 @@ export class Customizations {
 
                     change = app.loader.stageSaved(file);
 
+                    // No version of it runs (a restart held it), or a shared helper changed too: it loads as it is, with
+                    // no Undo. When the app goes back, it is taken out again, so that no new version stays live alone,
+                    // and it waits for a card again.
                     if (change === undefined) {
-                        await app.reloadExtension(file, savedDigest).catch((error: unknown) => {
-                            throw new Error(`${file} did not go live: ${describe(error)}`, {
-                                cause: error,
-                            });
+                        const approval = app.config.approvalOf(file);
+
+                        back.push({
+                            file,
+                            rollbackOnly: true,
+                            run: async () => {
+                                app.loader.unload(file);
+                                app.config.restoreApproval(file, approval);
+                                withdrawn.push(file);
+                                await app.moduleChanged();
+                            },
                         });
+                        await app
+                            .reloadExtension(file, savedDigest, shown)
+                            .catch((error: unknown) => {
+                                throw new Error(`${file} did not go live: ${describe(error)}`, {
+                                    cause: error,
+                                });
+                            });
 
                         if (joins) {
                             join(file);
@@ -2921,6 +2961,7 @@ export class Customizations {
                             attempt: trial.attempt,
                             quiet: true,
                             approved,
+                            ...(shown === undefined ? {} : { shown }),
                         });
                         back.push({
                             file,
@@ -2975,7 +3016,7 @@ export class Customizations {
             }
 
             throw new Error(
-                `${describe(error)}. The whole app ${plan.name} went back: no member stays on or changed alone.${failed.length > 0 ? ` Not all of it came back: ${failed.join("; ")}. Check Installed.` : ""} Keep the drafts, mend them, and apply again: that needs a new card.`,
+                `${describe(error)}. The whole app ${plan.name} went back: no member stays on or changed alone.${withdrawn.length > 0 ? ` No version of ${withdrawn.join(", ")} runs now: the version before could not come back, and the saved files stay on disk and wait for a card.` : ""}${failed.length > 0 ? ` Not all of it came back: ${failed.join("; ")}. Check Installed.` : ""} Keep the drafts, mend them, and apply again: that needs a new card.`,
                 { cause: error },
             );
         }
@@ -2988,7 +3029,8 @@ export class Customizations {
             conversation: id,
             files,
             revisions: files.map((file) => app.loader.runningVersion(file)),
-            steps: [...back].reverse(),
+            // A held save that loaded with no version to go back to has no Undo.
+            steps: back.filter((step) => step.rollbackOnly !== true).reverse(),
         });
 
         const changed = [
@@ -3258,81 +3300,183 @@ export class Customizations {
     // ─── Enabled drop-ins, with or without shared helpers ───────────────────
 
     /**
-     * The loader asks (`reload.ts` `holdSave`), before it imports a drop-in's files from its folder: whether they must
-     * wait for the owner's card. It answers the app's name when they must (design §2.4 rule 7, §3):
-     * - their powers (the manifest's card lines) differ from those the owner approved last: always, also with "Let Pi
-     *   update this app" on, and also for a drop-in in no app (an app of 1). A wider power always asks.
-     * - a member of an app with "Let Pi update this app" off, whose files differ from those the owner approved last.
-     *
-     * `loaded`: a version went live (or the owner turned it on), so its files and powers are the approved ones now.
-     * `card`: the digest of the files that the owner's card showed: only those files load.
+     * The loader asks (`reload.ts` `holdSave`): whether a drop-in's files in its folder must wait for the owner's card.
+     * The app's name when they must. Its check is `#check`; it records nothing.
      */
-    holdSave(file: string, event: "save" | "start" | "loaded", card?: string): string | undefined {
+    holdSave(file: string, event: "save" | "start", card?: string): string | undefined {
+        return this.#check(file, {
+            start: event === "start",
+            ...(card === undefined ? {} : { card }),
+        }).app;
+    }
+
+    /**
+     * The 1 check of a drop-in's files in its folder against the approved baseline (design §2.4 rule 7, §3). It answers
+     * the app's name when they wait for a card, and else what it read (`capture`: the digest, the powers and the own
+     * files), which the load that follows is bound to. They wait for a card when:
+     * - their powers (`manifestPowers`) are more than the approved ones (`widerPowers`): always, also with "Let Pi update
+     *   this app" on, and also for a drop-in in no app (an app of 1);
+     * - they loaded once and reached further (`checkReach`);
+     * - "Let Pi update this app" is off (or they came from npm, the gallery or a build), and they differ from the
+     *   approved files.
+     * `card`: the digest of the files that the owner's card showed: only those pass. `approved` with no card: the owner
+     * turned it on with these files, which are recorded now. `start`: a start of a drop-in that no version of this
+     * server loaded yet records what is there, as what ran before.
+     */
+    #check(
+        file: string,
+        options: { start?: boolean; card?: string; approved?: boolean },
+    ): { app?: string; capture?: Capture } {
         const { config } = this.#app;
         const key = config.extensionActivations[file]?.transformation;
         const app = key?.split("#")[0] ?? file.replace(/\.ts$/, "");
-        let digest: string;
+        let capture: Capture;
 
         try {
-            // Its own files and the helpers that it uses: a helper of another drop-in does not hold it (Opus 4).
-            digest = heldDigest(this.#folder, file);
-        } catch {
-            // Gone: the loader removes it. Else its files cannot be told (it names code outside them): held.
-            return existsSync(join(this.#folder, file)) ? app : undefined;
+            capture = this.#capture(file);
+        } catch (error) {
+            // Gone: the loader removes it. Else its files cannot be told (it names code outside them, or changed while
+            // they were read): held.
+            return existsSync(join(this.#folder, file)) ? { app } : {};
         }
 
-        if (event === "loaded") {
-            config.setApprovedDigest(file, digest, this.#powers(file));
-            this.#widerSaves.delete(file);
+        const { digest, powers } = capture;
 
-            return undefined;
-        }
-
-        // The card's digest covers all the shared helpers (`dropInDigest`), as the card's plan does.
-        if (card !== undefined) {
+        if (options.card !== undefined) {
             try {
-                return card === dropInDigest(this.#folder, file) ? undefined : app;
+                // The card's digest covers all the shared helpers (`dropInDigest`), as the card's plan does.
+                return options.card === dropInDigest(this.#folder, file) ? { capture } : { app };
             } catch {
-                return app;
+                return { app };
             }
+        }
+
+        if (options.approved === true) {
+            this.#record(file, capture);
+
+            return { capture };
         }
 
         // These very files loaded, and reached further than the approved version (`checkReach`): they wait for a card.
         if (this.#widerSaves.get(file)?.digest === digest) {
-            return app;
+            return { app };
         }
 
         const approved = config.approvedDigest(file);
 
         if (approved === digest) {
-            return undefined;
+            return { capture };
         }
 
-        const powers = this.#powers(file);
+        if (approved === undefined && options.start === true) {
+            this.#record(file, capture);
 
-        // A start of a drop-in that no version of this server loaded yet: what is there is what ran before.
-        if (approved === undefined && event === "start") {
-            config.setApprovedDigest(file, digest, powers);
-
-            return undefined;
+            return { capture };
         }
 
-        // Powers that cannot be read, or more than the approved ones: only a card shows them. Fewer: no card.
-        const before = config.approvedPowers(file);
-
-        if (
-            powers === undefined ||
-            before === undefined ||
-            widerPowers(before, powers).length > 0
-        ) {
-            return app;
+        if (this.#wider(file, powers).length > 0) {
+            return { app };
         }
 
         // With no key: a drop-in written here goes live as in beta 4; one from npm, the gallery or a build waits.
         return (key === undefined ? this.#localCode(file) : this.letsPiUpdate(key))
-            ? undefined
-            : app;
+            ? { capture }
+            : { app };
     }
+
+    /**
+     * What a version's manifest powers have that the approved baseline of `file` does not (`widerPowers`): the 1 rule of
+     * every card decision. Powers that cannot be read, or no baseline: all of them count.
+     */
+    #wider(file: string, powers: readonly string[] | undefined): string[] {
+        const before = this.#app.config.approvedPowers(file);
+
+        if (powers === undefined) {
+            return ["its manifest cannot be read"];
+        }
+
+        return before === undefined ? [...powers] : widerPowers(before, powers);
+    }
+
+    /**
+     * The digest, the powers and the own files of a drop-in in its folder, read as 1: the digest is read again after the
+     * others, and a change in between throws. Runs no module code.
+     */
+    #capture(file: string): Capture {
+        const digest = heldDigest(this.#folder, file);
+        let files: Map<string, Buffer> | undefined;
+
+        try {
+            files = readOwn(realpathSync.native(this.#folder), file);
+        } catch {
+            // A gallery drop-in cannot be staged: it keeps no copy to go back to.
+            files = undefined;
+        }
+
+        const powers = this.#powers(file);
+
+        if (heldDigest(this.#folder, file) !== digest) {
+            throw new Error(`${file} changed while it was read`);
+        }
+
+        return { digest, powers, files };
+    }
+
+    /** These files are the approved ones now: their digest and powers, never a new read. */
+    #record(file: string, capture: Capture): void {
+        this.#app.config.setApprovedDigest(file, capture.digest, capture.powers);
+        this.#widerSaves.delete(file);
+    }
+
+    /** What the loader calls for the 1 rule (`reload.ts` `Powers`). */
+    readonly powers = {
+        gate: (file: string, options: { start?: boolean; card?: string; approved?: boolean }) =>
+            this.#check(file, options),
+        same: (file: string, capture: Capture) => {
+            try {
+                return heldDigest(this.#folder, file) === capture.digest;
+            } catch {
+                return false;
+            }
+        },
+        captureStaged: (file: string, files: ReadonlyMap<string, Buffer>) => {
+            try {
+                const capture = this.#capture(file);
+                const own =
+                    capture.files === undefined
+                        ? undefined
+                        : JSON.stringify(Object.entries(digestsOf(capture.files)).sort());
+
+                // Only when the files in place are the staged ones: else a save came between, and it is a new save.
+                return own === JSON.stringify(Object.entries(digestsOf(files)).sort())
+                    ? capture
+                    : undefined;
+            } catch {
+                return undefined;
+            }
+        },
+        check: (
+            file: string,
+            reach: ModuleReach,
+            capture: Capture | undefined,
+            staged: ReadonlyMap<string, Buffer> | undefined,
+            card: boolean,
+        ) => this.checkReach(file, reach, capture, staged, card),
+        loaded: (
+            file: string,
+            capture: Capture | undefined,
+            reach: ModuleReach | undefined,
+            approved: boolean,
+        ) => {
+            if (capture !== undefined) {
+                this.#record(file, capture);
+            }
+
+            if (reach !== undefined) {
+                this.approveReach(file, reach, approved);
+            }
+        },
+    };
 
     /** Whether a drop-in was written in this Pocket: not from npm, the gallery or a machine build. */
     #localCode(file: string): boolean {
@@ -3348,21 +3492,65 @@ export class Customizations {
      * approved yet (a start after an update: what ran before is the approved one). `disk`: the files in the folder,
      * which then wait for a card, also after a restart.
      */
-    checkReach(file: string, reach: ModuleReach, disk: boolean): string[] {
+    checkReach(
+        file: string,
+        reach: ModuleReach,
+        capture: Capture | undefined,
+        staged?: ReadonlyMap<string, Buffer>,
+        card = false,
+    ): string[] {
         const allowed = this.#app.config.approvedReach(file);
+        const module = file.replace(/\.ts$/, "");
+        let found: ManifestFound | undefined;
 
-        if (allowed === undefined) {
-            return [];
+        try {
+            found = findManifest(module, staged ?? realpathSync.native(this.#folder));
+        } catch {
+            found = undefined;
         }
 
-        const more = wider(allowed, reach);
+        // After a card: the card showed the manifest, and a declared manifest binds what the code may ask for
+        // (`checkManifestPart`). So only what no manifest line shows counts: routes and their access, a public page,
+        // commands and server tools.
+        const declared =
+            card && found !== undefined && found.origin !== "derived" && found.manifest;
+        const next: ModuleReach =
+            declared && allowed !== undefined
+                ? {
+                      ...reach,
+                      client: allowed.client,
+                      transcript: allowed.transcript,
+                      editor: allowed.editor,
+                      screens: allowed.screens,
+                      pip: allowed.pip,
+                      facet: allowed.facet,
+                      quotaMiB: allowed.quotaMiB,
+                      provides: allowed.provides,
+                  }
+                : reach;
+        const more = allowed === undefined ? [] : wider(allowed, next);
 
-        if (more.length > 0 && disk) {
-            try {
-                this.#widerSaves.set(file, { digest: heldDigest(this.#folder, file), more });
-            } catch {
-                // Its files cannot be told: `holdSave` holds them anyway.
-            }
+        // The manifest powers of what loaded, again beside its reach: reads, needs, row sharing, knot actions. A card
+        // showed them already.
+        if (!card && this.#app.config.approvedPowers(file) !== undefined) {
+            const powers =
+                staged === undefined
+                    ? capture?.powers
+                    : found === undefined
+                      ? undefined
+                      : manifestPowers(found);
+
+            more.push(
+                ...this.#wider(file, powers).map((power) => `its manifest asks for ${power}`),
+            );
+        }
+
+        if (more.length > 0 && capture !== undefined) {
+            this.#widerSaves.set(file, { digest: capture.digest, more });
+        }
+
+        if (more.length > 0 && staged !== undefined) {
+            this.#widerStaged.set(file, { key: filesKey(staged), more });
         }
 
         return more;
@@ -3375,13 +3563,26 @@ export class Customizations {
         }
     }
 
-    /** The card's lines of what a held save reaches further than the approved version. */
-    #widerLines(file: string): string[] {
-        const held = this.#widerSaves.get(file);
+    /**
+     * What a load found that this version reaches further than the approved one (`checkReach`): of a staged version by
+     * its files, of a held save by its digest. None when no load of these very files found more.
+     */
+    #reachOf(file: string, change: Staged | undefined): readonly string[] {
+        if (change !== undefined) {
+            const staged = this.#widerStaged.get(file);
 
-        return held === undefined
-            ? []
-            : [`Reaches further than the approved version: ${held.more.join("; ")}.`];
+            return staged?.key === filesKey(change.files) ? staged.more : [];
+        }
+
+        const saved = this.#widerSaves.get(file);
+
+        try {
+            return saved !== undefined && saved.digest === heldDigest(this.#folder, file)
+                ? saved.more
+                : [];
+        } catch {
+            return [];
+        }
     }
 
     /**
@@ -5748,3 +5949,10 @@ function causeOf<T extends Error>(
 
 /** The version that reached further than the owner approved (`WiderReach`), anywhere in an error's causes. */
 const widerOf = (error: unknown) => causeOf(error, WiderReach);
+
+/** A key of a version's files, by their digests: the same files, the same key. */
+function filesKey(files: ReadonlyMap<string, Buffer>): string {
+    return createHash("sha256")
+        .update(JSON.stringify(Object.entries(digestsOf(files)).sort()))
+        .digest("hex");
+}

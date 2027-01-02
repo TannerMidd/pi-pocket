@@ -98,7 +98,7 @@ test("a staged migration that fails its probe is refused with the store intact; 
 
     stage(source({ throwAt: "e0180" }));
     await assert.rejects(
-        app.loader.applyStaged("events.ts", { still: () => {} }),
+        app.loader.applyStaged("events.ts", { approved: true, still: () => {} }),
         /migration of the store of events failed/,
     );
     const served = () => stores.liveBinding("events")?.spec.tables[0]?.version;
@@ -108,7 +108,7 @@ test("a staged migration that fails its probe is refused with the store intact; 
     await probe().store.tx(async (tx) => tx.put(probe().Events, { id: "after", at: 1 }));
 
     stage(source({}), true);
-    await app.loader.applyStaged("events.ts", { still: () => {} });
+    await app.loader.applyStaged("events.ts", { approved: true, still: () => {} });
     assert.equal(served(), 2);
     assert.deepEqual((await probe(2).store.stats()).tables, { events: 2 });
     await probe(2).store.tx(async (tx) =>

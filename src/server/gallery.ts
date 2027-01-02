@@ -19,6 +19,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PocketApp } from "./app.ts";
+import { dropInDigest } from "./dropin-digest.ts";
 import { describe, HttpError } from "./errors.ts";
 import { POCKET_API } from "./extension-web.ts";
 import { fileDiff } from "./gallery/diff.ts";
@@ -1121,6 +1122,12 @@ export class Gallery {
                 next,
             );
 
+            // The owner approved these very bytes: when it is on, they load now as the approved ones (Opus R4). The
+            // digest is of the placed files, once each still is what the index names; else they wait for a card.
+            if (this.#app.loader.enabled(`${name}.ts`)) {
+                await this.#approvePlaced(name, entry);
+            }
+
             const state = await this.#state(next, read);
 
             this.#app.ownerNotice(
@@ -1130,6 +1137,35 @@ export class Gallery {
 
             return { ...state, restart: state.enabled && helpers };
         });
+    }
+
+    /** Load the placed files of an update that the owner approved, as the approved ones. A failure is the owner's notice. */
+    async #approvePlaced(name: string, entry: Provenance["entry"]): Promise<void> {
+        const file = `${name}.ts`;
+        let digest: string;
+
+        try {
+            digest = dropInDigest(this.#dropIns(), file);
+
+            for (const each of entry.files) {
+                const bytes = await readInstalled(this.#dropIns(), name, each.name);
+
+                if (bytes === undefined || sha256(bytes) !== each.sha256) {
+                    return;
+                }
+            }
+        } catch {
+            return;
+        }
+
+        try {
+            await this.#app.reloadExtension(file, digest);
+        } catch (error) {
+            this.#app.ownerNotice(
+                "warning",
+                `${entry.title} was updated, but its new version did not load: ${describe(error)}`,
+            );
+        }
     }
 
     /** Remove an extension the gallery installed: turned off first when it is on, then its files and its provenance. */

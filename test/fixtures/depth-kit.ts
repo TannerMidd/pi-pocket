@@ -194,7 +194,7 @@ export async function openWorld(
 
             write(files, begin());
 
-            return app.loader.applyStaged(file, { still: () => {} });
+            return app.loader.applyStaged(file, { approved: true, still: () => {} });
         },
         undo: (file) => app.loader.applyStaged(file, { undo: true, still: () => {} }),
         error: (file) => app.loader.list().find((each) => each.file === file)?.error,

@@ -380,6 +380,7 @@ test("withdrawing a first activation that migrated puts the store back", async (
     // Off, then a new version turned on in one step: it migrates the store after a snapshot.
     write(beginStage(dropIns, file).folder, { [file]: storeModule("gamma", 2) });
     await app.loader.applyStaged(file, {
+        approved: true,
         first: {
             change: readFirst(dropIns, file),
             turnOn: () => {
@@ -515,7 +516,7 @@ test("a files-only Undo queued behind a migration is refused, and puts no snapsh
     write(beginStage(dropIns, file).folder, {
         [file]: `${storeModule("kappa", 1)}// files only\n`,
     });
-    await app.loader.applyStaged(file, { still: () => {} });
+    await app.loader.applyStaged(file, { approved: true, still: () => {} });
     assert.equal(undoRestoresStore(readUndo(dropIns, file)), false);
 
     // A migration waits in the queue, after its snapshot.
@@ -529,7 +530,7 @@ test("a files-only Undo queued behind a migration is refused, and puts no snapsh
 
     write(beginStage(dropIns, file).folder, { [file]: storeModule("kappa", 2) });
 
-    const migration = app.loader.applyStaged(file, { still: () => {} });
+    const migration = app.loader.applyStaged(file, { approved: true, still: () => {} });
 
     await until(() => paused, "the migration's snapshot");
 
@@ -581,6 +582,7 @@ test("the Undo of a staged change that turned a drop-in on and migrated its stor
     // Off, then a new version turned on in one step: it migrates the store after a snapshot.
     write(beginStage(dropIns, file).folder, { [file]: storeModule("theta", 2) });
     await app.loader.applyStaged(file, {
+        approved: true,
         first: {
             change: readFirst(dropIns, file),
             turnOn: () => {

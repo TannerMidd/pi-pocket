@@ -77,6 +77,7 @@ test("a refused staged change keeps every write that the version before saved, i
 
         await assert.rejects(
             world.app.loader.applyStaged(STORE_FILE, {
+                approved: true,
                 still: () => {},
                 // The tab's trial: the version before still serves every table, and its writes count.
                 attempt: async () => {
@@ -356,6 +357,7 @@ test("the Undo of a later change with no store keeps what was saved after a refu
         writeFileSync(join(draft, STORE_FILE), eventsModule({ version: 2 }));
         await assert.rejects(
             world.app.loader.applyStaged(STORE_FILE, {
+                approved: true,
                 still: () => {
                     if (ended) {
                         throw new Error("the request ended first");
