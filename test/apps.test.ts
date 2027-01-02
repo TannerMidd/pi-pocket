@@ -1425,6 +1425,8 @@ test("Astra round 5: helper-only holds of 2 running members: when the second fai
     assert.equal(label("pairone"), "h1");
     assert.equal(label("pairtwo"), "h1");
     app.config.setPiUpdates(key("pairone")!, false);
+    writeFileSync(join(dropIns, "pairone", "notes.json"), '["the owner wrote this"]');
+    writeFileSync(join(dropIns, "pairone", "new.json"), '["new data"]');
 
     for (const module of ["pairone", "pairtwo"]) {
         writeFileSync(
@@ -1442,4 +1444,10 @@ test("Astra round 5: helper-only holds of 2 running members: when the second fai
     assert.match(await s.done(), /The whole app pairs went back/);
     assert.equal(label("pairone"), "h1", "the first member runs its approved version again");
     assert.equal(label("pairtwo"), "h1");
+    // The data that the module wrote stays (Opus round 6).
+    assert.equal(
+        readFileSync(join(dropIns, "pairone", "notes.json"), "utf8"),
+        '["the owner wrote this"]',
+    );
+    assert.equal(readFileSync(join(dropIns, "pairone", "new.json"), "utf8"), '["new data"]');
 });

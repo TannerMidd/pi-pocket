@@ -3471,8 +3471,9 @@ export class Customizations {
      * others, and a change in between throws. Runs no module code.
      */
     /**
-     * The host's rollback of a held save that went live: the approved own files and shared helpers of the version that
-     * ran go back in place. The saved ones are kept in `.staged/<module>/saved/<time>/` first.
+     * The host's rollback of a held save that went live: the approved own code files, its manifest and the shared helpers
+     * of the version that ran go back in place. The saved ones are kept in `.staged/<module>/saved/<time>/` first. The
+     * module's data (JSON other than `pocket.json`) is never deleted or replaced.
      */
     #putBack(
         file: string,
@@ -3503,14 +3504,19 @@ export class Customizations {
             write(join(aside, ...path.split("/")), bytes);
         }
 
+        // Only code and the manifest go back: data that the module wrote (its JSON) stays as it is (Opus round 6).
+        const code = (path: string) => !/\.json$/i.test(path) || path === `${module}/pocket.json`;
+
         for (const path of readOwn(directory, file).keys()) {
-            if (!ran.files.has(path)) {
+            if (code(path) && !ran.files.has(path)) {
                 rmSync(join(directory, ...path.split("/")), { force: true });
             }
         }
 
         for (const [path, bytes] of [...ran.files, ...ran.helpers]) {
-            write(join(directory, ...path.split("/")), bytes);
+            if (code(path)) {
+                write(join(directory, ...path.split("/")), bytes);
+            }
         }
     }
 
@@ -3639,15 +3645,26 @@ export class Customizations {
             // After it went live, in 1 write: the files that it imported (its trace), their powers and its reach. The
             // digest is of its own code files as the check read them, and of the trace.
             if (capture !== undefined && capture.trace.size > 0) {
-                const trace = Object.fromEntries(capture.trace);
+                const record = (reach: ModuleReach | undefined) => {
+                    const trace = Object.fromEntries(capture.trace);
+                    const digest = sourcesDigest(
+                        new Map([...capture.mine, ...traceDigests(trace)]),
+                    );
 
-                config.setApproval(
-                    file,
-                    sourcesDigest(new Map([...capture.mine, ...traceDigests(trace)])),
-                    capture.powers,
-                    known,
-                    trace,
-                );
+                    config.setApproval(file, digest, capture.powers, reach, trace);
+
+                    return digest;
+                };
+
+                let digest = record(known);
+
+                // A file that this version imports late joins its record, while it is the approved one.
+                capture.state.late = () => {
+                    if (config.approvedDigest(file) === digest) {
+                        digest = record(undefined);
+                    }
+                };
+
                 this.#widerSaves.delete(file);
             } else if (capture !== undefined) {
                 config.setApproval(file, capture.digest, capture.powers, known);

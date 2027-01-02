@@ -240,3 +240,67 @@ test("a dangling link and JSON that no code imports do not count", async () => {
     rmSync(join(folder, "odata"), { recursive: true });
     renameSync(join(folder, "odata.ts"), join(dataDir, "odata.ts"));
 });
+
+test("Opus round 6: a shared helper that a route imports late is the module's code: a change waits for the card, also after a restart", async () => {
+    live("_olate.ts", "export const n = 1;\n");
+    live(
+        "olate.ts",
+        'export default (_h: any, web: any) => { web.route("GET", "n", async () => (await import("./_olate.ts")).n); };\n',
+    );
+    await onLocked("olate");
+    live("_olate.ts", "export const n = 2;\n");
+    await assert.rejects(app!.loader.reload("olate.ts"));
+    assert.ok(app!.loader.held("olate.ts"), "it waits for a card");
+    assert.doesNotMatch(await call("olate"), /ran 2/);
+    await app!.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.ok(app.loader.held("olate.ts"), "it still waits after a restart");
+    assert.doesNotMatch(await call("olate"), /ran 2/);
+});
+
+test("Opus round 6: an edited own .json or .cjs goes live with the next load, also after off and on", async () => {
+    const top = {
+        ojs: 'import u from "./ojs/u.json" with { type: "json" };',
+        ocj: 'import u from "./ocj/u.cjs";',
+        orq: 'import { createRequire } from "node:module"; const u = createRequire(import.meta.url)("./orq/u.cjs");',
+    };
+
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    for (const [module, line] of Object.entries(top)) {
+        const save = (version: number) =>
+            live(
+                module === "ojs" ? "ojs/u.json" : `${module}/u.cjs`,
+                module === "ojs" ? `{"n":${version}}` : `module.exports = { n: ${version} };`,
+            );
+
+        save(1);
+        live(
+            `${module}.ts`,
+            `${line}\nexport default (_h: any, web: any) => { web.route("GET", "n", () => u.n); };\n`,
+        );
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+        assert.equal(await call(module), "ran 1", module);
+        save(2);
+        await app.loader.reload(`${module}.ts`);
+        assert.equal(await call(module), "ran 2", module);
+        save(3);
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, false);
+        await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+        assert.equal(await call(module), "ran 3", `${module} after off and on`);
+    }
+});
+
+test("Opus round 6: a changed file outside the folder that Node keeps asks for a restart; the version before stays", async () => {
+    const lib = away("kept.ts", "export const n = 1;\n");
+
+    live(
+        "okept.ts",
+        `import { n } from ${JSON.stringify(lib)};\nexport default (_h: any, web: any) => { web.route("GET", "n", () => n); };\n`,
+    );
+    app ??= await openApp(scriptedModel(), dataDir);
+    await app.setExtensionEnabled(owner(app), "okept.ts", true);
+    writeFileSync(lib, "export const n = 2;\n");
+    await assert.rejects(app.loader.reload("okept.ts"), /restart Pi Pocket to load the changed/);
+    assert.equal(await call("okept"), "ran 1");
+});

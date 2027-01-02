@@ -64,7 +64,7 @@ type Expected = {
     readonly record: boolean;
     /** Its saves go live with no card: a new file of its own may load, and joins the trace, until it is live. */
     readonly open: boolean;
-    readonly state: { live: boolean };
+    readonly state: { live: boolean; late?: () => void };
     /** Each file that this load imported (Opus round 5): the approved record keeps it. */
     readonly trace: Map<string, Traced>;
 };
@@ -137,7 +137,7 @@ function checkedBytes(
 }
 
 /** Check 1 file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
-function checkTraced(expected: Expected, actual: string, digest: string): void {
+function checkTraced(expected: Expected, actual: string, digest: string, cached = false): void {
     const key = pathKey(actual);
     const want = expected.digests.get(key);
     const inFolder = key.startsWith(expected.folder + sep);
@@ -145,9 +145,11 @@ function checkTraced(expected: Expected, actual: string, digest: string): void {
 
     if (want !== undefined && want !== digest) {
         throw new Error(
-            /\.json$/i.test(key)
-                ? `${name} changed since it was checked: read data files with fs, do not import them. The version before stays`
-                : `${name} changed since it was checked: the version before stays, and the new files are a new save`,
+            cached
+                ? `${name} changed, and Node keeps the version that it loaded first: restart Pi Pocket to load the changed ${name}. The version before stays`
+                : /\.json$/i.test(key)
+                  ? `${name} changed since it was checked: read data files with fs, do not import them. The version before stays`
+                  : `${name} changed since it was checked: the version before stays, and the new files are a new save`,
         );
     }
 
@@ -173,7 +175,14 @@ function checkTraced(expected: Expected, actual: string, digest: string): void {
         }
     }
 
+    const known = expected.trace.has(key);
+
     expected.trace.set(key, { real: actual, digest });
+
+    // A late import of a checked file: the approval record keeps it too (Opus round 6).
+    if (!known && expected.state.live) {
+        expected.state.late?.();
+    }
 }
 
 /** What each file that a drop-in's load imported loaded as (Node keeps it), by URL; and what each file imported. */
@@ -204,7 +213,7 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
     }
 
     seen.add(url);
-    checkTraced(expected, was.real, was.digest);
+    checkTraced(expected, was.real, was.digest, true);
 
     for (const child of importsOf.get(url) ?? []) {
         traceCached(expected, child, seen);
@@ -258,12 +267,22 @@ export function expectSources(
         readonly trace: Map<string, Traced>;
         readonly record: boolean;
         readonly open: boolean;
-        readonly state: { live: boolean };
+        readonly state: { live: boolean; late?: () => void };
     },
     directory: string,
     module: string,
 ): void {
     const owner = owners.get(url);
+
+    // What `require` keeps of the files that this load checks: forgotten, so that it reads them again (Opus round 6).
+    for (const path of Object.keys(appRequire.cache)) {
+        const real = realOf(path);
+
+        if (real !== undefined && capture.sources.has(pathKey(real))) {
+            delete appRequire.cache[path];
+            loadedFiles.delete(pathToFileURL(path).href);
+        }
+    }
 
     if (owner !== undefined) {
         owner.expected = latest
@@ -319,6 +338,7 @@ function localSource(
     specifier: string,
     resolved?: string,
     esImport = true,
+    format?: string | null,
 ): string | undefined {
     if (owner?.version === undefined || !/^\.\.?\//.test(specifier)) {
         return;
@@ -337,8 +357,24 @@ function localSource(
     const path = fileURLToPath(url);
     const name = path.slice(fileURLToPath(owner.scope.directory).length).split(sep).join("/");
     const file = `${owner.module}.ts`;
+    // The module's own CommonJS and JSON files get an address per load too: Node keeps them by address, so an edit of
+    // one goes live with the next load, no restart (Opus round 6). Node does not watch them.
+    const data =
+        esImport &&
+        resolved !== undefined &&
+        name.split("/")[0] === owner.module &&
+        /\.(?:c[jt]s|json)$/i.test(name);
 
-    if (!sourceOf(owner, name) || (!esImport && !name.endsWith(".ts"))) {
+    if (data) {
+        // What a CommonJS file requires names it by its path, with no version: the same owner.
+        owners.set(url.href, owner);
+        url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
+        owners.set(url.href, owner);
+
+        return url.href;
+    }
+
+    if (!sourceOf(owner, name) || (!(esImport && format !== "commonjs") && !name.endsWith(".ts"))) {
         return;
     }
 
@@ -444,7 +480,8 @@ export function documentImports(
                     context.parentURL,
                     specifier,
                     resolved.url,
-                    esImport && resolved.format !== "commonjs",
+                    esImport,
+                    resolved.format,
                 );
 
                 if (local !== undefined) {

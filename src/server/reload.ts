@@ -3975,7 +3975,7 @@ export type Capture = {
     /** Its saves go live with no card: a new file of its own may join the trace, until the version is live. */
     readonly open: boolean;
     /** The version is live: a file that the check did not read is refused from then on. */
-    readonly state: { live: boolean };
+    readonly state: { live: boolean; late?: () => void };
     /** The manifest file as the check read it (`<module>/pocket.json`, or none): what the load reads after its import. */
     readonly manifest: ReadonlyMap<string, Buffer>;
     /** The module's manifest as the check found it (declared, derived, or none). */

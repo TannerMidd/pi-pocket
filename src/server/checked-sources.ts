@@ -86,7 +86,11 @@ export function checkedSources(
         }
 
         found.set(key, sha(content));
+        texts.push(content.toString("latin1"));
     };
+
+    /** The text of the files read, to find the shared helpers that they name. */
+    const texts: string[] = [];
 
     const walk = (path: string) => {
         let real: string;
@@ -155,13 +159,31 @@ export function checkedSources(
         }
     };
 
+    const helpers: string[] = [];
+
     for (const entry of readdirSync(directory)) {
         if (entry === module || entry.startsWith(`${module}.`)) {
             visit(join(directory, entry), entry);
-        } else if (entry.startsWith("_") && CODE_FILE.test(entry)) {
-            // A shared helper that a load may import late: checked then. Only an imported one is in the digest.
-            lateFile(join(directory, entry), statSync(join(directory, entry)).size);
+        } else if (entry.startsWith("_") && CODE_FILE.test(entry) && entry !== "_pocket.d.ts") {
+            helpers.push(entry);
         }
+    }
+
+    // A shared helper that its code names counts as its own code, also for a late import (Opus round 6). Another
+    // module's helper does not. One that it reaches by a computed name is checked when its load imports it.
+    const named = (helper: string) => {
+        const stem = helper.replace(/\.[^.]*$/, "");
+
+        return texts.some(
+            (text) =>
+                text.includes(helper) ||
+                ['"', "'", "`"].some((quote) => text.includes(`/${stem}${quote}`)),
+        );
+    };
+
+    // Also a helper that a named helper names.
+    for (let next = helpers.findIndex(named); next >= 0; next = helpers.findIndex(named)) {
+        take(join(directory, helpers.splice(next, 1)[0]!));
     }
 
     return { digests: found, late, paths };
