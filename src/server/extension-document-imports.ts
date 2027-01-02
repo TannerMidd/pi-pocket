@@ -158,7 +158,7 @@ function checkTraced(
     if (want !== undefined && want !== digest) {
         throw new Error(
             cached
-                ? `${name} changed, and Node keeps the version that it loaded first: restart Pi Pocket to load the changed ${name}. The version before stays`
+                ? restartMessage(name)
                 : /\.json$/i.test(key)
                   ? `${name} changed since it was checked: read data files with fs, do not import them. The version before stays`
                   : `${name} changed since it was checked: the version before stays, and the new files are a new save`,
@@ -213,6 +213,8 @@ const packageRoots = new Map<string, string>();
 /** What `callers` had for a file before its newest `resolve`: a load of it that is refused puts it back. */
 const callersBefore = new Map<string, Expected | undefined>();
 const importsOf = new Map<string, Set<string>>();
+/** What each file (by its plain address) asked for by `require`: Node answers the same `require` from its cache. */
+const requiredBy = new Map<string, Set<string>>();
 
 /** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
 const latest = new Map<string, Expected>();
@@ -242,6 +244,12 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
     }
 
     seen.add(url);
+
+    // Node runs what it loaded: the file on disk must still be that (the lead's rule, round 12).
+    if (sha(readFileOr(was.real)) !== was.digest) {
+        throw new Error(restartMessage(was.real));
+    }
+
     checkTraced(expected, was.real, was.digest, true, packageRoots.has(url));
 
     // Its files check against this module from now on: no entry of an older approval stays (Neon round 12).
@@ -251,6 +259,21 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
 
     for (const child of importsOf.get(url) ?? []) {
         traceCached(expected, child, seen);
+    }
+}
+
+/** A file that Node keeps from an earlier load changed on disk. */
+function restartMessage(name: string): string {
+    return `${name} changed, and Node keeps the version that it loaded first: restart Pi Pocket to load the changed ${name}. The version before stays`;
+}
+
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+function readFileOr(path: string): Uint8Array {
+    try {
+        return readFileSync(path);
+    } catch {
+        return new Uint8Array();
     }
 }
 
@@ -363,53 +386,45 @@ export function expectSources(
 ): () => void {
     const owner = owners.get(url);
 
-    // What `require` keeps of the files that this load checks: forgotten, so that it reads them again (Opus round 6).
-    // A load that fails puts it back (Opus round 7).
-    // What Node loaded stays known (`loadedFiles`) until it reads the file again (Neon round 7).
-    const forgotten: [string, NodeJS.Module | undefined][] = [];
+    // Node keeps what it loaded by `require` (and an ESM file with no version) for the whole process: Pi Pocket never
+    // makes it forget. A file of this check that Node keeps with other bytes needs a restart (the lead's rule, round 12).
+    for (const was of loadedFiles.values()) {
+        const now = capture.sources.get(pathKey(was.real));
 
-    // Each file that it checks, also outside the module, and each file that a checked load loaded (another module's
-    // package, say): Node reads it again, and its load checks it against the module that imports it now (`callers`,
-    // Opus rounds 9 and 10).
-    for (const path of Object.keys(appRequire.cache)) {
-        const real = realOf(path);
-
-        if (
-            real !== undefined &&
-            (capture.sources.has(pathKey(real)) || loadedFiles.has(pathToFileURL(path).href))
-        ) {
-            forgotten.push([path, appRequire.cache[path]]);
-            delete appRequire.cache[path];
+        if (now !== undefined && now !== was.digest) {
+            throw new Error(restartMessage(relative(directory, was.real)));
         }
     }
 
-    const putBack = () => {
-        for (const [path, kept] of forgotten) {
-            appRequire.cache[path] = kept;
-        }
-    };
-
     if (owner === undefined) {
-        return putBack;
+        return () => {};
     }
 
     const name = `${owner.scope.directory}\0${owner.module}`;
     const before = latest.get(name);
+    const expected: Expected = {
+        // New files that its check did not digest (its JSON) only for a version that may add files.
+        digests: new Map([...capture.late, ...capture.sources]),
+        folder: pathKey(realOf(directory) ?? directory),
+        module,
+        paths: capture.sourcePaths,
+        record: capture.record,
+        open: capture.open,
+        state: capture.state,
+        trace: capture.trace,
+        callers: new Map(),
+    };
 
-    owner.expected = latest
-        .set(name, {
-            // New files that its check did not digest (its JSON) only for a version that may add files.
-            digests: new Map([...capture.late, ...capture.sources]),
-            folder: pathKey(realOf(directory) ?? directory),
-            module,
-            paths: capture.sourcePaths,
-            record: capture.record,
-            open: capture.open,
-            state: capture.state,
-            trace: capture.trace,
-            callers: new Map(),
-        })
-        .get(name)!;
+    // What an earlier version of this module required by `require` and Node keeps: Node answers the same `require`
+    // again from its cache with no hook, so it is checked and traced now, and its record keeps it (the lead's rule,
+    // round 12). An ESM import asks the hooks again: it is not carried.
+    for (const child of requiredBy.get(url.split(/[?#]/)[0]!) ?? []) {
+        traceCached(expected, child);
+        setCaller(expected, child);
+    }
+
+    owner.expected = expected;
+    latest.set(name, expected);
 
     // A load that fails: the check of the version before is the newest again, and nothing loads with this one.
     return () => {
@@ -418,7 +433,6 @@ export function expectSources(
         }
 
         capture.state.live = true;
-        putBack();
 
         for (const [url, before] of owner.expected?.callers ?? []) {
             if (callers.get(url) === owner.expected) {
@@ -497,17 +511,15 @@ function localSource(
     const path = fileURLToPath(url);
     const name = path.slice(fileURLToPath(owner.scope.directory).length).split(sep).join("/");
     const file = `${owner.module}.ts`;
-    // The module's own CommonJS and JSON files get an address per load too: Node keeps them by address, so an edit of
-    // one goes live with the next load, no restart (Opus round 6). Node does not watch them.
+    // The module's own JSON gets an address per load too, so an edit of it goes live with the next load (Opus round 6).
+    // Node does not watch it. CommonJS is kept by `require` for the process: it needs a restart.
     const data =
         esImport &&
         resolved !== undefined &&
         name.split("/")[0] === owner.module &&
-        /\.(?:c[jt]s|json)$/i.test(name);
+        /\.json$/i.test(name);
 
     if (data) {
-        // What a CommonJS file requires names it by its path, with no version: the same owner.
-        owners.set(url.href, owner);
         url.search += `${url.search ? "&" : "?"}v=${owner.version}`;
         owners.set(url.href, owner);
 
@@ -712,12 +724,6 @@ export function documentImports(
                     // A file that Node loaded before runs from its cache: no load follows, so it is checked and
                     // traced here, with what loaded then, and so are the files that it imported (Opus round 5).
                     if (resolvedReal !== undefined && !exempt(resolvedReal)) {
-                        // A `require` of a file that `require` no longer keeps reads it again: its load checks it.
-                        // Else Node runs what it loaded before: checked here, with the bytes that loaded then.
-                        const rereads =
-                            Array.from(context.conditions).includes("require") &&
-                            appRequire.cache[fileURLToPath(resolved.url)] === undefined;
-
                         const root = packageRoot(specifier, context.parentURL, resolvedReal);
 
                         if (root === undefined) {
@@ -726,9 +732,7 @@ export function documentImports(
                             packageRoots.set(resolved.url, root);
                         }
 
-                        if (!rereads) {
-                            traceCached(expected, resolved.url);
-                        }
+                        traceCached(expected, resolved.url);
 
                         // Its load checks it against the module that imports it now, not the first one (Neon round 8).
                         // A load that fails puts back what was there (Opus round 9).
@@ -759,6 +763,16 @@ export function documentImports(
 
                             children.add(resolved.url);
                             importsOf.set(context.parentURL, children);
+
+                            // A `require`, by the plain address of the file that asks: a later version of it asks
+                            // Node the same, and Node answers from its cache with no hook.
+                            if (Array.from(context.conditions).includes("require")) {
+                                const from = context.parentURL.split(/[?#]/)[0]!;
+                                const required = requiredBy.get(from) ?? new Set<string>();
+
+                                required.add(resolved.url);
+                                requiredBy.set(from, required);
+                            }
                         }
                     }
 
@@ -833,9 +847,10 @@ export function documentImports(
                     if (bytes !== undefined) {
                         const traced = expected.trace.get(pathKey(realOf(path) ?? path))!;
 
-                        // Also by its plain address: a `require` of the same file finds what loaded (Neon round 8).
-                        loadedFiles.set(url, traced);
-                        loadedFiles.set(url.split(/[?#]/)[0]!, traced);
+                        // What Node keeps, by address: a file with no version in its address stays for the process.
+                        if (!/[?&]v=/.test(url)) {
+                            loadedFiles.set(url, traced);
+                        }
                     }
 
                     // Node reads a CommonJS source itself: give it the checked bytes instead.

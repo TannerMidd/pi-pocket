@@ -260,7 +260,7 @@ test("Opus round 6: a shared helper that a route imports late is the module's co
     assert.doesNotMatch(await call("olate"), /ran 2/);
 });
 
-test("Opus round 6: an edited own .json or .cjs goes live with the next load, also after off and on", async () => {
+test("an edited own .json goes live with the next load; an edited .cjs that Node keeps asks for a restart, and the version before runs", async () => {
     const top = {
         ojs: 'import u from "./ojs/u.json" with { type: "json" };',
         ocj: 'import u from "./ocj/u.cjs";',
@@ -284,6 +284,14 @@ test("Opus round 6: an edited own .json or .cjs goes live with the next load, al
         await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
         assert.equal(await call(module), "ran 1", module);
         save(2);
+
+        // CommonJS loads 1 time for each process (the lead's rule, round 12).
+        if (module !== "ojs") {
+            await assert.rejects(app.loader.reload(`${module}.ts`), /restart Pi Pocket/);
+            assert.equal(await call(module), "ran 1", `${module}: the version before runs`);
+            continue;
+        }
+
         await app.loader.reload(`${module}.ts`);
         assert.equal(await call(module), "ran 2", module);
         save(3);
@@ -448,7 +456,7 @@ export default (_h: any, web: any) => { web.route("GET", "n", () => req("./ofr/x
     // A save that fails, and changed the file too.
     live("ofr/x.cjs", "module.exports = { n: 2 };\n");
     live("ofr.ts", source('throw new Error("broken save");'));
-    await assert.rejects(app.loader.reload("ofr.ts"), /broken save/);
+    await assert.rejects(app.loader.reload("ofr.ts"), /broken save|restart Pi Pocket/);
     assert.equal(await call("ofr"), "ran 1", "the running version is what it was");
 });
 
@@ -618,7 +626,7 @@ test("Opus round 9 (1): a module that requires outside code or a package runs af
     app = await openApp(scriptedModel(), dataDir);
 });
 
-test("Opus round 9 (2): an edited shared CommonJS helper goes live with the reload", async () => {
+test("an edited shared CommonJS helper that Node keeps asks for a restart; the version before runs", async () => {
     live("_o9h.cjs", "module.exports = { n: 1 };\n");
     live(
         "o9h.ts",
@@ -627,8 +635,8 @@ test("Opus round 9 (2): an edited shared CommonJS helper goes live with the relo
     await onLocked("o9h", true);
     assert.equal(await call("o9h"), "ran 1");
     live("_o9h.cjs", "module.exports = { n: 3 };\n");
-    await app!.loader.reload("o9h.ts");
-    assert.equal(await call("o9h"), "ran 3");
+    await assert.rejects(app!.loader.reload("o9h.ts"), /restart Pi Pocket/);
+    assert.equal(await call("o9h"), "ran 1");
 });
 
 test("Opus round 9 (3): after a refused save, the running version does not require that save's files", async () => {

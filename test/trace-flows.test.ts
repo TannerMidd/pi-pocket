@@ -57,6 +57,35 @@ const kinds = {
 
         return `./f${id}0/bridge.cjs`;
     },
+    // A file that is `module.exports = require(X)` (the round 12 re-export case): a package, and an outside file.
+    repkg: (id: string) => {
+        save(
+            join(dataDir, "node_modules", `fr${id}`, "index.js"),
+            'module.exports = require("./lib.js");\n',
+        );
+        save(join(dataDir, "node_modules", `fr${id}`, "lib.js"), LIBRARY("./b.js"));
+        save(join(dataDir, "node_modules", `fr${id}`, "b.js"), "module.exports = { n: 1 };\n");
+
+        return `fr${id}`;
+    },
+    reout: (id: string) => {
+        save(
+            join(dataDir, "outside", `fs${id}`, "u.cjs"),
+            'module.exports = require("./lib.cjs");\n',
+        );
+        save(join(dataDir, "outside", `fs${id}`, "lib.cjs"), LIBRARY("./v.cjs"));
+        save(join(dataDir, "outside", `fs${id}`, "v.cjs"), "module.exports = { n: 1 };\n");
+
+        return `../outside/fs${id}/u.cjs`;
+    },
+    // The module's own `.cjs` that re-exports another own file. Only for 1 module.
+    reown: (id: string) => {
+        save(join(folder, `f${id}0`, "re.cjs"), 'module.exports = require("./lib.cjs");\n');
+        save(join(folder, `f${id}0`, "lib.cjs"), LIBRARY("./b.cjs"));
+        save(join(folder, `f${id}0`, "b.cjs"), "module.exports = { n: 1 };\n");
+
+        return `./f${id}0/re.cjs`;
+    },
     helper: (id: string) => {
         save(join(folder, `_fh${id}.cjs`), LIBRARY(`./_fh${id}b.cjs`));
         save(join(folder, `_fh${id}b.cjs`), "module.exports = { n: 1 };\n");
@@ -140,13 +169,13 @@ function expectAnswer(got: unknown, late: boolean, what: string) {
 
 for (const [kind, place] of Object.entries(kinds)) {
     for (const [how, use] of Object.entries(uses)) {
-        for (const count of kind === "ownpkg" ? [1] : [1, 2]) {
+        for (const count of kind === "ownpkg" || kind === "reown" ? [1] : [1, 2]) {
             test(`${count} module(s), ${kind}, ${how}`, async () => {
                 app ??= await openApp(scriptedModel(), dataDir);
 
                 const id = `${kind}${how}${count}`;
                 // A first late load of an outside file asks; of a package file, it is accepted.
-                const late = kind === "out" && how !== "top";
+                const late = (kind === "out" || kind === "reout") && how !== "top";
                 const name = place(id);
                 const modules = Array.from({ length: count }, (_, at) => `f${id}${at}`);
                 const other = `f${id}other`;
@@ -289,7 +318,11 @@ for (const [kind, place] of Object.entries(victimKinds)) {
                     write(
                         other,
                         source(
-                            { top: `const lib = req(${JSON.stringify(name)});`, route: "lib.n" },
+                            // By another name (see the late case): Node's resolve cache is deferred to beta 6.
+                            {
+                                top: `const lib = req(${JSON.stringify(absolute(name))});`,
+                                route: "lib.n",
+                            },
                             1,
                         ),
                     );
