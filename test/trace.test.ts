@@ -731,3 +731,34 @@ test("a package file that a running version first loads late joins its record; a
     await assert.rejects(app!.loader.reload("olazy.ts"));
     assert.ok(app!.loader.held("olazy.ts"), "a change of its bytes waits for the owner");
 });
+
+test("Neon round 12 (R9-1): off and on resets the record: a file that the new version does not import stays revoked", async () => {
+    const secret = away("r12secret.cjs", 'module.exports = { v: "secret" };\n');
+    const leaf = away(
+        "r12leaf.cjs",
+        `module.exports = { loadSecret: () => require(${JSON.stringify(secret)}).v };\n`,
+    );
+    const mid = away(
+        "r12mid.cjs",
+        `const leaf = require(${JSON.stringify(leaf)});\nmodule.exports = { loadSecret: () => leaf.loadSecret() };\n`,
+    );
+
+    live(
+        "orev.ts",
+        `import mid from ${JSON.stringify(mid)};\nimport sec from ${JSON.stringify(secret)};\nexport default (_h: any, web: any) => { web.route("GET", "v", () => sec.v + typeof mid.loadSecret); };\n`,
+    );
+    await onLocked("orev");
+    assert.equal(await call("orev"), 'ran "secretfunction"');
+    await app!.setExtensionEnabled(owner(app!), "orev.ts", false);
+    live(
+        "orev.ts",
+        `import mid from ${JSON.stringify(mid)};\nexport default (_h: any, web: any) => { web.route("GET", "v", () => mid.loadSecret()); };\n`,
+    );
+    await onLocked("orev");
+    assert.ok(
+        !Object.values(app!.config.approvedTrace("orev.ts") ?? {}).some((each) =>
+            each.real.endsWith("r12secret.cjs"),
+        ),
+    );
+    assert.doesNotMatch(await call("orev"), /ran "secret"/);
+});

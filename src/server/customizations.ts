@@ -3424,6 +3424,9 @@ export class Customizations {
         const pass = (record: boolean) => ({
             capture: {
                 ...capture,
+                // The owner approves this load: the record keeps only what it checks, never the old trace (Neon
+                // round 12).
+                sources: record ? capture.mine : capture.sources,
                 record,
                 open: open || record,
                 // A version that adds no files imports its JSON only with the bytes that the owner approved (Opus round 7).

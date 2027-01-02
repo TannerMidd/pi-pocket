@@ -126,6 +126,7 @@ function checkedBytes(
     expected: Expected,
     path: string,
     source: Uint8Array | undefined,
+    pkg = false,
 ): Uint8Array | undefined {
     const actual = realOf(path) ?? path;
 
@@ -135,13 +136,19 @@ function checkedBytes(
 
     const bytes = source ?? readFileSync(actual);
 
-    checkTraced(expected, actual, createHash("sha256").update(bytes).digest("hex"));
+    checkTraced(expected, actual, createHash("sha256").update(bytes).digest("hex"), false, pkg);
 
     return bytes;
 }
 
 /** Check 1 file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
-function checkTraced(expected: Expected, actual: string, digest: string, cached = false): void {
+function checkTraced(
+    expected: Expected,
+    actual: string,
+    digest: string,
+    cached = false,
+    pkg = false,
+): void {
     const key = pathKey(actual);
     // Also a file that this load already imported (its trace), which Node may read again later (Opus round 11).
     const want = expected.digests.get(key) ?? expected.trace.get(key)?.digest;
@@ -169,8 +176,10 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
 
         // A package file (under a `node_modules` folder) that a running version first loads late, in a function: accepted,
         // and it joins the record. Package bytes are trusted on their first load (the lead's decision, round 11).
-        // Also in the module's own `node_modules` folder (Opus round 12).
-        const lazyPackage = expected.state.live && key.split(sep).includes("node_modules");
+        // A package file: Node found it from a bare specifier in its `node_modules` lookup, inside the package's root, or
+        // a package file imports it relatively inside that root (`packageRoots`, Neon round 12). Also in the module's own
+        // `node_modules` folder (Opus round 12).
+        const lazyPackage = expected.state.live && pkg;
 
         // New code from outside the module: only the owner approves it. A new file of its own: only while a version
         // whose saves go live with no card loads. Once it is live, a file that the check did not read never loads.
@@ -199,6 +208,8 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
 const loadedFiles = new Map<string, Traced>();
 /** The check of the module that imports each file that its own module does not version, by URL: its load checks it. */
 const callers = new Map<string, Expected>();
+/** The package root of each file that loaded as a package file, by its plain URL (`packageRoot`). */
+const packageRoots = new Map<string, string>();
 /** What `callers` had for a file before its newest `resolve`: a load of it that is refused puts it back. */
 const callersBefore = new Map<string, Expected | undefined>();
 const importsOf = new Map<string, Set<string>>();
@@ -231,10 +242,69 @@ function traceCached(expected: Expected, url: string, seen = new Set<string>()):
     }
 
     seen.add(url);
-    checkTraced(expected, was.real, was.digest, true);
+    checkTraced(expected, was.real, was.digest, true, packageRoots.has(url));
+
+    // Its files check against this module from now on: no entry of an older approval stays (Neon round 12).
+    if (seen.size > 1) {
+        setCaller(expected, url);
+    }
 
     for (const child of importsOf.get(url) ?? []) {
         traceCached(expected, child, seen);
+    }
+}
+
+/** `callers` of `url` is `expected` now; a load that fails puts back what was there. */
+function setCaller(expected: Expected, url: string): void {
+    if (!expected.callers.has(url)) {
+        expected.callers.set(url, callers.get(url));
+    }
+
+    callersBefore.set(url, callers.get(url));
+    callers.set(url, expected);
+}
+
+/**
+ * The package root of a file that `specifier` resolved to from `parent` (Neon round 12): a bare specifier that Node's
+ * `node_modules` lookup finds from the importing file, with the real path inside that package's folder; or a relative
+ * import by a package file inside its own root. Else undefined: the file is no package file.
+ */
+function packageRoot(
+    specifier: string,
+    parent: string | undefined,
+    real: string,
+): string | undefined {
+    const inside = (root: string) => pathKey(real).startsWith(root + sep);
+
+    if (parent === undefined || !parent.startsWith("file:")) {
+        return undefined;
+    }
+
+    if (specifier.startsWith(".")) {
+        const root = packageRoots.get(parent.split(/[?#]/)[0]!);
+
+        return root !== undefined && inside(root) ? root : undefined;
+    }
+
+    if (!isBare(specifier) || specifier.startsWith("node:")) {
+        return undefined;
+    }
+
+    const parts = specifier.split("/");
+    const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+
+    for (let dir = dirname(fileURLToPath(parent)); ; dir = dirname(dir)) {
+        const found = realOf(join(dir, "node_modules", name));
+
+        if (found !== undefined) {
+            const root = pathKey(found);
+
+            return inside(root) ? root : undefined;
+        }
+
+        if (dirname(dir) === dir) {
+            return undefined;
+        }
     }
 }
 
@@ -648,19 +718,22 @@ export function documentImports(
                             Array.from(context.conditions).includes("require") &&
                             appRequire.cache[fileURLToPath(resolved.url)] === undefined;
 
+                        const root = packageRoot(specifier, context.parentURL, resolvedReal);
+
+                        if (root === undefined) {
+                            packageRoots.delete(resolved.url);
+                        } else {
+                            packageRoots.set(resolved.url, root);
+                        }
+
                         if (!rereads) {
                             traceCached(expected, resolved.url);
                         }
 
                         // Its load checks it against the module that imports it now, not the first one (Neon round 8).
                         // A load that fails puts back what was there (Opus round 9).
-                        if (!expected.callers.has(resolved.url)) {
-                            expected.callers.set(resolved.url, callers.get(resolved.url));
-                        }
-
                         // A load of it that is refused puts this back (Neon round 11).
-                        callersBefore.set(resolved.url, callers.get(resolved.url));
-                        callers.set(resolved.url, expected);
+                        setCaller(expected, resolved.url);
 
                         // Each file that this load imports, outside the folder too: checked when it loads.
                         const known = owners.get(resolved.url);
@@ -736,7 +809,12 @@ export function documentImports(
                     let bytes: Uint8Array | undefined;
 
                     try {
-                        bytes = checkedBytes(expected, path, given);
+                        bytes = checkedBytes(
+                            expected,
+                            path,
+                            given,
+                            packageRoots.has(url.split(/[?#]/)[0]!),
+                        );
                     } catch (error) {
                         // A refused load by 1 module never changes what another module may load (Neon round 11).
                         if (callers.get(url) === expected) {

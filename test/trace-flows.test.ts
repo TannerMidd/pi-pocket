@@ -5,7 +5,7 @@
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { activation } from "../src/server/extension-switches.ts";
@@ -42,14 +42,20 @@ const kinds = {
 
         return `../outside/fo${id}/u.cjs`;
     },
-    // A package in the first module's own `node_modules` folder (Opus round 12).
+    // A package in the module's own `node_modules` folder, which a file of its folder requires by its name (Opus and
+    // Neon round 12). Only for 1 module: another module's folder is outside code.
     ownpkg: (id: string) => {
         const pkg = join(folder, `f${id}0`, "node_modules", `fq${id}`);
 
         save(join(pkg, "index.js"), LIBRARY("./b.js"));
         save(join(pkg, "b.js"), "module.exports = { n: 1 };\n");
+        // Not `module.exports = require(…)`: see the round 12 report (Node's re-export cache after a reload).
+        save(
+            join(folder, `f${id}0`, "bridge.cjs"),
+            `const p = require("fq${id}");\nmodule.exports = { n: p.n, lazy: p.lazy };\n`,
+        );
 
-        return `./f${id}0/node_modules/fq${id}/index.js`;
+        return `./f${id}0/bridge.cjs`;
     },
     helper: (id: string) => {
         save(join(folder, `_fh${id}.cjs`), LIBRARY(`./_fh${id}b.cjs`));
@@ -134,7 +140,7 @@ function expectAnswer(got: unknown, late: boolean, what: string) {
 
 for (const [kind, place] of Object.entries(kinds)) {
     for (const [how, use] of Object.entries(uses)) {
-        for (const count of [1, 2]) {
+        for (const count of kind === "ownpkg" ? [1] : [1, 2]) {
             test(`${count} module(s), ${kind}, ${how}`, async () => {
                 app ??= await openApp(scriptedModel(), dataDir);
 
@@ -337,3 +343,70 @@ for (const [kind, place] of Object.entries(victimKinds)) {
         });
     }
 }
+
+// Paths that only look like a package (Neon round 12): a locked module's first late `require` of each asks, and the
+// module runs on. A package file is one that Node finds from a bare specifier, inside the package's folder.
+test("a late require of a path that only looks like a package asks", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    const fake = join(dataDir, "fake");
+    const module = "fpfake";
+    const cases = {
+        // A folder named node_modules that is no lookup of the module.
+        arb: join(fake, "node_modules", "evil.cjs"),
+        // A file named node_modules.
+        lit: join(fake, "parent", "node_modules"),
+        // Another module's node_modules folder.
+        other: "./fpother/node_modules/evil.cjs",
+        // A link into a node_modules folder, made after the approval.
+        sym: `./${module}/link.cjs`,
+        // Its own node_modules folder, by a path, not by a package name.
+        own: `./${module}/node_modules/ownpkg/index.cjs`,
+        // A package whose file leads out of its folder.
+        fakepkg: "fpfakepkg",
+    };
+
+    save(join(fake, "node_modules", "evil.cjs"), "module.exports = { v: 1 };\n");
+    save(join(fake, "parent", "node_modules"), "module.exports = { v: 1 };\n");
+    save(join(folder, "fpother", "node_modules", "evil.cjs"), "module.exports = { v: 1 };\n");
+    save(join(fake, "node_modules", "target.cjs"), "module.exports = { v: 1 };\n");
+    save(
+        join(folder, module, "node_modules", "ownpkg", "index.cjs"),
+        "module.exports = { v: 1 };\n",
+    );
+    save(join(fake, "real.cjs"), "module.exports = { v: 1 };\n");
+    mkdirSync(join(dataDir, "node_modules", "fpfakepkg"), { recursive: true });
+    symlinkSync(join(fake, "real.cjs"), join(dataDir, "node_modules", "fpfakepkg", "index.js"));
+    save(
+        join(folder, `${module}.ts`),
+        `import { createRequire } from "node:module";
+const req = createRequire(import.meta.url);
+export default (_h: any, web: any) => {
+${Object.values(cases)
+    .map((path, at) => `    web.route("GET", "r${at}", () => req(${JSON.stringify(path)}).v);`)
+    .join("\n")}
+};
+`,
+    );
+    await turnOn(module);
+    app.config.setPiUpdates(`ap${module}#1`, false);
+    symlinkSync(join(fake, "node_modules", "target.cjs"), join(folder, module, "link.cjs"));
+
+    for (const [name, at] of Object.keys(cases).map((each, index) => [each, index] as const)) {
+        const route = app.webs.live(`${module}.ts`)!.routes[at]!;
+        const got = await Promise.resolve()
+            .then(() => route.handle({} as never))
+            .catch((error: Error) => `refused: ${error.message}`);
+
+        assert.match(String(got), /^refused: /, name);
+    }
+
+    // It runs on. The link in its folder is a change of its files: that save waits for a card.
+    assert.ok(app.webs.live(`${module}.ts`), "it runs on");
+    assert.ok(
+        !Object.values(app.config.approvedTrace(`${module}.ts`) ?? {}).some((each) =>
+            /evil|node_modules$|target|ownpkg|real\.cjs/.test(each.real),
+        ),
+        "none joins the record",
+    );
+});
