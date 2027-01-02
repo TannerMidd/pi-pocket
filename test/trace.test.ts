@@ -3,6 +3,7 @@
 // record keeps the trace; a change to a traced file is a change of the module.
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -570,4 +571,77 @@ test("Neon round 8 (B1): a module's require of another module's own CommonJS fil
     );
     await onLocked("r8y");
     assert.doesNotMatch(await call("r8y"), /ran "victim"/);
+});
+
+test("Opus round 9 (1): a module that requires outside code or a package runs after an edit, a reload and a restart", async () => {
+    const ways = {
+        o9ra: 'req("../outside/o9lib.cjs").n',
+        o9rp: 'req("o9pkg").n',
+        o9ri: '(await import("../outside/o9lib.cjs")).default.n',
+    } as const;
+    const source = (module: keyof typeof ways, add: number) =>
+        `${REQ}const x = ${ways[module]};\nexport default (_h: any, web: any) => { web.route("GET", "n", () => x + ${add}); };\n`;
+
+    away("o9lib.cjs", "module.exports = { n: 1 };\n");
+    mkdirSync(join(dataDir, "node_modules", "o9pkg"), { recursive: true });
+    writeFileSync(
+        join(dataDir, "node_modules", "o9pkg", "index.js"),
+        "module.exports = { n: 1 };\n",
+    );
+
+    for (const module of Object.keys(ways) as (keyof typeof ways)[]) {
+        live(`${module}.ts`, source(module, 0));
+        await onLocked(module, true);
+        live(`${module}.ts`, source(module, 10));
+        await app!.loader.reload(`${module}.ts`);
+        assert.equal(await call(module), "ran 11", module);
+    }
+
+    // A new process: Node keeps nothing from this one.
+    await app!.close();
+    app = undefined;
+
+    const child = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, "fixtures", "trace-restart.ts"), dataDir, ...Object.keys(ways)],
+        { env: { ...process.env, NODE_TEST_CONTEXT: undefined }, encoding: "utf8", timeout: 60000 },
+    );
+    const answers = JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "{}") as Record<
+        string,
+        unknown
+    >;
+
+    for (const module of Object.keys(ways)) {
+        assert.equal(answers[module], 11, `${module} after a restart: ${child.stderr.slice(-400)}`);
+    }
+
+    app = await openApp(scriptedModel(), dataDir);
+});
+
+test("Opus round 9 (2): an edited shared CommonJS helper goes live with the reload", async () => {
+    live("_o9h.cjs", "module.exports = { n: 1 };\n");
+    live(
+        "o9h.ts",
+        `${REQ}export default (_h: any, web: any) => { web.route("GET", "n", () => req("./_o9h.cjs").n); };\n`,
+    );
+    await onLocked("o9h", true);
+    assert.equal(await call("o9h"), "ran 1");
+    live("_o9h.cjs", "module.exports = { n: 3 };\n");
+    await app!.loader.reload("o9h.ts");
+    assert.equal(await call("o9h"), "ran 3");
+});
+
+test("Opus round 9 (3): after a refused save, the running version does not require that save's files", async () => {
+    const source = (route: string) =>
+        `${REQ}const boot: any = req("./o9x/boot.cjs");\nexport default (_h: any, web: any) => { ${route} };\n`;
+
+    live("o9x/boot.cjs", "module.exports = { load: (p) => require(p) };\n");
+    live("o9x/sub.cjs", "module.exports = { n: 1 };\n");
+    live("o9x.ts", source('web.route("GET", "n", async () => boot.load("./sub.cjs").n);'));
+    await onLocked("o9x", true);
+    // A save that reaches further, with a changed file: refused.
+    live("o9x/sub.cjs", "module.exports = { n: 2 };\n");
+    live("o9x.ts", source('web.route("GET", "n", async () => 0, { access: "view" });'));
+    await assert.rejects(app!.loader.reload("o9x.ts"));
+    assert.doesNotMatch(await call("o9x"), /ran 2/);
 });

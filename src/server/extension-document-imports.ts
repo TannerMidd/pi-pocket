@@ -69,6 +69,8 @@ type Expected = {
     readonly state: { live: boolean; late?: () => void };
     /** Each file that this load imported (Opus round 5): the approved record keeps it. */
     readonly trace: Map<string, Traced>;
+    /** What `callers` had for each file that this load set there: a load that fails puts it back. */
+    readonly callers: Map<string, Expected | undefined>;
 };
 
 /** A load imported code from outside its module that no approval covers: the card lists these files. */
@@ -288,18 +290,12 @@ export function expectSources(
     // What Node loaded stays known (`loadedFiles`) until it reads the file again (Neon round 7).
     const forgotten: [string, NodeJS.Module | undefined][] = [];
 
-    const own = `${pathKey(realOf(directory) ?? directory)}${sep}${pathKey(module)}`;
-
+    // Each file that it checks, also outside the module: Node reads it again, and its load checks it against the module
+    // that imports it now (`callers`, Opus round 9).
     for (const path of Object.keys(appRequire.cache)) {
         const real = realOf(path);
-        const key = real === undefined ? undefined : pathKey(real);
 
-        // Only the module's own files: what another module or the outside keeps stays (Neon round 8).
-        if (
-            key !== undefined &&
-            capture.sources.has(key) &&
-            (key.startsWith(`${own}${sep}`) || key.startsWith(`${own}.`))
-        ) {
+        if (real !== undefined && capture.sources.has(pathKey(real))) {
             forgotten.push([path, appRequire.cache[path]]);
             delete appRequire.cache[path];
         }
@@ -329,6 +325,7 @@ export function expectSources(
             open: capture.open,
             state: capture.state,
             trace: capture.trace,
+            callers: new Map(),
         })
         .get(name)!;
 
@@ -340,6 +337,16 @@ export function expectSources(
 
         capture.state.live = true;
         putBack();
+
+        for (const [url, before] of owner.expected?.callers ?? []) {
+            if (callers.get(url) === owner.expected) {
+                if (before === undefined) {
+                    callers.delete(url);
+                } else {
+                    callers.set(url, before);
+                }
+            }
+        }
 
         if (latest.get(name) === owner.expected) {
             if (before === undefined) {
@@ -634,6 +641,11 @@ export function documentImports(
                         }
 
                         // Its load checks it against the module that imports it now, not the first one (Neon round 8).
+                        // A load that fails puts back what was there (Opus round 9).
+                        if (!expected.callers.has(resolved.url)) {
+                            expected.callers.set(resolved.url, callers.get(resolved.url));
+                        }
+
                         callers.set(resolved.url, expected);
 
                         // Each file that this load imports, outside the folder too: checked when it loads.
