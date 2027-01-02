@@ -211,3 +211,117 @@ for (const [kind, place] of Object.entries(kinds)) {
         }
     }
 }
+
+// A module that may not load a file that an approved module uses tries it, and is refused: the approved module keeps
+// working, before and after its reload (Neon round 11). By a Pi edit with a top-level `require`, or by a late `require`.
+/**
+ * A library that requires a second file at once, and again inside a function by another name: so Node asks the hooks
+ * which module that later `require` is for.
+ */
+const VICTIM_LIBRARY = (next: string) =>
+    `const b = require("./${next}");\nmodule.exports = { n: b.n, lazy: () => require(require("node:path").join(__dirname, "${next}")).n };\n`;
+
+// A shared helper (`_*`) is shared by design: any module may use it. So it is no case here.
+const victimKinds = {
+    pkg: (id: string) => {
+        save(join(dataDir, "node_modules", `fp${id}`, "index.js"), VICTIM_LIBRARY("b.js"));
+        save(join(dataDir, "node_modules", `fp${id}`, "b.js"), "module.exports = { n: 1 };\n");
+
+        return `fp${id}`;
+    },
+    out: (id: string) => {
+        save(join(dataDir, "outside", `fo${id}`, "u.cjs"), VICTIM_LIBRARY("v.cjs"));
+        save(join(dataDir, "outside", `fo${id}`, "v.cjs"), "module.exports = { n: 1 };\n");
+
+        return `../outside/fo${id}/u.cjs`;
+    },
+    own: (id: string) => {
+        save(join(folder, `v${id}`, "priv.cjs"), VICTIM_LIBRARY("sub.cjs"));
+        save(join(folder, `v${id}`, "sub.cjs"), "module.exports = { n: 1 };\n");
+
+        return `./v${id}/priv.cjs`;
+    },
+} as const;
+
+/** The path of a file that a module in the drop-in folder names `name` by. */
+function absolute(name: string): string {
+    return name.startsWith(".")
+        ? join(folder, name)
+        : join(dataDir, "node_modules", name, "index.js");
+}
+
+for (const [kind, place] of Object.entries(victimKinds)) {
+    for (const how of ["top", "late"] as const) {
+        test(`a refused ${how} require of a ${kind} file that an approved module uses`, async () => {
+            app ??= await openApp(scriptedModel(), dataDir);
+
+            const id = `r${kind}${how}`;
+            const name = place(id);
+            const victim = `v${id}`;
+            const other = `a${id}`;
+            const write = (module: string, text: string) =>
+                save(join(folder, `${module}.ts`), text);
+
+            const refused = async () => {
+                // Another module's load first: Node then reads the shared files again at their next `require`.
+                await app!.loader.reload(`${victim}x.ts`);
+
+                if (how === "top") {
+                    // Pi edits the other module: its load requires the file, and is refused.
+                    write(
+                        other,
+                        source(
+                            { top: `const lib = req(${JSON.stringify(name)});`, route: "lib.n" },
+                            1,
+                        ),
+                    );
+                    await assert.rejects(app!.loader.reload(`${other}.ts`));
+                } else {
+                    assert.match(String(await answer(other)), /^refused: /);
+                }
+            };
+
+            write(
+                victim,
+                source(
+                    {
+                        top: `const lib = req(${JSON.stringify(name)});`,
+                        // A late `require` inside the library, of the library that it required at once.
+                        route: "lib.n + lib.lazy()",
+                    },
+                    0,
+                ),
+            );
+            await turnOn(victim);
+            assert.equal(await answer(victim), 2);
+            write(
+                `${victim}x`,
+                'export default (_h: any, web: any) => { web.route("GET", "n", () => 0); };\n',
+            );
+            await turnOn(`${victim}x`);
+
+            write(
+                other,
+                how === "top"
+                    ? 'export default (_h: any, web: any) => { web.route("GET", "n", () => 0); };\n'
+                    : // By another name than the approved module's (see the report: Node's own cache of a
+                      // request from the same folder answers a same-name `require` with no hook).
+                      source({ top: "", route: `req(${JSON.stringify(absolute(name))}).n` }, 0),
+            );
+            await turnOn(other);
+
+            if (how === "late") {
+                // Locked: "Let Pi update this app" off.
+                app!.config.setPiUpdates(`ap${other}#1`, false);
+            }
+
+            await refused();
+            assert.equal(await answer(victim), 2, "the approved module keeps working");
+            await app!.loader.reload(`${victim}.ts`);
+            assert.equal(await answer(victim), 2, "after its reload");
+            await refused();
+            assert.equal(await answer(victim), 2, "after a second refusal");
+            assert.ok(!app!.loader.held(`${victim}.ts`));
+        });
+    }
+}

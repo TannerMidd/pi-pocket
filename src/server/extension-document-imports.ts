@@ -194,6 +194,8 @@ function checkTraced(expected: Expected, actual: string, digest: string, cached 
 const loadedFiles = new Map<string, Traced>();
 /** The check of the module that imports each file that its own module does not version, by URL: its load checks it. */
 const callers = new Map<string, Expected>();
+/** What `callers` had for a file before its newest `resolve`: a load of it that is refused puts it back. */
+const callersBefore = new Map<string, Expected | undefined>();
 const importsOf = new Map<string, Set<string>>();
 
 /** The newest load's check of each module, by folder and name: what a file shared across loads checks against. */
@@ -651,6 +653,8 @@ export function documentImports(
                             expected.callers.set(resolved.url, callers.get(resolved.url));
                         }
 
+                        // A load of it that is refused puts this back (Neon round 11).
+                        callersBefore.set(resolved.url, callers.get(resolved.url));
                         callers.set(resolved.url, expected);
 
                         // Each file that this load imports, outside the folder too: checked when it loads.
@@ -724,7 +728,24 @@ export function documentImports(
                                       source.byteLength,
                                   );
                     const path = fileURLToPath(url);
-                    const bytes = checkedBytes(expected, path, given);
+                    let bytes: Uint8Array | undefined;
+
+                    try {
+                        bytes = checkedBytes(expected, path, given);
+                    } catch (error) {
+                        // A refused load by 1 module never changes what another module may load (Neon round 11).
+                        if (callers.get(url) === expected) {
+                            const before = callersBefore.get(url);
+
+                            if (before === undefined) {
+                                callers.delete(url);
+                            } else {
+                                callers.set(url, before);
+                            }
+                        }
+
+                        throw error;
+                    }
 
                     if (bytes !== undefined) {
                         const traced = expected.trace.get(pathKey(realOf(path) ?? path))!;
