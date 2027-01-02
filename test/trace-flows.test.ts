@@ -1,0 +1,213 @@
+// The normal flows of the trace rule (beta 5), as 1 matrix: 1 or 2 approved modules use the same package, the same
+// outside file, or the same shared `_*` helper, by a top-level `require`, a late `require` in a route, or a late
+// `import()`. Each library also calls `require` again inside a function. After an edit of another module, a reload,
+// a restart in a new process and off then on, every approved module runs, and none waits for a card.
+import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { activation } from "../src/server/extension-switches.ts";
+
+const dataDir = join(root, "trace-flows");
+const folder = join(dataDir, "extensions");
+let app: Awaited<ReturnType<typeof openApp>> | undefined;
+
+after(async () => {
+    await app?.close();
+    cleanUp();
+});
+
+const save = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+};
+
+/** A library that requires a second file at once and again inside a function. */
+const LIBRARY = (next: string) =>
+    `const b = require("${next}");\nmodule.exports = { n: b.n, lazy: () => require("${next}").n };\n`;
+
+/** Where each kind of shared file lives, and how a module names it. */
+const kinds = {
+    pkg: (id: string) => {
+        save(join(dataDir, "node_modules", `fp${id}`, "index.js"), LIBRARY("./b.js"));
+        save(join(dataDir, "node_modules", `fp${id}`, "b.js"), "module.exports = { n: 1 };\n");
+
+        return `fp${id}`;
+    },
+    out: (id: string) => {
+        save(join(dataDir, "outside", `fo${id}`, "u.cjs"), LIBRARY("./v.cjs"));
+        save(join(dataDir, "outside", `fo${id}`, "v.cjs"), "module.exports = { n: 1 };\n");
+
+        return `../outside/fo${id}/u.cjs`;
+    },
+    helper: (id: string) => {
+        save(join(folder, `_fh${id}.cjs`), LIBRARY(`./_fh${id}b.cjs`));
+        save(join(folder, `_fh${id}b.cjs`), "module.exports = { n: 1 };\n");
+
+        return `./_fh${id}.cjs`;
+    },
+} as const;
+
+/** How a module uses the library: the route answers `n + lazy()`, so 2. */
+const uses = {
+    top: (name: string) => ({
+        top: `const lib = req(${JSON.stringify(name)});`,
+        route: "lib.n + lib.lazy()",
+    }),
+    require: (name: string) => ({
+        top: "",
+        route: `req(${JSON.stringify(name)}).n + req(${JSON.stringify(name)}).lazy()`,
+    }),
+    import: (name: string) => ({
+        top: "",
+        route: `(await import(${JSON.stringify(name)})).default.n + (await import(${JSON.stringify(name)})).default.lazy()`,
+    }),
+} as const;
+
+function source(use: { top: string; route: string }, version: number): string {
+    return `import { createRequire } from "node:module";
+const req = createRequire(import.meta.url);
+${use.top}
+// version ${version}
+export default (_h: any, web: any) => { web.route("GET", "n", async () => ${use.route}); };
+`;
+}
+
+/** Turn a module on, in an app whose edits go live with no card ("Let Pi update this app" on). */
+async function turnOn(module: string) {
+    save(
+        join(folder, module, "pocket.json"),
+        JSON.stringify({ name: module, api: 3, app: `ap${module}` }),
+    );
+    await app!.setExtensionEnabled(owner(app!), `${module}.ts`, true);
+    app!.config.setExtensionEnabled(
+        `${module}.ts`,
+        true,
+        activation(app!, `${module}.ts`, `ap${module}#1`),
+    );
+    app!.config.setPiUpdates(`ap${module}#1`, true);
+}
+
+async function answer(module: string): Promise<unknown> {
+    const route = app!.webs.live(`${module}.ts`)?.routes[0];
+
+    if (route === undefined) {
+        return `not live: ${app!.loader.list().find((each) => each.file === `${module}.ts`)?.error ?? ""}`;
+    }
+
+    return Promise.resolve()
+        .then(() => route.handle({} as never))
+        .catch((error: Error) => `refused: ${error.message}`);
+}
+
+/**
+ * Every module runs and waits for no card. Its route answers 2; or, for code from outside its folder that it first
+ * imports after it went live, it is refused: new outside code asks the owner (the trace rule), and the module runs on.
+ */
+async function allRun(modules: readonly string[], late: boolean, step: string) {
+    for (const module of modules) {
+        expectAnswer(await answer(module), late, `${module} ${step}`);
+        assert.ok(app!.webs.live(`${module}.ts`), `${module} ${step}: it runs`);
+        assert.ok(!app!.loader.held(`${module}.ts`), `${module} ${step}: no card`);
+    }
+}
+
+function expectAnswer(got: unknown, late: boolean, what: string) {
+    if (late) {
+        assert.match(String(got), /outside its folder that was not approved/, what);
+    } else {
+        assert.equal(got, 2, what);
+    }
+}
+
+for (const [kind, place] of Object.entries(kinds)) {
+    for (const [how, use] of Object.entries(uses)) {
+        for (const count of [1, 2]) {
+            test(`${count} module(s), ${kind}, ${how}`, async () => {
+                app ??= await openApp(scriptedModel(), dataDir);
+
+                const id = `${kind}${how}${count}`;
+                const late = kind !== "helper" && how !== "top";
+                const name = place(id);
+                const modules = Array.from({ length: count }, (_, at) => `f${id}${at}`);
+                const other = `f${id}other`;
+                const versions = new Map<string, number>();
+                const write = (module: string, text: string) =>
+                    save(join(folder, `${module}.ts`), text);
+
+                write(
+                    other,
+                    'export default (_h: any, web: any) => { web.route("GET", "n", () => 2); };\n',
+                );
+                await turnOn(other);
+
+                for (const module of modules) {
+                    write(module, source(use(name), 0));
+                    versions.set(module, 0);
+                    await turnOn(module);
+                }
+
+                await allRun(modules, late, "on");
+
+                // Pi edits another module: the others keep running.
+                write(
+                    other,
+                    `export default (_h: any, web: any) => { web.route("GET", "n", () => 2); };\n// 1\n`,
+                );
+                await app.loader.reload(`${other}.ts`);
+                await allRun(modules, late, "after an edit of another module");
+
+                // Pi edits each module: a reload.
+                for (const module of modules) {
+                    versions.set(module, versions.get(module)! + 1);
+                    write(module, source(use(name), versions.get(module)!));
+                    await app.loader.reload(`${module}.ts`);
+                }
+
+                await allRun(modules, late, "after a reload");
+
+                // A restart in a new process: Node keeps nothing from this one.
+                await app.close();
+                app = undefined;
+
+                const child = spawnSync(
+                    process.execPath,
+                    [
+                        join(import.meta.dirname, "fixtures", "trace-restart.ts"),
+                        dataDir,
+                        ...modules,
+                    ],
+                    {
+                        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+                        encoding: "utf8",
+                        timeout: 60000,
+                    },
+                );
+                const answers = JSON.parse(
+                    child.stdout.trim().split("\n").at(-1) ?? "{}",
+                ) as Record<string, unknown>;
+
+                for (const module of modules) {
+                    expectAnswer(
+                        answers[module],
+                        late,
+                        `${module} after a restart: ${child.stderr.slice(-300)}`,
+                    );
+                }
+
+                app = await openApp(scriptedModel(), dataDir);
+                await allRun(modules, late, "after a restart");
+
+                // Off, then on.
+                for (const module of modules) {
+                    await app.setExtensionEnabled(owner(app), `${module}.ts`, false);
+                    await app.setExtensionEnabled(owner(app), `${module}.ts`, true);
+                }
+
+                await allRun(modules, late, "after off and on");
+            });
+        }
+    }
+}

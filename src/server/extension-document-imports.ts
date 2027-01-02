@@ -143,7 +143,8 @@ function checkedBytes(
 /** Check 1 file that a load imports, by its real path and the digest of what runs, and add it to the trace. */
 function checkTraced(expected: Expected, actual: string, digest: string, cached = false): void {
     const key = pathKey(actual);
-    const want = expected.digests.get(key);
+    // Also a file that this load already imported (its trace), which Node may read again later (Opus round 11).
+    const want = expected.digests.get(key) ?? expected.trace.get(key)?.digest;
     const inFolder = key.startsWith(expected.folder + sep);
     const name = inFolder ? relative(expected.folder, key).split(sep).join("/") : actual;
 
