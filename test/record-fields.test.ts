@@ -10,6 +10,7 @@ import {
     root,
     say,
     scriptedModel,
+    ownerApproves,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync } from "node:fs";
@@ -71,7 +72,7 @@ async function run(version: 1 | 2) {
         new URL(`./record-fields/readings-v${version}.ts`, import.meta.url),
         join(dropIns, FILE),
     );
-    await app.loader.reload(FILE);
+    await ownerApproves(app, FILE);
 }
 
 before(async () => {

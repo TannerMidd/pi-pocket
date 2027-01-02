@@ -11,6 +11,7 @@ import {
     scriptedModel,
     until,
     work,
+    ownerApproves,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -147,7 +148,7 @@ async function setup(t: TestContext, folder: string) {
         },
         async reload(code: string) {
             write("lists", code);
-            await app.loader.reload("lists.ts");
+            await ownerApproves(app, "lists.ts");
         },
         async restart() {
             await app.close();

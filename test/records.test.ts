@@ -10,6 +10,7 @@ import {
     say,
     scriptedModel,
     until,
+    ownerApproves,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
@@ -175,10 +176,15 @@ async function setup(dir: string, source = v1, module = "trip") {
             await stop();
             writeFileSync(path, next);
             await start();
+
+            // The owner approves the new files, as the card would.
+            if (app.loader.held(file)) {
+                await ownerApproves(app, file);
+            }
         },
         async load(next: string) {
             writeFileSync(path, next);
-            await app.loader.reload(file);
+            await ownerApproves(app, file);
         },
         disk: () => readFileSync(path, "utf8"),
         async activate() {
@@ -209,7 +215,9 @@ async function setup(dir: string, source = v1, module = "trip") {
 
             return (next: string) => writeFileSync(draft, next);
         },
-        apply: (undo = false, still = () => {}) => app.loader.applyStaged(file, { undo, still }),
+        // The owner's tap on the card of the staged change.
+        apply: (undo = false, still = () => {}) =>
+            app.loader.applyStaged(file, { undo, still, approved: true }),
         raw: async () => ({
             meta: await app.harness.snapshot(ledger, context),
             a: await app.harness.snapshot(saved, first, context),
