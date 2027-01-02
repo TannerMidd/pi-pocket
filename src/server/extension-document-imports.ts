@@ -290,12 +290,16 @@ export function expectSources(
     // What Node loaded stays known (`loadedFiles`) until it reads the file again (Neon round 7).
     const forgotten: [string, NodeJS.Module | undefined][] = [];
 
-    // Each file that it checks, also outside the module: Node reads it again, and its load checks it against the module
-    // that imports it now (`callers`, Opus round 9).
+    // Each file that it checks, also outside the module, and each file that a checked load loaded (another module's
+    // package, say): Node reads it again, and its load checks it against the module that imports it now (`callers`,
+    // Opus rounds 9 and 10).
     for (const path of Object.keys(appRequire.cache)) {
         const real = realOf(path);
 
-        if (real !== undefined && capture.sources.has(pathKey(real))) {
+        if (
+            real !== undefined &&
+            (capture.sources.has(pathKey(real)) || loadedFiles.has(pathToFileURL(path).href))
+        ) {
             forgotten.push([path, appRequire.cache[path]]);
             delete appRequire.cache[path];
         }

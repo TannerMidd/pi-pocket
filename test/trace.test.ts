@@ -645,3 +645,67 @@ test("Opus round 9 (3): after a refused save, the running version does not requi
     await assert.rejects(app!.loader.reload("o9x.ts"));
     assert.doesNotMatch(await call("o9x"), /ran 2/);
 });
+
+test("Opus round 10: 2 modules that require the same package or outside file both run after a restart", async () => {
+    const lib = join(outside, "o10");
+
+    mkdirSync(lib, { recursive: true });
+    writeFileSync(join(lib, "v.cjs"), "module.exports = 1;\n");
+    writeFileSync(join(lib, "u.cjs"), 'module.exports = { n: require("./v.cjs") };\n');
+    mkdirSync(join(dataDir, "node_modules", "o10pkg"), { recursive: true });
+    writeFileSync(
+        join(dataDir, "node_modules", "o10pkg", "index.js"),
+        'module.exports = { n: require("./b.js") };\n',
+    );
+    writeFileSync(join(dataDir, "node_modules", "o10pkg", "b.js"), "module.exports = 1;\n");
+
+    const uses = { pkg: 'req("o10pkg").n', out: 'req("../outside/o10/u.cjs").n' };
+    const source = (use: string, add: number) =>
+        `${REQ}const x = ${use};\nexport default (_h: any, web: any) => { web.route("GET", "n", () => x + ${add}); };\n`;
+    const modules: string[] = [];
+
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    for (const [how, use] of Object.entries(uses)) {
+        for (const edit of [false, true]) {
+            const pair = [`o10z${how}${edit ? "e" : ""}`, `o10a${how}${edit ? "e" : ""}`];
+
+            for (const module of pair) {
+                live(`${module}.ts`, source(use, 0));
+                await onLocked(module, true);
+            }
+
+            if (edit) {
+                for (const module of pair) {
+                    live(`${module}.ts`, source(use, 10));
+                    await app!.loader.reload(`${module}.ts`);
+                }
+            }
+
+            modules.push(...pair);
+        }
+    }
+
+    await app!.close();
+    app = undefined;
+
+    const child = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, "fixtures", "trace-restart.ts"), dataDir, ...modules],
+        { env: { ...process.env, NODE_TEST_CONTEXT: undefined }, encoding: "utf8", timeout: 60000 },
+    );
+    const answers = JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "{}") as Record<
+        string,
+        unknown
+    >;
+
+    for (const module of modules) {
+        assert.equal(
+            answers[module],
+            module.endsWith("e") ? 11 : 1,
+            `${module}: ${child.stderr.slice(-400)}`,
+        );
+    }
+
+    app = await openApp(scriptedModel(), dataDir);
+});
