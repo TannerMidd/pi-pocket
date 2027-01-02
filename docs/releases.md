@@ -2,7 +2,30 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [1.0.0-beta.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.4) · Own stores, machine builds, agent facets and Knots.** The web app's **[Mesh Architecture](architecture.md#mesh-architecture)** goes deeper. An extension can keep its own SQLite store, build its dependencies on your machine, run code in each agent session, and share typed objects called [Knots](knots.md). Pi Pocket keeps approvals, Undo and recovery.
+**Latest beta: [1.0.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.5) · Elegant simplicity.** Building and running an extension takes fewer ideas and fewer taps. An app on Pi Pocket now uses [8 core ideas](extensions/model.md), where beta 4 had at least 46, and its approval and safety rules stay.
+
+> [!WARNING]
+> **Before you update, quit Pi Pocket and copy your whole data folder** (`~/.pi-pocket`, or the folder you gave to `--data`). The update is one-way: [Knots](knots.md) move to new host tables, and 1.0.0-beta.4 may not read the new data.
+>
+> - **Knots move only after a verified backup.** When Pi Pocket starts and finds none, it makes one beside your data folder. If you updated from the menu, quit and start it again, or run `pi-pocket backup --verify` while it is stopped. Until then, Knots are read-only.
+> - **Each drop-in that is on asks you once** at the first beta 5 start. It waits for your tap.
+>
+> **To go back:** quit Pi Pocket, move the updated data folder aside, put your copy in its place, and install the version that made the copy. Changes made after the copy are not in it.
+
+- **1 shape for a module.** A drop-in, an npm package, a git build and a built-in module each have up to 3 entries (server, browser, agent) and 1 manifest, `pocket.json`. Pi Pocket starts the browser and agent entries that the manifest names.
+- **1 card for each change.** 1 or more modules can be 1 **app** that you turn on, update, turn off and undo together, with its look as a choice on the same card. A machine build with no OS network sandbox still takes 2 cards.
+- **Live edits within what you approved.** With **Let Pi update this app** on, Pi's edits go live after a trial with no card, and **Undo** takes them back. It is on for local apps and off for npm, gallery and build apps. Wider powers always ask with a card.
+- **1 data API.** An extension declares tables in its manifest and uses [`web.data`](extensions/reference/web.md#data). Pi Pocket picks and keeps the storage for each table, and Pi and the browser read only what the manifest declares.
+- **Decisions stay in reach.** Approvals, questions and **Stop** are on a Pi Pocket surface of their own. A replacement view cannot hide it: when a view clips or covers it, Pi Pocket draws it on top.
+- **Bigger Knots.** Knots are on indexed host tables, with room for 100,000 instead of 10,000. A Knot that no extension screen shows has an inspector.
+- **Approval follows the code.** Your approval covers the module's own files and its powers. Code outside the module folder is trusted: extensions run with Pi Pocket's rights and are not sandboxed. [The author's model](extensions/model.md#3-change) has the rule and its limits.
+- **After an edit:** a change to a CommonJS file, or to JSON or `.mjs` that a module loads with `require`, needs a restart. A module reads the data files that it writes with `fs` and does not import them.
+- **Fixed:** a machine-build update shows its **Undo** notice, and asks for a restart only when a native addon changed. Back after a reload and `@` search during an extension reload work as expected.
+- **For extension authors:** start with [Build an app](extensions/build-an-app.md), [the author's model](extensions/model.md) and [`data`](extensions/reference/web.md#data). `pi-pocket/testing` tests a module outside the app. `web.records`, `web.store`, `withDurable`, `web.agentFacet`, `ctx.serviceCall` and `host.loadNativeAddon` still work in beta 5 and are removed in beta 6. Owned stores and machine builds stay off by default on Windows. The extension API version stays at 2.
+
+This beta is for the web app. Pi Pocket Desktop draws its own interface. [Beta updates](#running-betas) are optional. Turning them off does not take you back to an older version.
+
+**Fourth 1.0 beta: [1.0.0-beta.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v1.0.0-beta.4) · Own stores, machine builds, agent facets and Knots.** The web app's **[Mesh Architecture](architecture.md#mesh-architecture)** goes deeper. An extension can keep its own SQLite store, build its dependencies on your machine, run code in each agent session, and share typed objects called [Knots](knots.md). Pi Pocket keeps approvals, Undo and recovery.
 
 > [!WARNING]
 > **Back up your data before updating.** Quit Pi Pocket and copy your whole data folder (`~/.pi-pocket`, or the folder you gave to `--data`). This beta adds new stored data, and 1.0.0-beta.3 may not read all of it. To go back, restore the copy and install the older version. Changes made after the copy are not in it.
