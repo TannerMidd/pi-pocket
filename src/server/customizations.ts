@@ -21,7 +21,7 @@
  * message whether it started that version.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -31,9 +31,10 @@ import type { SlotName } from "../../types/pocket.d.ts";
 import type { BuildPreview, BuildReceipt } from "./api/dep-builder.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import type { ModuleReach } from "./config.ts";
+import type { ConfigStore, ModuleReach } from "./config.ts";
 import { liveReceipt } from "./dep-receipt.ts";
 import { dropInDigest, fromGallery, heldDigest } from "./dropin-digest.ts";
+import { checkedSources } from "./checked-sources.ts";
 import { dropInStoreDisclosure } from "./dropin-store-review.ts";
 import { ERRORS, isMember } from "./dropin-status.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -56,8 +57,7 @@ import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
-import { type ModuleEdit, moduleTree, wider } from "./module-edits.ts";
-import { openNoFollowSync } from "./no-follow.ts";
+import { type ModuleEdit, wider } from "./module-edits.ts";
 import {
     findManifest,
     type ManifestFound,
@@ -411,7 +411,7 @@ type AppStep = {
     /** It takes back a staged change, with what that change left (`readUndo`): its files, and a store's snapshot. */
     readonly staged?: true;
     /** `approved`: the staged change that the Undo checked, and that a card showed: only that one is taken back. */
-    readonly run: (approved?: Staged) => Promise<void>;
+    readonly run: (approved?: Staged, rollback?: boolean) => Promise<void>;
     /** Only for a change that goes back as it fails: it is no Undo (a held save that loaded with none). */
     readonly rollbackOnly?: true;
 };
@@ -593,11 +593,6 @@ export class Customizations {
     readonly #widerSaves = new Map<string, { digest: string; more: readonly string[] }>();
     /** Staged versions that loaded and reached further than the approved version: their files' key, and what more. */
     readonly #widerStaged = new Map<string, { key: string; more: readonly string[] }>();
-    /**
-     * Files that the owner turned on, or that a start found with no baseline, until a version of them goes live: the
-     * baseline of this run only. Nothing of them is recorded before a version goes live.
-     */
-    readonly #pending = new Map<string, Capture>();
     /** The apps whose last change in this run has no Undo (`#runApp`). */
     readonly #noUndo = new Set<string>();
     readonly #disabled = new Map<
@@ -1481,6 +1476,7 @@ export class Customizations {
     ): Promise<string> {
         const still = () => this.#still(id, by, signal);
         let trial;
+        let approval: ReturnType<ConfigStore["approvalOf"]> | undefined;
         let changes: readonly string[];
         // No card: a drop-in that is on takes its staged versions with no yes. What it declares goes in the answer.
         let lines: string[] = [];
@@ -1506,6 +1502,7 @@ export class Customizations {
             }
 
             trial = this.#trial(file, id, by, from, still, signal);
+            approval = this.#app.config.approvalOf(file);
             changes = await this.#app.loader.applyStaged(file, {
                 undo: action === "undo",
                 ...(release && { release }),
@@ -1561,8 +1558,10 @@ export class Customizations {
         const data = this.#undoData(file, "the new one");
 
         try {
+            // The host's own rollback of its failed apply: the approved files and record come back (Opus round 4).
             await this.#app.loader.applyStaged(file, {
                 undo: true,
+                approved: true,
                 still: () => {
                     still();
 
@@ -1571,6 +1570,11 @@ export class Customizations {
                     }
                 },
             });
+
+            if (approval !== undefined) {
+                this.#app.config.restoreApproval(file, approval);
+            }
+
             await this.#app.moduleChanged();
         } catch (error) {
             throw new Error(
@@ -2976,6 +2980,9 @@ export class Customizations {
                         this.switched(file);
                         await app.extensionTurnedOn(user, file);
                     } else {
+                        // The approval record before this change: an automatic rollback puts it back (Opus round 4).
+                        const approval = app.config.approvalOf(file);
+
                         await app.loader.applyStaged(file, {
                             release: change,
                             still: trial.still,
@@ -2987,12 +2994,20 @@ export class Customizations {
                         back.push({
                             file,
                             staged: true,
-                            run: async (approved) => {
+                            run: async (checked, rollback) => {
+                                // The host's own rollback of its failed apply goes back to the approved files and
+                                // record; a requested Undo is checked like any other load.
                                 await app.loader.applyStaged(file, {
                                     undo: true,
-                                    ...(approved && { release: approved }),
+                                    ...(checked && { release: checked }),
+                                    ...(rollback === true && { approved: true }),
                                     still: () => {},
                                 });
+
+                                if (rollback === true) {
+                                    app.config.restoreApproval(file, approval);
+                                }
+
                                 await app.moduleChanged();
                             },
                         });
@@ -3030,7 +3045,7 @@ export class Customizations {
 
             for (const step of back.reverse()) {
                 try {
-                    await step.run();
+                    await step.run(undefined, true);
                 } catch (undo) {
                     failed.push(describe(undo));
                 }
@@ -3380,11 +3395,9 @@ export class Customizations {
             }
         }
 
-        // The owner turned it on with these files: they are the baseline once they go live, and until then, in this
-        // run only, the baseline of a save that mends them. A version that fails records nothing (Astra round 3).
+        // The owner turned it on with these files: they are the baseline once they go live. A version that fails
+        // records nothing, and gives no baseline to a save that mends it: that one asks (Astra and Neon round 4).
         if (options.approved === true) {
-            this.#pending.set(file, capture);
-
             return { capture };
         }
 
@@ -3399,9 +3412,8 @@ export class Customizations {
             return { capture };
         }
 
-        if (approved === undefined && options.start === true) {
-            this.#pending.set(file, capture);
-
+        // The one-time adoption (first beta 5 start): what ran before is what the owner had on. After it, never.
+        if (approved === undefined && options.start === true && !config.approvalsAdopted()) {
             return { capture };
         }
 
@@ -3420,7 +3432,7 @@ export class Customizations {
      * every card decision. Powers that cannot be read, or no baseline: all of them count.
      */
     #wider(file: string, powers: readonly string[] | undefined): string[] {
-        const before = this.#app.config.approvedPowers(file) ?? this.#pending.get(file)?.powers;
+        const before = this.#app.config.approvedPowers(file);
 
         if (powers === undefined) {
             return ["its manifest cannot be read"];
@@ -3438,24 +3450,14 @@ export class Customizations {
         const digest = heldDigest(this.#folder, file);
         const directory = realpathSync.native(this.#folder);
         let sources: Map<string, string> | undefined;
+        let sourcesError: string | undefined;
 
-        // What the import may load: each own file and each shared helper, as read now (`expectSources`).
+        // What the import may load: each own file and each root helper that is code or JSON, by real path, as read
+        // now (`expectSources`). When it cannot be read whole, the load is refused: it never runs unchecked.
         try {
-            const own = moduleTree(directory, file.replace(/\.ts$/, ""));
-
-            sources = new Map(Object.entries(digestsOf(own)));
-
-            for (const entry of readdirSync(directory)) {
-                if (/^_[^/\\]*\.[cm]?[jt]s$/.test(entry) && !/\.(?:d|test)\.ts$/.test(entry)) {
-                    try {
-                        sources.set(entry, sha256File(join(directory, entry)));
-                    } catch {
-                        // A link or a file that cannot be read: not listed, so an import of it fails.
-                    }
-                }
-            }
-        } catch {
-            sources = undefined;
+            sources = checkedSources(directory, file.replace(/\.ts$/, ""));
+        } catch (error) {
+            sourcesError = describe(error);
         }
 
         let files: Map<string, Buffer> | undefined;
@@ -3467,20 +3469,45 @@ export class Customizations {
             files = undefined;
         }
 
-        const powers = this.#powers(file);
+        // The manifest as the check reads it, and the powers of it: after the import, the load reads these, never
+        // the disk again (Neon round 4).
+        const module = file.replace(/\.ts$/, "");
+        const manifestPath = join(directory, module, "pocket.json");
+        let manifest: Map<string, Buffer> = new Map();
+        let found: ManifestFound | undefined;
+
+        try {
+            manifest = existsSync(manifestPath)
+                ? new Map([[`${module}/pocket.json`, readFileSync(manifestPath)]])
+                : new Map();
+            found = findManifest(module, directory);
+        } catch {
+            found = undefined;
+        }
+
+        const powers = found === undefined ? undefined : manifestPowers(found);
 
         if (heldDigest(this.#folder, file) !== digest) {
             throw new Error(`${file} changed while it was read`);
         }
 
-        return { digest, powers, files, sources };
+        return {
+            digest,
+            powers,
+            files,
+            sources,
+            manifest,
+            ...(found !== undefined && { found }),
+            ...(sourcesError && { sourcesError }),
+        };
     }
 
-    /** These files are the approved ones now: their digest and powers, never a new read. */
     /** What the loader calls for the 1 rule (`reload.ts` `Powers`). */
     readonly powers = {
         gate: (file: string, options: { start?: boolean; card?: string; approved?: boolean }) =>
             this.#check(file, options),
+        // The start loaded every drop-in that is on: the one-time adoption is done (written last, so a crash repeats it).
+        started: () => this.#app.config.setApprovalsAdopted(),
         same: (file: string, capture: Capture) => {
             try {
                 return heldDigest(this.#folder, file) === capture.digest;
@@ -3529,7 +3556,6 @@ export class Customizations {
             if (capture !== undefined) {
                 config.setApproval(file, capture.digest, capture.powers, known);
                 this.#widerSaves.delete(file);
-                this.#pending.delete(file);
             } else if (known !== undefined) {
                 config.setApprovedReach(file, known);
             }
@@ -3561,7 +3587,7 @@ export class Customizations {
         const allowed = this.#app.config.approvedReach(file);
 
         // No approved reach: only a start takes what is there as what ran before. Else a card must approve it.
-        if (allowed === undefined && !card && !start) {
+        if (allowed === undefined && !card && !(start && !this.#app.config.approvalsAdopted())) {
             const more = ["no reach of it was approved yet"];
 
             if (capture !== undefined) {
@@ -3578,8 +3604,9 @@ export class Customizations {
         const module = file.replace(/\.ts$/, "");
         let found: ManifestFound | undefined;
 
+        // The staged files, or what the check before the import read: never the disk after the import.
         try {
-            found = findManifest(module, staged ?? realpathSync.native(this.#folder));
+            found = staged === undefined ? capture?.found : findManifest(module, staged);
         } catch {
             found = undefined;
         }
@@ -3664,20 +3691,6 @@ export class Customizations {
                 : [];
         } catch {
             return [];
-        }
-    }
-
-    /**
-     * The powers that a drop-in's manifest in its folder asks for (`manifestPowers`: declared, else derived from its beta
-     * 4 code). Undefined when its manifest is refused. Runs no module code.
-     */
-    #powers(file: string): string[] | undefined {
-        try {
-            const module = file.replace(/\.ts$/, "");
-
-            return manifestPowers(findManifest(module, realpathSync.native(this.#folder)));
-        } catch {
-            return undefined;
         }
     }
 
@@ -4666,6 +4679,8 @@ export class Customizations {
         still();
         const user = app.steeringUser(id, by)!;
         const trial = this.#trial(file, id, by, from, still, signal);
+        // The approval record before the update: its automatic rollback puts it back.
+        const approval = app.config.approvalOf(file);
         let result: string;
         let revision: string | undefined;
 
@@ -4710,7 +4725,13 @@ export class Customizations {
             if (change.first) {
                 await this.#withdraw(file, user, versionOf(change), current);
             } else {
-                await app.loader.applyStaged(file, { undo: true, still: current });
+                // The host's own rollback of its failed update: the approved files and record come back.
+                await app.loader.applyStaged(file, { undo: true, approved: true, still: current });
+
+                if (approval !== undefined) {
+                    app.config.restoreApproval(file, approval);
+                }
+
                 await app.moduleChanged();
             }
 
@@ -6037,15 +6058,4 @@ function filesKey(files: ReadonlyMap<string, Buffer>): string {
     return createHash("sha256")
         .update(JSON.stringify(Object.entries(digestsOf(files)).sort()))
         .digest("hex");
-}
-
-/** The SHA-256 of a file, read once with no link followed. */
-function sha256File(path: string): string {
-    const fd = openNoFollowSync(path);
-
-    try {
-        return createHash("sha256").update(readFileSync(fd)).digest("hex");
-    } finally {
-        closeSync(fd);
-    }
 }

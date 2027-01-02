@@ -160,8 +160,9 @@ interface Declared {
 /** The manifest of the version that `reg` registered: its staged files while it is tried, else its folder. */
 function manifestOf(reg: FacetRegistration): ModuleManifest | undefined {
     const { module, directory, file, part } = reg;
-    const staged =
-        part.staged === undefined ? undefined : ({ file, files: part.staged } as unknown as Staged);
+    // A staged version's files, or the manifest that the check before its import read: never the disk later.
+    const files = part.staged ?? part.checked;
+    const staged = files === undefined ? undefined : ({ file, files } as unknown as Staged);
 
     return readManifest({ module, directory, file, ...(staged && { staged }) });
 }

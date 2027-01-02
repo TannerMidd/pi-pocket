@@ -425,6 +425,11 @@ export class WebPart {
     readonly edit: PartEdit | undefined;
     /** Its files, when it was made aside: its browser module is served from them until it is live. */
     staged: StagedFiles | undefined;
+    /**
+     * Of a load from the folder: the manifest file as the check before the import read it. What reads this version's
+     * manifest later reads these bytes, as a staged version's staged files (`staged ?? checked`).
+     */
+    checked: StagedFiles | undefined;
     /** The files of all modules that change in the same step as it, when there are several. */
     readonly with: ReadonlySet<string>;
     readonly routes: Route[] = [];

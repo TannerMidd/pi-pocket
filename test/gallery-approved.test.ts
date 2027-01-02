@@ -226,3 +226,48 @@ test("a browser save that went live within the approved powers is the approved v
     assert.equal(app.loader.held("dd.ts"), false);
     assert.ok(app.loader.runningVersion("dd.ts") !== undefined);
 });
+
+test("a gallery module that writes its own data files can update (Opus round 4)", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+    app.gallery.fetch = async (url: string) =>
+        served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 });
+
+    const publish = (version: number) =>
+        served.set(
+            INDEX,
+            JSON.stringify({
+                format: 1,
+                extensions: [
+                    entry(
+                        "gd",
+                        {
+                            "gd.ts": `/** D. */\nexport default () => { (globalThis as any).gd = ${version}; };\n`,
+                        },
+                        String(version + 7).repeat(40),
+                        `${version}.0.0`,
+                    ),
+                ],
+            }),
+        );
+
+    publish(1);
+    await app.gallery.install(
+        "gd",
+        (await app.gallery.listing(true)).entries.find((each) => each.name === "gd")!.pin,
+    );
+    await app.setExtensionEnabled(owner(app), "gd.ts", true);
+    assert.equal((globalThis as { gd?: number }).gd, 1);
+
+    // The module writes a log and a cache: no code, so no reason to hold its approved update.
+    mkdirSync(join(dataDir, "extensions", "gd", "cache"), { recursive: true });
+    writeFileSync(join(dataDir, "extensions", "gd", "cache.log"), "x");
+    writeFileSync(join(dataDir, "extensions", "gd", "cache", "data.json"), "{}");
+    publish(2);
+    await app.gallery.listing(true);
+
+    const preview = await app.gallery.updatePreview("gd");
+
+    await app.gallery.update("gd", preview.to.pin, preview.enabled);
+    assert.equal((globalThis as { gd?: number }).gd, 2, "the update runs");
+    assert.equal(app.loader.held("gd.ts"), false);
+});

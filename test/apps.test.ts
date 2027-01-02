@@ -1347,3 +1347,52 @@ test("Neon round 3: a browser save that Pi's apply publishes (reapply) is the ap
         "the published browser save is approved",
     );
 });
+
+test("Opus round 4: when a later member fails, an earlier member with fewer powers goes back, and so does its record", async () => {
+    const s = await session();
+    const wide = (module: string, version: string, extra = "") => ({
+        ...moduleFiles(module, "shrinks", extra, version),
+        [`${module}/pocket.json`]: JSON.stringify({
+            name: module,
+            app: "shrinks",
+            api: 3,
+            requires: ["cap:shrink-other"],
+        }),
+    });
+
+    for (const module of ["shrinka", "shrinkb"]) {
+        await s.send({ action: "begin", file: `${module}.ts` });
+        await s.done();
+        draft(module, wide(module, "1"));
+    }
+
+    assert.equal(
+        (await s.tap((await s.ask({ action: "apply", app: "shrinks", summary: "On" }))!)).status,
+        200,
+    );
+    await s.done();
+
+    const record = app.config.approvalOf("shrinka.ts");
+
+    // Member a asks for less; member b fails: no card (fewer powers), and the whole app goes back.
+    await s.send({ action: "begin", app: "shrinks" });
+    await s.done();
+    draft("shrinka", moduleFiles("shrinka", "shrinks", "", "2"));
+    draft("shrinkb", wide("shrinkb", "2", 'throw new Error("b fails");'));
+
+    const card = await s.ask({ action: "apply", app: "shrinks", summary: "Both" });
+
+    if (card !== undefined) {
+        await s.tap(card);
+    }
+
+    assert.match(await s.done(), /b fails.*The whole app shrinks went back/s);
+    assert.equal(
+        said("shrinka")
+            .filter((line) => line.startsWith("setup"))
+            .at(-1),
+        "setup 1",
+        "member a runs version 1 again",
+    );
+    assert.deepEqual(app.config.approvalOf("shrinka.ts"), record, "its record came back");
+});

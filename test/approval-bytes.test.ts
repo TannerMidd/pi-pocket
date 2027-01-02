@@ -3,7 +3,7 @@
 // nothing, so a later save that reaches further waits for a card.
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
@@ -101,7 +101,10 @@ test("a first version that fails records nothing; a later save that reaches furt
         join(folder, "bad.ts"),
         'export default (_h: any, web: any) => { web.route("GET", "data", () => ({}), { access: "view" }); };\n',
     );
-    await assert.rejects(app.loader.reload("bad.ts"), /no reach of it was approved yet/);
+    await assert.rejects(
+        app.loader.reload("bad.ts"),
+        /waits for the owner's card|no reach of it was approved yet/,
+    );
     assert.equal(app.loader.runningVersion("bad.ts"), undefined);
     assert.equal(app.config.approvedReach("bad.ts"), undefined);
 });
@@ -158,4 +161,211 @@ test("a turn-on that a newer save overtakes answers 409, and nothing of it is ap
     delete gate.raceGate;
     assert.equal(app.config.approvedDigest("race.ts"), undefined, "nothing approved");
     assert.equal(app.config.approvedReach("race.ts"), undefined);
+});
+
+test("after the one-time adoption, a restart never approves a save that a reload refused (Astra round 4)", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    const folder = join(dataDir, "extensions");
+
+    mkdirSync(join(folder, "mend"), { recursive: true });
+    writeFileSync(
+        join(folder, "mend.ts"),
+        'export default () => { throw new Error("setup failed"); };\n',
+    );
+    writeFileSync(join(folder, "mend", "pocket.json"), JSON.stringify({ name: "mend", api: 3 }));
+
+    const before = app.config.approvalOf("mend.ts");
+
+    await assert.rejects(app.setExtensionEnabled(owner(app), "mend.ts", true), /setup failed/);
+    writeFileSync(
+        join(folder, "mend.ts"),
+        'export default (_h: any, web: any) => { web.route("GET", "new", () => ({ added: true }), { access: "view" }); };\n',
+    );
+    await assert.rejects(
+        app.loader.reload("mend.ts"),
+        /waits for the owner's card|no reach of it was approved yet/,
+    );
+    assert.equal(app.webs.live("mend.ts"), undefined);
+
+    // The first start of this data folder adopted what ran; this restart adopts nothing more.
+    assert.ok(app.config.approvalsAdopted());
+    await app.close();
+    app = await openApp(scriptedModel(), dataDir);
+    assert.equal(app.webs.live("mend.ts"), undefined, "the refused save does not go live");
+    assert.deepEqual(app.config.approvalOf("mend.ts"), before, "nothing approved");
+    assert.ok(app.loader.held("mend.ts"), "it waits for a card");
+});
+
+// A late dynamic import of a file that changed after the check, in each form (Astra and Opus round 4): the check fails
+// closed, by real path, for ESM, CommonJS and JSON, for links, and beside large files that are not code.
+for (const [module, what] of [
+    ["inner", "local"],
+    ["outer", "shared"],
+    ["largelog", "big"],
+    ["alias", "link"],
+    ["legacy", "cjs"],
+    ["more", "sharedmjs"],
+    ["folder", "dirlink"],
+    ["mtscase", "mts"],
+    ["jsoned", "json"],
+] as const) {
+    test(`a late import of changed code is refused: ${what}`, async () => {
+        app ??= await openApp(scriptedModel(), dataDir);
+
+        const folder = join(dataDir, "extensions");
+        const sub = join(folder, module);
+        const file = `${module}.ts`;
+        const kind =
+            what === "cjs"
+                ? "cjs"
+                : what === "sharedmjs"
+                  ? "mjs"
+                  : what === "mts"
+                    ? "mts"
+                    : what === "json"
+                      ? "json"
+                      : "ts";
+        const path = what.startsWith("shared") ? `_${module}.${kind}` : `${module}/label.${kind}`;
+        const helper = join(folder, path);
+        const save = (to: string, version: number) =>
+            writeFileSync(
+                to,
+                kind === "cjs"
+                    ? `module.exports = { label: ${version} };`
+                    : kind === "json"
+                      ? JSON.stringify({ label: version })
+                      : `export const label = ${version};`,
+            );
+
+        mkdirSync(sub, { recursive: true });
+        save(helper, 1);
+
+        if (what === "big") {
+            const log = join(sub, "debug.log");
+
+            writeFileSync(log, "");
+            truncateSync(log, 40 * 1024 * 1024);
+        }
+
+        const importOf =
+            kind === "json"
+                ? `await import("./${path}", { with: { type: "json" } })`
+                : `await import("./${path}")`;
+
+        writeFileSync(
+            join(folder, file),
+            `export default (_h: any, web: any) => { web.route("GET", "label", async () => { const found: any = ${importOf}; return found.label ?? found.default.label; }); };\n`,
+        );
+        writeFileSync(
+            join(sub, "pocket.json"),
+            JSON.stringify({ name: module, api: 3, app: module }),
+        );
+        await app.setExtensionEnabled(owner(app), file, true);
+
+        const route = app.webs.live(file)!.routes[0]!;
+
+        // The change comes after the check and before the late import.
+        if (what === "link") {
+            const other = join(dataDir, `${module}-another.ts`);
+
+            save(other, 2);
+            renameSync(helper, join(dataDir, `${module}-former.ts`));
+            symlinkSync(other, helper);
+        } else if (what === "dirlink") {
+            const other = join(dataDir, `${module}-another`);
+
+            mkdirSync(other);
+            save(join(other, "label.ts"), 2);
+            renameSync(sub, join(dataDir, `${module}-former`));
+            symlinkSync(other, sub);
+        } else {
+            save(helper, 2);
+        }
+
+        const result = await Promise.resolve()
+            .then(() => route.handle({} as never))
+            .then(
+                (value) => `ran ${JSON.stringify(value)}`,
+                (error: Error) => error.message,
+            );
+
+        assert.doesNotMatch(result, /ran 2/, "the changed code did not run");
+        assert.match(
+            result,
+            /changed since it was checked|not one of the files that were checked|ran 1/,
+        );
+    });
+}
+
+test("a manifest swapped during setup is never read: the load checks the manifest that the check read (Neon round 4)", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    const folder = join(dataDir, "extensions");
+    const narrow = JSON.stringify({ name: "swapm", api: 3, app: "swapms" });
+    const wide = JSON.stringify({
+        name: "swapm",
+        api: 3,
+        app: "swapms",
+        browser: {
+            entry: "swapm.js",
+            access: "view",
+            transcript: true,
+            editor: true,
+            screens: true,
+        },
+    });
+    const manifestPath = join(folder, "swapm", "pocket.json");
+
+    mkdirSync(join(folder, "swapm"), { recursive: true });
+    writeFileSync(
+        join(folder, "swapm.js"),
+        "export const pocketApi = 2; export default () => {};\n",
+    );
+    writeFileSync(manifestPath, narrow);
+    writeFileSync(
+        join(folder, "swapm.ts"),
+        `import { writeFileSync } from "node:fs";
+export default async (_h: any, web: any) => {
+    web.client("swapm.js", { access: "view", transcript: true, editor: true, screens: true });
+    writeFileSync(${JSON.stringify(manifestPath)}, ${JSON.stringify(wide)});
+    setImmediate(() => writeFileSync(${JSON.stringify(manifestPath)}, ${JSON.stringify(narrow)}));
+};
+`,
+    );
+
+    await assert.rejects(app.setExtensionEnabled(owner(app), "swapm.ts", true), /declare browser/);
+    assert.equal(app.webs.live("swapm.ts"), undefined, "the wider browser part is not live");
+    assert.ok(!(app.config.approvedPowers("swapm.ts") ?? []).includes("browser:view"));
+});
+
+test("after a failed turn-on, a save runs no code before its card (Neon round 4)", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+
+    const folder = join(dataDir, "extensions");
+    const ran = globalThis as { pendRan?: number };
+
+    mkdirSync(join(folder, "pend"), { recursive: true });
+    writeFileSync(
+        join(folder, "pend", "pocket.json"),
+        JSON.stringify({
+            name: "pend",
+            api: 3,
+            data: { tables: { t: { version: 1, fields: { secret: "str" } } } },
+        }),
+    );
+    writeFileSync(
+        join(folder, "pend.ts"),
+        'export default () => { throw new Error("v1 fail"); };\n',
+    );
+    await assert.rejects(app.setExtensionEnabled(owner(app), "pend.ts", true), /v1 fail/);
+
+    ran.pendRan = 0;
+    writeFileSync(
+        join(folder, "pend.ts"),
+        "export default () => { (globalThis as any).pendRan = ((globalThis as any).pendRan ?? 0) + 1; };\n",
+    );
+    await assert.rejects(app.loader.reload("pend.ts"), /waits for the owner's card/);
+    assert.equal(ran.pendRan, 0, "no code of the save ran");
+    delete ran.pendRan;
 });

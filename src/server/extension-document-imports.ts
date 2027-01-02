@@ -4,7 +4,8 @@
  * from Pi Pocket's, with no `node_modules` link. A drop-in's own ES helpers load with its version.
  */
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { LOADABLE } from "./checked-sources.ts";
 import { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
 import { dirname, join, posix, relative, sep } from "node:path";
@@ -45,11 +46,58 @@ type Owner = {
     stage?: StagedSources | null;
     serverBundle?: boolean;
     /**
-     * The digest of each own file and shared helper that the check before this load read, by name in the folder: an
-     * import of other bytes fails (`expectSources`).
+     * What the check before this load read (`expectSources`): the digest of each own file and root helper, by real path,
+     * and the real path of the drop-in folder. An import of any other file of the folder, or of other bytes, fails.
      */
-    expected?: ReadonlyMap<string, string>;
+    expected?: Expected;
 };
+
+type Expected = { readonly digests: ReadonlyMap<string, string>; readonly folder: string };
+
+/** The real path of a file, or undefined when it is not there. */
+function realOf(path: string): string | undefined {
+    try {
+        return realpathSync.native(path);
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Fail closed (Astra and Opus round 4): a file that is code or JSON, in the drop-in folder or in the checked set, loads
+ * only with the checked bytes. Throws for any other. Answers the bytes to load, read once.
+ */
+function checkedBytes(
+    expected: Expected,
+    path: string,
+    source: Uint8Array | undefined,
+): Uint8Array | undefined {
+    const real = realOf(path) ?? path;
+    const inFolder =
+        (real === expected.folder || real.startsWith(expected.folder + sep)) &&
+        !real.split(sep).includes("node_modules");
+
+    // A package is not the drop-in's code: it is not checked here.
+    if (!inFolder && !expected.digests.has(real)) {
+        return undefined;
+    }
+
+    const bytes = source ?? readFileSync(real);
+    const want = expected.digests.get(real);
+
+    if (want === undefined || want !== createHash("sha256").update(bytes).digest("hex")) {
+        const name = inFolder ? relative(expected.folder, real).split(sep).join("/") : real;
+
+        throw new Error(
+            want === undefined
+                ? `${name} is not one of the files that were checked before this load: the version before stays, and the new files are a new save`
+                : `${name} changed since it was checked: the version before stays, and the new files are a new save`,
+        );
+    }
+
+    return bytes;
+}
+
 const scopes = new Map<string, Scope>();
 const owners = new Map<string, Owner>();
 let registered = false;
@@ -89,11 +137,15 @@ export function dropInEntry(directory: string, file: string, version: string): s
  * Bind a load from the folder to the bytes that its check read: each own file and shared helper that it imports must
  * have this digest, by name in the folder. Else its import fails.
  */
-export function expectSources(url: string, expected: ReadonlyMap<string, string>): void {
+export function expectSources(
+    url: string,
+    digests: ReadonlyMap<string, string>,
+    directory: string,
+): void {
     const owner = owners.get(url);
 
     if (owner !== undefined) {
-        owner.expected = expected;
+        owner.expected = { digests, folder: realOf(directory) ?? directory };
     }
 }
 
@@ -285,20 +337,57 @@ export function documentImports(
                         ? parent
                         : (requested ?? ownerOf(resolved.url));
 
+                // A link in the folder resolves to its target: its real path must be one that was checked (fail closed).
                 if (
-                    owner !== undefined &&
-                    resolved.url.startsWith("file:") &&
-                    !owners.has(resolved.url)
+                    parent?.expected !== undefined &&
+                    requestedUrl?.startsWith("file:") === true &&
+                    resolved.url.startsWith("file:")
                 ) {
-                    owners.set(resolved.url, {
-                        scope: owner.scope,
-                        module: owner.module,
-                        root: resolved.url.startsWith(owner.root)
-                            ? owner.root
-                            : new URL("./", resolved.url).href,
-                        ...(owner.expected !== undefined &&
-                            resolved.url.startsWith(owner.root) && { expected: owner.expected }),
-                    });
+                    const real = realOf(fileURLToPath(resolved.url));
+                    const requestedPath = fileURLToPath(requestedUrl);
+                    const requestedReal = realOf(requestedPath);
+                    const { folder, digests } = parent.expected;
+                    const inFolder = (path: string) =>
+                        (path === folder || path.startsWith(folder + sep)) &&
+                        !path.split(sep).includes("node_modules");
+
+                    if (
+                        requestedReal !== undefined &&
+                        (inFolder(requestedPath) || inFolder(requestedReal)) &&
+                        LOADABLE.test(requestedReal) &&
+                        !digests.has(requestedReal)
+                    ) {
+                        throw new Error(
+                            `${specifier} is not one of the files that were checked before this load: the version before stays`,
+                        );
+                    }
+
+                    if (
+                        requestedReal !== undefined &&
+                        real !== undefined &&
+                        real !== requestedReal
+                    ) {
+                        throw new Error(
+                            `${specifier} changed since it was checked: the version before stays`,
+                        );
+                    }
+                }
+
+                if (owner !== undefined && resolved.url.startsWith("file:")) {
+                    const known = owners.get(resolved.url);
+
+                    if (known === undefined) {
+                        owners.set(resolved.url, {
+                            scope: owner.scope,
+                            module: owner.module,
+                            root: resolved.url.startsWith(owner.root)
+                                ? owner.root
+                                : new URL("./", resolved.url).href,
+                            ...(owner.expected !== undefined && { expected: owner.expected }),
+                        });
+                    } else if (owner.expected !== undefined && known.expected === undefined) {
+                        known.expected = owner.expected;
+                    }
                 }
 
                 return resolved;
@@ -307,32 +396,29 @@ export function documentImports(
                 const loaded = nextLoad(url, context);
                 const owner = owners.get(url);
 
-                // The checked bytes only: an own file or helper that changed since the check fails its import.
-                if (owner?.expected !== undefined && url.startsWith(owner.root)) {
-                    const name = relative(fileURLToPath(owner.root), fileURLToPath(url))
-                        .split(sep)
-                        .join("/");
+                // The checked bytes only, for every format (ESM, CommonJS, JSON): fail closed (`checkedBytes`).
+                if (owner?.expected !== undefined && url.startsWith("file:")) {
+                    const source = loaded.source;
+                    const given =
+                        source == null
+                            ? undefined
+                            : typeof source === "string"
+                              ? Buffer.from(source)
+                              : source instanceof ArrayBuffer
+                                ? new Uint8Array(source)
+                                : new Uint8Array(
+                                      source.buffer,
+                                      source.byteOffset,
+                                      source.byteLength,
+                                  );
+                    const path = fileURLToPath(url);
 
-                    if (sourceOf(owner, name)) {
-                        const source = loaded.source;
-                        const bytes =
-                            source == null
-                                ? new Uint8Array()
-                                : typeof source === "string"
-                                  ? Buffer.from(source)
-                                  : source instanceof ArrayBuffer
-                                    ? new Uint8Array(source)
-                                    : new Uint8Array(
-                                          source.buffer,
-                                          source.byteOffset,
-                                          source.byteLength,
-                                      );
-                        const digest = createHash("sha256").update(bytes).digest("hex");
+                    if (LOADABLE.test(path)) {
+                        const bytes = checkedBytes(owner.expected, path, given);
 
-                        if (owner.expected.get(name) !== digest) {
-                            throw new Error(
-                                `${name} changed since it was checked: the version before stays, and the new files are a new save`,
-                            );
+                        // Node reads a CommonJS source itself: give it the checked bytes instead.
+                        if (bytes !== undefined && given === undefined) {
+                            return { ...loaded, source: bytes };
                         }
                     }
                 }

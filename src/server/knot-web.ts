@@ -18,7 +18,13 @@ function withManifest(seam: DepthWebPart, spec: KnotTypeSpec): KnotTypeSpec {
     let declared: ReturnType<typeof manifestKnotActions> = {};
 
     try {
-        declared = manifestKnotActions(seam.module, seam.directory, seam.part.staged, spec?.name);
+        // A staged version's files, or the manifest that the check before its import read: never the disk later.
+        declared = manifestKnotActions(
+            seam.module,
+            seam.directory,
+            seam.part.staged ?? seam.part.checked,
+            spec?.name,
+        );
     } catch {
         return spec;
     }

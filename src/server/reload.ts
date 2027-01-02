@@ -79,6 +79,7 @@ import {
 import type { ExtensionModule, PocketHost, WebAccess } from "./host.ts";
 import { editRefusal } from "./api/module-edits.ts";
 import type { ModuleManifest } from "./api/manifest.ts";
+import type { ManifestFound } from "./module-manifest.ts";
 import type { ModuleReach } from "./config.ts";
 import { type ModuleEdit, type ModuleEditInfo, type ModuleEdits, wider } from "./module-edits.ts";
 import { resolveMessageRecovery } from "./app/message-recovery.ts";
@@ -949,6 +950,11 @@ export class ExtensionLoader {
                     `Extension ${module.file} failed to load: ${describe(error)}`,
                 );
             }
+        }
+
+        // After every record of this start: a crash before it runs the adoption again.
+        if (!this.#closed && this.#dropIn !== undefined) {
+            this.#powers?.started();
         }
 
         this.#tellStatus();
@@ -2772,9 +2778,17 @@ export class ExtensionLoader {
 
             capture = gate.capture;
 
-            // The import loads the checked bytes only: an own file or helper that changed since fails its import.
-            if (capture?.sources !== undefined) {
-                expectSources(url, capture.sources);
+            // The import loads the checked bytes only: an own file or helper that changed since fails its import. When
+            // they cannot be read whole, nothing loads: it never runs unchecked.
+            if (capture?.sourcesError !== undefined) {
+                throw new HttpError(
+                    409,
+                    `${file} could not be checked before its import, so it did not load: ${capture.sourcesError}. The version before stays.`,
+                );
+            }
+
+            if (capture !== undefined && capture.sources !== undefined) {
+                expectSources(url, capture.sources, module.directory);
             }
         }
 
@@ -2839,6 +2853,12 @@ export class ExtensionLoader {
             change?.files,
             swap?.group?.members,
         );
+
+        // A load from the folder reads its manifest from what the check read, never from the disk after the import.
+        if (capture !== undefined) {
+            part.checked = capture.manifest;
+        }
+
         let committed = false;
         let release: (() => void) | undefined;
         let drain: ReturnType<ExtensionWebs["drainRecordWrites"]>;
@@ -2865,7 +2885,11 @@ export class ExtensionLoader {
                 module: part.module,
                 directory: module.directory,
                 file,
-                staged: change,
+                staged:
+                    change ??
+                    (part.checked === undefined
+                        ? undefined
+                        : ({ file, files: part.checked } as unknown as Staged)),
             });
 
             // The manifest's browser and agent entries: the host starts the ones that the code did not start itself.
@@ -3909,8 +3933,14 @@ export type Capture = {
     readonly powers: string[] | undefined;
     /** The drop-in's own files as they were read, by path: a held save goes back to them (`stageSaved`). */
     readonly files: ReadonlyMap<string, Buffer> | undefined;
-    /** The digest of each own file and shared helper as the check read it: the import loads only these bytes. */
+    /** The digest of each own file and root helper, by real path, as the check read it: the import loads only these. */
     readonly sources: ReadonlyMap<string, string> | undefined;
+    /** Why they could not be read whole: then the load is refused. */
+    readonly sourcesError?: string;
+    /** The manifest file as the check read it (`<module>/pocket.json`, or none): what the load reads after its import. */
+    readonly manifest: ReadonlyMap<string, Buffer>;
+    /** The module's manifest as the check found it (declared, derived, or none). */
+    readonly found?: ManifestFound;
 };
 
 /** The 1 rule for a drop-in's powers (`customizations.ts`): `check` answers what reaches further, in words. */
@@ -3926,6 +3956,8 @@ type Powers = {
     ): { app?: string; capture?: Capture };
     /** Whether the files in the folder are still the ones that `capture` read. */
     same(file: string, capture: Capture): boolean;
+    /** A start loaded every drop-in that is on: the one-time adoption of what ran before is done. */
+    started(): void;
     /** What a staged version's files are once they are in place and still the same; undefined when they are not. */
     captureStaged(file: string, files: ReadonlyMap<string, Buffer>): Capture | undefined;
     /**

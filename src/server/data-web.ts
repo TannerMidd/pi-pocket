@@ -265,10 +265,9 @@ export class VersionData {
     manifest(): ModuleManifest | undefined {
         if (this.#manifest === undefined) {
             const { module, directory, file, part } = this.seam;
-            const staged =
-                part.staged === undefined
-                    ? undefined
-                    : ({ file, files: part.staged } as unknown as Staged);
+            // A staged version's files, or the manifest that the check before its import read: never the disk later.
+            const files = part.staged ?? part.checked;
+            const staged = files === undefined ? undefined : ({ file, files } as unknown as Staged);
 
             this.#manifest = {
                 value: manifestOf({ module, directory, file, ...(staged && { staged }) }),

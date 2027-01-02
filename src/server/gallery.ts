@@ -1152,7 +1152,9 @@ export class Gallery {
                 ...entry.files.map((each) => each.name),
                 `${name}.gallery.json`,
             ]);
-            const extra = [...moduleTree(this.#dropIns(), name).keys()].filter(
+            // Only code and the manifest count: data, logs and caches that the module writes are ignored (Opus round 4).
+            const counted = (file: string) => /\.[cm]?[jt]s$/i.test(file) || file === "pocket.json";
+            const extra = [...moduleTree(this.#dropIns(), name, counted).keys()].filter(
                 (path) => !listed.has(path),
             );
 

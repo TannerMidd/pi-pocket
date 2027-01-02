@@ -226,6 +226,11 @@ interface PocketConfig {
      * no card and reaches further is not published (design §2.4 rule 7). An older Pi Pocket ignores it.
      */
     approvedReach?: Record<string, ModuleReach>;
+    /**
+     * The one-time adoption is done: the first beta 5 start recorded the reach of each drop-in that ran (beta 4 had it
+     * on). From then on a missing record means "not approved", also at a start. Written after all the records.
+     */
+    approvalsAdopted?: true;
     /** The owner's edits of the app's own modules, by file. An older Pi Pocket ignores it, and runs the installed ones. */
     moduleEdits?: Record<string, ModuleEditChoice>;
     /**
@@ -806,6 +811,22 @@ export class ConfigStore {
             this.#config.approvedReach = { ...this.#config.approvedReach, [file]: reach };
         }
 
+        this.#saveOrRestore(before);
+    }
+
+    /** Whether the one-time adoption of what ran before beta 5 is done (`approvalsAdopted`). */
+    approvalsAdopted(): boolean {
+        return this.#config.approvalsAdopted === true;
+    }
+
+    setApprovalsAdopted(): void {
+        if (this.#config.approvalsAdopted === true) {
+            return;
+        }
+
+        const before = { ...this.#config };
+
+        this.#config.approvalsAdopted = true;
         this.#saveOrRestore(before);
     }
 
