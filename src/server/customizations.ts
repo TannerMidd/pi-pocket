@@ -21,7 +21,7 @@
  * message whether it started that version.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -56,7 +56,8 @@ import { INVISIBLE_CLASS } from "./fence.ts";
 import { GroupRefusal, type GroupTarget, helperOperations } from "./group-activation.ts";
 import type { ApprovalRequest } from "./host.ts";
 import type { StagedGroup } from "./staged-groups.ts";
-import { type ModuleEdit, wider } from "./module-edits.ts";
+import { type ModuleEdit, moduleTree, wider } from "./module-edits.ts";
+import { openNoFollowSync } from "./no-follow.ts";
 import {
     findManifest,
     type ManifestFound,
@@ -223,7 +224,8 @@ export type CustomizationHint = {
           look: boolean;
           turnedOn: boolean;
           members: { file: string; module: string; url: string | null }[];
-          undo: string;
+          /** None: this change has no Undo. */
+          undo?: string;
           /** Its Undo puts an owned store back to its snapshot: the notice says so, and the Undo asks with a card. */
           restoresStore: boolean;
       }
@@ -418,7 +420,8 @@ type AppStep = {
 type NoticeUndo = { name: string; by: string; conversation: ConversationId; files: string[] };
 
 /** What went live: the members in order, and the token of the notice's Undo. */
-type AppDone = { files: string[]; undo: string; said: string };
+/** `undo`: none when the change has no step to take back (Opus round 3). */
+type AppDone = { files: string[]; undo: string | undefined; said: string };
 
 /** A change of a shared helper that is live, and the browser modules that the tab that asked tried, by file. */
 type SwitchedGroup = { group: StagedGroup; clients: ReadonlyMap<string, StagedClient> };
@@ -590,6 +593,13 @@ export class Customizations {
     readonly #widerSaves = new Map<string, { digest: string; more: readonly string[] }>();
     /** Staged versions that loaded and reached further than the approved version: their files' key, and what more. */
     readonly #widerStaged = new Map<string, { key: string; more: readonly string[] }>();
+    /**
+     * Files that the owner turned on, or that a start found with no baseline, until a version of them goes live: the
+     * baseline of this run only. Nothing of them is recorded before a version goes live.
+     */
+    readonly #pending = new Map<string, Capture>();
+    /** The apps whose last change in this run has no Undo (`#runApp`). */
+    readonly #noUndo = new Set<string>();
     readonly #disabled = new Map<
         string,
         { from: Turn; undo: string; changes: ReturnType<typeof reviewSwitch>["changes"] }
@@ -2200,6 +2210,11 @@ export class Customizations {
         }
 
         if (action === "undo") {
+            // The last change of the app had no Undo: say so, and take back nothing older (Opus round 3).
+            if (this.#noUndo.has(name)) {
+                return `The last change of the app ${name} has no Undo: no version that can come back ran before it. Nothing changed.`;
+            }
+
             // The newest: an older change can only go back after it.
             const kept = [...this.#appUndos.entries()].findLast(([, each]) => each.name === name);
 
@@ -2900,17 +2915,9 @@ export class Customizations {
                     // and it waits for a card again.
                     if (change === undefined) {
                         const approval = app.config.approvalOf(file);
+                        // Only a member with no version before it is taken out again: one that ran keeps running.
+                        const none = app.loader.runningVersion(file) === undefined;
 
-                        back.push({
-                            file,
-                            rollbackOnly: true,
-                            run: async () => {
-                                app.loader.unload(file);
-                                app.config.restoreApproval(file, approval);
-                                withdrawn.push(file);
-                                await app.moduleChanged();
-                            },
-                        });
                         await app
                             .reloadExtension(file, savedDigest, shown)
                             .catch((error: unknown) => {
@@ -2918,6 +2925,20 @@ export class Customizations {
                                     cause: error,
                                 });
                             });
+
+                        // It went live: when a later member fails, it is taken out again (Opus round 3: not before).
+                        if (none) {
+                            back.push({
+                                file,
+                                rollbackOnly: true,
+                                run: async () => {
+                                    app.loader.unload(file);
+                                    app.config.restoreApproval(file, approval);
+                                    withdrawn.push(file);
+                                    await app.moduleChanged();
+                                },
+                            });
+                        }
 
                         if (joins) {
                             join(file);
@@ -3021,17 +3042,23 @@ export class Customizations {
             );
         }
 
-        const undo = randomUUID();
+        // A held save that loaded with no version to go back to has no Undo: with no step, no token.
+        const undoSteps = back.filter((step) => step.rollbackOnly !== true).reverse();
+        const undo = undoSteps.length > 0 ? randomUUID() : undefined;
 
-        this.#appUndos.set(undo, {
-            name: plan.name,
-            by,
-            conversation: id,
-            files,
-            revisions: files.map((file) => app.loader.runningVersion(file)),
-            // A held save that loaded with no version to go back to has no Undo.
-            steps: back.filter((step) => step.rollbackOnly !== true).reverse(),
-        });
+        if (undo === undefined) {
+            this.#noUndo.add(plan.name);
+        } else {
+            this.#noUndo.delete(plan.name);
+            this.#appUndos.set(undo, {
+                name: plan.name,
+                by,
+                conversation: id,
+                files,
+                revisions: files.map((file) => app.loader.runningVersion(file)),
+                steps: undoSteps,
+            });
+        }
 
         const changed = [
             ...plan.companions.map(({ prepared }) => prepared.change.file),
@@ -3051,9 +3078,11 @@ export class Customizations {
                 ...(unchanged.length > 0
                     ? [`Not reloaded, as their files did not change: ${unchanged.join(", ")}.`]
                     : []),
-                this.#restoredByUndo(undo).length > 0
-                    ? `The notice's Undo takes the whole change back, and puts the owned store of ${this.#restoredByUndo(undo).join(", ")} back to its snapshot from before this change: store writes saved since then are lost. It asks with a card first.`
-                    : "The notice's Undo takes the whole change back.",
+                undo === undefined
+                    ? "This change has no Undo: no version that can come back ran before it."
+                    : this.#restoredByUndo(undo).length > 0
+                      ? `The notice's Undo takes the whole change back, and puts the owned store of ${this.#restoredByUndo(undo).join(", ")} back to its snapshot from before this change: store writes saved since then are lost. It asks with a card first.`
+                      : "The notice's Undo takes the whole change back.",
             ].join("\n"),
         };
     }
@@ -3079,8 +3108,8 @@ export class Customizations {
                 module: file.replace(/\.ts$/, ""),
                 url: this.#url(file),
             })),
-            undo: done.undo,
-            restoresStore: this.#restoredByUndo(done.undo).length > 0,
+            ...(done.undo === undefined ? {} : { undo: done.undo }),
+            restoresStore: done.undo !== undefined && this.#restoredByUndo(done.undo).length > 0,
         };
     }
 
@@ -3351,8 +3380,10 @@ export class Customizations {
             }
         }
 
+        // The owner turned it on with these files: they are the baseline once they go live, and until then, in this
+        // run only, the baseline of a save that mends them. A version that fails records nothing (Astra round 3).
         if (options.approved === true) {
-            this.#record(file, capture);
+            this.#pending.set(file, capture);
 
             return { capture };
         }
@@ -3369,7 +3400,7 @@ export class Customizations {
         }
 
         if (approved === undefined && options.start === true) {
-            this.#record(file, capture);
+            this.#pending.set(file, capture);
 
             return { capture };
         }
@@ -3389,13 +3420,14 @@ export class Customizations {
      * every card decision. Powers that cannot be read, or no baseline: all of them count.
      */
     #wider(file: string, powers: readonly string[] | undefined): string[] {
-        const before = this.#app.config.approvedPowers(file);
+        const before = this.#app.config.approvedPowers(file) ?? this.#pending.get(file)?.powers;
 
         if (powers === undefined) {
             return ["its manifest cannot be read"];
         }
 
-        return before === undefined ? [...powers] : widerPowers(before, powers);
+        // No baseline: approval is required, also for a module that asks for no power (Neon round 3).
+        return before === undefined ? ["no approved baseline"] : widerPowers(before, powers);
     }
 
     /**
@@ -3404,6 +3436,28 @@ export class Customizations {
      */
     #capture(file: string): Capture {
         const digest = heldDigest(this.#folder, file);
+        const directory = realpathSync.native(this.#folder);
+        let sources: Map<string, string> | undefined;
+
+        // What the import may load: each own file and each shared helper, as read now (`expectSources`).
+        try {
+            const own = moduleTree(directory, file.replace(/\.ts$/, ""));
+
+            sources = new Map(Object.entries(digestsOf(own)));
+
+            for (const entry of readdirSync(directory)) {
+                if (/^_[^/\\]*\.[cm]?[jt]s$/.test(entry) && !/\.(?:d|test)\.ts$/.test(entry)) {
+                    try {
+                        sources.set(entry, sha256File(join(directory, entry)));
+                    } catch {
+                        // A link or a file that cannot be read: not listed, so an import of it fails.
+                    }
+                }
+            }
+        } catch {
+            sources = undefined;
+        }
+
         let files: Map<string, Buffer> | undefined;
 
         try {
@@ -3419,15 +3473,10 @@ export class Customizations {
             throw new Error(`${file} changed while it was read`);
         }
 
-        return { digest, powers, files };
+        return { digest, powers, files, sources };
     }
 
     /** These files are the approved ones now: their digest and powers, never a new read. */
-    #record(file: string, capture: Capture): void {
-        this.#app.config.setApprovedDigest(file, capture.digest, capture.powers);
-        this.#widerSaves.delete(file);
-    }
-
     /** What the loader calls for the 1 rule (`reload.ts` `Powers`). */
     readonly powers = {
         gate: (file: string, options: { start?: boolean; card?: string; approved?: boolean }) =>
@@ -3461,19 +3510,28 @@ export class Customizations {
             capture: Capture | undefined,
             staged: ReadonlyMap<string, Buffer> | undefined,
             card: boolean,
-        ) => this.checkReach(file, reach, capture, staged, card),
+            start: boolean,
+        ) => this.checkReach(file, reach, capture, staged, card, start),
         loaded: (
             file: string,
             capture: Capture | undefined,
             reach: ModuleReach | undefined,
             approved: boolean,
         ) => {
-            if (capture !== undefined) {
-                this.#record(file, capture);
-            }
+            const { config } = this.#app;
+            // Its reach is the approved one when the owner approved it, or when none was known (a start: what ran).
+            const known =
+                reach !== undefined && (approved || config.approvedReach(file) === undefined)
+                    ? reach
+                    : undefined;
 
-            if (reach !== undefined) {
-                this.approveReach(file, reach, approved);
+            // After it went live, in 1 write: the files that the check read, their powers and its reach.
+            if (capture !== undefined) {
+                config.setApproval(file, capture.digest, capture.powers, known);
+                this.#widerSaves.delete(file);
+                this.#pending.delete(file);
+            } else if (known !== undefined) {
+                config.setApprovedReach(file, known);
             }
         },
     };
@@ -3498,8 +3556,25 @@ export class Customizations {
         capture: Capture | undefined,
         staged?: ReadonlyMap<string, Buffer>,
         card = false,
+        start = false,
     ): string[] {
         const allowed = this.#app.config.approvedReach(file);
+
+        // No approved reach: only a start takes what is there as what ran before. Else a card must approve it.
+        if (allowed === undefined && !card && !start) {
+            const more = ["no reach of it was approved yet"];
+
+            if (capture !== undefined) {
+                this.#widerSaves.set(file, { digest: capture.digest, more });
+            }
+
+            if (staged !== undefined) {
+                this.#widerStaged.set(file, { key: filesKey(staged), more });
+            }
+
+            return more;
+        }
+
         const module = file.replace(/\.ts$/, "");
         let found: ManifestFound | undefined;
 
@@ -3526,6 +3601,13 @@ export class Customizations {
                       facet: allowed.facet,
                       quotaMiB: allowed.quotaMiB,
                       provides: allowed.provides,
+                      // The agent entry's tools that the manifest lists are on the card: 1 card (Opus round 3).
+                      tools: reach.tools.filter(
+                          (tool) =>
+                              !(declared.agent?.tools ?? []).some(
+                                  (name) => tool === `${module}__${name}`,
+                              ),
+                      ),
                   }
                 : reach;
         const more = allowed === undefined ? [] : wider(allowed, next);
@@ -5955,4 +6037,15 @@ function filesKey(files: ReadonlyMap<string, Buffer>): string {
     return createHash("sha256")
         .update(JSON.stringify(Object.entries(digestsOf(files)).sort()))
         .digest("hex");
+}
+
+/** The SHA-256 of a file, read once with no link followed. */
+function sha256File(path: string): string {
+    const fd = openNoFollowSync(path);
+
+    try {
+        return createHash("sha256").update(readFileSync(fd)).digest("hex");
+    } finally {
+        closeSync(fd);
+    }
 }

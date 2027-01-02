@@ -3,6 +3,7 @@
  * TypeBox's `Type` from `@earendil-works/pi-ai` as before Pi 1.5. A package a drop-in does not have of its own comes
  * from Pi Pocket's, with no `node_modules` link. A drop-in's own ES helpers load with its version.
  */
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { compileFunction } from "node:vm";
@@ -43,6 +44,11 @@ type Owner = {
     version?: string;
     stage?: StagedSources | null;
     serverBundle?: boolean;
+    /**
+     * The digest of each own file and shared helper that the check before this load read, by name in the folder: an
+     * import of other bytes fails (`expectSources`).
+     */
+    expected?: ReadonlyMap<string, string>;
 };
 const scopes = new Map<string, Scope>();
 const owners = new Map<string, Owner>();
@@ -77,6 +83,18 @@ export function dropInEntry(directory: string, file: string, version: string): s
     }
 
     return url;
+}
+
+/**
+ * Bind a load from the folder to the bytes that its check read: each own file and shared helper that it imports must
+ * have this digest, by name in the folder. Else its import fails.
+ */
+export function expectSources(url: string, expected: ReadonlyMap<string, string>): void {
+    const owner = owners.get(url);
+
+    if (owner !== undefined) {
+        owner.expected = expected;
+    }
 }
 
 /** Only a root helper, never a declaration, test or extension entry. */
@@ -278,6 +296,8 @@ export function documentImports(
                         root: resolved.url.startsWith(owner.root)
                             ? owner.root
                             : new URL("./", resolved.url).href,
+                        ...(owner.expected !== undefined &&
+                            resolved.url.startsWith(owner.root) && { expected: owner.expected }),
                     });
                 }
 
@@ -286,6 +306,36 @@ export function documentImports(
             load(url, context, nextLoad) {
                 const loaded = nextLoad(url, context);
                 const owner = owners.get(url);
+
+                // The checked bytes only: an own file or helper that changed since the check fails its import.
+                if (owner?.expected !== undefined && url.startsWith(owner.root)) {
+                    const name = relative(fileURLToPath(owner.root), fileURLToPath(url))
+                        .split(sep)
+                        .join("/");
+
+                    if (sourceOf(owner, name)) {
+                        const source = loaded.source;
+                        const bytes =
+                            source == null
+                                ? new Uint8Array()
+                                : typeof source === "string"
+                                  ? Buffer.from(source)
+                                  : source instanceof ArrayBuffer
+                                    ? new Uint8Array(source)
+                                    : new Uint8Array(
+                                          source.buffer,
+                                          source.byteOffset,
+                                          source.byteLength,
+                                      );
+                        const digest = createHash("sha256").update(bytes).digest("hex");
+
+                        if (owner.expected.get(name) !== digest) {
+                            throw new Error(
+                                `${name} changed since it was checked: the version before stays, and the new files are a new save`,
+                            );
+                        }
+                    }
+                }
 
                 if (
                     owner?.version !== undefined &&

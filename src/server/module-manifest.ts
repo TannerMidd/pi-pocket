@@ -2136,6 +2136,11 @@ export function manifestPowers(found: ManifestFound): string[] {
     const add = (...each: string[]) => each.forEach((power) => powers.add(power));
     const browser = manifest.browser;
 
+    // A declared manifest binds the code; a derived one only describes beta 4 code.
+    if (found.origin !== "derived") {
+        add("manifest:declared");
+    }
+
     if (browser !== undefined) {
         const access = browser.access ?? "owner";
 
@@ -2244,7 +2249,33 @@ export function widerPowers(approved: readonly string[], next: readonly string[]
                 .filter((each) => each.startsWith("quota:"))
                 .map((each) => Number(each.slice(6))),
         );
-    const more = next.filter((power) => !power.startsWith("quota:") && !approved.includes(power));
+
+    // The beta 4 path (no manifest, or one derived from beta 4 code) has no powers to compare: its reach is checked
+    // when it loads. A declared manifest that appears is more.
+    if (approved.includes("no manifest") && !next.includes("manifest:declared")) {
+        return [];
+    }
+
+    // A table's version: only a higher one than approved is more (a migration); an earlier one is not (an Undo).
+    const version = /^table:(.+)@(\d+)$/;
+    const highest = (table: string) =>
+        Math.max(
+            0,
+            ...approved.flatMap((each) => {
+                const found = version.exec(each);
+
+                return found?.[1] === table ? [Number(found[2])] : [];
+            }),
+        );
+    const more = next.filter((power) => {
+        const found = version.exec(power);
+
+        if (found !== null) {
+            return Number(found[2]) > highest(found[1]!);
+        }
+
+        return !power.startsWith("quota:") && !approved.includes(power);
+    });
 
     return quota(next) > quota(approved) ? [...more, `quota:${quota(next)}`] : more;
 }

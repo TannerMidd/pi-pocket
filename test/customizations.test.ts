@@ -420,7 +420,7 @@ test("Undo turns off only what its tap turned on, as it was then", async () => {
     await post("extensions/undo.ts", { enabled: false });
 });
 
-test("a first version that does not load stays on, and its Undo comes with the one that does", async () => {
+test("a first version that does not load stays on, records nothing, and its mended version asks with a card", async () => {
     const id = await newSession(app);
     const tab = await open(id);
 
@@ -434,17 +434,29 @@ test("a first version that does not load stays on, and its Undo comes with the o
     await says(id, /is on, but did not load: not yet/);
     await until(() => !app.isBusy(id), "Pi to end");
 
+    // It never went live, so nothing of it is approved (Astra round 3): the mended version asks with the app's card.
+    assert.equal(app.config.approvedReach("broken.ts"), undefined);
     write("broken");
     await submit(id, extension("broken"), tab.client.id);
-    await until(() => hints(tab).length === 1, "the hint");
-    const [hint] = hints(tab);
+    await until(() => waiting(id) !== undefined, "the card");
 
-    assert.ok(hint?.kind === "extension" && hint.turnedOn && hint.url !== null);
-    assert.equal(waiting(id), undefined, "no second card");
-    assert.equal(
-        (await post("extensions/broken.ts", { enabled: false, undo: hint.undo })).status,
-        200,
-    );
+    const request = waiting(id)! as unknown as {
+        id: string;
+        customization: { app: { digest: string } };
+    };
+    const tapped = await post(`approvals/${encodeURIComponent(request.id)}`, {
+        source: "app",
+        allow: true,
+        customization: true,
+        connection: tab.client.connection,
+        group: { schema: "app", digest: request.customization.app.digest, look: false },
+    });
+
+    assert.equal(tapped.status, 200, JSON.stringify(tapped.body));
+    await until(() => !app.isBusy(id), "Pi to end");
+    assert.ok(app.loader.runningVersion("broken.ts") !== undefined, "the mended version runs");
+    assert.ok(app.config.approvedReach("broken.ts") !== undefined, "and is approved");
+    await app.setExtensionEnabled(owner(app), "broken.ts", false);
     app.detach(tab.client);
 });
 

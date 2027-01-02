@@ -20,6 +20,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PocketApp } from "./app.ts";
 import { dropInDigest } from "./dropin-digest.ts";
+import { moduleTree } from "./module-edits.ts";
 import { describe, HttpError } from "./errors.ts";
 import { POCKET_API } from "./extension-web.ts";
 import { fileDiff } from "./gallery/diff.ts";
@@ -1145,6 +1146,25 @@ export class Gallery {
         let digest: string;
 
         try {
+            // Exactly the previewed files: any other file of the module (a manifest added since, say) is a new save,
+            // which waits for its card (Astra round 3).
+            const listed = new Set([
+                ...entry.files.map((each) => each.name),
+                `${name}.gallery.json`,
+            ]);
+            const extra = [...moduleTree(this.#dropIns(), name).keys()].filter(
+                (path) => !listed.has(path),
+            );
+
+            if (extra.length > 0) {
+                this.#app.ownerNotice(
+                    "warning",
+                    `${entry.title} was updated, but ${extra.join(", ")} is not one of its files: it waits for a card, and the version before runs.`,
+                );
+
+                return;
+            }
+
             digest = dropInDigest(this.#dropIns(), file);
 
             for (const each of entry.files) {

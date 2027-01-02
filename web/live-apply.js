@@ -392,24 +392,31 @@ async function applyApp(hint) {
     // The app's look in this tab (`view-choices.js`): its views, screens, editor, tool cards and preset.
     const restore =
         hint.look && !error ? chooseAppLook(parts.map((member) => member.module)) : null;
-    const takes = hint.restoresStore
-        ? "Undo asks first: it takes the whole change back, and puts its owned store back to its snapshot from before this change: store writes saved since then are lost."
-        : "Undo takes the whole change back, not data.";
+    const takes =
+        hint.undo === undefined
+            ? "This change has no Undo."
+            : hint.restoresStore
+              ? "Undo asks first: it takes the whole change back, and puts its owned store back to its snapshot from before this change: store writes saved since then are lost."
+              : "Undo takes the whole change back, not data.";
     const message = `${hint.title} ${hint.turnedOn ? "is on" : "changed"}.${hint.look ? "" : " Your views did not change."} ${takes}`;
 
     request.undo = hint.undo;
     request.restore = restore;
 
-    request.notice = notify(
-        error ? "error" : "info",
-        error ? `${hint.title}: ${error}` : message,
-        () => {
-            request.undone = true;
+    // A change with no Undo (a held save that loaded with no version before it) offers none.
+    request.notice =
+        hint.undo === undefined
+            ? notify(error ? "error" : "info", error ? `${hint.title}: ${error}` : message)
+            : notify(
+                  error ? "error" : "info",
+                  error ? `${hint.title}: ${error}` : message,
+                  () => {
+                      request.undone = true;
 
-            return current() && attempt(() => askUndo(hint, hint.undo, restore));
-        },
-        "Undo",
-    );
+                      return current() && attempt(() => askUndo(hint, hint.undo, restore));
+                  },
+                  "Undo",
+              );
 }
 
 /**

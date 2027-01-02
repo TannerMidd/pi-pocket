@@ -605,7 +605,9 @@ test("npm warns before the first incompatible save, binds the exact release and 
             }),
         );
     const preview = () => good(npm("update", name));
-    const undo = () => app.loader.applyStaged("crates.ts", { undo: true, still: () => {} });
+    // The owner's Undo, as its card approves it: an Undo goes back past versions whose powers differ here.
+    const undo = () =>
+        app.loader.applyStaged("crates.ts", { undo: true, approved: true, still: () => {} });
     const list = async () => (await good(request("x/crates/all"))) as unknown as RecordSnapshot;
     const save = async (fields: object) =>
         good(request("x/crates/all", { revision: (await list()).revision, fields }));

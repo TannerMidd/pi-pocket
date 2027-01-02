@@ -45,6 +45,7 @@ import { describe, HttpError } from "./errors.ts";
 import {
     documentImports,
     dropInEntry,
+    expectSources,
     sharedHelper,
     stagedEntry,
 } from "./extension-document-imports.ts";
@@ -224,6 +225,8 @@ interface Swap {
     capture?: Capture;
     /** What the owner's card named of what it reaches further (`LoadAsk.shown`). */
     shown?: readonly string[];
+    /** An Undo: checked as a load with no card, and what it restores is the approved baseline once it is live. */
+    undo?: boolean;
 }
 
 /** A version that loaded and is not installed. Whoever holds it installs it, or discards its part. */
@@ -962,7 +965,16 @@ export class ExtensionLoader {
 
         if (this.enabled(file)) {
             // The owner turned it on with these files: they are the approved ones (`Powers.gate`).
-            await this.#reload(file, { approved: true });
+            const loaded = await this.#reload(file, { approved: true });
+
+            // A newer save overtook the files that the owner turned on: nothing of them went live (Neon round 3).
+            if (loaded === undefined && this.enabled(file)) {
+                throw new HttpError(
+                    409,
+                    `${file} changed on disk while it turned on, so nothing went live. Its new files are a new save, with a check of their own.`,
+                );
+            }
+
             this.#held.delete(file);
 
             return;
@@ -1031,14 +1043,20 @@ export class ExtensionLoader {
             }
         }
 
-        return (
-            (await this.#reload(
-                file,
-                card === undefined ? {} : { approved: true, card, ...(shown && { shown }) },
-            )) ??
-            this.#installed.get(file) ??
-            []
+        const loaded = await this.#reload(
+            file,
+            card === undefined ? {} : { approved: true, card, ...(shown && { shown }) },
         );
+
+        // A card's files that a newer save overtook did not go live: no answer may say that they did (Opus round 3).
+        if (loaded === undefined && card !== undefined) {
+            throw new HttpError(
+                409,
+                `${file} changed on disk before the files that the card showed went live, so nothing went live: the version before still runs. Ask again: the next card shows the new files.`,
+            );
+        }
+
+        return loaded ?? this.#installed.get(file) ?? [];
     }
 
     /**
@@ -1225,7 +1243,7 @@ export class ExtensionLoader {
                 const running = this.#ran(file, generation);
 
                 checkLive(directory, change);
-                this.#runsFrom(directory, file, running, change.base, change.sharedDigests);
+                this.#runsFrom(directory, file, running, change.base, change.sharedDigests, true);
             };
 
             options.still();
@@ -1240,7 +1258,10 @@ export class ExtensionLoader {
             const swap: Swap = {
                 module,
                 allowed: undefined,
-                approved: options.approved ?? (options.undo === true || first !== undefined),
+                // An Undo goes back to the approved files that ran before (`#runsFrom` with `own`), and is checked against
+                // the approved baseline like every other load: what reaches further asks with a card.
+                approved: options.approved ?? first !== undefined,
+                undo: options.undo === true,
                 ...(options.shown === undefined ? {} : { shown: options.shown }),
                 choose: () => {
                     options.still();
@@ -1545,7 +1566,26 @@ export class ExtensionLoader {
         running: RunningSources,
         base: Readonly<Record<string, string>>,
         shared: Readonly<Record<string, string>>,
+        /**
+         * Every own file, the manifest too, must be the approved one that runs (`#ranFiles`): what a change keeps for
+         * its Undo and its rollback is the approved version, never a held save on disk.
+         */
+        own = false,
     ): void {
+        const ran = own ? this.#ranFiles.get(file) : undefined;
+
+        if (ran !== undefined) {
+            const approved = digestsOf(ran);
+            const paths = new Set([...Object.keys(approved), ...Object.keys(base)]);
+
+            if ([...paths].some((path) => approved[path] !== base[path])) {
+                throw new HttpError(
+                    409,
+                    `The files of ${file} on disk are a held save, not the approved version that runs. Apply the held save with its card (change apply with this file, and no draft), or put the approved files back.`,
+                );
+            }
+        }
+
         const same = [running.path, ...(running.graph?.stamps.keys() ?? [])].every((path) => {
             const digest = running.digests.get(path);
             const name = relative(directory, path).split(sep).join("/");
@@ -1754,6 +1794,7 @@ export class ExtensionLoader {
                 this.#ran(file),
                 digestsOf(readOwn(directory, file)),
                 sharedDigests,
+                true,
             );
         }
 
@@ -1826,7 +1867,7 @@ export class ExtensionLoader {
             const { file, base } = stage;
             const running = this.#ran(file, own?.get(file));
 
-            this.#runsFrom(directory, file, running, base, baseShared);
+            this.#runsFrom(directory, file, running, base, baseShared, true);
 
             if (removes && running.group !== group.reverses) {
                 throw new GroupRefusal(
@@ -2730,6 +2771,11 @@ export class ExtensionLoader {
             }
 
             capture = gate.capture;
+
+            // The import loads the checked bytes only: an own file or helper that changed since fails its import.
+            if (capture?.sources !== undefined) {
+                expectSources(url, capture.sources);
+            }
         }
 
         let loaded: ExtensionModule;
@@ -2899,7 +2945,7 @@ export class ExtensionLoader {
                     ...reachOfManifest(part, manifest),
                 };
 
-                this.#reaches.set(part, { reach, approved });
+                this.#reaches.set(part, { reach, approved: approved || swap?.undo === true });
 
                 // A card's tap approves only what the card named (`shown`, Opus R6): what reaches further than that asks
                 // again, with a card that names it.
@@ -2911,7 +2957,7 @@ export class ExtensionLoader {
                     this.#powers !== undefined
                 ) {
                     const more = this.#powers
-                        .check(file, reach, capture, change?.files, approved)
+                        .check(file, reach, capture, change?.files, approved, ask.start === true)
                         .filter((line) => shown === undefined || !shown.includes(line));
 
                     if (more.length > 0) {
@@ -3476,11 +3522,21 @@ export class ExtensionLoader {
             return undefined;
         }
 
+        // Its browser part publishes only through the same check as a browser save (Neon round 3).
+        const published =
+            this.#webs.gateBrowser === undefined ? () => {} : this.#webs.gateBrowser(file);
+
+        if (published === undefined) {
+            return undefined;
+        }
+
         const found = this.#webs.reapply(file);
 
         if (found === undefined) {
             return undefined;
         }
+
+        published();
 
         // Files that were only touched: an event of theirs that is still to come loads nothing. The helpers watched are
         // those of the version that runs again, also after an edit that was taken back before it loaded.
@@ -3853,6 +3909,8 @@ export type Capture = {
     readonly powers: string[] | undefined;
     /** The drop-in's own files as they were read, by path: a held save goes back to them (`stageSaved`). */
     readonly files: ReadonlyMap<string, Buffer> | undefined;
+    /** The digest of each own file and shared helper as the check read it: the import loads only these bytes. */
+    readonly sources: ReadonlyMap<string, string> | undefined;
 };
 
 /** The 1 rule for a drop-in's powers (`customizations.ts`): `check` answers what reaches further, in words. */
@@ -3881,6 +3939,8 @@ type Powers = {
         staged: ReadonlyMap<string, Buffer> | undefined,
         /** After a card's tap: only what no manifest line showed counts. */
         card: boolean,
+        /** A start: with no approved reach, what is there is what ran before. */
+        start: boolean,
     ): string[];
     /** A version went live: the captured files, never a new read, are the approved ones; and its reach, by the rule. */
     loaded(

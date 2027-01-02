@@ -1144,3 +1144,206 @@ for (const held of [true, false]) {
         assert.ok(!said(module).includes("setup 2"), "version 2 did not go live");
     });
 }
+
+test("Astra round 3: an Undo never restores a held manifest; a change over a held save keeps the approved version", async () => {
+    const module = "undoheld";
+    const appName = `${module}s`;
+    const files = (version: string, danger: boolean) => ({
+        ...moduleFiles(
+            module,
+            appName,
+            'web.defineKnotType({ name: "note", schemaVersion: 1, title: "Note", description: "", category: "content", capabilities: { read: { label: "Read", atLeast: "viewer" } }, actions: { push: { capability: "read", handler: () => ({ pushed: true }) } }, storage: { mode: "envelope" } });',
+            version,
+        ),
+        [`${module}/pocket.json`]: JSON.stringify({
+            name: module,
+            app: appName,
+            api: 3,
+            knots: {
+                note: {
+                    actions: {
+                        push: danger
+                            ? { inspector: true, danger: "Ask before sending" }
+                            : { inspector: true },
+                    },
+                },
+            },
+        }),
+    });
+    const unasked = "knot-action:note.push:unasked";
+    const s = await session();
+
+    await turnedOn(s, module, appName, files("1", true));
+
+    // A direct save removes the warning: held.
+    writeFileSync(
+        join(dropIns, module, "pocket.json"),
+        files("2", false)[`${module}/pocket.json`]!,
+    );
+    assert.equal((await post(`extensions/${module}.ts/reload`, {})).status, 409);
+
+    // Pi begins from the held files, puts the approved manifest back in the draft, and applies a small edit.
+    await s.send({ action: "begin", file: `${module}.ts` });
+    await s.done();
+    draft(module, files("2", true));
+    await s.ask({ action: "apply", app: appName, summary: "Edit" });
+    await s.done();
+
+    // Whatever that did, an Undo does not bring the held manifest live.
+    await s.ask({ action: "undo", app: appName, summary: "Undo" });
+    await s.done();
+    assert.ok(!(app.config.approvedPowers(`${module}.ts`) ?? []).includes(unasked), "not approved");
+    assert.equal(
+        app.depth.knots?.types.live(`${module}.note`)?.spec.actions?.push?.danger ??
+            "Ask before sending",
+        "Ask before sending",
+        "the live action still asks first",
+    );
+});
+
+/** A member that imports `_<module>.ts`, whose `x` names its setup and whose `access` its route. */
+function helperFiles(module: string, appName: string, extra = "") {
+    const files = moduleFiles(module, appName, extra);
+
+    writeFileSync(
+        join(dropIns, `_${module}.ts`),
+        'export const x = "h1"; export const access = "owner";\n',
+    );
+    files[`${module}.ts`] =
+        `import { access, x } from "./_${module}.ts";\n${files[`${module}.ts`]!.replace('"setup 1\\n"', '"setup " + x + "\\n"')}`;
+
+    return files;
+}
+
+test("Opus round 3: a failed approved save keeps the version before running; a change with no Undo says so", async () => {
+    const s = await session();
+
+    await turnedOn(s, "keeps", "keepss", helperFiles("keeps", "keepss"));
+    app.config.setPiUpdates(key("keeps")!, false);
+    writeFileSync(
+        join(dropIns, "_keeps.ts"),
+        'export const x = "h2"; export const access = "owner"; throw new Error("bad helper");\n',
+    );
+
+    const failing = await s.ask({ action: "apply", file: "keeps.ts", summary: "Helper" });
+
+    assert.equal((await s.tap(failing!)).status, 409);
+    await s.done();
+    assert.ok(app.loader.runningVersion("keeps.ts") !== undefined, "the version before runs");
+
+    // A good helper: it goes live with no Undo, and Pi's undo says so.
+    writeFileSync(
+        join(dropIns, "_keeps.ts"),
+        'export const x = "h3"; export const access = "owner";\n',
+    );
+
+    const good = await s.ask({ action: "apply", file: "keeps.ts", summary: "Helper" });
+
+    assert.equal((await s.tap(good!)).status, 200);
+    assert.match(await s.done(), /This change has no Undo/);
+    assert.ok(said("keeps").includes("setup h3"));
+    await s.send({ action: "undo", app: "keepss" });
+    assert.match(await s.done(), /The last change of the app keepss has no Undo/);
+    assert.equal(
+        said("keeps")
+            .filter((line) => line.startsWith("setup"))
+            .at(-1),
+        "setup h3",
+        "nothing went back",
+    );
+});
+
+test("Opus round 3: an agent tool that the manifest lists needs 1 card", async () => {
+    const s = await session();
+
+    await turnedOn(s, "tooled", "tooleds", moduleFiles("tooled", "tooleds"));
+    await s.send({ action: "begin", file: "tooled.ts" });
+    await s.done();
+    draft("tooled", {
+        ...moduleFiles("tooled", "tooleds", "", "2"),
+        "tooled/agent.ts": "export default () => ({ tools: [] });\n",
+        "tooled/pocket.json": JSON.stringify({
+            name: "tooled",
+            app: "tooleds",
+            api: 3,
+            agent: { entry: "tooled/agent.ts", tools: ["peek"] },
+        }),
+    });
+
+    const card = await s.ask({ action: "apply", file: "tooled.ts", summary: "Tool" });
+
+    assert.ok(card, "a card");
+    assert.equal((await s.tap(card)).status, 200);
+    await s.done();
+    assert.ok(said("tooled").includes("setup 2"), "1 card was enough");
+});
+
+test("Opus round 3: a save that overtakes an approved held save answers 409, and nothing is said to be live", async (t) => {
+    if (noDirectoryWatch) {
+        t.skip("this file system has no directory watch");
+
+        return;
+    }
+
+    app.loader.watch();
+
+    const s = await session();
+    const slow = (version: string) =>
+        moduleFiles("overtaken", "overtakens", "", version)
+            ["overtaken.ts"]!.replace("default (_host", "default async (_host")
+            .replace(
+                "    web.onDispose",
+                "    await new Promise((done) => setTimeout(done, 600));\n    web.onDispose",
+            );
+
+    await turnedOn(s, "overtaken", "overtakens", moduleFiles("overtaken", "overtakens"));
+    app.config.setPiUpdates(key("overtaken")!, false);
+    await stop();
+    writeFileSync(join(dropIns, "overtaken.ts"), slow("2"));
+    await start();
+    app.loader.watch();
+    assert.ok(app.loader.held("overtaken.ts"));
+
+    const after = await session();
+    const card = await after.ask({ action: "apply", file: "overtaken.ts", summary: "Saved" });
+    const tapping = after.tap(card!);
+
+    await until(() => said("overtaken").includes("setup 2"), "the approved version to load");
+    writeFileSync(join(dropIns, "overtaken.ts"), slow("3"));
+    assert.equal((await tapping).status, 409);
+    assert.match(await after.done(), /nothing went live/);
+    assert.doesNotMatch(await after.done(), /is live/);
+});
+
+test("Neon round 3: a browser save that Pi's apply publishes (reapply) is the approved version", async () => {
+    // With no watch, the save goes live only through Pi's apply.
+    await stop();
+    await start();
+
+    const s = await session();
+    const js = (version: string) =>
+        `export const pocketApi = 2; export default () => {}; // ${version}\n`;
+
+    mkdirSync(join(dropIns, "rebr"), { recursive: true });
+    writeFileSync(
+        join(dropIns, "rebr", "pocket.json"),
+        JSON.stringify({ name: "rebr", app: "aprebr", api: 3, browser: { entry: "rebr.js" } }),
+    );
+    writeFileSync(join(dropIns, "rebr.js"), js("1"));
+    writeFileSync(
+        join(dropIns, "rebr.ts"),
+        'export default (_h: any, web: any) => { web.client("rebr.js"); };\n',
+    );
+    await app.setExtensionEnabled(owner(app), "rebr.ts", true);
+
+    const before = app.config.approvedDigest("rebr.ts");
+
+    writeFileSync(join(dropIns, "rebr.js"), js("2"));
+    await s.send({ kind: "extension", file: "rebr.ts", summary: "Browser tweak" });
+    await s.done();
+    assert.notEqual(
+        app.config.approvedDigest("rebr.ts"),
+        before,
+        "the published browser save is approved",
+    );
+});

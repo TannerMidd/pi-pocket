@@ -244,7 +244,7 @@ The host checks this in 2 places, on every path: a direct save, a staged edit, P
 - Before it imports the files, it compares their manifest with the one that the owner approved last.
 - Before it publishes the loaded version, it compares what the version reaches with what the approved one reached: each route and its access, public pages, who loads the browser part, transcript, editor and screen access, the tools, the commands, PiP, the agent entry's services and subagents, and the store quota.
 
-A version that reaches further is not published, and the version before keeps running. Its card names what is wider. An Undo goes back to files that the owner approved.
+A version that reaches further is not published, and the version before keeps running. Its card names what is wider. An Undo goes back to the approved version that ran before the change, never to a held save. When that version asks for more than the approved baseline now, the Undo is checked like any other change. A change with no version to go back to has no Undo, and says so.
 
 **Let Pi update this app** is on by default for an app of your own (drop-ins written in this Pocket): Pi's edits within the approved powers go live after their trial with no card, as do your own saves, and **Undo** always shows. It is off by default for an app from npm, the gallery or a build. The owner changes it for each app in Extensions; turning it on for an app from outside asks first. The app's server code runs with the owner's rights.
 

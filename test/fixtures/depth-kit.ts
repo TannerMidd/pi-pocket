@@ -196,7 +196,9 @@ export async function openWorld(
 
             return app.loader.applyStaged(file, { approved: true, still: () => {} });
         },
-        undo: (file) => app.loader.applyStaged(file, { undo: true, still: () => {} }),
+        // The owner's Undo, as its card approves it: an Undo that goes back to more powers than the baseline asks.
+        undo: (file) =>
+            app.loader.applyStaged(file, { undo: true, approved: true, still: () => {} }),
         error: (file) => app.loader.list().find((each) => each.file === file)?.error,
         async restart(next = flags) {
             await stop();

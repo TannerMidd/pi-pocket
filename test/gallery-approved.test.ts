@@ -126,6 +126,59 @@ test("an approved gallery update goes live, and runs after a restart", async () 
     assert.equal(app.loader.held("gs.ts"), false);
 });
 
+test("a gallery update approves exactly the previewed files: a file added since waits for a card", async () => {
+    app ??= await openApp(scriptedModel(), dataDir);
+    app.gallery.fetch = async (url: string) =>
+        served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 });
+
+    const publish = (version: number) =>
+        served.set(
+            INDEX,
+            JSON.stringify({
+                format: 1,
+                extensions: [
+                    entry(
+                        "gx",
+                        {
+                            "gx.ts": `/** X. */\nexport default () => { (globalThis as any).gx = ${version}; };\n`,
+                        },
+                        String(version + 4).repeat(40),
+                        `${version}.0.0`,
+                    ),
+                ],
+            }),
+        );
+
+    publish(1);
+    await app.gallery.install(
+        "gx",
+        (await app.gallery.listing(true)).entries.find((each) => each.name === "gx")!.pin,
+    );
+    await app.setExtensionEnabled(owner(app), "gx.ts", true).catch(() => {});
+
+    publish(2);
+    await app.gallery.listing(true);
+
+    const preview = await app.gallery.updatePreview("gx");
+
+    // A manifest that asks for a read is added after the preview: it is not one of the update's files.
+    mkdirSync(join(dataDir, "extensions", "gx"), { recursive: true });
+    writeFileSync(
+        join(dataDir, "extensions", "gx", "pocket.json"),
+        JSON.stringify({
+            name: "gx",
+            api: 3,
+            agent: { reads: { notes: ["title"] } },
+            data: { tables: { notes: { version: 1, fields: { title: "str" } } } },
+        }),
+    );
+    await app.gallery.update("gx", preview.to.pin, preview.enabled);
+    assert.ok(
+        !(app.config.approvedPowers("gx.ts") ?? []).some((power) => power.includes("notes.title")),
+        "the added read is not approved",
+    );
+});
+
 test("a browser save that went live within the approved powers is the approved version", async (t) => {
     if (noDirectoryWatch) {
         t.skip("this file system has no directory watch");

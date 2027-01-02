@@ -787,6 +787,28 @@ export class ConfigStore {
         this.#saveOrRestore(before);
     }
 
+    /**
+     * A version went live: its digest, its powers and (when known) its reach are the approved baseline now, in 1 write.
+     */
+    setApproval(
+        file: string,
+        digest: string,
+        powers: string[] | undefined,
+        reach: ModuleReach | undefined,
+    ): void {
+        const before = { ...this.#config };
+        const { [file]: _, ...others } = this.#config.approvedPowers ?? {};
+
+        this.#config.approvedDigests = { ...this.#config.approvedDigests, [file]: digest };
+        this.#config.approvedPowers = powers === undefined ? others : { ...others, [file]: powers };
+
+        if (reach !== undefined) {
+            this.#config.approvedReach = { ...this.#config.approvedReach, [file]: reach };
+        }
+
+        this.#saveOrRestore(before);
+    }
+
     /** What the version of a drop-in that the owner approved last reaches, if known. */
     approvedReach(file: string): ModuleReach | undefined {
         return this.#config.approvedReach?.[file];
